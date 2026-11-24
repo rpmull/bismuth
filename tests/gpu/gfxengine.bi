@@ -6,9 +6,9 @@
 // more pixel formats and sampler state; cube and array images; image
 // region updates, copies and readbacks, sync and async; explicit vertex
 // layouts; uniform bytes and slots, firstInstance, and vertex and index
-// buffers at byte offsets; indirect draws and dispatches. Each
-// check prints "ok <what>" or "FAIL <what>"; "skip: <why>" when no
-// backend opens.
+// buffers at byte offsets; indirect draws and dispatches; storage images
+// and shader atomics; occlusion queries. Each check prints "ok <what>" or
+// "FAIL <what>"; "skip: <why>" when no backend opens.
 import std.gfx;
 
 // slopeFs writes the derivatives of the fragment's window position: 1
@@ -116,6 +116,27 @@ fn writeArgs(@globalId ivec3 id, MutSlice<u32> args) {
 @compute(1)
 fn mark(@globalId ivec3 id, MutSlice<u32> out) {
     out[0] = 7u32;
+}
+
+// countBlades counts its invocations in texel (0, 0) of a u32 image, as
+// Claymore's grass claims instance slots, writes its id + 1 into the slot
+// it got, stores x / 2 into an f32 image, and adds 2 to a buffer's tally.
+@compute(4)
+fn countBlades(@globalId ivec3 id, StorageImage2D<u32> counter, MutSlice<u32> slots, StorageImage2D<f32> xs, MutSlice<u32> tally) {
+    let slot = counter.atomicAdd(ivec2(0, 0), 1u32);
+    slots[int(slot)] = u32(id.x) + 1u32;
+    xs.store(ivec2(id.x, 0), f32(id.x) * 0.5);
+    tally.atomicAdd(0, 2u32);
+}
+
+// finishBlades loads the count and texel 3 of the f32 image (1.5), and
+// writes the count, the color image's size and a color scaled by that.
+@compute(1)
+fn finishBlades(@globalId ivec3 id, StorageImage2D<u32> counter, StorageImage2D<f32> xs, StorageImage2D<vec4> color, MutSlice<u32> out) {
+    out[1] = counter.load(ivec2(0, 0));
+    let size = color.size();
+    out[2] = u32(size.x * 100 + size.y);
+    color.store(ivec2(1, 0), vec4(1.0, 0.5, 0.25, 1.0) * (xs.load(ivec2(3, 0)) / 1.5));
 }
 
 fn check(bool ok, str what) {
@@ -925,6 +946,167 @@ fn indirectChecks(gfx.Device dev) {
     dev.destroyImage(rt);
 }
 
+fn u32At(view List<u8> b, int i) : u32 { u32(b[i]) | (u32(b[i + 1]) << 8) | (u32(b[i + 2]) << 16) | (u32(b[i + 3]) << 24) }
+
+fn storageChecks(gfx.Device dev) {
+    let bad = dev.image({ width: 2, height: 2, format: .Bgra8, storage: true }).isErr() && dev.image({ width: 4, height: 4, format: .R32U, storage: true, mipLevels: 2 }).isErr();
+    check(bad, "storage images are of a format shaders store to, with one level");
+    let counter = dev.image({ width: 1, height: 1, format: .R32U, storage: true }).expect("counter image");
+    let xs = dev.image({ width: 8, height: 1, format: .R32F, storage: true }).expect("f32 image");
+    let color = dev.image({ width: 2, height: 1, format: .Rgba8, storage: true }).expect("color image");
+    let slots = dev.buffer({ usage: .Storage, size: 32 }).expect("slots buffer");
+    let out = dev.buffer({ usage: .Storage, size: 16 }).expect("out buffer");
+    let count = dev.computePipeline({ compute: core.shader(countBlades) }).expect("count pipeline");
+    let finish = dev.computePipeline({ compute: core.shader(finishBlades) }).expect("finish pipeline");
+    // storage images count with the textures: images[k]
+    let b1 = dev.bindings({ images: [counter, xs], storage: [slots, out] }).expect("bindings");
+    let b2 = dev.bindings({ images: [counter, xs, color], storage: [out] }).expect("bindings");
+    dev.beginCompute();
+    var enc = dev.encoder();
+    ref enc.setPipeline(count);
+    ref enc.setBindings(b1);
+    ref enc.dispatch(2);
+    ref enc.setPipeline(finish);
+    ref enc.setBindings(b2);
+    ref enc.dispatch(1);
+    dev.endPass();
+    dev.commit();
+    let n = u32At(dev.readImage(counter).expect("readImage"), 0);
+    check(n == 8, "atomicAdd on a storage image (R32U, zeroed when made) counts 8 invocations: {n}");
+    let sb = dev.readBuffer(slots).expect("readBuffer");
+    var seen = 0;
+    for k in 0..8 {
+        let v = int(u32At(sb, 4 * k));
+        if v >= 1 && v <= 8 { seen = seen | (1 << (v - 1)); }
+    }
+    check(seen == 255, "each invocation claimed a slot of its own: {seen:b}");
+    let ob = dev.readBuffer(out).expect("readBuffer");
+    check(u32At(ob, 0) == 16, "atomicAdd on a storage buffer: {u32At(ob, 0)}");
+    check(u32At(ob, 4) == 8 && u32At(ob, 8) == 201, "a later dispatch loads the count and sees the image's size: {u32At(ob, 4)} {u32At(ob, 8)}");
+    let xp = dev.readImage(xs).expect("readImage");
+    check(f32At(xp, 0) == 0.0 && f32At(xp, 12) == 1.5 && f32At(xp, 28) == 3.5, "stores into an R32F storage image: {f32At(xp, 12)} {f32At(xp, 28)}");
+    let cp = dev.readImage(color).expect("readImage");
+    check(near(pixel(cp, 2, 1, 0), [255, 128, 64, 255]) && pixel(cp, 2, 0, 0) == [0, 0, 0, 0], "a store into an Rgba8 storage image: {pixel(cp, 2, 1, 0)}");
+    let pip = dev.pipeline({ vertex: core.shader(passVs), fragment: core.shader(probeFs), colorFormat: .Rgba8 }).expect("probe pipeline");
+    let got = probe(dev, pip, color, { filter: .Nearest, mipFilter: .None }, 0.75, 0.5, 0.0);
+    check(near(got, [255, 128, 64, 255]), "a storage image is sampled as a texture after a dispatch wrote it: {got}");
+    // updateImage starts the count over
+    let List<u8> zero = [0, 0, 0, 0];
+    dev.updateImage(counter, gfx.bytes(zero));
+    dev.beginCompute();
+    var again = dev.encoder();
+    ref again.setPipeline(count);
+    ref again.setBindings(b1);
+    ref again.dispatch(2);
+    dev.endPass();
+    dev.commit();
+    let m = u32At(dev.readImage(counter).expect("readImage"), 0);
+    check(m == 8, "updateImage resets a storage image: {m}");
+
+    // the same stages on the CPU
+    var List<u32> cc = [0];
+    var List<u32> cs = [0, 0, 0, 0, 0, 0, 0, 0];
+    var List<f32> cx = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    var List<u32> ct = [0, 0, 0, 0];
+    var List<vec4> ccol = [vec4(0.0), vec4(0.0)];
+    let ci = StorageImage2D<u32>.new(1, 1, cc.asMutSlice());
+    let cxi = StorageImage2D<f32>.new(8, 1, cx.asMutSlice());
+    for i in 0..8 { countBlades(ivec3(i32(i), 0, 0), ci, cs.asMutSlice(), cxi, ct.asMutSlice()); }
+    finishBlades(ivec3(0, 0, 0), ci, cxi, StorageImage2D<vec4>.new(2, 1, ccol.asMutSlice()), ct.asMutSlice());
+    check(cc[0] == 8 && cs[3] == 4 && ct[0] == 16 && ct[1] == 8 && ct[2] == 201 && cx[3] == 1.5 && ccol[1] == vec4(1.0, 0.5, 0.25, 1.0),
+        "the stages on the CPU: {cc} {cs} {ct} {cx} {ccol}");
+    // 32-bit atomics on the CPU go through 8-byte words: they wrap, and
+    // leave the neighbours alone
+    var List<u32> w = [7, u32.max, 9];
+    let o1 = w.asMutSlice().atomicAdd(1, 2u32);
+    var List<i32> sg = [1, -5, 3];
+    let o2 = sg.asMutSlice().atomicAdd(1, i32.min);
+    let neighbours = w[0] == 7u32 && w[2] == 9u32 && sg[0] == 1i32 && sg[2] == 3i32;
+    check(o1 == u32.max && w[1] == 1u32 && o2 == -5i32 && sg[1] == 2147483643i32 && neighbours, "32-bit atomicAdd on the CPU: {w} {sg}");
+
+    for p in [count, finish, pip] { dev.destroyPipeline(p); }
+    for b in [b1, b2] { dev.destroyBindings(b); }
+    for b in [slots, out] { dev.destroyBuffer(b); }
+    for i in [counter, xs, color] { dev.destroyImage(i); }
+}
+
+fn queryChecks(gfx.Device dev) {
+    let rt = target(dev, 4, 4);
+    let z = target(dev, 4, 4, .Depth32F);
+    let occluder = colorPipeline(dev, { vertex: vsc(), fragment: fsc(), colorFormat: .Rgba8, depthFormat: .Depth32F, depthCompare: .Always, depthWrite: true });
+    let tester = colorPipeline(dev, { vertex: vsc(), fragment: fsc(), colorFormat: .Rgba8, depthFormat: .Depth32F, depthCompare: .Less, writeMask: 0 });
+    var vs = List<gfx.ColorVertex>();
+    ref quad(ref vs, -1.0, -1.0, 1.0, 1.0, 0.25, vec4(1.0, 1.0, 1.0, 1.0));   // 0: the occluder, everywhere
+    ref quad(ref vs, -1.0, -1.0, 0.0, 1.0, 0.5, vec4(1.0, 0.0, 0.0, 1.0));    // 6: the left half, behind it
+    ref quad(ref vs, -1.0, -1.0, 0.0, 1.0, 0.1, vec4(0.0, 1.0, 0.0, 1.0));    // 12: the left half, in front
+    ref quad(ref vs, 0.0, -1.0, 1.0, 1.0, 0.1, vec4(0.0, 0.0, 1.0, 1.0));     // 18: the right half, in front
+    let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(vs) }).expect("vertex buffer");
+    let bind = dev.bindings({ vertex: [vb] }).expect("bindings");
+    let hidden = dev.occlusionQuery().expect("occlusion query");
+    let shown = dev.occlusionQuery().expect("occlusion query");
+    let twice = dev.occlusionQuery().expect("occlusion query");
+    let sorted = dev.occlusionQuery().expect("occlusion query");
+    check(dev.queryResult(shown) == null, "a query has no result before a frame that began it is done");
+    dev.beginPass({ color: rt, depth: z, clearDepth: 1.0 });
+    var enc = dev.encoder();
+    ref enc.setBindings(bind);
+    ref enc.setUniforms(0, gfx.Transform { mvp: mat4.identity() });
+    ref enc.setPipeline(occluder);
+    ref enc.draw(0, 6);
+    ref enc.setPipeline(tester);
+    ref enc.beginQuery(hidden);
+    ref enc.draw(6, 6);
+    ref enc.endQuery();
+    ref enc.beginQuery(shown);
+    ref enc.draw(12, 6);
+    ref enc.endQuery();
+    ref enc.beginQuery(twice);
+    ref enc.draw(12, 6);
+    ref enc.endQuery();
+    dev.endPass();
+    // a sorted pass: the right half (key 1) goes first, outside the queries
+    dev.beginPass({ color: rt, depth: z, action: .Load, sort: true });
+    var e2 = dev.encoder();
+    ref e2.setBindings(bind);
+    ref e2.setUniforms(0, gfx.Transform { mvp: mat4.identity() });
+    ref e2.setPipeline(tester);
+    ref e2.setSortKey(5);
+    ref e2.beginQuery(sorted);
+    ref e2.draw(12, 6);
+    ref e2.endQuery();
+    ref e2.setSortKey(3);
+    ref e2.beginQuery(twice);
+    ref e2.draw(12, 6);
+    ref e2.endQuery();
+    ref e2.setSortKey(1);
+    ref e2.draw(18, 6);
+    dev.endPass();
+    dev.commit();
+    dev.readImage(rt).expect("readImage");      // waits for the GPU
+    let hv = dev.queryResult(hidden) ?? -1;
+    let sv = dev.queryResult(shown) ?? -1;
+    let tv = dev.queryResult(twice) ?? -1;
+    let so = dev.queryResult(sorted) ?? -1;
+    check(hv == 0 && sv > 0 && sv <= 16, "an occluded draw counts no samples, a visible one its samples: {hv} {sv}");
+    check(tv == 2 * sv, "a query begun in two passes counts both: {tv}, {sv} each");
+    check(so == sv, "a query in a sorted pass counts the draws recorded in it: {so}");
+    // a frame that begins none keeps the results
+    dev.beginPass({ color: rt });
+    dev.endPass();
+    dev.commit();
+    dev.readImage(rt).expect("readImage");
+    let again = dev.queryResult(shown) ?? -1;
+    check(again == sv, "a frame that does not begin a query keeps its result: {again}");
+    dev.destroyQuery(hidden);
+    check(dev.queryResult(hidden) == null && dev.queryResult(gfx.Query {}) == null, "a destroyed query has no result");
+    for q in [shown, twice, sorted] { dev.destroyQuery(q); }
+    for p in [occluder, tester] { dev.destroyPipeline(p); }
+    dev.destroyBindings(bind);
+    dev.destroyBuffer(vb);
+    dev.destroyImage(rt);
+    dev.destroyImage(z);
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -946,5 +1128,7 @@ fn main() {
     vertexChecks(dev);
     drawChecks(dev);
     indirectChecks(dev);
+    storageChecks(dev);
+    queryChecks(dev);
     dev.close();
 }

@@ -33,6 +33,7 @@ const VK_API_1_3 = 4206592;
 
 // image layouts
 const LAYOUT_UNDEFINED = 0;
+const LAYOUT_GENERAL = 1;
 const LAYOUT_COLOR = 2;
 const LAYOUT_DEPTH = 3;
 const LAYOUT_READ = 5;
@@ -78,6 +79,8 @@ const VK_FEATURE_INDEPENDENT_BLEND = 3;
 const VK_FEATURE_DEPTH_BIAS_CLAMP = 12;
 const VK_FEATURE_SAMPLER_ANISOTROPY = 19;
 const VK_FEATURE_TEXTURE_COMPRESSION_BC = 22;
+const VK_FEATURE_OCCLUSION_QUERY_PRECISE = 23;
+const VK_FEATURE_STORAGE_WRITE_WITHOUT_FORMAT = 32;
 
 struct VkApplicationInfo {
     i32 sType;
@@ -774,6 +777,7 @@ struct VkImgObj {
     VkAlloc alloc;
     int layers;
     *u64 lviews;         // a layered render target's: level 0 of each layer, for passes
+    i32 rest;            // the layout it rests in between passes and copies: LAYOUT_READ, or LAYOUT_GENERAL for a storage image
 }
 
 struct VkSmpObj {
@@ -932,6 +936,8 @@ struct Vk {
     extern c fn(*u8, u64, u32, u32, u64, *u8, u64, u32) : i32 getQueryPoolResults;
     extern c fn(*u8, u64, u32, u32) cmdResetQueryPool;
     extern c fn(*u8, u32, u64, u32) cmdWriteTimestamp;
+    extern c fn(*u8, u64, u32, u32) cmdBeginQuery;
+    extern c fn(*u8, u64, u32) cmdEndQuery;
     extern c fn(*u8, u32, **u8) cmdExecuteCommands;
     extern c fn(*u8, u64, i32, u64, u32, *VkBufferImageCopy) cmdCopyImageToBuffer;
 
@@ -942,6 +948,9 @@ struct Vk {
     f32 maxAnisotropy;      // limits.maxSamplerAnisotropy
     u32 timestampBits;      // valid bits of the queue's timestamps; 0: none
     u64 queryPool;          // with Options.timing: two timestamps per frame in flight
+    u64 occPool;            // occlusion queries: MAX_QUERY_BEGINS per frame in flight, made with the first Query
+    [2]QueryUses occ;       // each frame slot's begins, numbered from slot * MAX_QUERY_BEGINS
+    *DevState ds;           // the device, for harvesting query results
     [2]bool timed;          // the slot's frame wrote both
     f64 gpuMs;
     int setLock;            // vkSets while streams are translated in parallel
@@ -1137,6 +1146,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     mem.write(mem.addr(v[0].layouts), 0, List<*VkLayout>());
     mem.write(mem.addr(v[0].blocks), 0, List<*VkBlock>());
     s[0].be = mem.cast<u8>(v);
+    v[0].ds = s;
     var missing = "";
     let none = mem.null<u8>();
     let headless = s[0].headless;
@@ -1255,7 +1265,10 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     // the optional features std.gfx uses, where the device has them
     var [55]u32 have;
     v[0].getPhysicalDeviceFeatures(v[0].physical, mem.cast<u8>(mem.addr(have)));
-    for f in [VK_FEATURE_INDEPENDENT_BLEND, VK_FEATURE_DEPTH_BIAS_CLAMP, VK_FEATURE_SAMPLER_ANISOTROPY, VK_FEATURE_TEXTURE_COMPRESSION_BC] { v[0].features[f] = have[f]; }
+    for f in [VK_FEATURE_INDEPENDENT_BLEND, VK_FEATURE_DEPTH_BIAS_CLAMP, VK_FEATURE_SAMPLER_ANISOTROPY, VK_FEATURE_TEXTURE_COMPRESSION_BC,
+        VK_FEATURE_STORAGE_WRITE_WITHOUT_FORMAT, VK_FEATURE_OCCLUSION_QUERY_PRECISE] {
+        v[0].features[f] = have[f];
+    }
     v[0].maxAnisotropy = mem.cast<f32>(mem.offset(props, 568))[0];     // limits.maxSamplerAnisotropy
 
     // the device and its queue, with dynamic rendering on
@@ -1413,6 +1426,8 @@ fn vkLoadDevice(*Vk v, bool headless, ref str missing) unsafe {
     v[0].getQueryPoolResults = vkDev(v, "vkGetQueryPoolResults", ref missing);
     v[0].cmdResetQueryPool = vkDev(v, "vkCmdResetQueryPool", ref missing);
     v[0].cmdWriteTimestamp = vkDev(v, "vkCmdWriteTimestamp", ref missing);
+    v[0].cmdBeginQuery = vkDev(v, "vkCmdBeginQuery", ref missing);
+    v[0].cmdEndQuery = vkDev(v, "vkCmdEndQuery", ref missing);
     v[0].cmdExecuteCommands = vkDev(v, "vkCmdExecuteCommands", ref missing);
     // last: vkDestroy takes it as the sign of a complete table
     v[0].cmdCopyImageToBuffer = vkDev(v, "vkCmdCopyImageToBuffer", ref missing);
@@ -1717,6 +1732,7 @@ fn vkFrame(*Vk v) unsafe {
         v[0].submitted[f] = false;
         if v[0].slotSerial[f] > v[0].doneSerial { v[0].doneSerial = v[0].slotSerial[f]; }
         if v[0].timed[f] { vkReadTimestamps(v, f); }
+        vkHarvestQueries(v, f);
     }
     v[0].timed[f] = false;
     vkKillSlot(v, f);
@@ -1731,7 +1747,52 @@ fn vkFrame(*Vk v) unsafe {
         v[0].cmdResetQueryPool(cb, v[0].queryPool, u32.wrap(f * 2), 2);
         v[0].cmdWriteTimestamp(cb, STAGE_TOP, v[0].queryPool, u32.wrap(f * 2));
     }
+    // the slot's occlusion queries, before any pass begins one
+    if v[0].occPool != 0 { v[0].cmdResetQueryPool(cb, v[0].occPool, u32.wrap(f * MAX_QUERY_BEGINS), u32(MAX_QUERY_BEGINS)); }
     v[0].open = true;
+}
+
+// vkQueryInit makes the occlusion query pool, the first time a Query is
+// made; a frame already recording resets its slot's queries now.
+fn vkQueryInit(*DevState s) : void ! GfxError unsafe {
+    let v = vkState(s);
+    if v[0].occPool != 0 { return; }
+    var qi = VkQueryPoolCreateInfo { sType: 11, next: mem.null<u8>(), flags: 0, queryType: 0, queryCount: u32(VK_FRAMES * MAX_QUERY_BEGINS), statistics: 0 };   // OCCLUSION
+    vkCheck(v[0].createQueryPool(v[0].device, mem.addr(qi), mem.null<u8>(), mem.addr(v[0].occPool)), "vkCreateQueryPool (occlusion)")?;
+    if v[0].open {
+        let f = v[0].slot;
+        v[0].cmdResetQueryPool(v[0].cmd[f], v[0].occPool, u32.wrap(f * MAX_QUERY_BEGINS), u32(MAX_QUERY_BEGINS));
+    }
+}
+
+fn vkOcc(*Vk v, int f) : *QueryUses unsafe { mem.offset(mem.cast<QueryUses>(mem.addr(v[0].occ)), f) }
+
+// vkHarvestQueries reads the occlusion queries frame slot f began, once
+// the GPU has finished its submissions, into their results.
+fn vkHarvestQueries(*Vk v, int f) unsafe {
+    let qu = vkOcc(v, f);
+    let n = qu[0].n;
+    if n == 0 { return; }
+    let data = mem.alloc<i64>(n);
+    let r = v[0].getQueryPoolResults(v[0].device, v[0].occPool, u32.wrap(f * MAX_QUERY_BEGINS), u32.wrap(n), u64(n * 8), mem.cast<u8>(data), 8, 1);   // 64-bit
+    if r == VK_SUCCESS {
+        queryHarvest(v[0].ds, qu, data);
+    } else {
+        qu[0].n = 0;
+    }
+    mem.free(data);
+}
+
+// vkQueryPoll harvests the slots whose submissions have finished, asking
+// their fences without waiting, the older first.
+fn vkQueryPoll(*DevState s) unsafe {
+    let v = vkState(s);
+    if v[0].occPool == 0 { return; }
+    for k in 0..VK_FRAMES {
+        let f = (v[0].slot + k) % VK_FRAMES;
+        // a slot recording now has harvested what it submitted before
+        if v[0].submitted[f] && vkOcc(v, f)[0].n > 0 && v[0].getFenceStatus(v[0].device, v[0].fences[f]) == 0 { vkHarvestQueries(v, f); }
+    }
 }
 
 // vkReadTimestamps reads the GPU time of the frame slot f finished.
@@ -2053,6 +2114,7 @@ fn vkMakeImage(*Vk v, ref ImageObj o) : VkImgObj ! GfxError unsafe {
     // TRANSFER_SRC | TRANSFER_DST | SAMPLED; a multisampled target is only an attachment
     var usage = o.samples > 1 ? u32(0) : u32(7);
     if o.renderTarget { usage = usage | (depth ? 32 : 16); }
+    if o.storage { usage = usage | 8; }      // STORAGE
     if o.samples > 1 {
         var [32]u8 fp;
         let r = v[0].getImageFormatProperties(v[0].physical, format, 1, 0, usage, 0, mem.cast<u8>(mem.addr(fp)));
@@ -2120,7 +2182,7 @@ fn vkMakeImage(*Vk v, ref ImageObj o) : VkImgObj ! GfxError unsafe {
     }
     VkImgObj {
         image: img, mem: 0, iview: iview, aview: aview, format: format, aspect: aspect, levels: o.mipLevels, samples: o.samples, alloc: a,
-        layers: o.layers, lviews: lviews,
+        layers: o.layers, lviews: lviews, rest: o.storage ? LAYOUT_GENERAL : LAYOUT_READ,
     }
 }
 
@@ -2140,7 +2202,8 @@ fn vkImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe
     o.be = mem.cast<u8>(i);
     vkFrame(v);
     let cb = v[0].cmd[v[0].slot];
-    // images rest in LAYOUT_READ between passes, but for multisampled
+    // images rest in LAYOUT_READ between passes (storage images in
+    // LAYOUT_GENERAL, where shaders write them), but for multisampled
     // targets, which only passes use
     if o.samples > 1 && isDepth(o.format) {
         vkImageBarrier(v, cb, made.image, made.aspect, LAYOUT_UNDEFINED, LAYOUT_DEPTH, 0, ACCESS_DEPTH_WRITE, STAGE_TOP, STAGE_EARLY_TESTS);
@@ -2149,18 +2212,20 @@ fn vkImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe
     } else if data.len() > 0 {
         vkUpload(v, i, o.width, o.height, LAYOUT_UNDEFINED, data);
     } else {
-        vkImageBarrier(v, cb, made.image, made.aspect, LAYOUT_UNDEFINED, LAYOUT_READ, 0, ACCESS_SHADER_READ, STAGE_TOP, STAGE_SHADERS);
+        vkImageBarrier(v, cb, made.image, made.aspect, LAYOUT_UNDEFINED, made.rest, 0, ACCESS_SHADER_READ, STAGE_TOP, STAGE_SHADERS);
     }
 }
 
 // vkUpload records a copy of data into level 0 of every layer of the
-// image, which ends in LAYOUT_READ.
+// image, which ends in its resting layout.
 fn vkUpload(*Vk v, *VkImgObj i, int width, int height, i32 from, Slice<u8> data) unsafe {
     let cb = v[0].cmd[v[0].slot];
     var u64 sb = 0;
     let off = vkStage(v, data.len(), ref sb);
     mem.copy(vkStagePtr(v, off), data.data(), data.len());
-    vkImageBarrier(v, cb, i[0].image, 1, from, LAYOUT_TRANSFER_DST, 0, ACCESS_TRANSFER_WRITE,
+    // a storage image's dispatches wrote it before this write
+    let u32 before = i[0].rest == LAYOUT_GENERAL ? ACCESS_SHADER_WRITE : 0;
+    vkImageBarrier(v, cb, i[0].image, 1, from, LAYOUT_TRANSFER_DST, before, ACCESS_TRANSFER_WRITE,
         STAGE_SHADERS | STAGE_TRANSFER, STAGE_TRANSFER);
     var region = VkBufferImageCopy {
         bufferOffset: u64(off), rowLength: 0, imageHeight: 0,
@@ -2168,7 +2233,7 @@ fn vkUpload(*Vk v, *VkImgObj i, int width, int height, i32 from, Slice<u8> data)
         offset: [0, 0, 0], extent: VkExtent3D { width: u32.wrap(width), height: u32.wrap(height), depth: 1 },
     };
     v[0].cmdCopyBufferToImage(cb, sb, i[0].image, LAYOUT_TRANSFER_DST, 1, mem.addr(region));
-    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_TRANSFER_DST, LAYOUT_READ, ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ,
+    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_TRANSFER_DST, i[0].rest, ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ,
         STAGE_TRANSFER, STAGE_SHADERS);
 }
 
@@ -2210,7 +2275,8 @@ fn vkUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) unsafe {
     let v = vkState(s);
     if isDepth(o[0].format) { panic("gfx: updateImage of a depth image"); }
     vkFrame(v);
-    vkUpload(v, mem.cast<VkImgObj>(o[0].be), o[0].width, o[0].height, LAYOUT_READ, data);
+    let i = mem.cast<VkImgObj>(o[0].be);
+    vkUpload(v, i, o[0].width, o[0].height, i[0].rest, data);
 }
 
 fn vkDropImage(*DevState s, *ImageObj o) unsafe {
@@ -2236,7 +2302,7 @@ fn vkReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     vkFrame(v);
     let cb = v[0].cmd[v[0].slot];
     let i = mem.cast<VkImgObj>(o[0].be);
-    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_READ, LAYOUT_TRANSFER_SRC, ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_READ,
+    vkImageBarrier(v, cb, i[0].image, 1, i[0].rest, LAYOUT_TRANSFER_SRC, ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_READ,
         STAGE_COLOR_OUTPUT | STAGE_TRANSFER, STAGE_TRANSFER);
     var region = VkBufferImageCopy {
         bufferOffset: 0, rowLength: 0, imageHeight: 0,
@@ -2244,7 +2310,7 @@ fn vkReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
         offset: [0, 0, 0], extent: VkExtent3D { width: u32.wrap(o[0].width), height: u32.wrap(o[0].height), depth: 1 },
     };
     v[0].cmdCopyImageToBuffer(cb, i[0].image, LAYOUT_TRANSFER_SRC, rb.buf, 1, mem.addr(region));
-    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_TRANSFER_SRC, LAYOUT_READ, 0, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS);
+    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_TRANSFER_SRC, i[0].rest, 0, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS);
     vkMemoryBarrier(v, cb, ACCESS_TRANSFER_WRITE, ACCESS_HOST_READ, STAGE_TRANSFER, STAGE_HOST);
     vkReadBack(v, rb, n)
 }
@@ -2327,11 +2393,12 @@ fn vkUpdateRegion(*DevState s, *ImageObj o, ImageRegion r, Slice<u8> data) unsaf
     var u64 sb = 0;
     let off = vkStage(v, data.len(), ref sb);
     mem.copy(vkStagePtr(v, off), data.data(), data.len());
-    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_READ, LAYOUT_TRANSFER_DST, ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_WRITE,
+    let u32 written = ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE | (i[0].rest == LAYOUT_GENERAL ? ACCESS_SHADER_WRITE : 0);
+    vkImageBarrier(v, cb, i[0].image, 1, i[0].rest, LAYOUT_TRANSFER_DST, written, ACCESS_TRANSFER_WRITE,
         STAGE_SHADERS | STAGE_TRANSFER | STAGE_COLOR_OUTPUT, STAGE_TRANSFER);
     var region = vkRegionCopy(r, off);
     v[0].cmdCopyBufferToImage(cb, sb, i[0].image, LAYOUT_TRANSFER_DST, 1, mem.addr(region));
-    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_TRANSFER_DST, LAYOUT_READ, ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS);
+    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_TRANSFER_DST, i[0].rest, ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS);
 }
 
 // vkCopyImage records a copy of region r of image a into image b at t;
@@ -2345,10 +2412,11 @@ fn vkCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion
     let same = x[0].image == y[0].image;
     let i32 srcLayout = same ? 1 : LAYOUT_TRANSFER_SRC;
     let i32 dstLayout = same ? 1 : LAYOUT_TRANSFER_DST;
-    let u32 written = ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE;
+    let storage = x[0].rest == LAYOUT_GENERAL || y[0].rest == LAYOUT_GENERAL;
+    let u32 written = ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE | (storage ? ACCESS_SHADER_WRITE : 0);
     let u32 before = STAGE_SHADERS | STAGE_TRANSFER | STAGE_COLOR_OUTPUT;
-    vkImageBarrier(v, cb, x[0].image, 1, LAYOUT_READ, srcLayout, written, ACCESS_TRANSFER_READ | (same ? ACCESS_TRANSFER_WRITE : 0), before, STAGE_TRANSFER);
-    if !same { vkImageBarrier(v, cb, y[0].image, 1, LAYOUT_READ, dstLayout, written, ACCESS_TRANSFER_WRITE, before, STAGE_TRANSFER); }
+    vkImageBarrier(v, cb, x[0].image, 1, x[0].rest, srcLayout, written, ACCESS_TRANSFER_READ | (same ? ACCESS_TRANSFER_WRITE : 0), before, STAGE_TRANSFER);
+    if !same { vkImageBarrier(v, cb, y[0].image, 1, y[0].rest, dstLayout, written, ACCESS_TRANSFER_WRITE, before, STAGE_TRANSFER); }
     var c = VkImageCopy {
         src: VkImageSubresourceLayers { aspectMask: 1, mipLevel: u32.wrap(r.level), baseArrayLayer: u32.wrap(r.layer), layerCount: 1 },
         srcOffset: [i32.wrap(r.x), i32.wrap(r.y), 0],
@@ -2357,8 +2425,8 @@ fn vkCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion
         extent: VkExtent3D { width: u32.wrap(r.width), height: u32.wrap(r.height), depth: 1 },
     };
     v[0].cmdCopyImage(cb, x[0].image, srcLayout, y[0].image, dstLayout, 1, mem.addr(c));
-    vkImageBarrier(v, cb, x[0].image, 1, srcLayout, LAYOUT_READ, ACCESS_TRANSFER_READ | ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS);
-    if !same { vkImageBarrier(v, cb, y[0].image, 1, dstLayout, LAYOUT_READ, ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS); }
+    vkImageBarrier(v, cb, x[0].image, 1, srcLayout, x[0].rest, ACCESS_TRANSFER_READ | ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS);
+    if !same { vkImageBarrier(v, cb, y[0].image, 1, dstLayout, y[0].rest, ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS); }
 }
 
 // vkReadImageAsync records a copy of region r of an image into a
@@ -2369,11 +2437,11 @@ fn vkReadImageAsync(*DevState s, ref ReadbackObj rb, *ImageObj o, ImageRegion r)
     vkFrame(v);
     let cb = v[0].cmd[v[0].slot];
     let i = mem.cast<VkImgObj>(o[0].be);
-    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_READ, LAYOUT_TRANSFER_SRC, ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_READ,
+    vkImageBarrier(v, cb, i[0].image, 1, i[0].rest, LAYOUT_TRANSFER_SRC, ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_READ,
         STAGE_COLOR_OUTPUT | STAGE_TRANSFER, STAGE_TRANSFER);
     var region = vkRegionCopy(r, 0);
     v[0].cmdCopyImageToBuffer(cb, i[0].image, LAYOUT_TRANSFER_SRC, buf.buf, 1, mem.addr(region));
-    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_TRANSFER_SRC, LAYOUT_READ, 0, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS);
+    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_TRANSFER_SRC, i[0].rest, 0, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS);
     vkMemoryBarrier(v, cb, ACCESS_TRANSFER_WRITE, ACCESS_HOST_READ, STAGE_TRANSFER, STAGE_HOST);
     vkNewReadback(v, ref rb, buf);
 }
@@ -2718,7 +2786,7 @@ fn vkMakeLayout(*Vk v, view PipelineObj d, *VkLayout l) : void ! GfxError unsafe
         for i in 0..int(code.bindingCount) {
             let b = code.bindings[i];
             if int(b.set) != stage { return GfxError.Invalid("{code.name}: binding {i} is in descriptor set {b.set}, not {stage}"); }
-            let i32 kind = match b.kind { Uniform => 8, Texture => 2, Sampler => 0, _ => 7 };    // storage buffers: STORAGE_BUFFER
+            let i32 kind = match b.kind { Uniform => 8, Texture => 2, Sampler => 0, StorageImage => 3, _ => 7 };    // storage buffers: STORAGE_BUFFER
             if b.kind != ShaderBindingKind.Uniform { l[0].setNeedsBindings[stage] = true; }
             bs[nb] = VkDescriptorSetLayoutBinding {
                 binding: u32.wrap(b.binding), descriptorType: kind, count: 1, stages: vkStageFlags(d, stage), immutableSamplers: mem.null<u64>(),
@@ -2821,12 +2889,13 @@ fn vkAllocSet(*Vk v, u64 layout, ref u64 pool) : u64 unsafe {
             return set;
         }
     }
-    var [4]VkDescriptorPoolSize sizes;
+    var [5]VkDescriptorPoolSize sizes;
     sizes[0] = VkDescriptorPoolSize { kind: 8, count: 4096 };
     sizes[1] = VkDescriptorPoolSize { kind: 2, count: 4096 };
     sizes[2] = VkDescriptorPoolSize { kind: 0, count: 4096 };
     sizes[3] = VkDescriptorPoolSize { kind: 7, count: 4096 };
-    var ci = VkDescriptorPoolCreateInfo { sType: 33, next: mem.null<u8>(), flags: 1, maxSets: 2048, sizeCount: 4, sizes: mem.cast<VkDescriptorPoolSize>(mem.addr(sizes)) };
+    sizes[4] = VkDescriptorPoolSize { kind: 3, count: 1024 };       // STORAGE_IMAGE
+    var ci = VkDescriptorPoolCreateInfo { sType: 33, next: mem.null<u8>(), flags: 1, maxSets: 2048, sizeCount: 5, sizes: mem.cast<VkDescriptorPoolSize>(mem.addr(sizes)) };
     var u64 p = 0;
     let r = v[0].createDescriptorPool(dev, mem.addr(ci), mem.null<u8>(), mem.addr(p));
     if r != 0 { panic("gfx: vkCreateDescriptorPool failed (VkResult {r})"); }
@@ -2867,7 +2936,13 @@ fn vkMakeSets(*DevState s, *Vk v, *PipelineObj po, *VkLayout p, *BindingsObj bo,
                     kind = 2;
                     let io = boundImage(s, bo, code, b);
                     // depth images rest in LAYOUT_READ too, and read as their depth in .r
-                    imgs[n] = VkDescriptorImageInfo { sampler: 0, iview: mem.cast<VkImgObj>(io[0].be)[0].iview, layout: LAYOUT_READ };
+                    let x = mem.cast<VkImgObj>(io[0].be);
+                    imgs[n] = VkDescriptorImageInfo { sampler: 0, iview: x[0].iview, layout: x[0].rest };
+                },
+                StorageImage => {
+                    kind = 3;
+                    let io = boundStorageImage(s, bo, code, b);
+                    imgs[n] = VkDescriptorImageInfo { sampler: 0, iview: mem.cast<VkImgObj>(io[0].be)[0].iview, layout: LAYOUT_GENERAL };
                 },
                 Sampler => {
                     kind = 0;
@@ -2990,10 +3065,12 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     var bars = vkBarriers();
     var [8]u64 colorViews;
     var [8]u64 colorImages;
+    var [8]i32 colorRest;       // LAYOUT_READ, or LAYOUT_GENERAL for a storage image
     var ncolors = 0;
     var colorRests = false;
     var u64 resolveView = 0;
     var u64 resolveImage = 0;
+    var i32 resolveRest = LAYOUT_READ;
     let images = rec[0].colors[0].id != 0;
     if images {
         ncolors = rec[0].ncolors;
@@ -3002,9 +3079,10 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
             let io = mem.cast<VkImgObj>(po[0].be);
             colorViews[k] = vkAttachView(po, d);
             colorImages[k] = io[0].image;
+            colorRest[k] = io[0].rest;
             colorRests = io[0].samples == 1;
             if colorRests {
-                ref bars.add(io[0].image, 1, LAYOUT_READ, LAYOUT_COLOR, 0, ACCESS_COLOR_READ | ACCESS_COLOR_WRITE,
+                ref bars.add(io[0].image, 1, io[0].rest, LAYOUT_COLOR, 0, ACCESS_COLOR_READ | ACCESS_COLOR_WRITE,
                     STAGE_SHADERS | STAGE_TRANSFER, STAGE_COLOR_OUTPUT);
             } else {
                 ref bars.add(io[0].image, 1, LAYOUT_COLOR, LAYOUT_COLOR, ACCESS_COLOR_WRITE, ACCESS_COLOR_READ | ACCESS_COLOR_WRITE,
@@ -3015,7 +3093,8 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
             let ro = mem.cast<VkImgObj>(s[0].images.get(d.resolve.id)[0].be);
             resolveView = ro[0].aview;
             resolveImage = ro[0].image;
-            ref bars.add(resolveImage, 1, LAYOUT_READ, LAYOUT_COLOR, 0, ACCESS_COLOR_WRITE, STAGE_SHADERS | STAGE_TRANSFER, STAGE_COLOR_OUTPUT);
+            resolveRest = ro[0].rest;
+            ref bars.add(resolveImage, 1, resolveRest, LAYOUT_COLOR, 0, ACCESS_COLOR_WRITE, STAGE_SHADERS | STAGE_TRANSFER, STAGE_COLOR_OUTPUT);
         }
     } else if depthOnly(d) {
         // no color attachment
@@ -3102,11 +3181,11 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     v[0].cmdEndRendering(cb);
     if colorRests {
         for k in 0..ncolors {
-            ref bars.add(colorImages[k], 1, LAYOUT_COLOR, LAYOUT_READ, ACCESS_COLOR_WRITE, ACCESS_SHADER_READ, STAGE_COLOR_OUTPUT, STAGE_SHADERS);
+            ref bars.add(colorImages[k], 1, LAYOUT_COLOR, colorRest[k], ACCESS_COLOR_WRITE, ACCESS_SHADER_READ, STAGE_COLOR_OUTPUT, STAGE_SHADERS);
         }
     }
     if resolveImage != 0 && images {
-        ref bars.add(resolveImage, 1, LAYOUT_COLOR, LAYOUT_READ, ACCESS_COLOR_WRITE, ACCESS_SHADER_READ, STAGE_COLOR_OUTPUT, STAGE_SHADERS);
+        ref bars.add(resolveImage, 1, LAYOUT_COLOR, resolveRest, ACCESS_COLOR_WRITE, ACCESS_SHADER_READ, STAGE_COLOR_OUTPUT, STAGE_SHADERS);
     }
     if depthImage != 0 && depthRests {
         ref bars.add(depthImage, depthAspect, LAYOUT_DEPTH, LAYOUT_READ, ACCESS_DEPTH_WRITE, ACCESS_SHADER_READ, STAGE_LATE_TESTS, STAGE_SHADERS);
@@ -3236,11 +3315,26 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
     let ring = v[0].ring.map;
     let regionBase = v[0].slot * v[0].ringRegion;
     var off = ringAt;
+    var u32 query = 0;        // the query counting
+    var u32 queryAt = 0;      // its index in the pool
     let words = e[0].words;
     let n = e[0].len;
     var i = 0;
     while i < n {
         let op = int(words[i] & 255);
+        if op == OP_BEGIN_QUERY {
+            let k = queryBegin(s, mem.offset(words, i), ref query, compute, vkOcc(v, v[0].slot));
+            queryAt = u32.wrap(v[0].slot * MAX_QUERY_BEGINS + k);
+            v[0].cmdBeginQuery(cb, v[0].occPool, queryAt, v[0].features[VK_FEATURE_OCCLUSION_QUERY_PRECISE] != 0 ? 1 : 0);    // PRECISE
+            i += 2;
+            continue;
+        }
+        if op == OP_END_QUERY {
+            queryEnd(ref query);
+            v[0].cmdEndQuery(cb, v[0].occPool, queryAt);
+            i += 1;
+            continue;
+        }
         if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH || op == OP_DRAW_INDIRECT || op == OP_DISPATCH_INDIRECT {
             let isDispatch = op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT;
             if isDispatch && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
@@ -3395,6 +3489,7 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
             panic("gfx: corrupt command stream (op {op})");
         }
     }
+    queryStreamEnd(query);
 }
 
 fn vkBindBuffers(*DevState s, *Vk v, *u8 cb, *BindingsObj bo) unsafe {
@@ -3552,6 +3647,7 @@ fn vkDestroy(*Vk v) unsafe {
             for x in l[0] { v[0].destroyCommandPool(dev, x.pool, none); }
         }
         if v[0].queryPool != 0 { v[0].destroyQueryPool(dev, v[0].queryPool, none); }
+        if v[0].occPool != 0 { v[0].destroyQueryPool(dev, v[0].occPool, none); }
         if v[0].swapchain != 0 { v[0].destroySwapchain(dev, v[0].swapchain, none); }
         v[0].destroyDevice(dev, none);
     }
@@ -3571,6 +3667,7 @@ fn vkDestroy(*Vk v) unsafe {
     mem.drop(mem.addr(v[0].setPools), 0);
     mem.drop(mem.addr(v[0].layouts), 0);
     mem.drop(mem.addr(v[0].blocks), 0);
+    for f in 0..VK_FRAMES { queryFree(vkOcc(v, f)); }
     free(mem.cast<u8>(v));
 }
 

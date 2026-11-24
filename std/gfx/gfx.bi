@@ -105,6 +105,12 @@ struct Bindings { u32 id = 0; }
 // its bytes.
 struct Readback { u32 id = 0; }
 
+// Query is an occlusion query (dev.occlusionQuery): how many samples of
+// the draws between enc.beginQuery(q) and enc.endQuery() passed the depth
+// and stencil tests, known once the GPU has finished the frame
+// (dev.queryResult), as bgfx's occlusion queries.
+struct Query { u32 id = 0; }
+
 impl Buffer { fn valid(view self) : bool { self.id != 0 } }
 impl Image { fn valid(view self) : bool { self.id != 0 } }
 impl Sampler { fn valid(view self) : bool { self.id != 0 } }
@@ -112,6 +118,7 @@ impl Shader { fn valid(view self) : bool { self.id != 0 } }
 impl Pipeline { fn valid(view self) : bool { self.id != 0 } }
 impl Bindings { fn valid(view self) : bool { self.id != 0 } }
 impl Readback { fn valid(view self) : bool { self.id != 0 } }
+impl Query { fn valid(view self) : bool { self.id != 0 } }
 
 // ---------------------------------------------------------------- descriptors
 
@@ -303,6 +310,7 @@ struct ImageDesc {
     bool        renderTarget = false; // a pass can draw into it (color or depth)
     int         mipLevels = 1;        // 0: a full chain down to 1x1; levels below 0 come from it (generateMipmaps)
     int         samples = 1;          // a multisampled render target: 2, 4 or 8 (resolved by a pass, never sampled)
+    bool        storage = false;      // compute stages write it (StorageImage2D<T>): see storageTexel; starts zeroed without data
 }
 
 // ImageRegion is a rectangle of one mip level of one layer (cube face)
@@ -429,9 +437,11 @@ struct ComputeDesc {
 // (its k-th texture parameter, of any kind, and Sampler parameter) read
 // images[k] and samplers[k], in either stage: an image of the kind the
 // texture reads (a Cube one for a TextureCube, a D2Array one for a
-// Texture2DArray, else a D2 one); its k-th storage buffer (MutSlice<T> or
-// Slice<T> parameter, of either kind, in parameter order) reads
-// storage[k].
+// Texture2DArray, else a D2 one); a compute stage's storage images
+// (StorageImage2D<T>) count with its textures, and read and write
+// images[k] made with ImageDesc.storage, of a format of their texel
+// (storageTexel); its k-th storage buffer (MutSlice<T> or Slice<T>
+// parameter, of either kind, in parameter order) reads storage[k].
 struct BindingsDesc {
     List<Buffer>  vertex = List<Buffer>();
     List<int>     vertexOffsets = List<int>();   // bytes, per vertex buffer; missing ones are 0
@@ -578,7 +588,37 @@ struct ImageObj {
     int         samples;
     ImageKind   kind = ImageKind.D2;
     int         layers = 1;    // 1, 6 for a cube, or a D2Array's
+    bool        storage = false;   // ImageDesc.storage: a StorageImage2D binds it
     *u8         be;
+}
+
+// QueryObj is an occlusion query: the samples counted in the latest
+// frame the GPU finished that began it (-1 before one has), summed over
+// that frame's begins as the backend reads them.
+struct QueryObj {
+    i64 result = -1;
+    int frame = -1;      // the frame result counts
+}
+
+// MAX_QUERY_BEGINS is how many times a frame may begin queries
+// (enc.beginQuery), the same query several times included: each begin is
+// a query of the backend's own.
+const MAX_QUERY_BEGINS = 1024;
+
+// QueryUse is a begin of query id in a frame; the backend's query for it
+// is numbered by its place among the frame's QueryUses.
+struct QueryUse {
+    u32 id;
+    int frame;
+}
+
+// QueryUses are the query begins of one frame in flight, in the order a
+// backend numbered them (up to MAX_QUERY_BEGINS); lock guards them from
+// streams translated in parallel.
+struct QueryUses {
+    *QueryUse uses;
+    int n;
+    int lock;
 }
 
 // ReadbackObj is a readback: size bytes, which the backend's be holds
@@ -690,12 +730,15 @@ const OP_VERTEX_BUFFER = 11;  // header | slot << 8, buffer id, offset in bytes
 const OP_INDEX_BUFFER = 12;   // buffer id, offset in bytes
 const OP_DRAW_INDIRECT = 13;  // header | indexed << 8, buffer id, offset, count, stride
 const OP_DISPATCH_INDIRECT = 14;  // buffer id, offset
+const OP_BEGIN_QUERY = 15;  // query id
+const OP_END_QUERY = 16;
 
 // opWords is the length in words of the command at words[i].
 fn opWords(*u32 words, int i) : int unsafe {
     let op = int(words[i] & 255);
     if op == OP_UNIFORMS { return 2 + (int(words[i + 1]) + 3) / 4; }
-    if op == OP_PIPELINE || op == OP_BINDINGS || op == OP_SORT_KEY { return 2; }
+    if op == OP_PIPELINE || op == OP_BINDINGS || op == OP_SORT_KEY || op == OP_BEGIN_QUERY { return 2; }
+    if op == OP_END_QUERY { return 1; }
     if op == OP_VERTEX_BUFFER || op == OP_INDEX_BUFFER || op == OP_DISPATCH_INDIRECT { return 3; }
     if op == OP_DISPATCH { return 4; }
     if op == OP_DRAW_INDIRECT { return 5; }
@@ -946,6 +989,32 @@ impl Encoder {
         e[0].len += 5;
     }
 
+    // beginQuery counts the samples of the following draws that pass the
+    // depth and stencil tests into occlusion query q, until endQuery (draw
+    // an object's bounds with color and depth writes off, and the object
+    // itself next frame when any passed). One query counts at a time in an
+    // encoder, in a render pass, and ends in the encoder it began in; a
+    // query begun several times in a frame (in several passes or
+    // encoders) counts their sum. In a sorted pass each draw counts into
+    // the query it was recorded in.
+    fn beginQuery(ref self, Query q) unsafe {
+        let e = self.p;
+        if e[0].len + 2 > e[0].cap { self.grow(2); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = OP_BEGIN_QUERY;
+        w[1] = q.id;
+        e[0].len += 2;
+    }
+
+    // endQuery ends the query beginQuery began.
+    fn endQuery(ref self) unsafe {
+        let e = self.p;
+        if e[0].len + 1 > e[0].cap { self.grow(1); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = OP_END_QUERY;
+        e[0].len += 1;
+    }
+
     // setSortKey sets the key of the following draws, in a pass made with
     // PassDesc.sort: draws go in key order, and within a key grouped by
     // pipeline and bindings. Keys are 0 until set. Other passes ignore it.
@@ -1006,6 +1075,7 @@ struct DevState {
     Pool<PipelineObj> pipelines;
     Pool<BindingsObj> bindings;
     Pool<ReadbackObj> readbacks;
+    Pool<QueryObj>    queries;
 
     List<PassRec> passes;     // this frame's
     **EncState encs;          // every encoder made so far, reused each frame
@@ -1065,6 +1135,7 @@ fn newState(Options o, int width, int height, bool headless) : *DevState unsafe 
         pipelines: Pool<PipelineObj>.new(),
         bindings: Pool<BindingsObj>.new(),
         readbacks: Pool<ReadbackObj>.new(),
+        queries: Pool<QueryObj>.new(),
         passes: List<PassRec>(),
         encs: mem.null<*EncState>(),
         nencs: 0,
@@ -1086,6 +1157,7 @@ fn freeState(*DevState p) unsafe {
     ref p[0].pipelines.release();
     ref p[0].bindings.release();
     ref p[0].readbacks.release();
+    ref p[0].queries.release();
     var i = 0;
     while i < p[0].nencs {
         let e = p[0].encs[i];
@@ -1160,6 +1232,21 @@ fn hasStencil(PixelFormat f) : bool { f == PixelFormat.Depth24Stencil8 }
 // isCompressed reports a block-compressed format: images of it are
 // sampled only, and their mip levels below 0 are not generated.
 fn isCompressed(PixelFormat f) : bool { f == PixelFormat.Bc1 || f == PixelFormat.Bc3 || f == PixelFormat.Bc5 || f == PixelFormat.Bc7 }
+
+// storageTexel is the StorageImage2D texel type that reads and writes
+// images of a format (ImageDesc.storage), or null for a format that
+// shaders do not store to on every API: vec4 for Rgba8, Rgba16F and
+// Rgba32F, f32 for R32F and u32 for R32U.
+fn storageTexel(PixelFormat f) : ShaderTexel? {
+    match f {
+        Rgba8 => ShaderTexel.Vec4,
+        Rgba16F => ShaderTexel.Vec4,
+        Rgba32F => ShaderTexel.Vec4,
+        R32F => ShaderTexel.F32,
+        R32U => ShaderTexel.U32,
+        _ => null,
+    }
+}
 
 // isInteger reports an integer format, which is neither filtered nor blended.
 fn isInteger(PixelFormat f) : bool { f == PixelFormat.R32U }
@@ -1281,6 +1368,18 @@ impl Device {
         if mips < 1 || mips > full { return GfxError.Invalid("a {d.width}x{d.height} image has 1 to {full} mip levels, not {d.mipLevels}"); }
         if mips > 1 && isDepth(d.format) { return GfxError.Invalid("depth images have one mip level"); }
         if !validSamples(d.samples) { return GfxError.Invalid("an image has 1, 2, 4 or 8 samples, not {d.samples}"); }
+        var data = d.data;
+        var zeros = List<u8>();
+        if d.storage {
+            if storageTexel(d.format) == null { return GfxError.Invalid("a storage image is Rgba8, Rgba16F, Rgba32F, R32F or R32U, not {d.format}"); }
+            if d.kind != ImageKind.D2 || mips != 1 || d.samples != 1 { return GfxError.Invalid("a storage image is a D2 image of one mip level and one sample"); }
+            if data.len() == 0 {
+                // compute stages may read it before anything is stored
+                zeros = List<u8>.withCapacity(size);
+                for k in 0..size { ref zeros.push(0); }
+                data = zeros.asSlice();
+            }
+        }
         if d.samples > 1 {
             if !d.renderTarget { return GfxError.Invalid("a multisampled image is a render target"); }
             if mips > 1 { return GfxError.Invalid("a multisampled image has one mip level"); }
@@ -1288,9 +1387,9 @@ impl Device {
         }
         var o = ImageObj {
             width: d.width, height: d.height, format: d.format, renderTarget: d.renderTarget, mipLevels: mips, samples: d.samples,
-            kind: d.kind, layers: layers, be: mem.null<u8>(),
+            kind: d.kind, layers: layers, storage: d.storage, be: mem.null<u8>(),
         };
-        sysImage(s, ref o, d.data)?;
+        sysImage(s, ref o, data)?;
         if mips > 1 && d.data.len() != 0 && canGenerateMips(d.format) { sysGenerateMipmaps(s, mem.addr(o)); }
         Image { id: ref s[0].images.add(o) }
     }
@@ -1668,6 +1767,40 @@ impl Device {
         ref s[0].readbacks.remove(rb.id);
     }
 
+    // occlusionQuery makes an occlusion query: enc.beginQuery(q) and
+    // endQuery() count the samples of the draws between them that pass the
+    // depth and stencil tests, and queryResult(q) gives the count once the
+    // GPU has finished the frame (bgfx's createOcclusionQuery and
+    // getResult). Vulkan's precise occlusion queries where the device has
+    // them (else any nonzero count of a visible draw), Direct3D's
+    // OCCLUSION queries, Metal's counting visibility results.
+    fn occlusionQuery(view self) : Query ! GfxError unsafe {
+        let s = self.p;
+        sysQueryInit(s)?;
+        Query { id: ref s[0].queries.add(QueryObj {}) }
+    }
+
+    // queryResult is the samples query q counted in the latest frame the
+    // GPU has finished that began it, summed over that frame's begins, or
+    // null until there is one (a frame or two after commit). It never
+    // waits; poll it each frame, as bgfx's getResult.
+    fn queryResult(view self, Query q) : i64? unsafe {
+        let s = self.p;
+        if mem.isNull(s[0].queries.get(q.id)) { return null; }
+        sysQueryPoll(s);
+        let o = s[0].queries.get(q.id);
+        if o[0].result < 0 { return null; }
+        o[0].result
+    }
+
+    // destroyQuery lets a query go; its begins still in flight are not
+    // counted.
+    fn destroyQuery(view self, Query q) unsafe {
+        let s = self.p;
+        if mem.isNull(s[0].queries.get(q.id)) { return; }
+        ref s[0].queries.remove(q.id);
+    }
+
     // destroy* free an object once the frames in flight are done with it.
     fn destroyBuffer(view self, Buffer b) unsafe {
         let s = self.p;
@@ -1930,6 +2063,80 @@ fn boundImage(*DevState s, *BindingsObj bo, view ShaderCode code, ShaderBinding 
     io
 }
 
+// queryBegin checks the OP_BEGIN_QUERY at w in a stream (of a render
+// pass, with no query counting) and numbers it among the frame's begins
+// in qu; the backend begins its query of that number. active is the
+// stream's counting query.
+fn queryBegin(*DevState s, *u32 w, ref u32 active, bool compute, *QueryUses qu) : int unsafe {
+    if compute { panic("gfx: beginQuery in a compute pass"); }
+    if active != 0 { panic("gfx: beginQuery while another query counts; endQuery first"); }
+    if mem.isNull(s[0].queries.get(w[1])) { panic("gfx: beginQuery of a destroyed query"); }
+    while !core.atomicCas(mem.addr(qu[0].lock), 0, 1) {}
+    if mem.isNull(qu[0].uses) { qu[0].uses = mem.alloc<QueryUse>(MAX_QUERY_BEGINS); }
+    let k = qu[0].n;
+    if k < MAX_QUERY_BEGINS {
+        qu[0].uses[k] = QueryUse { id: w[1], frame: s[0].frame };
+        qu[0].n = k + 1;
+    }
+    core.atomicStore(mem.addr(qu[0].lock), 0);
+    if k >= MAX_QUERY_BEGINS { panic("gfx: more than {MAX_QUERY_BEGINS} beginQuery calls in a frame"); }
+    active = w[1];
+    k
+}
+
+// queryEnd checks an OP_END_QUERY: a query counts.
+fn queryEnd(ref u32 active) {
+    if active == 0 { panic("gfx: endQuery with no query begun"); }
+    active = 0;
+}
+
+// queryStreamEnd checks that a stream ends with no query counting.
+fn queryStreamEnd(u32 active) {
+    if active != 0 { panic("gfx: a query begun in an encoder is not ended in it (endQuery)"); }
+}
+
+// queryHarvest adds the samples a backend read for each of a frame's
+// query begins (samples[k] for begin k) to their queries' results, and
+// empties qu for the frame that reuses it.
+fn queryHarvest(*DevState s, *QueryUses qu, *i64 samples) unsafe {
+    for k in 0..qu[0].n {
+        let u = qu[0].uses[k];
+        let o = s[0].queries.get(u.id);
+        if mem.isNull(o) || u.frame < o[0].frame { continue; }
+        if u.frame > o[0].frame {
+            o[0].frame = u.frame;
+            o[0].result = 0;
+        }
+        o[0].result += samples[k];
+    }
+    qu[0].n = 0;
+}
+
+// queryFree frees a QueryUses' room.
+fn queryFree(*QueryUses qu) unsafe {
+    if !mem.isNull(qu[0].uses) { mem.free(qu[0].uses); }
+    qu[0].uses = mem.null<QueryUse>();
+    qu[0].n = 0;
+}
+
+// boundStorageImage returns the image a compute stage's storage image
+// binding x reads and writes, or panics when there is none or it was not
+// made for it: a storage image (ImageDesc.storage) of a format of the
+// binding's texel.
+fn boundStorageImage(*DevState s, *BindingsObj bo, view ShaderCode code, ShaderBinding x) : *ImageObj unsafe {
+    let k = int(x.slot);
+    if mem.isNull(bo) || k >= bo[0].nimages { panic("gfx: {code.name} writes storage image {k}, and the bindings have no image {k}"); }
+    let io = s[0].images.get(bo[0].images[k].id);
+    if mem.isNull(io) { panic("gfx: bindings use a destroyed image"); }
+    if !io[0].storage { panic("gfx: {code.name} writes image {k}, which was not made with ImageDesc.storage"); }
+    let want = storageTexel(io[0].format);
+    if want == null || want != x.texel() {
+        let t = match x.texel() { Vec4 => "vec4", F32 => "f32", U32 => "u32" };
+        panic("gfx: {code.name} writes image {k} as a StorageImage2D<{t}>, and it is a {io[0].format} image");
+    }
+    io
+}
+
 // regionOf is region of image o with its width and height filled in, or
 // why it is not one of o's.
 fn regionOf(*ImageObj o, ImageRegion region) : ImageRegion ! GfxError unsafe {
@@ -2087,6 +2294,10 @@ fn bindingUses(ref PipelineObj o) : void ! GfxError {
                     o.nuniforms += 1;
                 },
                 Texture => { if int(b.slot) + 1 > o.nimages { o.nimages = int(b.slot) + 1; } },
+                StorageImage => {
+                    if !o.compute { return GfxError.Invalid("{code.name}: storage images (StorageImage2D<T>) are written by @compute stages"); }
+                    if int(b.slot) + 1 > o.nimages { o.nimages = int(b.slot) + 1; }
+                },
                 Sampler => { if int(b.slot) + 1 > o.nsamplers { o.nsamplers = int(b.slot) + 1; } },
                 Storage => {
                     if !o.compute { return GfxError.Invalid("{code.name}: vertex and fragment stages read storage buffers (Slice<T>); writing them (MutSlice<T>) takes a @compute stage"); }

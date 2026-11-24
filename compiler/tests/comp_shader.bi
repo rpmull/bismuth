@@ -208,6 +208,25 @@ fn TestShaderInterface(ref t.T tt) {
     }
     let w = "p:0:0:0:0:0:160 ps:3:0:1:1:0:32 weights:4:0:2:2:0:4 out:3:0:3:3:1:4";
     if got != w { ref tt.errorf("bindings {got}, want {w}"); }
+    // storage images count with the textures (slot, Metal texture) and
+    // take u registers with the read-write buffers; their size is the texel
+    let gi = sub.get("grass");
+    if gi < 0 {
+        ref tt.errorf("no grass");
+        return;
+    }
+    let gm = sub.c.shOuts[gi].m;
+    var gk = "";
+    i = 0;
+    while i < gm.pKind.len() {
+        if gm.pKind[i] != sir.P_BUILTIN {
+            if gk != "" { gk = "{gk} "; }
+            gk = "{gk}{sub.c.sh.vName[gm.pVar[i]]}:{gm.bKind[i]}:{gm.bSlot[i]}:{gm.bBinding[i]}:{gm.bMetal[i]}:{gm.bHLSL[i]}:{gm.bSize[i]}";
+        }
+        i += 1;
+    }
+    let gw = "counter:5:0:0:0:0:2 height:1:1:1:1:0:0 depth:5:2:2:2:1:1 slots:3:0:3:0:2:4 outImg:5:3:4:3:3:0 tally:3:1:5:1:4:4";
+    if gk != gw { ref tt.errorf("storage image bindings {gk}, want {gw}"); }
     let fi = sub.get("quadFs");
     if fi < 0 {
         ref tt.errorf("no quadFs");
@@ -291,6 +310,21 @@ fn simulate(@globalId ivec3 id, @localIndex i32 li, @uniform view Params p, MutS
     let w = if modeOf(i32(i)) == Mode.Wavy \{ wave(1.0, 2) \} else \{ 0.5 \};
     let bits = (u32(i) << 2) ^ 0xFFu32 | u32(li) >> 1;
     out[i] = acc + rowSum(m, int(i % 4)) + t + p.colors[2].z + (i > 3 ? wave(1.0, 2) : 0.5) + w + f32(bits & 3);
+\}
+fn bump(StorageImage2D<u32> c, ivec2 at) : u32 \{ c.atomicAdd(at, 1u32) \}
+@compute(8, 8)
+fn grass(@globalId ivec3 id, StorageImage2D<u32> counter, Texture2D height, StorageImage2D<f32> depth, MutSlice<u32> slots, StorageImage2D<vec4> outImg, MutSlice<i32> tally) \{
+    let size = outImg.size();
+    if id.x >= size.x || id.y >= size.y \{ return; \}
+    let slot = bump(counter, ivec2(0, 0));
+    if slot >= counter.load(ivec2(1, 0)) \{ return; \}
+    let h = height.load(id.xy).x + depth.load(id.xy);
+    depth.store(id.xy, h * 0.5);
+    outImg.store(id.xy, vec4(h, f32(slot), 0.0, 1.0));
+    slots[int(slot)] = u32(id.x);
+    let before = slots.atomicAdd(0, 1u32);
+    tally.atomicAdd(1, -1i32);
+    if before > 3u32 && counter.atomicAdd(ivec2(1, 1), 2u32) > 0u32 \{ counter.store(ivec2(2, 0), before); \}
 \}
 struct VOut \{ @position vec4 pos; vec2 uv; @flat i32 id; ivec2 cell; \}
 @vertex

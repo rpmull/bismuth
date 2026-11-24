@@ -253,8 +253,8 @@ fn isCore(view checker.Checker c, int t, view str names) : bool {
     n != "" && " {names} ".contains(" {n} ")
 }
 
-const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D DepthTexture2D TextureCube Texture2DArray Sampler SamplerCmp Rgba8";
-const RESOURCES = "Texture2D DepthTexture2D TextureCube Texture2DArray Sampler SamplerCmp";
+const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D DepthTexture2D TextureCube Texture2DArray StorageImage2D Sampler SamplerCmp Rgba8";
+const RESOURCES = "Texture2D DepthTexture2D TextureCube Texture2DArray StorageImage2D Sampler SamplerCmp";
 
 fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
     let k = c.ty.kind[t];
@@ -289,6 +289,7 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         if cn == "Sampler" { return sir.TSAMPLER; }
         if cn == "SamplerCmp" { return sir.TSAMPLERCMP; }
         if cn == "Rgba8" { return ref c.sh.vec(sir.FLOAT, 4); }
+        if cn == "StorageImage2D" { return storageImageType(ref c, ref b, t, p); }
         if ccall.sliceElem(c, t) >= 0 {
             errf(ref c, ref b, p, "a Slice<T> is a storage buffer, which only a shader stage's own parameters can be");
             return sir.TINT;
@@ -330,6 +331,18 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         errf(ref c, ref b, p, "{c.typeStr(t)} is not available in shader code");
     }
     sir.TINT
+}
+
+// storageImageType is the shader type of a StorageImage2D<T>: texels of
+// vec4 (Rgba8, Rgba16F and Rgba32F images), f32 (R32F) or u32 (R32U),
+// the formats every API stores to.
+fn storageImageType(ref checker.Checker c, ref B b, int t, int p) : int {
+    let et = c.ty.ll[t] == 1 ? c.ty.listAt(t, 0) : -1;
+    if et == types.K_U32 { return ref c.sh.image(sir.UINT, 1); }
+    if et == types.K_F32 { return ref c.sh.image(sir.FLOAT, 1); }
+    if et >= 0 && coreStruct(c, et) == "vec4" { return ref c.sh.image(sir.FLOAT, 4); }
+    errf(ref c, ref b, p, "{c.typeStr(t)}: a storage image's texels are vec4 (Rgba8, Rgba16F or Rgba32F images), f32 (R32F) or u32 (R32U)");
+    ref c.sh.image(sir.FLOAT, 4)
 }
 
 fn structType(ref checker.Checker c, ref B b, int st, int p) : int {
@@ -503,6 +516,11 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
             let pk = c.sh.tKind[pt];
             if pk == sir.TK_TEXTURE {
                 kind = sir.P_TEXTURE;
+            } else if pk == sir.TK_IMAGE {
+                kind = sir.P_IMAGE;
+                if st != sir.COMPUTE {
+                    errf(ref c, ref b, prm, "parameter {pname}: a StorageImage2D is written by compute stages; a {sir.stageName(st)} stage reads images as textures (Texture2D)");
+                }
             } else if pk == sir.TK_SAMPLER {
                 kind = sir.P_SAMPLER;
             } else if pk == sir.TK_STRUCT {
@@ -519,7 +537,7 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
                     kind = sir.P_VARYINGS;
                     checkVaryings(ref c, ref b, t, prm, false);
                 } else {
-                    errf(ref c, ref b, prm, "parameter {pname}: compute stages take builtins (@globalId, ...), @uniform blocks, textures, samplers and storage buffers (Slice<T>, MutSlice<T>)");
+                    errf(ref c, ref b, prm, "parameter {pname}: compute stages take builtins (@globalId, ...), @uniform blocks, textures, storage images (StorageImage2D<T>), samplers and storage buffers (Slice<T>, MutSlice<T>)");
                 }
             } else {
                 errf(ref c, ref b, prm, "parameter {pname} needs an attribute: @uniform for uniform blocks, or a builtin (@vertexIndex, @globalId, ...)");
@@ -961,7 +979,9 @@ fn exprStmt(ref checker.Checker c, ref B b, int e) {
     }
     if k == ast.N_CALL {
         let x = expr(ref c, ref b, e);
-        if c.sh.eKind[x] == sir.E_CALL { emit(ref b, ref c.sh.eval(x)); }
+        let xk = c.sh.eKind[x];
+        // a call, or a store or atomic whose value is unused
+        if xk == sir.E_CALL || (xk == sir.E_BUILTIN && sir.hasEffect(c.sh.eI[x])) { emit(ref b, ref c.sh.eval(x)); }
         return;
     }
     expr(ref c, ref b, e);
@@ -1647,6 +1667,7 @@ fn callInst(ref checker.Checker c, ref B b, int fi, int recv, view List<int> arg
     let selfT = c.fiSelf[fi];
     if selfT >= 0 && ccall.sliceElem(c, selfT) >= 0 {
         let n = c.tr.s[fd];
+        if n == "atomicAdd" && args.len() == 2 { return bufferAtomic(ref c, ref b, recv, args, p); }
         if n == "len" || n == "count" {
             errf(ref c, ref b, p, "a storage buffer's length is not available on every GPU (Metal has none); pass the count in a @uniform block");
         } else {
@@ -1693,6 +1714,31 @@ fn callInst(ref checker.Checker c, ref B b, int fi, int recv, view List<int> arg
     }
     if c.sh.fnDiscards[f] && b.curFn >= 0 { c.sh.fnDiscards[b.curFn] = true; }
     ref c.sh.call(f, xs)
+}
+
+// bufferAtomic is buf.atomicAdd(i, v) on a stage's storage buffer of u32
+// or i32 that it writes (MutSlice<T>): the element before, as
+// OpAtomicIAdd, InterlockedAdd and atomic_fetch_add_explicit give it.
+fn bufferAtomic(ref checker.Checker c, ref B b, int recv, view List<int> args, int p) : int {
+    if recv < 0 || c.sh.eKind[recv] != sir.E_REF || c.sh.tKind[c.sh.vT[c.sh.eVar[recv]]] != sir.TK_BUFFER {
+        errf(ref c, ref b, p, "atomicAdd is available on a stage's own storage buffer parameters");
+        return bad0(ref c);
+    }
+    let v = c.sh.eVar[recv];
+    let bt = c.sh.vT[v];
+    let el = c.sh.tElem[bt];
+    if el != sir.TUINT && el != sir.TINT {
+        errf(ref c, ref b, p, "atomicAdd adds to u32 or i32 elements, not {c.sh.typeStr(el)}");
+        return bad0(ref c);
+    }
+    if c.sh.tRO[bt] {
+        errf(ref c, ref b, p, "atomicAdd writes the storage buffer {c.sh.vName[v]}, which is read-only here: take it as a MutSlice<T>, not a view or a Slice<T>");
+        return bad0(ref c);
+    }
+    let i = expr(ref c, ref b, args[0]);
+    let x = expr(ref c, ref b, args[1]);
+    let place = ref c.sh.bufElem(v, i);
+    bi(ref c, sir.B_BUFATOMICADD, el, two(place, x))
 }
 
 // cNameOf is an extern function's C name: its @cname, or its own.
@@ -1866,6 +1912,33 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
             return bi(ref c, sir.B_TEXSIZE, iv, xs);
         }
         errf(ref c, ref b, p, "{selfName}.{name} is not available in shader code");
+        return bad0(ref c);
+    }
+    if selfName == "StorageImage2D" {
+        if xs.len() == 0 { return -1; }
+        let it = ref c.sh.exprType(xs[0]);
+        if c.sh.tKind[it] != sir.TK_IMAGE { return -1; }
+        let tt = ref c.sh.texelType(it);
+        if name == "size" {
+            let i2 = ref c.sh.vec(sir.INT, 2);
+            return bi(ref c, sir.B_IMGSIZE, i2, xs);
+        }
+        if name == "load" {
+            if c.sh.tN[it] != 1 {
+                errf(ref c, ref b, p, "{c.sh.typeStr(it)}.load is not available: Direct3D's shader model 5.0 loads storage images of single 32-bit texels only (u32, f32); store vec4 texels here, and read them back as a Texture2D in a later pass");
+                return bad0(ref c);
+            }
+            return bi(ref c, sir.B_IMGLOAD, tt, xs);
+        }
+        if name == "store" { return bi(ref c, sir.B_IMGSTORE, sir.TVOID, xs); }
+        if name == "atomicAdd" {
+            if tt != sir.TUINT {
+                errf(ref c, ref b, p, "atomicAdd adds to u32 images (R32U), not {c.sh.typeStr(it)}");
+                return bad0(ref c);
+            }
+            return bi(ref c, sir.B_IMGATOMICADD, sir.TUINT, xs);
+        }
+        errf(ref c, ref b, p, "StorageImage2D.{name} is not available in shader code");
         return bad0(ref c);
     }
     if selfName == "DepthTexture2D" {

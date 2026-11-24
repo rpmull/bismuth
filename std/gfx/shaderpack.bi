@@ -65,6 +65,7 @@ fn parseShader(view str data) : ShaderCode ! str {
             2 => ShaderBindingKind.Sampler,
             3 => ShaderBindingKind.Storage,
             4 => ShaderBindingKind.StorageReadOnly,
+            5 => ShaderBindingKind.StorageImage,
             _ => { return "unknown binding kind"; },
         };
         let slot = i32(ref r.int()?);

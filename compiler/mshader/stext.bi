@@ -139,6 +139,12 @@ fn typeName(ref TextGen g, int t) : str {
         if g.h.tN[t] == sir.TEX_ARRAY { return if g.hlsl { "Texture2DArray<float4>" } else { "texture2d_array<float>" }; }
         return if g.hlsl { "Texture2D<float4>" } else { "texture2d<float>" };
     }
+    if k == sir.TK_IMAGE {
+        let sn = scalarName(g.h.tSc[t]);
+        if g.hlsl { return g.h.tN[t] == 4 ? "RWTexture2D<{sn}4>" : "RWTexture2D<{sn}>"; }
+        // vec4 images are only written: access::write needs no read-write texture tier
+        return g.h.tN[t] == 4 ? "texture2d<{sn}, access::write>" : "texture2d<{sn}, access::read_write>";
+    }
     if k == sir.TK_SAMPLER {
         if g.hlsl && g.h.tN[t] == sir.SMP_COMPARE { return "SamplerComparisonState"; }
         return if g.hlsl { "SamplerState" } else { "sampler" };
@@ -466,6 +472,9 @@ fn hlslResources(ref TextGen g) {
         } else if k == sir.P_TEXTURE {
             ref g.out.write("{typeName(ref g, vt)} {name} : register(t{g.m.bHLSL[pi]});\n");
             putStr(ref g.strs, ref g.global, v, name);
+        } else if k == sir.P_IMAGE {
+            ref g.out.write("{typeName(ref g, vt)} {name} : register(u{g.m.bHLSL[pi]});\n");
+            putStr(ref g.strs, ref g.global, v, name);
         } else if k == sir.P_SAMPLER {
             ref g.out.write("{typeName(ref g, vt)} {name} : register(s{g.m.bHLSL[pi]});\n");
             putStr(ref g.strs, ref g.global, v, name);
@@ -751,6 +760,7 @@ fn pure(view TextGen g, int e) : bool {
     if e < 0 { return true; }
     let k = g.h.eKind[e];
     if k == sir.E_CALL || k == sir.E_INDEX || k == sir.E_BUFELEM { return false; }
+    if k == sir.E_BUILTIN && sir.hasEffect(g.h.eI[e]) { return false; }
     if k == sir.E_MEMBER || k == sir.E_SWIZZLE || k == sir.E_UNARY || k == sir.E_CONVERT { return pure(g, g.h.eX[e]); }
     if k == sir.E_BINARY { return pure(g, g.h.eX[e]) && pure(g, g.h.eY[e]); }
     if k == sir.E_BUILTIN || k == sir.E_CONSTRUCT {
@@ -998,6 +1008,55 @@ fn arrayTexture(ref TextGen g, int op, view List<str> args, bool frag) : str {
 
 fn arrayInitArgs(view List<str> args) : str { "\{{joinStrs(args, ", ")}}" }
 
+// storageImage renders a StorageImage2D's size, load, store or atomicAdd,
+// and a storage buffer's atomicAdd: args are the image (or the buffer
+// element), the coordinate and the texel (or the value). HLSL's
+// InterlockedAdd gives the value before through an out parameter, so it
+// is a statement ahead of the one using it. Metal's texture atomics take
+// MSL 3.1 (macOS 14).
+fn storageImage(ref TextGen g, int e, view List<str> args) : str {
+    let op = g.h.eI[e];
+    let t = g.h.eT[e];
+    if op == sir.B_BUFATOMICADD {
+        let tn = typeName(ref g, t);
+        if g.hlsl {
+            let r = tmp(ref g);
+            preLine(ref g, "{tn} {r};");
+            preLine(ref g, "InterlockedAdd({args[0]}, {args[1]}, {r});");
+            return r;
+        }
+        return "atomic_fetch_add_explicit((device atomic_{tn}*)&{args[0]}, {args[1]}, memory_order_relaxed)";
+    }
+    let it = ref g.h.exprType(g.h.eArgs[e][0]);
+    if op == sir.B_IMGSIZE {
+        if g.hlsl {
+            let w = tmp(ref g);
+            let h = tmp(ref g);
+            preLine(ref g, "uint {w}, {h};");
+            preLine(ref g, "{args[0]}.GetDimensions({w}, {h});");
+            return "int2(int({w}), int({h}))";
+        }
+        return "int2(int({args[0]}.get_width()), int({args[0]}.get_height()))";
+    }
+    let one = g.h.tN[it] == 1;
+    if op == sir.B_IMGLOAD {
+        if g.hlsl { return "{args[0]}[uint2({args[1]})]"; }
+        return one ? "{args[0]}.read(uint2({args[1]})).x" : "{args[0]}.read(uint2({args[1]}))";
+    }
+    if op == sir.B_IMGSTORE {
+        if g.hlsl { return "{args[0]}[uint2({args[1]})] = {args[2]}"; }
+        return "{args[0]}.write({scalarName(g.h.tSc[it])}4({args[2]}), uint2({args[1]}))";
+    }
+    // B_IMGATOMICADD
+    if g.hlsl {
+        let r = tmp(ref g);
+        preLine(ref g, "uint {r};");
+        preLine(ref g, "InterlockedAdd({args[0]}[uint2({args[1]})], {args[2]}, {r});");
+        return r;
+    }
+    "{args[0]}.atomic_fetch_add(uint2({args[1]}), {args[2]}).x"
+}
+
 fn builtin(ref TextGen g, int e) : str {
     let op = g.h.eI[e];
     let as = g.h.eArgs[e];
@@ -1006,6 +1065,7 @@ fn builtin(ref TextGen g, int e) : str {
         for a in as { ref args.push(expr(ref g, a)); }
     }
     let frag = g.m.stage == sir.FRAGMENT;
+    if op >= sir.B_IMGLOAD && op <= sir.B_BUFATOMICADD { return storageImage(ref g, e, args); }
     var variant = sir.TEX_2D;
     if op == sir.B_SAMPLE || op == sir.B_SAMPLELEVEL || op == sir.B_LOAD || op == sir.B_TEXSIZE {
         let tt = ref g.h.exprType(as[0]);
@@ -1146,6 +1206,11 @@ fn entry(ref TextGen g) {
                 ref args.push("{sn}_from({pn}_block)");
             }
         } else if k == sir.P_TEXTURE {
+            if !g.hlsl {
+                ref params.push("{typeName(ref g, vt)} {pn} [[texture({g.m.bMetal[pi]})]]");
+                ref args.push(pn);
+            }
+        } else if k == sir.P_IMAGE {
             if !g.hlsl {
                 ref params.push("{typeName(ref g, vt)} {pn} [[texture({g.m.bMetal[pi]})]]");
                 ref args.push(pn);

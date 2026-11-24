@@ -86,3 +86,5 @@ fn sysDropSampler(*DevState s, *SamplerObj o) { vkDropSampler(s, o) }
 fn sysDropShader(*DevState s, *ShaderObj o) { vkDropShader(s, o) }
 fn sysDropPipeline(*DevState s, *PipelineObj o) { vkDropPipeline(s, o) }
 fn sysDropBindings(*DevState s, *BindingsObj o) { vkDropBindings(s, o) }
+fn sysQueryInit(*DevState s) : void ! GfxError { vkQueryInit(s) }
+fn sysQueryPoll(*DevState s) { vkQueryPoll(s) }

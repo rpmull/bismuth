@@ -363,8 +363,8 @@ fn testGfxMoreGPU(ref rt.Ctx c, ref rt.T t) {
 // several color targets, pixel formats and sampler state, cube and array
 // images, region updates, copies and readbacks, vertex layouts, uniform
 // bytes and slots, firstInstance, buffers at offsets, indirect draws and
-// dispatches), each printing
-// ok or FAIL. It skips where no backend opens.
+// dispatches, storage images, shader atomics and occlusion queries), each
+// printing ok or FAIL. It skips where no backend opens.
 fn testGfxEngineGPU(ref rt.Ctx c, ref rt.T t) {
     let r = gfxRun(c, ref t, "gfxengine.bi", []);
     if r == null { return; }
@@ -379,7 +379,7 @@ fn testGfxEngineGPU(ref rt.Ctx c, ref rt.T t) {
         if line.startsWith("FAIL ") { ref t.errorf(line); }
         if line.startsWith("ok ") { checks += 1; }
     }
-    if checks < 80 { ref t.errorf("{checks} checks passed, want 80:\n{out}"); }
+    if checks < 97 { ref t.errorf("{checks} checks passed, want 97:\n{out}"); }
 }
 
 fn hexVal(u8 ch) : int {

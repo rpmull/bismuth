@@ -48,6 +48,8 @@ struct D3D11 {
     [2]*u8 disjoint;       // with Options.timing: a disjoint query and two timestamps per frame in flight
     [4]*u8 stamps;
     [2]bool timed;
+    [2]**u8 occQueries;    // occlusion queries: MAX_QUERY_BEGINS per frame in flight, each made on its first begin
+    [2]QueryUses occ;      // each frame slot's begins
 }
 
 // D3D11Buf is a buffer. A storage buffer's buf is made on its first bind
@@ -69,6 +71,7 @@ struct D3D11Img {
     *u8 dsv;
     int layers;
     **u8 lviews;         // a layered render target's: an RTV (or DSV) of each layer's level 0
+    *u8 uav;             // a storage image's unordered access view
 }
 
 struct D3D11Pipe {
@@ -524,7 +527,7 @@ fn d3dReadBuffer(*DevState s, *BufferObj o) : List<u8> ! GfxError unsafe {
 // a texture with mips can be a render target, for GenerateMips, and gets
 // level 0 of data (GenerateMips makes the rest). A layered render target
 // gets a view of each layer to draw into.
-fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int samples, Slice<u8> data, ImageKind kind = ImageKind.D2, int layers = 1) : D3D11Img ! GfxError unsafe {
+fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int samples, Slice<u8> data, ImageKind kind = ImageKind.D2, int layers = 1, bool storage = false) : D3D11Img ! GfxError unsafe {
     let depth = isDepth(f);
     let ms = samples > 1;
     var bind = u32(depth ? d3d11.BIND_DEPTH_STENCIL : d3d11.BIND_SHADER_RESOURCE);
@@ -532,6 +535,7 @@ fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int 
     if ms && !depth { bind = 0; }
     let genMips = mips > 1 && canGenerateMips(f);
     if (target || genMips) && !depth { bind = bind | u32(d3d11.BIND_RENDER_TARGET); }
+    if storage { bind = bind | u32(d3d11.BIND_UNORDERED_ACCESS); }
     var format = dxgiFormat(f);
     if depth && !ms { format = dxgiDepthTypeless(f); }
     if ms {
@@ -563,7 +567,13 @@ fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int 
     let r = ct(d[0].device, mem.addr(desc), withData ? init : mem.null<d3d11.SubresourceData>(), mem.addr(tex));
     if r < 0 { return GfxError.Failed("CreateTexture2D ({w}x{h} {f}, {kind} of {layers}, {mips} levels, {samples} samples) failed ({hr(r)})"); }
     if data.len() > 0 && mips > 1 { d3dUpload(d, tex, f, w, layerBytes, mips, layers, data); }
-    var img = D3D11Img { tex: tex, srv: mem.null<u8>(), rtv: mem.null<u8>(), dsv: mem.null<u8>(), layers: layers, lviews: mem.null<*u8>() };
+    var img = D3D11Img { tex: tex, srv: mem.null<u8>(), rtv: mem.null<u8>(), dsv: mem.null<u8>(), layers: layers, lviews: mem.null<*u8>(), uav: mem.null<u8>() };
+    if storage {
+        // the whole texture (one level) in its own format
+        let d3d11.CreateUnorderedAccessViewFn uv = com(d[0].device, d3d11.ID3D11DEVICE_CREATEUNORDEREDACCESSVIEW);
+        let ru = uv(d[0].device, tex, mem.null<d3d11.UnorderedAccessViewDesc>(), mem.addr(img.uav));
+        if ru < 0 { release(tex); return GfxError.Failed("CreateUnorderedAccessView ({w}x{h} {f}) failed ({hr(ru)})"); }
+    }
     // the view shaders read: 2D, cube or array
     let srvFormat = depth ? int(dxgiDepthSrv(f)) : int(dxgiFormat(f));
     var sd = match kind {
@@ -641,6 +651,7 @@ fn d3dReleaseImg(ref D3D11Img x) unsafe {
         free(mem.cast<u8>(x.lviews));
         x.lviews = mem.null<*u8>();
     }
+    release(x.uav);
     release(x.srv);
     release(x.rtv);
     release(x.dsv);
@@ -657,7 +668,7 @@ fn d3dTargetView(*ImageObj o, view PassDesc d, bool depth) : *u8 unsafe {
 
 fn d3dImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
     let d = d3d11State(s);
-    let img = d3dTexture(d, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, data, o.kind, o.layers)?;
+    let img = d3dTexture(d, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, data, o.kind, o.layers, o.storage)?;
     let x = mem.cast<D3D11Img>(calloc(1, sizeof(D3D11Img)));
     x[0] = img;
     o.be = mem.cast<u8>(x);
@@ -1187,11 +1198,28 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
     var overridden = false; // bo is bx
     var [4]f32 blendConst;  // OMSetBlendState's factor: (0, 0, 0, 0) at the pass's start
     var cb = d[0].cb;
+    var u32 query = 0;            // the query counting
+    var occ = mem.null<u8>();     // its query object
     let words = e[0].words;
     let n = e[0].len;
     var i = 0;
     while i < n {
         let op = int(words[i] & 255);
+        if op == OP_BEGIN_QUERY {
+            let k = queryBegin(s, mem.offset(words, i), ref query, compute, d3dOcc(d, d[0].slot));
+            occ = d3dOccQuery(d, d[0].slot, k);
+            let d3d11.SetObjectFn begin = com(ctx, d3d11.ID3D11DEVICECONTEXT_BEGIN);
+            begin(ctx, occ);
+            i += 2;
+            continue;
+        }
+        if op == OP_END_QUERY {
+            queryEnd(ref query);
+            let d3d11.SetObjectFn end = com(ctx, d3d11.ID3D11DEVICECONTEXT_END);
+            end(ctx, occ);
+            i += 1;
+            continue;
+        }
         if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH || op == OP_DRAW_INDIRECT || op == OP_DISPATCH_INDIRECT {
             let isDispatch = op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT;
             if isDispatch && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
@@ -1347,6 +1375,7 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
             panic("gfx: corrupt command stream (op {op})");
         }
     }
+    queryStreamEnd(query);
 }
 
 // d3dBindVertexBuffers binds the bindings' vertex buffers with the
@@ -1396,6 +1425,11 @@ fn d3dBindTextures(*DevState s, *D3D11 d, *PipelineObj po, *BindingsObj bo) unsa
                 var srv = mem.cast<D3D11Img>(io[0].be)[0].srv;
                 let d3d11.SetSlotsFn set = com(ctx, srvSlot);
                 set(ctx, u32.wrap(b.hlsl), 1, mem.addr(srv));
+            } else if b.kind == ShaderBindingKind.StorageImage {
+                let io = boundStorageImage(s, bo, code, b);
+                var uav = mem.cast<D3D11Img>(io[0].be)[0].uav;
+                let d3d11.CsSetUnorderedAccessViewsFn su = com(ctx, d3d11.ID3D11DEVICECONTEXT_CSSETUNORDEREDACCESSVIEWS);
+                su(ctx, u32.wrap(b.hlsl), 1, mem.addr(uav), mem.null<u32>());
             } else if b.kind == ShaderBindingKind.Sampler {
                 if mem.isNull(bo) || k >= bo[0].nsamplers { panic("gfx: {code.name} reads sampler {k}, and the bindings have no sampler {k}"); }
                 let so = s[0].samplers.get(bo[0].samplers[k].id);
@@ -1459,8 +1493,63 @@ fn d3dCommit(*DevState s) unsafe {
         p(d[0].swap, s[0].vsync ? 1 : 0, 0);
     }
     d3dThrottle(d);
+    // the slot's frame is done: its query begins are numbered anew
+    d3dHarvestQueries(s, d, d[0].slot, true);
     d3dReadTiming(s, d, d[0].slot);
     d3dStartTiming(d);
+}
+
+fn d3dOcc(*D3D11 d, int f) : *QueryUses unsafe { mem.offset(mem.cast<QueryUses>(mem.addr(d[0].occ)), f) }
+
+// d3dQueryInit makes room for the occlusion queries, the first time a
+// Query is made; each query object is made on its first begin.
+fn d3dQueryInit(*DevState s) : void ! GfxError unsafe {
+    let d = d3d11State(s);
+    if !mem.isNull(d[0].occQueries[0]) { return; }
+    for f in 0..2 { d[0].occQueries[f] = mem.cast<*u8>(calloc(MAX_QUERY_BEGINS, 8)); }
+}
+
+// d3dOccQuery is frame slot f's query object for begin k.
+fn d3dOccQuery(*D3D11 d, int f, int k) : *u8 unsafe {
+    let qs = d[0].occQueries[f];
+    if mem.isNull(qs[k]) {
+        var qd = d3d11.QueryDesc { query: u32(d3d11.QUERY_OCCLUSION), miscFlags: 0 };
+        let d3d11.CreateQueryFn cq = com(d[0].device, d3d11.ID3D11DEVICE_CREATEQUERY);
+        let h = cq(d[0].device, mem.addr(qd), mem.offset(qs, k));
+        if h < 0 { panic("gfx: CreateQuery (occlusion) failed ({hr(h)})"); }
+    }
+    qs[k]
+}
+
+// d3dHarvestQueries reads the occlusion queries frame slot f began into
+// their results: waiting for them when wait is set (the frame is done),
+// else only when every one has its data.
+fn d3dHarvestQueries(*DevState s, *D3D11 d, int f, bool wait) unsafe {
+    let qu = d3dOcc(d, f);
+    let n = qu[0].n;
+    if n == 0 { return; }
+    let d3d11.GetDataFn gd = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_GETDATA);
+    let data = mem.alloc<i64>(n);
+    defer mem.free(data);
+    for k in 0..n {
+        var u64 samples = 0;
+        let q = d[0].occQueries[f][k];
+        if wait {
+            while gd(d[0].ctx, q, mem.cast<u8>(mem.addr(samples)), 8, 0) == 1 {}
+        } else if gd(d[0].ctx, q, mem.cast<u8>(mem.addr(samples)), 8, u32(d3d11.ASYNC_GETDATA_DONOTFLUSH)) != 0 {
+            return;
+        }
+        data[k] = i64.wrap(samples);
+    }
+    queryHarvest(s, qu, data);
+}
+
+// d3dQueryPoll harvests the previous frame's occlusion queries when
+// they are all done, without waiting.
+fn d3dQueryPoll(*DevState s) unsafe {
+    let d = d3d11State(s);
+    if mem.isNull(d[0].occQueries[0]) { return; }
+    d3dHarvestQueries(s, d, 1 - d[0].slot, false);
 }
 
 fn d3dClose(*DevState s) unsafe {
@@ -1476,6 +1565,13 @@ fn d3dClose(*DevState s) unsafe {
     release(d[0].frameQueries[1]);
     for k in 0..2 { release(d[0].disjoint[k]); }
     for k in 0..4 { release(d[0].stamps[k]); }
+    for f in 0..2 {
+        if !mem.isNull(d[0].occQueries[f]) {
+            for k in 0..MAX_QUERY_BEGINS { release(d[0].occQueries[f][k]); }
+            free(mem.cast<u8>(d[0].occQueries[f]));
+        }
+        queryFree(d3dOcc(d, f));
+    }
     release(d[0].msaaRtv);
     release(d[0].msaaTex);
     release(d[0].backTex);

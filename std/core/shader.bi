@@ -91,16 +91,21 @@ impl ShaderVertexFormat {
     }
 }
 
-enum ShaderBindingKind { Uniform, Texture, Sampler, Storage, StorageReadOnly }
+// A StorageImage binding is a StorageImage2D<T> parameter: an image a
+// compute stage reads and writes. Its slot counts with the textures'
+// (images[k] in the bindings).
+enum ShaderBindingKind { Uniform, Texture, Sampler, Storage, StorageReadOnly, StorageImage }
 
 // ShaderBinding is where one resource parameter is bound on each backend:
 // Vulkan descriptor `set` and `binding`; the Metal buffer, texture or
 // sampler table index `metal`; the D3D register `hlsl` of its class (b for
 // uniforms, t for textures and read-only storage, s for samplers, u for
-// read-write storage). `slot` numbers the stage's bindings of one kind in
-// parameter order (a uniform block's is its @uniform(slot: n), when
-// given); `size` is a uniform block's size, a storage buffer's
-// element stride, or a texture's ShaderTextureKind (textureKind()).
+// read-write storage and storage images). `slot` numbers the stage's
+// bindings of one kind in parameter order (a uniform block's is its
+// @uniform(slot: n), when given; textures and storage images count
+// together); `size` is a uniform block's size, a storage buffer's element
+// stride, a texture's ShaderTextureKind (textureKind()) or a storage
+// image's ShaderTexel (texel()).
 struct ShaderBinding {
     ShaderBindingKind kind;
     i32 slot;
@@ -115,7 +120,20 @@ struct ShaderBinding {
 // DepthTexture2D, a TextureCube or a Texture2DArray.
 enum ShaderTextureKind { Plain, Depth, Cube, Array }
 
+// ShaderTexel is what a storage image binding's texels are: a
+// StorageImage2D<vec4>, <f32> or <u32>.
+enum ShaderTexel { Vec4, F32, U32 }
+
 impl ShaderBinding {
+    // texel is a storage image binding's texel type.
+    fn texel(view self) : ShaderTexel {
+        match int(self.size) {
+            1 => ShaderTexel.F32,
+            2 => ShaderTexel.U32,
+            _ => ShaderTexel.Vec4,
+        }
+    }
+
     // textureKind is a texture binding's kind.
     fn textureKind(view self) : ShaderTextureKind {
         match int(self.size) {
@@ -313,6 +331,52 @@ impl Texture2DArray {
         let base = int(k.clampTo(0, self.n - 1)) * size;
         Texture2D.new(self.w, self.h, self.texels.sub(base, base + size))
     }
+}
+
+// StorageImage2D is a 2D image a compute stage reads and writes, of
+// vec4 texels (an Rgba8, Rgba16F or Rgba32F image), f32 (R32F) or u32
+// (R32U): bgfx's image2D/uimage2D with read-write access. On the GPU it
+// is a storage image binding, counted with the stage's textures (a stage's
+// k-th texture or storage image reads images[k], an image made with
+// gfx.ImageDesc.storage); on the CPU it reads and writes texels in memory
+// (row-major, top row first). A texel outside the image panics on the
+// CPU and is undefined on the GPU.
+struct StorageImage2D<T> {
+    priv i32 w;
+    priv i32 h;
+    priv MutSlice<T> texels;
+}
+
+impl<T> StorageImage2D<T> {
+    fn new(i32 width, i32 height, MutSlice<T> texels) : StorageImage2D<T> {
+        if int(width) * int(height) > texels.len() {
+            panic("StorageImage2D {width}x{height} needs {int(width) * int(height)} texels, got {texels.len()}");
+        }
+        StorageImage2D<T> { w: width, h: height, texels: texels }
+    }
+
+    // size is the image's size in texels.
+    fn size(view self) : ivec2 { ivec2(self.w, self.h) }
+
+    // load reads one texel. Shader code loads u32 and f32 images only:
+    // Direct3D's shader model 5.0 reads no other storage image.
+    fn load(view self, ivec2 p) : T unsafe { mem.read(self.texels.slot(self.at(p)), 0) }
+
+    // store writes one texel.
+    fn store(view self, ivec2 p, T v) unsafe { mem.write(self.texels.slot(self.at(p)), 0, v); }
+
+    fn at(view self, ivec2 p) : int {
+        if p.x < 0 || p.y < 0 || p.x >= self.w || p.y >= self.h { panic("StorageImage2D texel ({p.x}, {p.y}) outside {self.w}x{self.h}"); }
+        int(p.y) * int(self.w) + int(p.x)
+    }
+}
+
+impl<T: Int> StorageImage2D<T> {
+    // atomicAdd adds v to a texel atomically (wrapping) and returns the
+    // texel's value before, as imageAtomicAdd and InterlockedAdd do: the
+    // way invocations count, or claim slots, together. Shader code adds to
+    // u32 images.
+    fn atomicAdd(view self, ivec2 p, T v) : T unsafe { atomicAddAt(self.texels.slot(self.at(p)), v) }
 }
 
 // DepthTexture2D is a depth texture (a shadow map) read through a

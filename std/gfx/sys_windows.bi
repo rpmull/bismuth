@@ -141,3 +141,9 @@ fn sysDropPipeline(*DevState s, *PipelineObj o) unsafe {
 fn sysDropBindings(*DevState s, *BindingsObj o) unsafe {
     match s[0].backend { Vulkan => vkDropBindings(s, o), D3D12 => d12DropBindings(s, o), _ => d3dDropBindings(s, o) }
 }
+fn sysQueryInit(*DevState s) : void ! GfxError unsafe {
+    match s[0].backend { Vulkan => vkQueryInit(s), D3D12 => d12QueryInit(s), _ => d3dQueryInit(s) }
+}
+fn sysQueryPoll(*DevState s) unsafe {
+    match s[0].backend { Vulkan => vkQueryPoll(s), D3D12 => d12QueryPoll(s), _ => d3dQueryPoll(s) }
+}
