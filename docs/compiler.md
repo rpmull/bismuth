@@ -774,7 +774,9 @@ Not implemented yet:
   after 10 s idle), one socket poller per process, and a monitor thread that
   hands off work queued behind a task blocking its thread and, while tasks
   wait for sockets and no worker is in the poller, polls them itself every
-  100 us. `parallel for`
+  100 us. Tasks are not preempted: loops that may find their input ready
+  every time (the ssh reader, the SFTP server) call `core.yieldIfLong()`
+  per message, which yields once the task has run 2 ms. `parallel for`
   runs on a pool of its own (`Pool` in `std/core/task.bi`, as many threads
   as the scheduler has workers), not on the scheduler's workers, with the
   thread that reached it taking jobs too. Cancellation is cooperative: blocking std
