@@ -59,6 +59,7 @@ bad() {
 check_installed() {
   [ -x "$bin/bic" ] || bad "no $bin/bic"
   [ -x "$bin/bils" ] || bad "no $bin/bils"
+  [ -x "$bin/bimake" ] || bad "no $bin/bimake"
   # the package's third_party, where the installed bic looks for it
   diff -r "$pkgtp" "$tp" >/dev/null || bad "$tp differs from the package's third_party"
   # install.json records both third_party and the skill
@@ -66,6 +67,7 @@ check_installed() {
   grep -qF "\"claudeSkill\": \"$skill\"" "$HOME/.local/share/bismuth/install.json" || bad "install.json does not record $skill"
   "$bin/bic" version | grep -qx "installed: bic $ver in $bin" || bad "bic version: $("$bin/bic" version)"
   "$bin/bils" --version | grep -qx "bils $ver" || bad "bils --version: $("$bin/bils" --version)"
+  "$bin/bimake" --version | grep -q "^bimake version" || bad "bimake --version: $("$bin/bimake" --version)"
   for f in .profile .bashrc; do
     n=$(grep -cxF "$line" "$HOME/$f" || true)
     [ "$n" = 1 ] || bad "~/$f sources the env script $n times"
@@ -135,7 +137,7 @@ check_installed
 
 step "uninstall"
 "$bin/bic" uninstall
-for f in "$bin/bic" "$bin/bils" "$HOME/.profile" "$HOME/.local/share/bismuth" "$HOME/.local/share/mime/packages/bismuth.xml" "$skill"; do
+for f in "$bin/bic" "$bin/bils" "$bin/bimake" "$HOME/.profile" "$HOME/.local/share/bismuth" "$HOME/.local/share/mime/packages/bismuth.xml" "$skill"; do
   [ ! -e "$f" ] || bad "$f is still there"
 done
 [ "$(cat "$HOME/.bashrc")" = '# my bashrc' ] || bad ".bashrc after uninstall: $(cat "$HOME/.bashrc")"

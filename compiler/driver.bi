@@ -19,6 +19,7 @@ import mbe.arm64_emit;
 import mbe.arm64_isel;
 import dlls;
 import mlsp.server as lspserver;
+import mbimake.make as bimake;
 import compat;
 import memtrim;
 import app;
@@ -54,6 +55,8 @@ usage:
   bic fmt   [-w|-l|--check] [paths...]   format source (stdin without paths)
   bic bindgen [flags] header.h   write Bismuth declarations for a C header
   bic lsp                       run the language server (bils) on stdio
+  bic make [args...]            run bimake, the build tool for a project's
+                                BiMakeLists.txt (bic make --help; docs/bimake.md)
   bic install | uninstall | upgrade   put the toolchain on PATH, update it, remove it
                                 (bic install --help)
   bic version                   this bic's version and the installed one's
@@ -267,6 +270,11 @@ fn main() {
     if cmd == "fmt" { os.exit(srcfmt.fmtMain(rest)); }
     if cmd == "install" || cmd == "uninstall" || cmd == "upgrade" { os.exit(bicinstall.installMain(cmd, rest)); }
     if cmd == "lsp" { os.exit(lspserver.lspMain(rest, "")); }
+    if cmd == "make" || cmd == "bimake" {
+        let rc = bimake.bimakeMain(rest);
+        core.flushStdout();
+        os.exit(rc);
+    }
     if cmd == "version" || cmd == "--version" || cmd == "-v" {
         print("bic {version.VERSION}");
         bicinstall.printInstalled(version.VERSION);
@@ -321,7 +329,7 @@ fn main() {
         ref c.useEmbeddedStd(paths, srcs);
     }
     c.noLint = fl.noLint;
-    for d in fl.includes { ref c.userPath.push(checker.absDir(d)); }
+    for d in fl.includes { ref c.userPath.push(fpath.toSlash(checker.absDir(d))); }
     if fl.library {
         if cmd == "run" { die("a --library build is loaded by a program, not run: bic build --library {file}"); }
         if target == "darwin" { die("--library writes a .so on Linux and a .dll on Windows; macOS .dylib output is not supported yet"); }

@@ -1021,7 +1021,10 @@ impl Checker {
         let slash = lastSep(path);
         // a drive's root keeps its separator: "C:\main.bi" is in "C:\", not "C:"
         let root = slash == 2 && path.byteAt(1) == 58;
-        self.userDir = absDir(if root { path.sub(0, 3) } else if slash >= 0 { path.sub(0, slash) } else { "." });
+        // with forward slashes, as loadUser joins it with "/": C:\dir became
+        // C:\dir/lib.bi, a path that matched no document the language server
+        // had open and no URI it wrote (#617)
+        self.userDir = fpath.toSlash(absDir(if root { path.sub(0, 3) } else if slash >= 0 { path.sub(0, slash) } else { "." }));
         for pn in preludeModules() {
             let m = ref self.loadStd(pn);
             if m < 0 { continue; }

@@ -1,5 +1,7 @@
 // pos: URIs, line tables and LSP positions (a port of lsp/text.go).
 
+import minstall.fpath;
+
 // uriToPath converts a file:// URI to a local path ("" if not a file URI).
 fn uriToPath(view str uri) : str {
     let colon = uri.find(":");
@@ -17,9 +19,21 @@ fn uriToPath(view str uri) : str {
         rest = rest.sub(j, rest.len());
     }
     var ok = true;
-    let p = unescape(rest, ref ok);
+    var p = unescape(rest, ref ok);
     if !ok { return ""; }
+    // a Windows path's URI is file:///C:/dir/main.bi: its path is C:/dir/main.bi,
+    // not /C:/dir/main.bi, which Windows reads as relative to the working directory (#617)
+    if driveAfterSlash(p) { p = p.sub(1, p.len()); }
     cleanPath(p)
+}
+
+// driveAfterSlash reports whether p is "/C:" or starts "/C:/": a drive letter
+// after the slash a file URI puts before every path.
+fn driveAfterSlash(view str p) : bool {
+    if p.len() < 3 || p.byteAt(0) != 47 || p.byteAt(2) != 58 { return false; }
+    let c = p.byteAt(1);
+    if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) { return false; }
+    p.len() == 3 || p.byteAt(3) == 47 || p.byteAt(3) == 92
 }
 
 fn unescape(view str s, ref bool ok) : str {
@@ -58,7 +72,9 @@ fn hexv(int c) : int {
 
 // pathToURI converts an absolute path to a file:// URI.
 fn pathToURI(view str p0) : str {
-    var p = "{p0}";
+    // Windows separates with \ too: C:\dir\lib.bi is file:///C:/dir/lib.bi,
+    // not file:///C:%5Cdir%5Clib.bi (#617)
+    var p = fpath.toSlash(p0);
     if !p.startsWith("/") { p = "/{p}"; }
     var b = StrBuf.new();
     ref b.write("file://");

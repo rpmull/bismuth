@@ -98,5 +98,5 @@ tar -xzf "$tmp/$pkg.tar.gz" -C "$tmp"
 if [ "$os" = macos ]; then
   xattr -dr com.apple.quarantine "$tmp/$pkg" 2>/dev/null || true
 fi
-chmod +x "$tmp/$pkg/bic" "$tmp/$pkg/bils" 2>/dev/null || true
+chmod +x "$tmp/$pkg/bic" "$tmp/$pkg/bils" "$tmp/$pkg/bimake" 2>/dev/null || true
 "$tmp/$pkg/bic" install "$@"

@@ -25,9 +25,10 @@ compiler/build.sh bic ./bic-windows.exe 0.1.0-dev --target windows
 build.sh first writes two generated modules (both ignored by git):
 `stdpack.bi`, the standard library embedded in the executable (by
 `genstd.bi`, from the std folders `stddirs.bi` lists, which the language
-server also walks), and `version.bi`. bils is `bils.bi`, built the same way
-after build.sh has run. `tools/ci/package.sh` builds both for every
-platform from one Linux machine.
+server also walks), and `version.bi`. bils is `bils.bi` and bimake
+`bimake.bi`, built the same way after build.sh has run
+(`bic build --no-lint -o bimake bimake.bi`). `tools/ci/package.sh` builds
+all three for every platform from one Linux machine.
 
 ## Tests
 
@@ -45,7 +46,7 @@ lacks (gdb, lldb, wine, qemu, a C compiler, a Vulkan driver) skip.
 
 | Part | Modules |
 |---|---|
-| Driver | `driver.bi` (the `bic` command), `drvlib.bi` (flags, profiles, writing executables), `cbuild.bi` (building the bundled C libraries in `third_party/`), `bils.bi` |
+| Driver | `driver.bi` (the `bic` command), `drvlib.bi` (flags, profiles, writing executables), `cbuild.bi` (building the bundled C libraries in `third_party/`), `bils.bi`, `bimake.bi` (the build tool; `mbimake/`: `lists` parses a BiMakeLists.txt, `eval` runs it, `make` configures and builds) |
 | Front end | `lexer.bi`, `parser.bi`, `ast.bi`; the checker: `checker.bi`, `types.bi`, `cexpr`, `ccall`, `cstmt`, `cnarrow`, `cconst`, `cvirt`, `cserde`, `ctask`; C imports: `cimport.bi`, `bindgen.bi` |
 | Lowering | `lower.bi`, `lexpr`, `lstmt`, `lcall`, `lvirt`, `lserde`, `ldebug` |
 | IR | `mir/`: the IR (scalars and SIMD vectors), its printer and parser, analyses, the verifier, the interpreter (`bic run --interp`) and `scalarize.bi` |

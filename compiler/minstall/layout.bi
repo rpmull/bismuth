@@ -210,6 +210,7 @@ fn tools() : List<str> {
     var t = List<str>();
     ref t.push("bic");
     ref t.push("bils");
+    ref t.push("bimake");
     t
 }
 
