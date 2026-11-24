@@ -133,6 +133,11 @@ struct Core {
     int phaseStartPn = 0;              // the first packet sent with the current keys
     int phasePackets = 0;
     int keyUpdates = 0;
+    int txGen = 0;                     // bumped whenever the 1-RTT sending keys change
+    // 1-RTT packets left for the caller to seal (endpoint.bi transmitFrom):
+    // while deferGen is txGen, seal frames them and lists them here
+    int deferGen = -1;
+    List<Deferred> deferred = List<Deferred>();
 
     // the handshake
     bool hsComplete = false;
@@ -833,7 +838,12 @@ impl Core {
         if self.state >= ST_CLOSING { return; }
         let k = packetKeys(suite, secret);
         let sp = self.spaces.slot(level);
-        if write { sp[0].tx = k; } else { sp[0].rx = k; }
+        if write {
+            sp[0].tx = k;
+            self.txGen += 1;
+        } else {
+            sp[0].rx = k;
+        }
         if !write { ref self.processHeld(now); }
     }
 
@@ -898,6 +908,7 @@ impl Core {
         sp[0].discarded = true;
         sp[0].rx = Keys.none();
         sp[0].tx = Keys.none();
+        self.txGen += 1;
         sp[0].ackNow = false;
         sp[0].unacked = 0;
         ref sp[0].cryptoOut.clear();
@@ -934,6 +945,7 @@ impl Core {
         sp[0].rx = self.rxNext;
         self.rxNext = Keys.none();
         sp[0].tx = nextKeys(sp[0].tx);
+        self.txGen += 1;
         self.keyPhase = 1 - self.keyPhase;
         self.phaseRecvFirst = pn;
         self.phaseStartPn = sp[0].nextPn;
@@ -954,6 +966,7 @@ impl Core {
         if !self.canUpdateKeys() { return; }
         let sp = self.spaces.slot(LEVEL_APP);
         sp[0].tx = nextKeys(sp[0].tx);
+        self.txGen += 1;
         self.rxPrev = sp[0].rx;
         self.rxPrevUntil = now + 3 * self.ptoBase();
         sp[0].rx = self.rxNext.ready() ? self.rxNext : nextKeys(sp[0].rx);
