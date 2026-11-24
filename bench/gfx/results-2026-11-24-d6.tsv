@@ -1,0 +1,360 @@
+bismuth	vulkan	drawstress	64000 draws	record_ms_per_10k	0.6281	ms
+bismuth	vulkan	drawstress	64000 draws	commit_ms_per_10k	1.0529	ms
+bismuth	vulkan	drawstress	64000 draws	cpu_ms_per_10k	1.6951	ms
+bismuth	vulkan	drawstress	64000 draws	frame_ms	10.8818	ms
+bismuth	vulkan	drawstress	64000 draws	gpu_ms	2.3080	ms
+bismuth	vulkan	submit	no state change	record_ns_per_draw	2.2120	ns
+bismuth	vulkan	submit	no state change	commit_ns_per_draw	51.2870	ns
+bismuth	vulkan	submit	no state change	gpu_ms	2.4682	ms
+bismuth	vulkan	submit	pipeline change every 1	record_ns_per_draw	4.3040	ns
+bismuth	vulkan	submit	pipeline change every 1	commit_ns_per_draw	447.8020	ns
+bismuth	vulkan	submit	pipeline change every 1	gpu_ms	21.7573	ms
+bismuth	vulkan	submit	pipeline change every 1, sorted	record_ns_per_draw	4.2950	ns
+bismuth	vulkan	submit	pipeline change every 1, sorted	commit_ns_per_draw	73.9970	ns
+bismuth	vulkan	submit	pipeline change every 1, sorted	gpu_ms	2.4799	ms
+bismuth	vulkan	submit	pipeline change every 10	record_ns_per_draw	2.6600	ns
+bismuth	vulkan	submit	pipeline change every 10	commit_ns_per_draw	90.2130	ns
+bismuth	vulkan	submit	pipeline change every 10	gpu_ms	3.3154	ms
+bismuth	vulkan	submit	pipeline change every 10, sorted	record_ns_per_draw	3.3860	ns
+bismuth	vulkan	submit	pipeline change every 10, sorted	commit_ns_per_draw	92.7190	ns
+bismuth	vulkan	submit	pipeline change every 10, sorted	gpu_ms	2.4771	ms
+bismuth	vulkan	submit	pipeline change every 100	record_ns_per_draw	3.7690	ns
+bismuth	vulkan	submit	pipeline change every 100	commit_ns_per_draw	82.1390	ns
+bismuth	vulkan	submit	pipeline change every 100	gpu_ms	2.4874	ms
+bismuth	vulkan	submit	pipeline change every 100, sorted	record_ns_per_draw	3.8710	ns
+bismuth	vulkan	submit	pipeline change every 100, sorted	commit_ns_per_draw	100.1250	ns
+bismuth	vulkan	submit	pipeline change every 100, sorted	gpu_ms	2.4937	ms
+bismuth	vulkan	submit	bindings change every 1	record_ns_per_draw	5.7160	ns
+bismuth	vulkan	submit	bindings change every 1	commit_ns_per_draw	144.9990	ns
+bismuth	vulkan	submit	bindings change every 1	gpu_ms	2.7357	ms
+bismuth	vulkan	submit	bindings change every 1, sorted	record_ns_per_draw	4.3860	ns
+bismuth	vulkan	submit	bindings change every 1, sorted	commit_ns_per_draw	74.7160	ns
+bismuth	vulkan	submit	bindings change every 1, sorted	gpu_ms	2.4292	ms
+bismuth	vulkan	submit	bindings change every 10	record_ns_per_draw	2.5850	ns
+bismuth	vulkan	submit	bindings change every 10	commit_ns_per_draw	50.1620	ns
+bismuth	vulkan	submit	bindings change every 10	gpu_ms	2.5846	ms
+bismuth	vulkan	submit	bindings change every 10, sorted	record_ns_per_draw	2.5750	ns
+bismuth	vulkan	submit	bindings change every 10, sorted	commit_ns_per_draw	70.4120	ns
+bismuth	vulkan	submit	bindings change every 10, sorted	gpu_ms	2.4291	ms
+bismuth	vulkan	submit	bindings change every 100	record_ns_per_draw	2.4710	ns
+bismuth	vulkan	submit	bindings change every 100	commit_ns_per_draw	45.4950	ns
+bismuth	vulkan	submit	bindings change every 100	gpu_ms	2.4518	ms
+bismuth	vulkan	submit	bindings change every 100, sorted	record_ns_per_draw	2.5080	ns
+bismuth	vulkan	submit	bindings change every 100, sorted	commit_ns_per_draw	68.7540	ns
+bismuth	vulkan	submit	bindings change every 100, sorted	gpu_ms	2.4063	ms
+bismuth	vulkan	threads	1 threads, 64000 draws	record_ms	4.0267	ms
+bismuth	vulkan	threads	1 threads, 64000 draws	commit_ms	6.9747	ms
+bismuth	vulkan	threads	1 threads, 64000 draws	cpu_ms	11.0756	ms
+bismuth	vulkan	threads	1 threads, 64000 draws	gpu_ms	2.3037	ms
+bismuth	vulkan	threads	2 threads, 64000 draws	record_ms	2.5897	ms
+bismuth	vulkan	threads	2 threads, 64000 draws	commit_ms	4.8151	ms
+bismuth	vulkan	threads	2 threads, 64000 draws	cpu_ms	7.6225	ms
+bismuth	vulkan	threads	2 threads, 64000 draws	gpu_ms	2.3380	ms
+bismuth	vulkan	threads	4 threads, 64000 draws	record_ms	1.8413	ms
+bismuth	vulkan	threads	4 threads, 64000 draws	commit_ms	3.5260	ms
+bismuth	vulkan	threads	4 threads, 64000 draws	cpu_ms	5.4261	ms
+bismuth	vulkan	threads	4 threads, 64000 draws	gpu_ms	2.4237	ms
+bismuth	vulkan	threads	8 threads, 64000 draws	record_ms	1.1832	ms
+bismuth	vulkan	threads	8 threads, 64000 draws	commit_ms	2.2235	ms
+bismuth	vulkan	threads	8 threads, 64000 draws	cpu_ms	3.4134	ms
+bismuth	vulkan	threads	8 threads, 64000 draws	gpu_ms	2.7710	ms
+bismuth	vulkan	frame	clear only	cpu_ms	0.0382	ms
+bismuth	vulkan	frame	clear only	cpu_ms_p99	0.0886	ms
+bismuth	vulkan	frame	clear only	frame_ms	0.0856	ms
+bismuth	vulkan	frame	clear only	frame_ms_p99	0.2190	ms
+bismuth	vulkan	frame	clear only	gpu_ms	0.0462	ms
+bismuth	vulkan	frame	1k sprites, 50 pipelines	cpu_ms	0.1902	ms
+bismuth	vulkan	frame	1k sprites, 50 pipelines	cpu_ms_p99	0.4276	ms
+bismuth	vulkan	frame	1k sprites, 50 pipelines	frame_ms	0.2199	ms
+bismuth	vulkan	frame	1k sprites, 50 pipelines	frame_ms_p99	0.5189	ms
+bismuth	vulkan	frame	1k sprites, 50 pipelines	gpu_ms	0.0891	ms
+bismuth	vulkan	churn	1k 4 KB buffers a frame	us_per_create_destroy	0.8447	us
+bismuth	vulkan	churn	1k 64x64 images a frame	us_per_create_destroy	6.1485	us
+bismuth	vulkan	churn	64 MB of dynamic updates a frame	upload_gb_per_s	25.8539	GB/s
+bismuth	vulkan	churn	64 MB of dynamic updates a frame	frame_ms	2.6392	ms
+bgfx	vulkan	drawstress	64000 draws	record_ms_per_10k	0.9331	ms
+bgfx	vulkan	drawstress	64000 draws	commit_ms_per_10k	2.0539	ms
+bgfx	vulkan	drawstress	64000 draws	cpu_ms_per_10k	3.0077	ms
+bgfx	vulkan	drawstress	64000 draws	frame_ms	19.2521	ms
+bgfx	vulkan	drawstress	64000 draws	gpu_ms	2.1244	ms
+bgfx	vulkan	submit	no state change	record_ns_per_draw	14.7260	ns
+bgfx	vulkan	submit	no state change	commit_ns_per_draw	126.8410	ns
+bgfx	vulkan	submit	no state change	gpu_ms	1.7752	ms
+bgfx	vulkan	submit	pipeline change every 1	record_ns_per_draw	16.3920	ns
+bgfx	vulkan	submit	pipeline change every 1	commit_ns_per_draw	137.1850	ns
+bgfx	vulkan	submit	pipeline change every 1	gpu_ms	1.7869	ms
+bgfx	vulkan	submit	pipeline change every 10	record_ns_per_draw	16.5000	ns
+bgfx	vulkan	submit	pipeline change every 10	commit_ns_per_draw	141.5690	ns
+bgfx	vulkan	submit	pipeline change every 10	gpu_ms	1.7826	ms
+bgfx	vulkan	submit	pipeline change every 100	record_ns_per_draw	15.7760	ns
+bgfx	vulkan	submit	pipeline change every 100	commit_ns_per_draw	139.1540	ns
+bgfx	vulkan	submit	pipeline change every 100	gpu_ms	1.8138	ms
+bgfx	vulkan	submit	bindings change every 1	record_ns_per_draw	17.4790	ns
+bgfx	vulkan	submit	bindings change every 1	commit_ns_per_draw	173.1450	ns
+bgfx	vulkan	submit	bindings change every 1	gpu_ms	2.1748	ms
+bgfx	vulkan	submit	bindings change every 10	record_ns_per_draw	16.4930	ns
+bgfx	vulkan	submit	bindings change every 10	commit_ns_per_draw	135.3440	ns
+bgfx	vulkan	submit	bindings change every 10	gpu_ms	1.8694	ms
+bgfx	vulkan	submit	bindings change every 100	record_ns_per_draw	15.2920	ns
+bgfx	vulkan	submit	bindings change every 100	commit_ns_per_draw	131.5160	ns
+bgfx	vulkan	submit	bindings change every 100	gpu_ms	1.8308	ms
+bgfx	vulkan	threads	1 threads, 64000 draws	record_ms	6.3989	ms
+bgfx	vulkan	threads	1 threads, 64000 draws	commit_ms	13.1867	ms
+bgfx	vulkan	threads	1 threads, 64000 draws	cpu_ms	19.6456	ms
+bgfx	vulkan	threads	1 threads, 64000 draws	gpu_ms	2.1411	ms
+bgfx	vulkan	threads	2 threads, 64000 draws	record_ms	6.1744	ms
+bgfx	vulkan	threads	2 threads, 64000 draws	commit_ms	13.7585	ms
+bgfx	vulkan	threads	2 threads, 64000 draws	cpu_ms	19.9892	ms
+bgfx	vulkan	threads	2 threads, 64000 draws	gpu_ms	2.0624	ms
+bgfx	vulkan	threads	4 threads, 64000 draws	record_ms	4.9986	ms
+bgfx	vulkan	threads	4 threads, 64000 draws	commit_ms	13.6816	ms
+bgfx	vulkan	threads	4 threads, 64000 draws	cpu_ms	18.7355	ms
+bgfx	vulkan	threads	4 threads, 64000 draws	gpu_ms	2.1652	ms
+bgfx	vulkan	threads	8 threads, 64000 draws	record_ms	5.3250	ms
+bgfx	vulkan	threads	8 threads, 64000 draws	commit_ms	13.7785	ms
+bgfx	vulkan	threads	8 threads, 64000 draws	cpu_ms	19.0696	ms
+bgfx	vulkan	threads	8 threads, 64000 draws	gpu_ms	2.2139	ms
+bgfx	vulkan	frame	clear only	cpu_ms	0.0581	ms
+bgfx	vulkan	frame	clear only	cpu_ms_p99	0.1266	ms
+bgfx	vulkan	frame	clear only	frame_ms	0.0587	ms
+bgfx	vulkan	frame	clear only	frame_ms_p99	0.1279	ms
+bgfx	vulkan	frame	clear only	gpu_ms	0.0176	ms
+bgfx	vulkan	frame	1k sprites, 50 pipelines	cpu_ms	0.5859	ms
+bgfx	vulkan	frame	1k sprites, 50 pipelines	cpu_ms_p99	1.1231	ms
+bgfx	vulkan	frame	1k sprites, 50 pipelines	frame_ms	0.5865	ms
+bgfx	vulkan	frame	1k sprites, 50 pipelines	frame_ms_p99	1.1240	ms
+bgfx	vulkan	frame	1k sprites, 50 pipelines	gpu_ms	0.0543	ms
+bgfx	vulkan	churn	1k 4 KB buffers a frame	us_per_create_destroy	2.2850	us
+bgfx	vulkan	churn	1k 64x64 images a frame	us_per_create_destroy	21.0200	us
+bgfx	vulkan	churn	64 MB of dynamic updates a frame	upload_gb_per_s	3.4933	GB/s
+bgfx	vulkan	churn	64 MB of dynamic updates a frame	frame_ms	33.8851	ms
+bismuth	d3d12	drawstress	64000 draws	record_ms_per_10k	0.6528	ms
+bismuth	d3d12	drawstress	64000 draws	commit_ms_per_10k	1.0548	ms
+bismuth	d3d12	drawstress	64000 draws	cpu_ms_per_10k	1.7235	ms
+bismuth	d3d12	drawstress	64000 draws	frame_ms	11.0568	ms
+bismuth	d3d12	drawstress	64000 draws	gpu_ms	2.2656	ms
+bismuth	d3d12	submit	no state change	record_ns_per_draw	2.1210	ns
+bismuth	d3d12	submit	no state change	commit_ns_per_draw	31.3320	ns
+bismuth	d3d12	submit	no state change	gpu_ms	1.8894	ms
+bismuth	d3d12	submit	pipeline change every 1	record_ns_per_draw	4.4700	ns
+bismuth	d3d12	submit	pipeline change every 1	commit_ns_per_draw	344.7070	ns
+bismuth	d3d12	submit	pipeline change every 1	gpu_ms	21.4748	ms
+bismuth	d3d12	submit	pipeline change every 1, sorted	record_ns_per_draw	4.4610	ns
+bismuth	d3d12	submit	pipeline change every 1, sorted	commit_ns_per_draw	62.8770	ns
+bismuth	d3d12	submit	pipeline change every 1, sorted	gpu_ms	2.3332	ms
+bismuth	d3d12	submit	pipeline change every 10	record_ns_per_draw	2.6970	ns
+bismuth	d3d12	submit	pipeline change every 10	commit_ns_per_draw	66.9300	ns
+bismuth	d3d12	submit	pipeline change every 10	gpu_ms	3.1586	ms
+bismuth	d3d12	submit	pipeline change every 10, sorted	record_ns_per_draw	2.7070	ns
+bismuth	d3d12	submit	pipeline change every 10, sorted	commit_ns_per_draw	59.1470	ns
+bismuth	d3d12	submit	pipeline change every 10, sorted	gpu_ms	2.3288	ms
+bismuth	d3d12	submit	pipeline change every 100	record_ns_per_draw	2.4610	ns
+bismuth	d3d12	submit	pipeline change every 100	commit_ns_per_draw	35.5950	ns
+bismuth	d3d12	submit	pipeline change every 100	gpu_ms	1.9020	ms
+bismuth	d3d12	submit	pipeline change every 100, sorted	record_ns_per_draw	2.4770	ns
+bismuth	d3d12	submit	pipeline change every 100, sorted	commit_ns_per_draw	55.9200	ns
+bismuth	d3d12	submit	pipeline change every 100, sorted	gpu_ms	2.3382	ms
+bismuth	d3d12	submit	bindings change every 1	record_ns_per_draw	4.4690	ns
+bismuth	d3d12	submit	bindings change every 1	commit_ns_per_draw	84.4370	ns
+bismuth	d3d12	submit	bindings change every 1	gpu_ms	2.5603	ms
+bismuth	d3d12	submit	bindings change every 1, sorted	record_ns_per_draw	4.4430	ns
+bismuth	d3d12	submit	bindings change every 1, sorted	commit_ns_per_draw	60.0670	ns
+bismuth	d3d12	submit	bindings change every 1, sorted	gpu_ms	2.4080	ms
+bismuth	d3d12	submit	bindings change every 10	record_ns_per_draw	2.6470	ns
+bismuth	d3d12	submit	bindings change every 10	commit_ns_per_draw	36.7510	ns
+bismuth	d3d12	submit	bindings change every 10	gpu_ms	2.2435	ms
+bismuth	d3d12	submit	bindings change every 10, sorted	record_ns_per_draw	2.6070	ns
+bismuth	d3d12	submit	bindings change every 10, sorted	commit_ns_per_draw	55.5710	ns
+bismuth	d3d12	submit	bindings change every 10, sorted	gpu_ms	2.3978	ms
+bismuth	d3d12	submit	bindings change every 100	record_ns_per_draw	2.5020	ns
+bismuth	d3d12	submit	bindings change every 100	commit_ns_per_draw	31.0550	ns
+bismuth	d3d12	submit	bindings change every 100	gpu_ms	1.9016	ms
+bismuth	d3d12	submit	bindings change every 100, sorted	record_ns_per_draw	2.5190	ns
+bismuth	d3d12	submit	bindings change every 100, sorted	commit_ns_per_draw	52.5140	ns
+bismuth	d3d12	submit	bindings change every 100, sorted	gpu_ms	2.4290	ms
+bismuth	d3d12	threads	1 threads, 64000 draws	record_ms	3.9350	ms
+bismuth	d3d12	threads	1 threads, 64000 draws	commit_ms	6.1933	ms
+bismuth	d3d12	threads	1 threads, 64000 draws	cpu_ms	10.1812	ms
+bismuth	d3d12	threads	1 threads, 64000 draws	gpu_ms	2.2757	ms
+bismuth	d3d12	threads	2 threads, 64000 draws	record_ms	2.3832	ms
+bismuth	d3d12	threads	2 threads, 64000 draws	commit_ms	4.0334	ms
+bismuth	d3d12	threads	2 threads, 64000 draws	cpu_ms	6.8628	ms
+bismuth	d3d12	threads	2 threads, 64000 draws	gpu_ms	2.3185	ms
+bismuth	d3d12	threads	4 threads, 64000 draws	record_ms	1.8022	ms
+bismuth	d3d12	threads	4 threads, 64000 draws	commit_ms	3.2005	ms
+bismuth	d3d12	threads	4 threads, 64000 draws	cpu_ms	5.0887	ms
+bismuth	d3d12	threads	4 threads, 64000 draws	gpu_ms	2.3361	ms
+bismuth	d3d12	threads	8 threads, 64000 draws	record_ms	1.1786	ms
+bismuth	d3d12	threads	8 threads, 64000 draws	commit_ms	2.2728	ms
+bismuth	d3d12	threads	8 threads, 64000 draws	cpu_ms	3.4561	ms
+bismuth	d3d12	threads	8 threads, 64000 draws	gpu_ms	2.0046	ms
+bismuth	d3d12	frame	clear only	cpu_ms	0.0467	ms
+bismuth	d3d12	frame	clear only	cpu_ms_p99	0.1331	ms
+bismuth	d3d12	frame	clear only	frame_ms	0.1021	ms
+bismuth	d3d12	frame	clear only	frame_ms_p99	1.0713	ms
+bismuth	d3d12	frame	clear only	gpu_ms	0.0593	ms
+bismuth	d3d12	frame	1k sprites, 50 pipelines	cpu_ms	0.1912	ms
+bismuth	d3d12	frame	1k sprites, 50 pipelines	cpu_ms_p99	0.4143	ms
+bismuth	d3d12	frame	1k sprites, 50 pipelines	frame_ms	0.2176	ms
+bismuth	d3d12	frame	1k sprites, 50 pipelines	frame_ms_p99	2.2098	ms
+bismuth	d3d12	frame	1k sprites, 50 pipelines	gpu_ms	0.0967	ms
+bismuth	d3d12	churn	1k 4 KB buffers a frame	us_per_create_destroy	2.8945	us
+bismuth	d3d12	churn	1k 64x64 images a frame	us_per_create_destroy	12.8579	us
+bismuth	d3d12	churn	64 MB of dynamic updates a frame	upload_gb_per_s	27.8506	GB/s
+bismuth	d3d12	churn	64 MB of dynamic updates a frame	frame_ms	2.4500	ms
+bismuth	d3d11	drawstress	64000 draws	record_ms_per_10k	1.0878	ms
+bismuth	d3d11	drawstress	64000 draws	commit_ms_per_10k	0.8766	ms
+bismuth	d3d11	drawstress	64000 draws	cpu_ms_per_10k	1.9276	ms
+bismuth	d3d11	drawstress	64000 draws	frame_ms	12.3413	ms
+bismuth	d3d11	drawstress	64000 draws	gpu_ms	12.3628	ms
+bismuth	d3d11	submit	no state change	record_ns_per_draw	2.2470	ns
+bismuth	d3d11	submit	no state change	commit_ns_per_draw	83.5390	ns
+bismuth	d3d11	submit	no state change	gpu_ms	8.5621	ms
+bismuth	d3d11	submit	pipeline change every 1	record_ns_per_draw	7.0800	ns
+bismuth	d3d11	submit	pipeline change every 1	commit_ns_per_draw	548.3540	ns
+bismuth	d3d11	submit	pipeline change every 1	gpu_ms	55.6312	ms
+bismuth	d3d11	submit	pipeline change every 1, sorted	record_ns_per_draw	7.2110	ns
+bismuth	d3d11	submit	pipeline change every 1, sorted	commit_ns_per_draw	78.6430	ns
+bismuth	d3d11	submit	pipeline change every 1, sorted	gpu_ms	8.5661	ms
+bismuth	d3d11	submit	pipeline change every 10	record_ns_per_draw	4.8260	ns
+bismuth	d3d11	submit	pipeline change every 10	commit_ns_per_draw	91.9250	ns
+bismuth	d3d11	submit	pipeline change every 10	gpu_ms	9.5983	ms
+bismuth	d3d11	submit	pipeline change every 10, sorted	record_ns_per_draw	5.0490	ns
+bismuth	d3d11	submit	pipeline change every 10, sorted	commit_ns_per_draw	80.8010	ns
+bismuth	d3d11	submit	pipeline change every 10, sorted	gpu_ms	8.5690	ms
+bismuth	d3d11	submit	pipeline change every 100	record_ns_per_draw	2.9540	ns
+bismuth	d3d11	submit	pipeline change every 100	commit_ns_per_draw	83.9420	ns
+bismuth	d3d11	submit	pipeline change every 100	gpu_ms	8.6729	ms
+bismuth	d3d11	submit	pipeline change every 100, sorted	record_ns_per_draw	4.8950	ns
+bismuth	d3d11	submit	pipeline change every 100, sorted	commit_ns_per_draw	80.9500	ns
+bismuth	d3d11	submit	pipeline change every 100, sorted	gpu_ms	8.5679	ms
+bismuth	d3d11	submit	bindings change every 1	record_ns_per_draw	6.3690	ns
+bismuth	d3d11	submit	bindings change every 1	commit_ns_per_draw	170.8510	ns
+bismuth	d3d11	submit	bindings change every 1	gpu_ms	17.5552	ms
+bismuth	d3d11	submit	bindings change every 1, sorted	record_ns_per_draw	6.8360	ns
+bismuth	d3d11	submit	bindings change every 1, sorted	commit_ns_per_draw	79.0110	ns
+bismuth	d3d11	submit	bindings change every 1, sorted	gpu_ms	8.5685	ms
+bismuth	d3d11	submit	bindings change every 10	record_ns_per_draw	4.2080	ns
+bismuth	d3d11	submit	bindings change every 10	commit_ns_per_draw	82.1180	ns
+bismuth	d3d11	submit	bindings change every 10	gpu_ms	8.6028	ms
+bismuth	d3d11	submit	bindings change every 10, sorted	record_ns_per_draw	4.4870	ns
+bismuth	d3d11	submit	bindings change every 10, sorted	commit_ns_per_draw	81.3720	ns
+bismuth	d3d11	submit	bindings change every 10, sorted	gpu_ms	8.5688	ms
+bismuth	d3d11	submit	bindings change every 100	record_ns_per_draw	2.9180	ns
+bismuth	d3d11	submit	bindings change every 100	commit_ns_per_draw	83.1410	ns
+bismuth	d3d11	submit	bindings change every 100	gpu_ms	8.5920	ms
+bismuth	d3d11	submit	bindings change every 100, sorted	record_ns_per_draw	4.3430	ns
+bismuth	d3d11	submit	bindings change every 100, sorted	commit_ns_per_draw	81.5030	ns
+bismuth	d3d11	submit	bindings change every 100, sorted	gpu_ms	8.5692	ms
+bismuth	d3d11	threads	1 threads, 64000 draws	record_ms	6.7514	ms
+bismuth	d3d11	threads	1 threads, 64000 draws	commit_ms	5.6422	ms
+bismuth	d3d11	threads	1 threads, 64000 draws	cpu_ms	12.0370	ms
+bismuth	d3d11	threads	1 threads, 64000 draws	gpu_ms	12.1267	ms
+bismuth	d3d11	threads	2 threads, 64000 draws	record_ms	3.4815	ms
+bismuth	d3d11	threads	2 threads, 64000 draws	commit_ms	5.8408	ms
+bismuth	d3d11	threads	2 threads, 64000 draws	cpu_ms	9.1394	ms
+bismuth	d3d11	threads	2 threads, 64000 draws	gpu_ms	9.0416	ms
+bismuth	d3d11	threads	4 threads, 64000 draws	record_ms	2.2047	ms
+bismuth	d3d11	threads	4 threads, 64000 draws	commit_ms	6.7200	ms
+bismuth	d3d11	threads	4 threads, 64000 draws	cpu_ms	9.0205	ms
+bismuth	d3d11	threads	4 threads, 64000 draws	gpu_ms	8.7758	ms
+bismuth	d3d11	threads	8 threads, 64000 draws	record_ms	1.5917	ms
+bismuth	d3d11	threads	8 threads, 64000 draws	commit_ms	7.1264	ms
+bismuth	d3d11	threads	8 threads, 64000 draws	cpu_ms	8.8678	ms
+bismuth	d3d11	threads	8 threads, 64000 draws	gpu_ms	8.5644	ms
+bismuth	d3d11	frame	clear only	cpu_ms	0.0423	ms
+bismuth	d3d11	frame	clear only	cpu_ms_p99	0.1071	ms
+bismuth	d3d11	frame	clear only	frame_ms	0.0424	ms
+bismuth	d3d11	frame	clear only	frame_ms_p99	0.1075	ms
+bismuth	d3d11	frame	clear only	gpu_ms	0.0003	ms
+bismuth	d3d11	frame	1k sprites, 50 pipelines	cpu_ms	0.3357	ms
+bismuth	d3d11	frame	1k sprites, 50 pipelines	cpu_ms_p99	0.5808	ms
+bismuth	d3d11	frame	1k sprites, 50 pipelines	frame_ms	0.3363	ms
+bismuth	d3d11	frame	1k sprites, 50 pipelines	frame_ms_p99	0.5812	ms
+bismuth	d3d11	frame	1k sprites, 50 pipelines	gpu_ms	0.3250	ms
+bismuth	d3d11	churn	1k 4 KB buffers a frame	us_per_create_destroy	25.2807	us
+bismuth	d3d11	churn	1k 64x64 images a frame	us_per_create_destroy	31.7206	us
+bismuth	d3d11	churn	64 MB of dynamic updates a frame	upload_gb_per_s	33.5511	GB/s
+bismuth	d3d11	churn	64 MB of dynamic updates a frame	frame_ms	2.1286	ms
+bgfx	d3d11	drawstress	64000 draws	record_ms_per_10k	0.9635	ms
+bgfx	d3d11	drawstress	64000 draws	commit_ms_per_10k	2.9952	ms
+bgfx	d3d11	drawstress	64000 draws	cpu_ms_per_10k	3.9833	ms
+bgfx	d3d11	drawstress	64000 draws	frame_ms	25.4990	ms
+bgfx	d3d11	drawstress	64000 draws	gpu_ms	24.7086	ms
+bgfx	d3d11	submit	no state change	record_ns_per_draw	15.8430	ns
+bgfx	d3d11	submit	no state change	commit_ns_per_draw	196.8650	ns
+bgfx	d3d11	submit	no state change	gpu_ms	20.5788	ms
+bgfx	d3d11	submit	pipeline change every 1	record_ns_per_draw	17.5270	ns
+bgfx	d3d11	submit	pipeline change every 1	commit_ns_per_draw	206.7600	ns
+bgfx	d3d11	submit	pipeline change every 1	gpu_ms	21.0043	ms
+bgfx	d3d11	submit	pipeline change every 10	record_ns_per_draw	17.6480	ns
+bgfx	d3d11	submit	pipeline change every 10	commit_ns_per_draw	209.9450	ns
+bgfx	d3d11	submit	pipeline change every 10	gpu_ms	21.2762	ms
+bgfx	d3d11	submit	pipeline change every 100	record_ns_per_draw	16.5980	ns
+bgfx	d3d11	submit	pipeline change every 100	commit_ns_per_draw	206.6470	ns
+bgfx	d3d11	submit	pipeline change every 100	gpu_ms	20.9958	ms
+bgfx	d3d11	submit	bindings change every 1	record_ns_per_draw	18.6310	ns
+bgfx	d3d11	submit	bindings change every 1	commit_ns_per_draw	300.5540	ns
+bgfx	d3d11	submit	bindings change every 1	gpu_ms	31.2457	ms
+bgfx	d3d11	submit	bindings change every 10	record_ns_per_draw	17.5270	ns
+bgfx	d3d11	submit	bindings change every 10	commit_ns_per_draw	215.2260	ns
+bgfx	d3d11	submit	bindings change every 10	gpu_ms	22.8024	ms
+bgfx	d3d11	submit	bindings change every 100	record_ns_per_draw	17.0690	ns
+bgfx	d3d11	submit	bindings change every 100	commit_ns_per_draw	202.0010	ns
+bgfx	d3d11	submit	bindings change every 100	gpu_ms	21.3463	ms
+bgfx	d3d11	threads	1 threads, 64000 draws	record_ms	6.7380	ms
+bgfx	d3d11	threads	1 threads, 64000 draws	commit_ms	19.7971	ms
+bgfx	d3d11	threads	1 threads, 64000 draws	cpu_ms	26.5969	ms
+bgfx	d3d11	threads	1 threads, 64000 draws	gpu_ms	25.8667	ms
+bgfx	d3d11	threads	2 threads, 64000 draws	record_ms	6.0384	ms
+bgfx	d3d11	threads	2 threads, 64000 draws	commit_ms	20.1869	ms
+bgfx	d3d11	threads	2 threads, 64000 draws	cpu_ms	26.2891	ms
+bgfx	d3d11	threads	2 threads, 64000 draws	gpu_ms	25.0401	ms
+bgfx	d3d11	threads	4 threads, 64000 draws	record_ms	4.6168	ms
+bgfx	d3d11	threads	4 threads, 64000 draws	commit_ms	20.0049	ms
+bgfx	d3d11	threads	4 threads, 64000 draws	cpu_ms	24.6850	ms
+bgfx	d3d11	threads	4 threads, 64000 draws	gpu_ms	23.5703	ms
+bgfx	d3d11	threads	8 threads, 64000 draws	record_ms	5.2360	ms
+bgfx	d3d11	threads	8 threads, 64000 draws	commit_ms	20.2134	ms
+bgfx	d3d11	threads	8 threads, 64000 draws	cpu_ms	25.4125	ms
+bgfx	d3d11	threads	8 threads, 64000 draws	gpu_ms	24.3195	ms
+bgfx	d3d11	frame	clear only	cpu_ms	0.0797	ms
+bgfx	d3d11	frame	clear only	cpu_ms_p99	0.1412	ms
+bgfx	d3d11	frame	clear only	frame_ms	0.0804	ms
+bgfx	d3d11	frame	clear only	frame_ms_p99	0.1423	ms
+bgfx	d3d11	frame	clear only	gpu_ms	0.0004	ms
+bgfx	d3d11	frame	1k sprites, 50 pipelines	cpu_ms	0.7251	ms
+bgfx	d3d11	frame	1k sprites, 50 pipelines	cpu_ms_p99	0.9890	ms
+bgfx	d3d11	frame	1k sprites, 50 pipelines	frame_ms	0.7259	ms
+bgfx	d3d11	frame	1k sprites, 50 pipelines	frame_ms_p99	0.9901	ms
+bgfx	d3d11	frame	1k sprites, 50 pipelines	gpu_ms	0.0994	ms
+bgfx	d3d11	churn	1k 4 KB buffers a frame	us_per_create_destroy	5.3830	us
+bgfx	d3d11	churn	1k 64x64 images a frame	us_per_create_destroy	23.9659	us
+bgfx	d3d11	churn	64 MB of dynamic updates a frame	upload_gb_per_s	4.6150	GB/s
+bgfx	d3d11	churn	64 MB of dynamic updates a frame	frame_ms	39.4213	ms
+bgfx	d3d12	frame	clear only	cpu_ms	0.1704	ms
+bgfx	d3d12	frame	clear only	cpu_ms_p99	0.3494	ms
+bgfx	d3d12	frame	clear only	frame_ms	0.1712	ms
+bgfx	d3d12	frame	clear only	frame_ms_p99	0.3511	ms
+bgfx	d3d12	frame	clear only	gpu_ms	0.1146	ms
+bgfx	d3d12	frame	1k sprites, 50 pipelines	cpu_ms	0.6591	ms
+bgfx	d3d12	frame	1k sprites, 50 pipelines	cpu_ms_p99	1.0750	ms
+bgfx	d3d12	frame	1k sprites, 50 pipelines	frame_ms	0.6598	ms
+bgfx	d3d12	frame	1k sprites, 50 pipelines	frame_ms_p99	1.0757	ms
+bgfx	d3d12	frame	1k sprites, 50 pipelines	gpu_ms	0.3302	ms
+bgfx	d3d12	churn	1k 4 KB buffers a frame	us_per_create_destroy	850.1357	us
+bgfx	d3d12	churn	1k 64x64 images a frame	us_per_create_destroy	929.8468	us
+bgfx	d3d12	churn	64 MB of dynamic updates a frame	upload_gb_per_s	2.8772	GB/s
+bgfx	d3d12	churn	64 MB of dynamic updates a frame	frame_ms	77.6249	ms
+bgfx	d3d12	drawstress	64000 draws	record_ms_per_10k	0.9178	ms
+bgfx	d3d12	drawstress	64000 draws	commit_ms_per_10k	9.7924	ms
+bgfx	d3d12	drawstress	64000 draws	cpu_ms_per_10k	10.6931	ms
+bgfx	d3d12	drawstress	64000 draws	frame_ms	68.4412	ms
+bgfx	d3d12	drawstress	64000 draws	gpu_ms	68.1328	ms
+bgfx	d3d12	submit	no state change	record_ns_per_draw	15.8770	ns
+bgfx	d3d12	submit	no state change	commit_ns_per_draw	617.2520	ns
+bgfx	d3d12	submit	no state change	gpu_ms	61.9948	ms
+bgfx	d3d12	threads	1 threads, 64000 draws	record_ms	6.4635	ms
+bgfx	d3d12	threads	1 threads, 64000 draws	commit_ms	62.6393	ms
+bgfx	d3d12	threads	1 threads, 64000 draws	cpu_ms	68.8962	ms
+bgfx	d3d12	threads	1 threads, 64000 draws	gpu_ms	68.0489	ms
