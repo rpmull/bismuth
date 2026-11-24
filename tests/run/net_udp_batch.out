@@ -3,6 +3,7 @@ held 46
 sent 46
 b: 41 datagrams, 0 bad, batches true
 c: 5 datagrams, 0 bad, batches true
+gro: 38 datagrams, in order true, sizes kept true, 0 bad, from a true
 received 3 from a true
 echoed 3: 10 bytes, first 200
 cut to 100, same start true
