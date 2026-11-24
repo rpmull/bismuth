@@ -23,14 +23,14 @@ fn hostOS() : str { "darwin" }
 // statRaw fills mode, ino, dev and size from struct stat (st_dev i32 at 0,
 // st_mode u16 at 4, st_ino u64 at 8, st_size at 96); it returns false
 // with errno set on failure.
-fn statRaw(view str p, bool follow, ref int mode, ref int ino, ref int dev, ref int size) : bool unsafe {
+fn statRaw(view str p, bool follow, ref int mode, ref u64 ino, ref int dev, ref int size) : bool unsafe {
     var [24]u64 buf;
     let b = mem.cast<u8>(mem.addr(buf));
     let rc = follow ? c_stat(p.cstr(), b) : c_lstat(p.cstr(), b);
     if rc != 0 { return false; }
     dev = int(mem.cast<i32>(b)[0]);
     mode = int(mem.cast<u16>(mem.offset(b, 4))[0]);
-    ino = int(mem.cast<u64>(mem.offset(b, 8))[0]);
+    ino = mem.cast<u64>(mem.offset(b, 8))[0];
     size = int(mem.cast<i64>(mem.offset(b, 96))[0]);
     true
 }
