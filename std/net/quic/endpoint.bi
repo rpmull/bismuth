@@ -55,8 +55,22 @@ struct ConnBox {
     bool hsFinished;                   // the handshake task is done with it
     str host;                          // client: the name to verify
     ClientConfig? client;
+    // sending: one task at a time builds and sends (transmitFrom)
+    int txBusy;                        // atomic: a task is sending for the connection
+    int txMore;                        // atomic: there may be more to send than it has looked at
     tls.Buf scratch;
     net.Datagrams out;                 // a round's datagrams, sent with one sendmmsg (UDP GSO on Linux)
+    List<Unsealed> unsealed;           // the round's 1-RTT packets, sealed once the lock is let go
+}
+
+// Unsealed is a 1-RTT packet in a round's datagram (at p) that transmitFrom
+// seals outside the connection's lock.
+struct Unsealed {
+    *u8 p;
+    int hdrLen;
+    int pnLen;
+    int pn;
+    int n;
 }
 
 // EpBox is an endpoint's shared state.
@@ -123,7 +137,8 @@ fn newConnBox(*EpBox ep, Core cr) : *ConnBox unsafe {
     let c = mem.alloc<ConnBox>(1);
     mem.write(c, 0, ConnBox {
         rc: 1, users: 0, sync: core.taskSyncNew(), core: cr, ep: ep, registered: false, queuedAccept: false, hsFinished: false, host: "",
-        client: null, scratch: tls.Buf.withCapacity(2048), out: net.Datagrams.new(FIRST_BATCH, SLOT),
+        client: null, txBusy: 0, txMore: 0, scratch: tls.Buf.withCapacity(2048), out: net.Datagrams.new(FIRST_BATCH, SLOT),
+        unsealed: List<Unsealed>(),
     });
     c
 }
@@ -137,41 +152,83 @@ fn wake(*ConnBox c) unsafe { core.taskSyncNotify(c[0].sync); }
 fn transmit(*ConnBox c) unsafe { transmitFrom(c, false); }
 
 // transmitFrom is transmit, from the endpoint's task (driver) or another.
-// Another task may have armed a timer earlier than the endpoint's task
-// will next look: that task is woken. A round's datagrams go to the
-// socket together (sendBatch's sendmmsg, as UDP GSO messages on Linux);
-// a connection that fills its batch gets a bigger one, up to MAX_BATCH.
+// One task sends at a time: a task that finds another sending leaves it
+// a note (txMore) and goes on, and the sender looks again before it
+// stops, so neither waits for the other. Each round frames its
+// datagrams under the connection's lock and seals their 1-RTT packets
+// and sends them after letting it go, so a stream writer, the endpoint's
+// task taking ACKs and a reader are not held up by the AEAD and the
+// system call. A round's datagrams go to the socket together
+// (sendBatch's sendmmsg, as UDP GSO messages on Linux); a connection that
+// fills its batch gets a bigger one, up to MAX_BATCH. Another task may
+// have armed a timer earlier than the endpoint's task will next look:
+// that task is woken.
 fn transmitFrom(*ConnBox c, bool driver) unsafe {
+    core.atomicStore(mem.addr(c[0].txMore), 1);
     loop {
-        lock(c);
-        let now = core.nowNanos();
-        ref c[0].out.clear();
-        let room = c[0].out.capacity();
-        while c[0].out.len() < room {
-            if !ref c[0].core.pollDatagram(now, ref c[0].scratch) { break; }
-            let n = c[0].scratch.len();
-            if n > SLOT {
-                // never: this side builds at most 1452 bytes
-                sendTo(c[0].ep, c[0].scratch.data(), n, c[0].core.peerAddr);
-                continue;
-            }
-            let p = ref c[0].out.slot();
-            core.memcpy(p, c[0].scratch.data(), n);
-            ref c[0].out.commit(n, c[0].core.peerAddr);
+        if !core.atomicCas(mem.addr(c[0].txBusy), 0, 1) { return; }
+        var t = 0;
+        loop {
+            core.atomicStore(mem.addr(c[0].txMore), 0);
+            let full = transmitRound(c, ref t);
+            if !full && core.atomicLoad(mem.addr(c[0].txMore)) == 0 { break; }
         }
-        syncCids(c);
-        // sent under the lock: the socket rarely makes a datagram wait
-        let count = c[0].out.len();
-        sendBatch(c[0].ep, c[0].out);
-        let t = c[0].core.nextTimeout();
-        let full = count == room;
-        if full && room < MAX_BATCH { c[0].out = net.Datagrams.new(min(room * 4, MAX_BATCH), SLOT); }
-        unlock(c);
-        if !full {
-            noteTimer(c[0].ep, t, !driver);
-            return;
-        }
+        core.atomicStore(mem.addr(c[0].txBusy), 0);
+        noteTimer(c[0].ep, t, !driver);
+        // a note left after the last look and before txBusy was let go
+        if core.atomicLoad(mem.addr(c[0].txMore)) == 0 { return; }
     }
+}
+
+// transmitAll is transmit that returns only once a round of its own has
+// run, for a caller that changes the connection right after (shutting
+// down): another task's sending is waited for.
+fn transmitAll(*ConnBox c) unsafe {
+    while !core.atomicCas(mem.addr(c[0].txBusy), 0, 1) { yieldNow(); }
+    core.atomicStore(mem.addr(c[0].txBusy), 0);
+    transmit(c);
+}
+
+// transmitRound builds, seals and sends one batch of the connection's
+// datagrams, setting t to its next timer; true when it filled the batch
+// (there may be more). Only the task holding txBusy calls it.
+fn transmitRound(*ConnBox c, ref int t) : bool unsafe {
+    lock(c);
+    let now = core.nowNanos();
+    ref c[0].out.clear();
+    ref c[0].unsealed.clear();
+    let room = c[0].out.capacity();
+    // 1-RTT packets are framed now and sealed below with the keys of now
+    let appTx = c[0].core.spaces.slot(LEVEL_APP);
+    let later = appTx[0].tx.ready();
+    let keys = later ? appTx[0].tx : Keys.none();
+    c[0].core.deferGen = later ? c[0].core.txGen : -1;
+    while c[0].out.len() < room {
+        ref c[0].core.deferred.clear();
+        if !ref c[0].core.pollDatagram(now, ref c[0].scratch) { break; }
+        let n = c[0].scratch.len();
+        if n > SLOT {
+            // never: this side builds at most 1452 bytes
+            for d in c[0].core.deferred { keys.seal(mem.offset(c[0].scratch.data(), d.off), d.hdrLen, d.pnLen, d.pn, d.n); }
+            sendTo(c[0].ep, c[0].scratch.data(), n, c[0].core.peerAddr);
+            continue;
+        }
+        let p = ref c[0].out.slot();
+        core.memcpy(p, c[0].scratch.data(), n);
+        for d in c[0].core.deferred { ref c[0].unsealed.push(Unsealed { p: mem.offset(p, d.off), hdrLen: d.hdrLen, pnLen: d.pnLen, pn: d.pn, n: d.n }); }
+        ref c[0].out.commit(n, c[0].core.peerAddr);
+    }
+    ref c[0].core.deferred.clear();
+    c[0].core.deferGen = -1;
+    syncCids(c);
+    t = c[0].core.nextTimeout();
+    unlock(c);
+    for u in c[0].unsealed { keys.seal(u.p, u.hdrLen, u.pnLen, u.pn, u.n); }
+    let count = c[0].out.len();
+    sendBatch(c[0].ep, c[0].out);
+    let full = count == room;
+    if full && room < MAX_BATCH { c[0].out = net.Datagrams.new(min(room * 4, MAX_BATCH), SLOT); }
+    full
 }
 
 // noteTimer makes sure the endpoint's task looks at a connection by time
@@ -320,7 +377,7 @@ fn epShutdown(*EpBox ep) unsafe {
         lock(c);
         if c[0].core.state < ST_CLOSING { ref c[0].core.startClose(NO_ERROR, 0, "", true); }
         unlock(c);
-        transmit(c);
+        transmitAll(c);
         lock(c);
         ref c[0].core.terminate(QuicError.Closed);
         unlock(c);
