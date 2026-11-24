@@ -151,7 +151,7 @@ fn outlineOf(view ast.Ast tr, int m, view eanalysis.SrcFile f) : Outline {
             if fns.len() == 0 { continue; }
             // a struct's own methods: an impl of the struct itself
             target = tr.s[id];
-            let h = tr.e[id];
+            let h = tr.e.get(id);
             if h >= 0 && tr.count(h) > 0 {
                 var tps = List<str>();
                 var t = 0;

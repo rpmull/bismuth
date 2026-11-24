@@ -77,6 +77,10 @@ fn defaultOptions() : Options {
 
 const POOL_SYM = "__bic.const";
 
+// BATCH_VALUES bounds the IR values of the functions selected in one batch
+// (bic building itself holds about 60 MB of machine code for 50000)
+const BATCH_VALUES = 50000;
+
 // ConstPool is the module's pool of float constants and masks.
 struct ConstPool {
     List<u8> data;
@@ -196,9 +200,10 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
     var dfs = List<debug.FnDebug>();
     // instruction selection and register allocation, on every core: the
     // functions are dealt to chunks, each with its own function builder and
-    // constant pool (selectChunk); emission is in order below. Function k
-    // goes to chunk k % nchunks. They are selected and emitted a batch at a
-    // time, so only one batch's machine code is held at once.
+    // constant pool (selectChunk); emission is in order below. The k-th
+    // function of a batch goes to chunk k % nchunks. They are selected and
+    // emitted a batch at a time, so only one batch's machine code is held
+    // at once.
     var nchunks = 32;
     if defined.len() < nchunks { nchunks = defined.len(); }
     var chunks = List<Chunk>();
@@ -210,14 +215,21 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
         ref chunks.push(Chunk { fis: List<int>(), fb: mem.take(fb), out: List<Selected>() });
         k += 1;
     }
-    // a multiple of nchunks, so each batch starts at chunk 0; 8 functions a
-    // chunk keep every core busy, and a batch of selected machine code
-    // (about 0.5 KB an instruction) at a few hundred MB
+    // 8 functions a chunk keep every core busy; a batch also ends before
+    // its functions pass BATCH_VALUES IR values, which bounds the selected
+    // machine code held at once (about 0.5 KB an instruction) when a run of
+    // large functions comes together (#513)
     let batch = nchunks * 8;
     var start = 0;
     while start < defined.len() {
-        var stop = start + batch;
-        if stop > defined.len() { stop = defined.len(); }
+        var stop = start;
+        var vals = 0;
+        while stop < defined.len() && stop - start < batch {
+            let n = m.funcs[defined[stop]].numValues();
+            if stop > start && vals + n > BATCH_VALUES { break; }
+            vals += n;
+            stop += 1;
+        }
         var c = 0;
         while c < nchunks {
             chunks[c].fis = List<int>();
@@ -226,7 +238,7 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
         }
         k = start;
         while k < stop {
-            ref chunks[k % nchunks].fis.push(defined[k]);
+            ref chunks[(k - start) % nchunks].fis.push(defined[k]);
             k += 1;
         }
         if nchunks > 1 && !opts.dumpMIR {
@@ -246,7 +258,7 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
         k = start;
         while k < stop {
             let fi = defined[k];
-            c = k % nchunks;
+            c = (k - start) % nchunks;
             var sel = mem.take(chunks[c].out[(k - start) / nchunks]);
             movePool(ref sel.mf, chunks[c].fb.pool, poolKeys[c], ref ms.fb.pool);
             if opts.dumpMIR { eprint(sel.mf.toString()); }
@@ -326,8 +338,8 @@ fn releaseBody(ref ir.Func f) {
 }
 
 // Chunk is a share of the functions for instruction selection and
-// register allocation: function k of the module's defined ones goes to
-// chunk k % nchunks, its result to out in the same order.
+// register allocation: the k-th function of a batch goes to chunk
+// k % nchunks, its result to out in the same order.
 struct Chunk {
     List<int> fis;
     isel.FB fb;

@@ -280,10 +280,10 @@ fn callExpr(ref lower.Lower L, int call) : lower.Lval {
     }
     if kind == checker.CK_METHOD {
         if L.c.hasFlag(call, checker.NF_SAFE) { return safeMethodCall(ref L, call); }
-        return lvirt.methodCallV(ref L, L.c.nInst[call], L.c.nRecv[call], call, L.c.l3(call), L.c.nRef3[call], L.c.nRef2[call]);
+        return lvirt.methodCallV(ref L, L.c.nInst[call], L.c.nRecv.get(call), call, L.c.l3(call), L.c.nRef3.get(call), L.c.nRef2.get(call));
     }
     if kind == checker.CK_CFN {
-        let callee = L.c.nRef3[call];
+        let callee = L.c.nRef3.get(call);
         let ft = L.c.tyOf(callee);
         let fp = lexpr.scalar(ref L, callee);
         if L.c.ty.flags[ft] & types.CF_COM != 0 { return emitComCall(ref L, fp, ft, callArgs(ref L, call, true)); }
@@ -295,7 +295,7 @@ fn callExpr(ref lower.Lower L, int call) : lower.Lval {
         return emitCFnCall(ref L, fp, sig, L.c.ty.elem[ft], vals, extra);
     }
     if kind == checker.CK_CLOSURE {
-        let callee = L.c.nRef3[call];
+        let callee = L.c.nRef3.get(call);
         let ft = L.c.tyOf(callee);
         let clo = lexpr.placePtr(ref L, callee);
         return callClosure(ref L, clo, ft, callArgs(ref L, call, false));
@@ -383,30 +383,30 @@ fn cloneNode(ref lower.Lower L, int n) : int {
     L.c.tr.a[c] = L.c.tr.a[n];
     L.c.tr.b[c] = L.c.tr.b[n];
     L.c.tr.c[c] = L.c.tr.c[n];
-    L.c.tr.d[c] = L.c.tr.d[n];
-    L.c.tr.e[c] = L.c.tr.e[n];
+    ref L.c.tr.d.set(c, L.c.tr.d.get(n));
+    ref L.c.tr.e.set(c, L.c.tr.e.get(n));
     L.c.tr.f[c] = L.c.tr.f[n];
     L.c.tr.s[c] = L.c.tr.s[n];
-    L.c.tr.s2[c] = L.c.tr.s2[n];
+    ref L.c.tr.s2.set(c, L.c.tr.s2.get(n));
     L.c.tr.lstart[c] = L.c.tr.lstart[n];
     L.c.tr.lcount[c] = L.c.tr.lcount[n];
-    L.c.tr.lstart2[c] = L.c.tr.lstart2[n];
-    L.c.tr.lcount2[c] = L.c.tr.lcount2[n];
+    ref L.c.tr.lstart2.set(c, L.c.tr.lstart2.get(n));
+    ref L.c.tr.lcount2.set(c, L.c.tr.lcount2.get(n));
     ref L.c.grow();
     L.c.nT[c] = L.c.nT[n];
-    L.c.nTo[c] = L.c.nTo[n];
+    ref L.c.nTo.set(c, L.c.nTo.get(n));
     L.c.nSym[c] = L.c.nSym[n];
-    L.c.nSym2[c] = L.c.nSym2[n];
+    ref L.c.nSym2.set(c, L.c.nSym2.get(n));
     L.c.nInst[c] = L.c.nInst[n];
-    L.c.nInst2[c] = L.c.nInst2[n];
+    ref L.c.nInst2.set(c, L.c.nInst2.get(n));
     L.c.nKind[c] = L.c.nKind[n];
     L.c.nRef[c] = L.c.nRef[n];
-    L.c.nRef2[c] = L.c.nRef2[n];
-    L.c.nRef3[c] = L.c.nRef3[n];
-    L.c.nRecv[c] = L.c.nRecv[n];
-    L.c.nMode[c] = L.c.nMode[n];
-    L.c.nStr[c] = L.c.nStr[n];
-    L.c.nFlags[c] = L.c.nFlags[n];
+    ref L.c.nRef2.set(c, L.c.nRef2.get(n));
+    ref L.c.nRef3.set(c, L.c.nRef3.get(n));
+    ref L.c.nRecv.set(c, L.c.nRecv.get(n));
+    ref L.c.nMode.set(c, L.c.nMode.get(n));
+    ref L.c.nStr.set(c, L.c.nStr.get(n));
+    ref L.c.nFlags.set(c, L.c.nFlags.get(n));
     ref L.c.copyLists(c, n);
     c
 }
@@ -425,7 +425,7 @@ fn safeMethodCall(ref lower.Lower L, int call) : lower.Lval {
     let join = ref L.newBlock();
     ref L.branch(has, yes, no);
     ref L.setBlock(yes);
-    let r = lvirt.methodCallV(ref L, fi, inner, call, L.c.l3(call), L.c.nRef3[call], L.c.nRef2[call]);
+    let r = lvirt.methodCallV(ref L, fi, inner, call, L.c.l3(call), L.c.nRef3.get(call), L.c.nRef2.get(call));
     if dst >= 0 {
         let fr = L.c.fiRet[fi];
         if fr == rt { lexpr.moveInto(ref L, dst, r, rt); } else { lexpr.moveInto(ref L, dst, lexpr.convert(ref L, r, fr, rt), rt); }
@@ -442,13 +442,13 @@ fn safeMethodCall(ref lower.Lower L, int call) : lower.Lval {
 }
 
 fn safeBuiltinCall(ref lower.Lower L, int call) : lower.Lval {
-    let recv = L.c.nRecv[call];
+    let recv = L.c.nRecv.get(call);
     let xt = L.c.finalType(recv);
     let o = lexpr.placePtr(ref L, recv);
     let rt = L.c.tyOf(call);
     let inner = cloneNode(ref L, call);
-    L.c.nFlags[inner] = L.c.nFlags[inner] & (checker.NF_SAFE ^ -1);
-    L.c.nRecv[inner] = lexpr.newPlace(ref L, o, L.c.ty.elem[xt], recv);
+    ref L.c.nFlags.set(inner, L.c.nFlags.get(inner) & (checker.NF_SAFE ^ -1));
+    ref L.c.nRecv.set(inner, lexpr.newPlace(ref L, o, L.c.ty.elem[xt], recv));
     let dst = lexpr.valueBegin(ref L, rt);
     let has = lstmt.nullHas(ref L, o, xt);
     let yes = ref L.newBlock();
@@ -475,7 +475,7 @@ fn safeBuiltinCall(ref lower.Lower L, int call) : lower.Lval {
 
 // cCallExpr calls a function of an imported C header.
 fn cCallExpr(ref lower.Lower L, int call) : lower.Lval {
-    let s = L.c.nRef3[call];
+    let s = L.c.nRef3.get(call);
     var ps = List<int>();
     let params = L.c.cst.sParams[s];
     var i = 0;
@@ -583,7 +583,7 @@ fn fnValue(ref lower.Lower L, int fi) : lower.Lval {
 }
 
 fn lambdaExpr(ref lower.Lower L, int l) : lower.Lval {
-    let ctx = L.c.nRef3[l];
+    let ctx = L.c.nRef3.get(l);
     let ft = L.c.tyOf(l);
     let caps = lstmt.sortedSyms(L.c.cxCaptures[ctx]);
     var f = L.lamFn.get(l);
@@ -722,7 +722,7 @@ fn arrayLitExpr(ref lower.Lower L, int a) : lower.Lval {
             ref newArgs.push(ref L.iconst(ir.I64, L.c.tr.count(a)));
         }
         let lst = callFiVals(ref L, listNew, newArgs).v;
-        let push = L.c.nInst2[a];
+        let push = L.c.nInst2.get(a);
         var i = 0;
         while i < L.c.tr.count(a) {
             let el = L.c.tr.kid(a, i);
@@ -899,7 +899,7 @@ fn spawnExpr(ref lower.Lower L, int call, int taskT) : lower.Lval {
     var argExprs = List<int>();
     if L.c.nKind[call] == checker.CK_METHOD {
         ref argTypes.push(L.c.fiSelf[fi]);
-        ref argExprs.push(L.c.nRecv[call]);
+        ref argExprs.push(L.c.nRecv.get(call));
     }
     let finals = L.c.l1(call);
     var i = 0;
@@ -1007,7 +1007,7 @@ fn matchInto(ref lower.Lower L, int m, int dst) {
         ai += 1;
         let body = ref L.newBlock();
         let next = ref L.newBlock();
-        let guard = L.c.tr.e[arm];
+        let guard = L.c.tr.e.get(arm);
         let np = L.c.tr.count(arm);
         // pattern alternatives
         var pi = 0;
@@ -1113,7 +1113,7 @@ fn patTest(ref lower.Lower L, int p, int st, int sp, int yes, int no) {
         let s = ref L.scalarOf(st);
         let x = ref L.load(s, sp);
         let lo = lexpr.scalar(ref L, L.c.nRef[p]);
-        let hi = lexpr.scalar(ref L, L.c.nRef2[p]);
+        let hi = lexpr.scalar(ref L, L.c.nRef2.get(p));
         let ut = L.c.ty.underRanged(st);
         let c1 = lexpr.cmpScalars(ref L, 41, ut, x, lo);
         let c2 = lexpr.cmpScalars(ref L, if L.c.tr.c[p] == 1 { 40 } else { 30 }, ut, x, hi);
@@ -1122,7 +1122,7 @@ fn patTest(ref lower.Lower L, int p, int st, int sp, int yes, int no) {
         return;
     }
     if k == ast.N_PNAME {
-        if L.c.nSym2[p] >= 0 {
+        if L.c.nSym2.get(p) >= 0 {
             if L.c.ty.kind[st] == types.T_NULLABLE {
                 let has = lstmt.nullHas(ref L, sp, st);
                 ref L.branch(has, yes, no);
@@ -1147,7 +1147,7 @@ fn patTest(ref lower.Lower L, int p, int st, int sp, int yes, int no) {
 
 fn bindPat(ref lower.Lower L, int p, int st, int sp) {
     if L.c.tr.kind[p] != ast.N_PNAME { return; }
-    let all = L.c.nSym2[p];
+    let all = L.c.nSym2.get(p);
     if all >= 0 {
         ref L.fs.bind.put(all, sp);
         return;
@@ -1272,8 +1272,8 @@ fn convCheck(ref lower.Lower L, int v, int from, int to, int display) {
 fn arg0(ref lower.Lower L, int call) : int { L.c.l1(call)[0] }
 
 fn builtinCall(ref lower.Lower L, int call) : lower.Lval {
-    let b = L.c.nStr[call];
-    let recv = L.c.nRecv[call];
+    let b = L.c.nStr.get(call);
+    let recv = L.c.nRecv.get(call);
     if b == "str" {
         let t = L.c.finalType(recv);
         let p = lexpr.placePtr(ref L, recv);
@@ -1447,7 +1447,7 @@ fn wrapClampCheck(ref lower.Lower L, int call) : lower.Lval {
     var ilo = 0;
     var ihi = 0;
     let isF = L.c.ty.isFloat(to);
-    let b = L.c.nStr[call];
+    let b = L.c.nStr.get(call);
     if L.c.ty.kind[to] == types.T_RANGED {
         let ri = L.c.ty.info[to];
         if L.c.ty.rIsF[ri] {
@@ -1949,7 +1949,7 @@ fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
 }
 
 fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
-    let b = L.c.nStr[call];
+    let b = L.c.nStr.get(call);
     let finals = L.c.l1(call);
     let convTo = L.c.nRef[call];
     if b == "mem.alloc" {

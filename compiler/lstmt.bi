@@ -835,7 +835,7 @@ fn call2(ref lower.Lower L, int fi, int a, int b) : int {
 fn forStmt(ref lower.Lower L, int v) {
     let how = L.c.nKind[v];
     let itSym = L.c.nSym[v];
-    let idxSym = L.c.nSym2[v];
+    let idxSym = L.c.nSym2.get(v);
     let elem = L.c.nRef[v];
     pushFrame(ref L, lower.FR_SCOPE);
     let body = ref L.newBlock();
@@ -863,7 +863,7 @@ fn forStmt(ref lower.Lower L, int v) {
             let z = ref L.i64(0);
             ref L.store(idxVar, z);
         }
-        if L.c.tr.d[v] != 1 {
+        if L.c.tr.d.get(v) != 1 {
             let head = ref L.newBlock();
             ref L.jump(head);
             ref L.setBlock(head);
@@ -937,7 +937,7 @@ fn forStmt(ref lower.Lower L, int v) {
             let off = ref L.emit2(ir.OP_MUL, ir.I64, i2, esv);
             ep = ref L.emit2(ir.OP_PTRADD, ir.PTR, coll, off);
         } else {
-            let slotFi = L.c.nInst2[v];
+            let slotFi = L.c.nInst2.get(v);
             ep = call2(ref L, slotFi, lexpr.recvFromPtr(ref L, slotFi, coll), i2);
         }
         ref L.fs.bind.put(itSym, ep);
@@ -1080,7 +1080,7 @@ fn parOption(view lower.Lower L, int v, view str name) : int {
 fn envAt(ref lower.Lower L, int env, int off) : int { ref L.ptrAdd(env, off) }
 
 fn parFor(ref lower.Lower L, int v) {
-    let ctx = L.c.nRef3[v];
+    let ctx = L.c.nRef3.get(v);
     let caps = sortedSyms(L.c.cxCaptures[ctx]);
     let iters = forIters(L, v);
     let twoD = iters.len() == 2;
@@ -1088,7 +1088,7 @@ fn parFor(ref lower.Lower L, int v) {
     let reduce = reduceClauses(L, v);
     let tile = parOption(L, v, "tile");
     let tileW = if tile >= 0 { L.c.nRef[tile] } else { 0 };
-    let tileH = if tile >= 0 { L.c.nRef2[tile] } else { 0 };
+    let tileH = if tile >= 0 { L.c.nRef2.get(tile) } else { 0 };
     let chunkOpt = parOption(L, v, "chunk");
     L.labelN += 1;
     // env layout: [caps ptrs...][lo0][lo1][coll][red ptr, init]...
@@ -1141,7 +1141,7 @@ fn parFor(ref lower.Lower L, int v) {
     i = 0;
     while i < reduce.len() {
         let r = reduce[i];
-        let inner = L.c.nSym2[r];
+        let inner = L.c.nSym2.get(r);
         let acc = ref L.allocaT(L.c.syType[L.c.nSym[r]]);
         ref L.fs.locals.put(inner, acc);
         let ip = envAt(ref L, env, redInit[i]);
@@ -1187,7 +1187,7 @@ fn parFor(ref lower.Lower L, int v) {
         bindRangeVar(ref L, L.c.nSym[iters[0]], elem, sx);
         let yl = ref L.load(ir.I64, yv);
         let sy = ref L.emit2(ir.OP_ADD, ir.I64, lo1, yl);
-        bindRangeVar(ref L, L.c.nSym[iters[1]], L.c.nRef2[v], sy);
+        bindRangeVar(ref L, L.c.nSym[iters[1]], L.c.nRef2.get(v), sy);
         loopFrame(ref L, exit, cont);
         blockInto(ref L, forBody(L, v), -1);
         ref L.jump(cont);
@@ -1227,7 +1227,7 @@ fn parFor(ref lower.Lower L, int v) {
         } else if how == cstmt.HOW_INDEX {
             let cp = envAt(ref L, env, collOff);
             let coll = ref L.load(ir.PTR, cp);
-            let slotFi = L.c.nInst2[v];
+            let slotFi = L.c.nInst2.get(v);
             let ep = call2(ref L, slotFi, lexpr.recvFromPtr(ref L, slotFi, coll), ii);
             ref L.fs.bind.put(L.c.nSym[v], ep);
         }
@@ -1289,7 +1289,7 @@ fn parFor(ref lower.Lower L, int v) {
             let symT = L.c.syType[L.c.nSym[it]];
             let lox = if i == 0 { L.c.tr.a[v] } else { L.c.tr.a[L.c.tr.a[it]] };
             let hix = if i == 0 { L.c.tr.b[v] } else { L.c.tr.b[L.c.tr.a[it]] };
-            let incl = if i == 0 { L.c.tr.d[v] == 1 } else { L.c.tr.c[L.c.tr.a[it]] == 1 };
+            let incl = if i == 0 { L.c.tr.d.get(v) == 1 } else { L.c.tr.c[L.c.tr.a[it]] == 1 };
             let a = toI64(ref L, lexpr.scalar(ref L, lox), symT);
             let b = toI64(ref L, lexpr.scalar(ref L, hix), symT);
             let lp = envAt(ref L, envP, if i == 0 { lo0Off } else { lo1Off });
@@ -1435,7 +1435,7 @@ fn reduceIdentity(ref lower.Lower L, int r, int acc, int init) {
     let t = L.c.syType[L.c.nSym[r]];
     let st = ref L.scalarOf(t);
     let scalar = st >= 0;
-    let op = L.c.tr.s2[r];
+    let op = L.c.tr.s2.get(r);
     if op == "+" || op == "|" || op == "^" || op == "||" {
         if scalar {
             let z = zeroScalar(ref L, st);
@@ -1468,7 +1468,7 @@ fn reduceIdentity(ref lower.Lower L, int r, int acc, int init) {
 fn reduceCombine(ref lower.Lower L, int r, int acc, int part) {
     let t = L.c.syType[L.c.nSym[r]];
     let st = ref L.scalarOf(t);
-    let op = L.c.tr.s2[r];
+    let op = L.c.tr.s2.get(r);
     if st >= 0 {
         let a = ref L.load(st, acc);
         let b = ref L.load(st, part);

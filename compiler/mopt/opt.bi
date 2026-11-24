@@ -1015,32 +1015,36 @@ fn renumberBlocks(ref ir.Func f) {
 }
 
 // dropSigs drops the call signatures no value names (lowering makes one
-// per call, and inlining copies the callee's) and renumbers the rest in
-// order.
+// per call, and inlining copies the callee's) and those equal to an
+// earlier one, and renumbers the rest in order: a function's calls share a
+// few signatures (#513).
 fn dropSigs(ref ir.Func f) {
     let n = f.sigs.len();
     if n == 0 { return; }
     var keep = util.bools(n, false);
-    var m = 0;
     for s in f.vSig {
-        if s >= 0 && !keep[s] {
-            keep[s] = true;
-            m += 1;
-        }
+        if s >= 0 { keep[s] = true; }
     }
-    if m == n { return; }
     var nm = util.ints(n, -1);
-    var sigs = List<ir.Sig>.withCapacity(m);
+    var seen = Map<ir.Sig, int>();
+    var sigs = List<ir.Sig>();
     var s = 0;
     while s < n {
         if keep[s] {
-            nm[s] = sigs.len();
-            ref sigs.push(mem.take(f.sigs[s]));
+            let have = seen.get(f.sigs[s]);
+            if have != null {
+                nm[s] = have;
+            } else {
+                nm[s] = sigs.len();
+                ref seen.set(f.sigs[s], nm[s]);
+                ref sigs.push(mem.take(f.sigs[s]));
+            }
         }
         s += 1;
     }
     f.sigs = sigs;
-    remapIds(ref f.vSig, nm);
+    // every signature named and none equal to another keeps the numbers
+    if f.sigs.len() < n { remapIds(ref f.vSig, nm); }
 }
 
 fn markKept(ref List<bool> keep, ref List<int> work, int v) {

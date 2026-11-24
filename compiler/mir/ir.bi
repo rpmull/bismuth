@@ -780,6 +780,35 @@ impl Func {
     fn numValues(view self) : int { self.vOp.len() }
     fn numBlocks(view self) : int { self.bKind.len() }
 
+    // compact gives back the room the value and block tables grew beyond
+    // their lengths (a list doubles as it grows, so up to half of each is
+    // spare). Lowering calls it on each function it finishes, so the next
+    // one reuses that room while the whole module is held at once (#513).
+    fn compact(ref self) {
+        ref self.blocks.shrinkToFit();
+        ref self.sigs.shrinkToFit();
+        ref self.vOp.shrinkToFit();
+        ref self.vType.shrinkToFit();
+        ref self.vArgs.shrinkToFit();
+        ref self.vBlock.shrinkToFit();
+        ref self.vAuxInt.shrinkToFit();
+        ref self.vAuxFloat.shrinkToFit();
+        ref self.vAux2.shrinkToFit();
+        ref self.vSym.shrinkToFit();
+        ref self.vSig.shrinkToFit();
+        ref self.vPos.shrinkToFit();
+        ref self.vUses.shrinkToFit();
+        ref self.bKind.shrinkToFit();
+        ref self.bValues.shrinkToFit();
+        for vs in ref self.bValues { ref vs.shrinkToFit(); }
+        ref self.bControls.shrinkToFit();
+        ref self.bSuccs.shrinkToFit();
+        ref self.bPreds.shrinkToFit();
+        ref self.bSwitchVals.shrinkToFit();
+        ref self.bLikely.shrinkToFit();
+        ref self.bPos.shrinkToFit();
+    }
+
     fn newBlock(ref self, int kind) : int {
         let b = self.bKind.len();
         ref self.bKind.push(kind);

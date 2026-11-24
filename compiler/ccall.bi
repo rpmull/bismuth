@@ -375,7 +375,7 @@ fn checkCall1(ref checker.Checker c, int call, int want) : int {
                 j += 1;
             }
             var t = ref c.typeFromSym(s, targs, fnx);
-            c.tr.lcount2[call] = 0; // they belonged to the type
+            ref c.tr.lcount2.set(call, 0); // they belonged to the type
             if targs.len() == 0 {
                 let d = c.syTypeDecl[s];
                 if d >= 0 && c.tr.kind[d] == ast.N_STRUCT && c.typeParamCount(d) > 0 {
@@ -467,7 +467,7 @@ fn cfnCall(ref checker.Checker c, int call, int callee, int ft) : int {
         ref c.errf(call, "calling a C function pointer requires unsafe");
     }
     c.nKind[call] = checker.CK_CFN;
-    c.nRef3[call] = callee;
+    ref c.nRef3.set(call, callee);
     var si = newSig();
     si.ret = c.ty.elem[ft];
     si.variadic = c.ty.flags[ft] & types.CF_VARIADIC != 0;
@@ -495,7 +495,7 @@ fn closureCall(ref checker.Checker c, int call, int callee) : int {
         return types.K_VOID;
     }
     c.nKind[call] = checker.CK_CLOSURE;
-    c.nRef3[call] = callee;
+    ref c.nRef3.set(call, callee);
     var si = newSig();
     si.ptypes = c.ty.listOf(ct);
     si.ret = c.ty.elem[ct];
@@ -546,7 +546,7 @@ fn memberCall(ref checker.Checker c, int call, int m, int want) : int {
             }
             let t = ref c.typeFromSym(s, targs, m);
             ref c.setTy(m, ref c.ty.mkTypeVal(t));
-            c.tr.lcount2[call] = 0;
+            ref c.tr.lcount2.set(call, 0);
             return typeCall(ref c, call, t, want);
         }
         ref c.errf(m, "{c.mName[md]}.{name} is not callable");
@@ -1129,8 +1129,8 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
     if m >= 0 {
         let mx = c.tr.a[m];
         c.nKind[call] = checker.CK_METHOD;
-        c.nRecv[call] = mx;
-        c.nMode[call] = c.tr.c[fd];
+        ref c.nRecv.set(call, mx);
+        ref c.nMode.set(call, c.tr.c[fd]);
         let via = c.l3(call);
         if c.tr.c[fd] == ast.M_REF {
             if !refMarked(c, call) {
@@ -1164,7 +1164,7 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
                 ref c.errf(call, "cannot call a mutating method through ?.");
             }
 
-        } else if refMarked(c, call) && !(c.tr.kind[mx] == ast.N_CALL && c.hasFlag(mx, NF_REFCHAIN) && c.nMode[mx] == ast.M_REF) {
+        } else if refMarked(c, call) && !(c.tr.kind[mx] == ast.N_CALL && c.hasFlag(mx, NF_REFCHAIN) && c.nMode.get(mx) == ast.M_REF) {
             // (a ref meant for a mutating receiver call was reported there)
             ref c.warnf(call, "{c.tr.s[fd]} does not mutate its receiver; drop the ref");
         }
@@ -1216,8 +1216,8 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
         if recv >= 0 && c.ty.kind[recv] == types.T_STRUCT && !c.hasFlag(call, checker.NF_SUPER) {
             let sl = virtualSlot(ref c, recv, fd);
             if sl >= 0 {
-                c.nRef3[call] = sl;
-                c.nRef2[call] = recv;
+                ref c.nRef3.set(call, sl);
+                ref c.nRef2.set(call, recv);
             }
         }
     }
@@ -1534,7 +1534,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
                 c.tr.a[sp] = a;
                 ref c.grow();
                 ref c.setTy(sp, c.tyOf(a));
-                c.nRef2[sp] = -c.spawns.len() - 1;
+                ref c.nRef2.set(sp, -c.spawns.len() - 1);
                 ref c.spawns.push(sp);
                 continue;
             }
@@ -1693,7 +1693,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
     ref c.setL2(call, modes);
     let places = refPlaces(c, call);
     if c.iterating.len() > 0 || c.slices.len() > 0 {
-        if c.nKind[call] == checker.CK_CLOSURE { cstmt.checkLambdaCallChanges(ref c, c.nRef3[call], call); }
+        if c.nKind[call] == checker.CK_CLOSURE { cstmt.checkLambdaCallChanges(ref c, c.nRef3.get(call), call); }
         for a in c.l1(call) {
             if a >= 0 && c.tyOf(a) >= 0 && c.ty.kind[c.tyOf(a)] == types.T_FUNC { cstmt.checkLambdaCallChanges(ref c, a, a); }
         }
@@ -1794,9 +1794,9 @@ fn builtinMethod(ref checker.Checker c, int call, int m, int recv, int want) : i
             return -1;
         }
         c.nKind[call] = checker.CK_BUILTIN;
-        c.nStr[call] = "str";
-        c.nRecv[call] = c.tr.a[m];
-        c.nMode[call] = ast.M_VIEW;
+        ref c.nStr.set(call, "str");
+        ref c.nRecv.set(call, c.tr.a[m]);
+        ref c.nMode.set(call, ast.M_VIEW);
         c.outOk = true;
         return types.K_STR;
     }
@@ -1806,9 +1806,9 @@ fn builtinMethod(ref checker.Checker c, int call, int m, int recv, int want) : i
             return -1;
         }
         c.nKind[call] = checker.CK_BUILTIN;
-        c.nStr[call] = "hash";
-        c.nRecv[call] = c.tr.a[m];
-        c.nMode[call] = ast.M_VIEW;
+        ref c.nStr.set(call, "hash");
+        ref c.nRecv.set(call, c.tr.a[m]);
+        ref c.nMode.set(call, ast.M_VIEW);
         c.outOk = true;
         return types.K_U64;
     }
@@ -1819,9 +1819,9 @@ fn builtinMethod(ref checker.Checker c, int call, int m, int recv, int want) : i
         }
         checkPlainData(ref c, recv, call);
         c.nKind[call] = checker.CK_BUILTIN;
-        c.nStr[call] = "bytes";
-        c.nRecv[call] = c.tr.a[m];
-        c.nMode[call] = ast.M_VIEW;
+        ref c.nStr.set(call, "bytes");
+        ref c.nRecv.set(call, c.tr.a[m]);
+        ref c.nMode.set(call, ast.M_VIEW);
         c.outOk = true;
         return ref c.ty.mkArray(c.ty.sSize[c.ty.info[recv]], types.K_U8);
     }
@@ -1949,7 +1949,7 @@ fn builtinStatic(ref checker.Checker c, int call, int m, int t, int want) : int 
             }
         }
         c.nKind[call] = checker.CK_BUILTIN;
-        c.nStr[call] = name;
+        ref c.nStr.set(call, name);
         c.nRef[call] = t;
         if c.tr.count(call) != 1 {
             ref c.errf(call, "{c.typeStr(t)}.{name} takes one value");
@@ -1992,7 +1992,7 @@ fn builtinStatic(ref checker.Checker c, int call, int m, int t, int want) : int 
         }
         checkPlainData(ref c, t, call);
         c.nKind[call] = checker.CK_BUILTIN;
-        c.nStr[call] = "fromBytes";
+        ref c.nStr.set(call, "fromBytes");
         c.nRef[call] = t;
         if c.tr.count(call) != 1 {
             ref c.errf(call, "fromBytes takes one byte buffer");
@@ -2489,7 +2489,7 @@ fn intrIntArg(ref checker.Checker c, int call, int i) {
 
 fn intrinsicCall(ref checker.Checker c, int call, str mod, str name, int want) : int {
     c.nKind[call] = checker.CK_BUILTIN;
-    c.nStr[call] = "{mod}.{name}";
+    ref c.nStr.set(call, "{mod}.{name}");
     let t = intrinsicBody(ref c, call, mod, name, want);
     // Go's deferred setFinal: the arguments are appended to call.Final
     var fin = c.l1(call);

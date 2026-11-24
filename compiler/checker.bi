@@ -381,21 +381,22 @@ struct Checker {
     List<str> cvS;
     List<int> cvX;
 
-    // node annotations
+    // node annotations: a list per annotation most nodes have, a sparse
+    // column (util.SparseInts) for those few nodes set (#513)
     List<int> nT;
-    List<int> nTo;
+    util.SparseInts nTo;
     List<int> nSym;
-    List<int> nSym2;
+    util.SparseInts nSym2;
     List<int> nInst;
-    List<int> nInst2;
+    util.SparseInts nInst2;
     List<int> nKind;
     List<int> nRef;
-    List<int> nRef2;
-    List<int> nRef3;
-    List<int> nRecv;
-    List<int> nMode;
-    List<str> nStr;
-    List<int> nFlags;
+    util.SparseInts nRef2;
+    util.SparseInts nRef3;
+    util.SparseInts nRecv;
+    util.SparseInts nMode;
+    util.SparseStrs nStr;
+    util.SparseInts nFlags;
     // the node's four pool lists (l1..l4): -1, or where its eight
     // (start, count) words begin in nLHdr; most nodes have none
     List<int> nLx;
@@ -453,8 +454,8 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), iterating: List<int>(), slices: List<int>(), links: List<str>(),
         structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
         cvKind: List<int>(), cvI: List<int>(), cvU: List<bool>(), cvF: List<f64>(), cvB: List<bool>(), cvS: List<str>(), cvX: List<int>(),
-        nT: List<int>(), nTo: List<int>(), nSym: List<int>(), nSym2: List<int>(), nInst: List<int>(), nInst2: List<int>(), nKind: List<int>(),
-        nRef: List<int>(), nRef2: List<int>(), nRef3: List<int>(), nRecv: List<int>(), nMode: List<int>(), nStr: List<str>(), nFlags: List<int>(),
+        nT: List<int>(), nTo: util.SparseInts.new(-1), nSym: List<int>(), nSym2: util.SparseInts.new(-1), nInst: List<int>(), nInst2: util.SparseInts.new(-1), nKind: List<int>(),
+        nRef: List<int>(), nRef2: util.SparseInts.new(-1), nRef3: util.SparseInts.new(-1), nRecv: util.SparseInts.new(-1), nMode: util.SparseInts.new(0), nStr: util.SparseStrs.new(), nFlags: util.SparseInts.new(0),
         nLx: List<int>(), nLHdr: List<int>(), pool: List<int>(),
         sh: sir.newSh(), shOuts: List<sir.Out>(), shaders: util.IntMap.new(), shBinModes: 0, shBinIDs: List<str>(),
         out1: 0, out2: 0, outOk: false, outStr: "", implBoundMiss: "",
@@ -550,7 +551,7 @@ impl Checker {
 
     // finalType is the type an expression ends up as: its conversion, or
     // its own type.
-    fn finalType(view self, int e) : int { if self.nTo[e] >= 0 { self.nTo[e] } else { self.nT[e] } }
+    fn finalType(view self, int e) : int { if self.nTo.get(e) >= 0 { self.nTo.get(e) } else { self.nT[e] } }
 
     // posStr renders a node's position as file:line:col.
     fn posStr(view self, int node) : str {
@@ -813,19 +814,10 @@ impl Checker {
         let n = self.tr.kind.len();
         while self.nT.len() < n {
             ref self.nT.push(-1);
-            ref self.nTo.push(-1);
             ref self.nSym.push(-1);
-            ref self.nSym2.push(-1);
             ref self.nInst.push(-1);
-            ref self.nInst2.push(-1);
             ref self.nKind.push(0);
             ref self.nRef.push(-1);
-            ref self.nRef2.push(-1);
-            ref self.nRef3.push(-1);
-            ref self.nRecv.push(-1);
-            ref self.nMode.push(0);
-            ref self.nStr.push("");
-            ref self.nFlags.push(0);
             ref self.nLx.push(-1);
         }
     }
@@ -882,15 +874,15 @@ impl Checker {
         out
     }
 
-    fn hasFlag(view self, int n, int f) : bool { self.nFlags[n] & f != 0 }
-    fn setFlag(ref self, int n, int f) { self.nFlags[n] = self.nFlags[n] | f; }
+    fn hasFlag(view self, int n, int f) : bool { self.nFlags.get(n) & f != 0 }
+    fn setFlag(ref self, int n, int f) { ref self.nFlags.set(n, self.nFlags.get(n) | f); }
 
     // ty and setTy are an expression's own type (EB.T); conv and setConv
     // the type its context converts it to (EB.To).
     fn tyOf(view self, int n) : int { self.nT[n] }
     fn setTy(ref self, int n, int t) { self.nT[n] = t; }
-    fn conv(view self, int n) : int { self.nTo[n] }
-    fn setConv(ref self, int n, int t) { self.nTo[n] = t; }
+    fn conv(view self, int n) : int { self.nTo.get(n) }
+    fn setConv(ref self, int n, int t) { ref self.nTo.set(n, t); }
 
     // ---------------------------------------------------------------- constants
 
@@ -1294,7 +1286,7 @@ impl Checker {
     }
 
     fn collectImport(ref self, int m, int imp) {
-        let alias = self.tr.s2[imp];
+        let alias = self.tr.s2.get(imp);
         if self.tr.f[imp] == 1 {
             let cm = cimport.importC(ref self, imp, m);
             if cm >= 0 {
@@ -1675,7 +1667,7 @@ impl Checker {
     // (an impl's include the implicit ones registerImpl found).
     fn typeParamNames(view self, int decl) : List<str> {
         var out = List<str>();
-        let h = self.tr.e[decl];
+        let h = self.tr.e.get(decl);
         if h >= 0 {
             var i = 0;
             while i < self.tr.count(h) {
@@ -1691,7 +1683,7 @@ impl Checker {
     // typeParamNodes lists the N_TYPEPARAM nodes of a declaration.
     fn typeParamNodes(view self, int decl) : List<int> {
         var out = List<int>();
-        let h = self.tr.e[decl];
+        let h = self.tr.e.get(decl);
         if h >= 0 {
             var i = 0;
             while i < self.tr.count(h) {
@@ -1703,7 +1695,7 @@ impl Checker {
     }
 
     fn typeParamCount(view self, int decl) : int {
-        let h = self.tr.e[decl];
+        let h = self.tr.e.get(decl);
         var n = if h >= 0 { self.tr.count(h) } else { 0 };
         let x = self.implExtra.get(decl);
         if x >= 0 { n += self.implExtraNames[x].len(); }
@@ -1766,7 +1758,7 @@ impl Checker {
         } else {
             let target = self.tr.a[id];
             // impl List<T> where T is not a known type: T is an impl type parameter
-            if self.isTyName(target) && self.tr.e[id] < 0 {
+            if self.isTyName(target) && self.tr.e.get(id) < 0 {
                 var extra = List<str>();
                 let save = self.mod;
                 self.mod = self.modOf(id);
@@ -2053,7 +2045,7 @@ impl Checker {
             } else {
                 self.ty.rLo[ri] = self.cvI[lo];
                 self.ty.rHi[ri] = self.cvI[hi];
-                if self.tr.d[d] != 1 { self.ty.rHi[ri] -= 1; }
+                if self.tr.d.get(d) != 1 { self.ty.rHi[ri] -= 1; }
                 if self.ty.rLo[ri] > self.ty.rHi[ri] { ref self.errf(d, "empty range {self.ty.rLo[ri]}..={self.ty.rHi[ri]}"); }
             }
             self.syTypeVal[sym] = r;
@@ -2096,7 +2088,7 @@ impl Checker {
         let s = ref self.ty.newStruct(d, self.modOf(d), name, args);
         let si = self.ty.info[s];
         self.ty.sPacked[si] = self.tr.f[d] & ast.ST_PACKED != 0;
-        self.ty.sEndian[si] = self.tr.s2[d];
+        self.ty.sEndian[si] = self.tr.s2.get(d);
         self.ty.sSize[si] = -1;
         ref self.ty.intern.put(key, s);
         if ref self.tooDeep(d, args, "struct") {
@@ -2285,7 +2277,7 @@ impl Checker {
             i += 1;
             if self.tr.kind[fd] != ast.N_FIELDDECL { continue; }
             if self.tr.s[fd] == "" {
-                if self.tr.d[fd] >= 0 { pad += self.tr.d[fd]; }
+                if self.tr.d.get(fd) >= 0 { pad += self.tr.d.get(fd); }
                 continue;
             }
             let ft = ref self.resolveType(self.tr.a[fd]);
@@ -2517,7 +2509,7 @@ impl Checker {
                 }
                 continue;
             }
-            if self.tr.e[fd] >= 0 {
+            if self.tr.e.get(fd) >= 0 {
                 ref self.errf(fd, "virtual fn {name} cannot have type parameters");
                 continue;
             }
@@ -2848,13 +2840,13 @@ impl Checker {
                 while di < self.tr.count(f) {
                     let d = self.tr.kid(f, di);
                     di += 1;
-                    if self.tr.kind[d] == ast.N_FN && self.tr.e[d] < 0 { ref self.instFn(d, ref self.newEnv(), -1, d); }
+                    if self.tr.kind[d] == ast.N_FN && self.tr.e.get(d) < 0 { ref self.instFn(d, ref self.newEnv(), -1, d); }
                 }
                 di = 0;
                 while di < self.tr.count(f) {
                     let d = self.tr.kid(f, di);
                     di += 1;
-                    if self.tr.kind[d] == ast.N_STRUCT && self.tr.e[d] < 0 {
+                    if self.tr.kind[d] == ast.N_STRUCT && self.tr.e.get(d) < 0 {
                         let st = ref self.instStruct(d, List<int>());
                         ref self.resolveStruct(st);
                         ref self.structHooks(st);
@@ -2865,7 +2857,7 @@ impl Checker {
                 while di < self.tr.count(f) {
                     let d = self.tr.kid(f, di);
                     di += 1;
-                    if self.tr.kind[d] == ast.N_ENUM && self.tr.e[d] < 0 {
+                    if self.tr.kind[d] == ast.N_ENUM && self.tr.e.get(d) < 0 {
                         let et = ref self.instEnum(d, List<int>());
                         ref self.resolveEnum(et);
                         // lays it out, reporting one that contains itself by value
@@ -2891,7 +2883,7 @@ impl Checker {
                     while i < self.tr.count(d) {
                         let fd = self.tr.kid(d, i);
                         i += 1;
-                        if self.tr.kind[fd] == ast.N_FN && self.tr.e[fd] < 0 { ref self.instFn(fd, ref self.newEnv(), selfT, fd); }
+                        if self.tr.kind[fd] == ast.N_FN && self.tr.e.get(fd) < 0 { ref self.instFn(fd, ref self.newEnv(), selfT, fd); }
                     }
                     self.mod = saveMod;
                     self.env = saveEnv;
@@ -3203,7 +3195,7 @@ impl Checker {
         let id = ref self.tr.node(k, self.tr.pos[n]);
         self.tr.f[id] = self.tr.f[n];
         self.tr.s[id] = self.tr.s[n];
-        self.tr.s2[id] = self.tr.s2[n];
+        ref self.tr.s2.set(id, self.tr.s2.get(n));
         // children first: a slot may name one of them (N_INDEX's b is its
         // first index), and must then name the same clone
         var orig = List<int>();
@@ -3221,10 +3213,10 @@ impl Checker {
             }
             ref self.tr.setList(id, kids);
         }
-        if self.tr.lcount2[n] > 0 {
+        if self.tr.lcount2.get(n) > 0 {
             var kids = List<int>();
             var i = 0;
-            while i < self.tr.lcount2[n] {
+            while i < self.tr.lcount2.get(n) {
                 let x = self.tr.kid2(n, i);
                 let cx = ref self.cloneNode(x);
                 ref kids.push(cx);
@@ -3241,11 +3233,11 @@ impl Checker {
         self.tr.b[id] = b;
         let c = ref self.cloneSlotIn(self.tr.c[n], vs & 4 != 0, orig, copies);
         self.tr.c[id] = c;
-        let d = ref self.cloneSlotIn(self.tr.d[n], vs & 8 != 0, orig, copies);
-        self.tr.d[id] = d;
-        let e = ref self.cloneSlotIn(self.tr.e[n], vs & 16 != 0, orig, copies);
-        self.tr.e[id] = e;
-        if k == ast.N_FN || k == ast.N_LAMBDA { self.tr.d[id] = self.tr.kind.len(); }
+        let d = ref self.cloneSlotIn(self.tr.d.get(n), vs & 8 != 0, orig, copies);
+        ref self.tr.d.set(id, d);
+        let e = ref self.cloneSlotIn(self.tr.e.get(n), vs & 16 != 0, orig, copies);
+        ref self.tr.e.set(id, e);
+        if k == ast.N_FN || k == ast.N_LAMBDA { ref self.tr.d.set(id, self.tr.kind.len()); }
         id
     }
 
