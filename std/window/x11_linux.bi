@@ -53,6 +53,7 @@ struct X11 {
     XText text;             // text_x11_linux.bi
     XIbus ibus;             // the input method: ibus_linux.bi
     XDisp disp;             // state, fullscreen, monitors: display_x11_linux.bi
+    XPtr ptr;               // pointer lock: pointer_x11_linux.bi
     bool focused;           // no FocusOut since the last FocusIn (true at first)
 }
 
@@ -83,6 +84,7 @@ fn x11Zero() : X11 unsafe {
         text: xtextZero(),
         ibus: xibusZero(),
         disp: xdispZero(),
+        ptr: xptrZero(),
         focused: true,
     }
 }
@@ -233,6 +235,7 @@ fn x11Pump(*State s) unsafe {
         handleXEvent(s, e);
         cFree(e);
     }
+    x11Recenter(s);
     ibusPump(s);
 }
 
@@ -279,15 +282,17 @@ fn handleXEvent(*State s, *u8 e) unsafe {
             else { push(s, Event.MouseDown(xButton(detail))); }
         },
         5 => if detail < 4 || detail > 7 { push(s, Event.MouseUp(xButton(detail))); },
-        6 => push(s, Event.MouseMove(f32(i16At(e, 24)), f32(i16At(e, 26)))),
+        6 => x11Motion(s, i16At(e, 24), i16At(e, 26)),
         9 => {
             pushFocus(s, true);
             s[0].sys.x.focused = true;
+            x11PointerFocus(s, true);
             ibusFocus(s, s[0].textInput);
         },
         10 => {
             pushFocus(s, false);
             s[0].sys.x.focused = false;
+            x11PointerFocus(s, false);
             ibusFocus(s, false);
             composeResetState(s, mem.addr(s[0].sys.compose));
         },

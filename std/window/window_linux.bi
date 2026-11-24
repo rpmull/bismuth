@@ -125,6 +125,16 @@ fn sysSetSize(*State s, int w, int h) unsafe {
     if s[0].sys.wayland { wlSetSize(s, w, h); } else { x11SetSize(s, w, h); }
 }
 
+fn sysPointerLock(*State s, bool on) : bool unsafe {
+    if s[0].sys.wayland { return wlPointerLock(s, on); }
+    x11PointerLock(s, on)
+}
+
+fn sysWarpPointer(*State s, f32 x, f32 y) : bool unsafe {
+    if s[0].sys.wayland { return wlWarpPointer(s, x, y); }
+    x11WarpPointer(s, x, y)
+}
+
 fn sysNative(*State s) : Native unsafe {
     if s[0].sys.wayland { return wlNative(s); }
     x11Native(s)

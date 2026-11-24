@@ -22,7 +22,7 @@
 //   dead-key composition are not reported yet.
 // - The pointer: a cursor from libwayland-cursor's default theme when that
 //   library is there; scrolling in wheel notches (axis_discrete), or in
-//   10-pixel steps for touchpads.
+//   10-pixel steps for touchpads. Pointer lock: pointer_wayland_linux.bi.
 // - Scale: the window draws at the compositor's preferred buffer scale
 //   (wl_surface.preferred_buffer_scale, else the largest scale of the
 //   outputs the surface is on), so sizes and positions are framebuffer
@@ -110,6 +110,11 @@ struct Wl {
     *u8 keyboard;
     *u8 decoManager;
     *u8 textInputManager;
+    *u8 relativeManager;   // pointer lock: pointer_wayland_linux.bi
+    *u8 constraints;
+    *u8 relativePointer;
+    *u8 lockedPointer;
+    bool locked;           // the compositor said locked
     *u8 surface;
     *u8 xdgSurface;
     *u8 toplevel;
@@ -298,6 +303,7 @@ fn wlOpen(*State s, Options o) : void ! WindowError unsafe {
     w[0].ifPointer = wlIface(lib, "wl_pointer_interface", ref missing);
     w[0].ifKeyboard = wlIface(lib, "wl_keyboard_interface", ref missing);
     let ifOutput = wlIface(lib, "wl_output_interface", ref missing);
+    let ifRegion = wlIface(lib, "wl_region_interface", ref missing);
     if missing != "" {
         // wl_proxy_marshal_flags came with libwayland 1.20 (2021)
         return WindowError.NoDisplay("libwayland-client.so.0 lacks {missing}");
@@ -308,7 +314,7 @@ fn wlOpen(*State s, Options o) : void ! WindowError unsafe {
     }
     w[0].display = display;
     w[0].disconnect = disconnect;
-    w[0].proto = wlProto(w[0].ifSurface, w[0].ifSeat, ifOutput);
+    w[0].proto = wlProto(w[0].ifSurface, w[0].ifSeat, ifOutput, w[0].ifPointer, ifRegion);
 
     // the globals: wl_display.get_registry, then a roundtrip for the
     // registry's events and one more for the seat's
@@ -628,6 +634,8 @@ export c fn bicWlGlobal(*u8 data, *u8 registry, u32 name, *u8 iface, u32 version
         },
         "zxdg_decoration_manager_v1" => { w[0].decoManager = bind(p[0].decoManager, 1); },
         "zwp_text_input_manager_v3" => { w[0].textInputManager = bind(p[0].textInputManager, 1); },
+        "zwp_relative_pointer_manager_v1" => { w[0].relativeManager = bind(p[0].relativeManager, 1); },
+        "zwp_pointer_constraints_v1" => { w[0].constraints = bind(p[0].constraints, 1); },
         "wl_data_device_manager" => wlClipBind(s, registry, name, version),
         _ => {},
     }
@@ -892,7 +900,7 @@ export c fn bicWlPointerEnter(*u8 data, *u8 p, u32 serial, *u8 surface, i32 x, i
 // pixels.
 fn wlPointerAt(*State s, i32 x, i32 y) unsafe {
     let k = f32(wlOf(s)[0].bufScale);
-    push(s, Event.MouseMove(wlFixed(x) * k, wlFixed(y) * k));
+    pushMove(s, wlFixed(x) * k, wlFixed(y) * k);
 }
 
 export c fn bicWlPointerLeave(*u8 data, *u8 p, u32 serial, *u8 surface) unsafe {
@@ -1251,6 +1259,8 @@ fn wlClose(*State s) unsafe {
     let w = wlOf(s);
     if mem.isNull(w[0].display) { return; }
     wlClipClose(s);
+    wlDestroy(w, w[0].lockedPointer);
+    wlDestroy(w, w[0].relativePointer);
     wlTakeC(ref w[0].preeditText);
     wlTakeC(ref w[0].commitText);
     wlDestroy(w, w[0].textInput);

@@ -1,7 +1,8 @@
 // window on Linux, Wayland: cursor shapes from the cursor theme
 // libwayland-cursor loads (wlLoadCursor), by name (cursorNames), attached
 // to the window's cursor surface and shown with wl_pointer.set_cursor and
-// the serial of the pointer's last enter. Hidden sets no surface. Without
+// the serial of the pointer's last enter. Hidden, and a locked pointer,
+// set no surface. Without
 // libwayland-cursor the compositor's cursor stays.
 
 // wlCursorAttach puts a shape's first image on the cursor surface; false
@@ -37,7 +38,7 @@ fn wlCursorShow(*State s) unsafe {
     let w = wlOf(s);
     let p = w[0].pointer;
     if mem.isNull(p) || !w[0].pointerIn { return; }
-    if s[0].cursor == Cursor.Hidden {
+    if s[0].cursor == Cursor.Hidden || s[0].pointerLock {
         w[0].marshal(p, 0, wlNone(), wlV(w, p), 0, w[0].pointerSerial, mem.null<u8>(), i32(0), i32(0));
     } else if !mem.isNull(w[0].cursorSurface) {
         // set_cursor(serial, surface, hotspot)
