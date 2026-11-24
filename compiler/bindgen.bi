@@ -481,21 +481,87 @@ fn emitMacros(ref Bindgen g, view List<str> keys) {
             Err(e) => {},
         }
     }
+    // Translate each macro from its body, then the rest from what the
+    // preprocessor expands them to (function-like macros: #define E D(3)).
+    var decls = List<str>();
+    var left = List<str>();
     for n in names {
         let body = g.cm.macroBody(n).trim();
-        if body == "" { continue; } // include guards and flags
-        if g.consts.has(n) || g.emitted.has(n) { continue; }
-        var ok = false;
-        let decl = macroConst(ref g, n, body, ref ok);
-        if !ok {
-            ref g.note("macro {n} = {body}: not a constant bindgen can translate; left out");
-            continue;
+        var decl = "";
+        if body != "" && !g.consts.has(n) && !g.emitted.has(n) { // "": include guards and flags
+            var ok = false;
+            decl = macroConst(ref g, n, body, ref ok);
+            if ok {
+                ref g.consts.put(n, 1);
+            } else {
+                decl = "";
+                ref left.push(n);
+            }
+        }
+        ref decls.push(decl);
+    }
+    var expanded = util.StrMap.new();
+    var expansions = List<str>();
+    if left.len() > 0 { expandMacros(g, left, ref expanded, ref expansions); }
+    var i = 0;
+    while i < names.len() {
+        let n = names[i];
+        var decl = decls[i];
+        i += 1;
+        if decl == "" {
+            let body = g.cm.macroBody(n).trim();
+            if body == "" || g.consts.has(n) || g.emitted.has(n) { continue; }
+            let x = expanded.get(n);
+            var ok = false;
+            if x >= 0 && expansions[x] != body { decl = macroConst(ref g, n, expansions[x], ref ok); }
+            if !ok {
+                ref g.note("macro {n} = {body}: not a constant bindgen can translate; left out");
+                continue;
+            }
+            ref g.consts.put(n, 1);
         }
         ref g.sec("constants");
         ref g.b.write("{decl}\n");
-        ref g.consts.put(n, 1);
     }
 }
+
+// expandMacros runs the header's preprocessor once more to expand each of
+// names, leaving each expansion in expansions at the index expanded gives.
+fn expandMacros(view Bindgen g, view List<str> names, ref util.StrMap expanded, ref List<str> expansions) {
+    if g.cm.cc == "" { return; }
+    let tmp = cimport.makeTempDir("bic-bindgen");
+    if tmp == "" { return; }
+    var src = StrBuf.new();
+    ref src.write("#include \"{g.cm.header}\"\n");
+    var i = 0;
+    while i < names.len() {
+        ref src.write("{MACRO_MARK}{i} {names[i]}\n");
+        i += 1;
+    }
+    let path = cimport.pathJoin(tmp, "m.c");
+    cimport.writeFile(path, src.str());
+    var argv = List<str>();
+    ref argv.push(g.cm.cc);
+    ref argv.push("-E");
+    for a in g.cm.ccArgs { ref argv.push(a); }
+    ref argv.push(path);
+    var out = "";
+    let ran = cimport.runOutput(argv, ref out);
+    cimport.removeAll(tmp);
+    if !ran { return; }
+    for line in out.split("\n") {
+        if !line.startsWith(MACRO_MARK) { continue; }
+        let rest = line.sub(MACRO_MARK.len(), line.len());
+        let sp = rest.find(" ");
+        if sp == null { continue; }
+        let k = rest.sub(0, sp).parseInt().or(-1);
+        if k < 0 || k >= names.len() || expanded.has(names[k]) { continue; }
+        ref expanded.put(names[k], expansions.len());
+        ref expansions.push(rest.sub(sp + 1, rest.len()).trim());
+    }
+}
+
+const MACRO_MARK = "__bic_bindgen_macro_";
 
 fn stripParens(view str b0) : str {
     var b = b0.trim();
@@ -517,30 +583,6 @@ fn balanced(view str s) : bool {
         i += 1;
     }
     d == 0
-}
-
-// spaceOps is strings.NewReplacer("<<", " << ", "|", " | ", "+", " + ",
-// "*", " * ", "~", " ~ ", "-", " - ").Replace(b).
-fn spaceOps(view str b) : str {
-    var out = StrBuf.new();
-    var i = 0;
-    while i < b.len() {
-        let c = b.byteAt(i);
-        if c == 60 && i + 1 < b.len() && b.byteAt(i + 1) == 60 {
-            ref out.write(" << ");
-            i += 2;
-            continue;
-        }
-        if c == 124 || c == 43 || c == 42 || c == 126 || c == 45 {
-            ref out.writeByte(32);
-            ref out.writeByte(c);
-            ref out.writeByte(32);
-        } else {
-            ref out.writeByte(c);
-        }
-        i += 1;
-    }
-    out.str()
 }
 
 // compoundMatch is Go's `^\(\s*(?:struct\s+)?([A-Za-z_]\w*)\s*\)\s*\{(.*)\}$`:
@@ -606,13 +648,16 @@ fn macroConst(ref Bindgen g, str name, str body, ref bool ok) : str {
         ok = true;
         return "const {bn} = {bindName(b)};";
     }
-    // integer arithmetic on numbers and enum constants: (1 << 3)
-    if !cimport.hasAnyByte(b, ".\"'") {
-        let ts = cimport.fields(spaceOps(b));
-        var ev = 0;
-        if cimport.evalCExpr(g.cm, ts, ref ev) {
+    // integer expressions of numbers, enum constants and other macros:
+    // (1 << 3), (A | B), UINT64_C(0x8000000000000000), ((uint32_t)1 << 31)
+    if !cimport.hasAnyByte(b, "\"'") {
+        var eok = false;
+        let cv = evalMacroExpr(g, b, 0, ref eok);
+        if eok {
             ok = true;
-            return "const {bn} = {ev};";
+            let ety = cvalType(cv);
+            if ety != "" { return "const {ety} {bn} = {cvalText(cv)};"; }
+            return "const {bn} = {cvalText(cv)};";
         }
     }
     var inner = "";
@@ -671,6 +716,464 @@ fn macroConst(ref Bindgen g, str name, str body, ref bool ok) : str {
         return "const {bn} = {bt} \{ {joinStrs(inits, ", ")} };";
     }
     ""
+}
+
+// ---------------------------------------------------------------- macro expressions
+
+// CVal is the value of a C integer constant expression: v holds its bits
+// (sign- or zero-extended from its width), bits and uns its C type after
+// promotion (int, unsigned int, a 64-bit long or long long, or unsigned).
+struct CVal {
+    int v;
+    int bits;
+    bool uns;
+}
+
+// fitVal wraps x.v to x's type.
+fn fitVal(CVal x) : CVal {
+    if x.bits == 32 {
+        let lo = x.v & 0xFFFFFFFF;
+        if x.uns { return CVal { v: lo, bits: 32, uns: true }; }
+        return CVal { v: (lo ^ 0x80000000) - 0x80000000, bits: 32, uns: false };
+    }
+    x
+}
+
+fn cvalOf(int v, int bits, bool uns) : CVal { fitVal(CVal { v: v, bits: bits, uns: uns }) }
+
+fn cvalBool(bool b) : CVal { CVal { v: b ? 1 : 0, bits: 32, uns: false } }
+
+// cvalType is the Bismuth type a constant of x's C type is declared with:
+// none for int, which an untyped constant holds.
+fn cvalType(view CVal x) : str {
+    if x.bits == 64 { return x.uns ? "u64" : "i64"; }
+    if x.uns { return "u32"; }
+    ""
+}
+
+fn cvalText(view CVal x) : str {
+    if x.bits == 64 && x.uns { return "{u64.wrap(x.v)}"; }
+    "{x.v}"
+}
+
+// MacroExpr evaluates a macro body as a C integer constant expression:
+// literals with their suffixes, enum constants, other object-like macros,
+// U?INTn_C(...), casts to integer types, parentheses, unary - + ~ !, the
+// binary operators and ?:, with C's types (usual arithmetic conversions,
+// unsigned wrap-around).
+struct MacroExpr {
+    List<str> toks;
+    int i;
+    bool ok;
+    int depth;
+}
+
+// evalMacroExpr evaluates the expression text, reporting in ok whether
+// all of it is one integer constant expression.
+fn evalMacroExpr(view Bindgen g, view str text, int depth, ref bool ok) : CVal {
+    ok = false;
+    var tok = false;
+    let toks = cTokens(text, ref tok);
+    if !tok || toks.len() == 0 || depth > 16 { return CVal { v: 0, bits: 32, uns: false }; }
+    var e = MacroExpr { toks: toks, i: 0, ok: true, depth: depth };
+    let v = mxCond(ref e, g);
+    ok = e.ok && e.i == e.toks.len();
+    v
+}
+
+// cTokens splits C expression text into numbers, identifiers and
+// operators; ok is false on anything else (strings, characters).
+fn cTokens(view str s, ref bool ok) : List<str> {
+    ok = true;
+    var out = List<str>();
+    let n = s.len();
+    var i = 0;
+    while i < n {
+        let c = int(s.byteAt(i));
+        if cimport.isGoSpace(c) {
+            i += 1;
+            continue;
+        }
+        if cimport.isWord(c) || c == 46 {
+            var j = i + 1;
+            while j < n && (cimport.isWord(int(s.byteAt(j))) || s.byteAt(j) == 46) { j += 1; }
+            ref out.push(s.sub(i, j));
+            i = j;
+            continue;
+        }
+        if i + 1 < n {
+            let two = s.sub(i, i + 2);
+            if two == "<<" || two == ">>" || two == "<=" || two == ">=" || two == "==" || two == "!=" || two == "&&" || two == "||" {
+                ref out.push(two);
+                i += 2;
+                continue;
+            }
+        }
+        if cimport.hasByte("()|&^~+-*/%!<>?:", c) {
+            ref out.push(s.sub(i, i + 1));
+            i += 1;
+            continue;
+        }
+        ok = false;
+        return out;
+    }
+    out
+}
+
+impl MacroExpr {
+    fn peek(view self) : str {
+        if self.i < self.toks.len() { return self.toks[self.i]; }
+        ""
+    }
+
+    fn next(ref self) : str {
+        let t = self.peek();
+        if self.i < self.toks.len() { self.i += 1; }
+        t
+    }
+
+    fn expect(ref self, view str t) {
+        if self.peek() != t {
+            self.ok = false;
+            return;
+        }
+        self.i += 1;
+    }
+
+    fn fail(ref self) : CVal {
+        self.ok = false;
+        CVal { v: 0, bits: 32, uns: false }
+    }
+}
+
+fn mxCond(ref MacroExpr e, view Bindgen g) : CVal {
+    let c = mxBin(ref e, g, 1);
+    if !e.ok || e.peek() != "?" { return c; }
+    ref e.next();
+    let a = mxCond(ref e, g);
+    ref e.expect(":");
+    let b = mxCond(ref e, g);
+    if !e.ok { return c; }
+    let (bits, uns) = convType(a, b);
+    if c.v != 0 { return cvalOf(a.v, bits, uns); }
+    cvalOf(b.v, bits, uns)
+}
+
+fn binPrec(view str op) : int {
+    if op == "||" { return 1; }
+    if op == "&&" { return 2; }
+    if op == "|" { return 3; }
+    if op == "^" { return 4; }
+    if op == "&" { return 5; }
+    if op == "==" || op == "!=" { return 6; }
+    if op == "<" || op == ">" || op == "<=" || op == ">=" { return 7; }
+    if op == "<<" || op == ">>" { return 8; }
+    if op == "+" || op == "-" { return 9; }
+    if op == "*" || op == "/" || op == "%" { return 10; }
+    0
+}
+
+fn mxBin(ref MacroExpr e, view Bindgen g, int minPrec) : CVal {
+    var lhs = mxUnary(ref e, g);
+    while e.ok {
+        let op = e.peek();
+        let p = binPrec(op);
+        if p == 0 || p < minPrec { break; }
+        ref e.next();
+        let rhs = mxBin(ref e, g, p + 1);
+        if !e.ok { break; }
+        var bok = true;
+        lhs = binOp(op, lhs, rhs, ref bok);
+        if !bok { return ref e.fail(); }
+    }
+    lhs
+}
+
+// convType is the type of a binary operation on a and b (C's usual
+// arithmetic conversions for operands of at least int's rank).
+fn convType(view CVal a, view CVal b) : (int, bool) {
+    if a.bits == b.bits { return (a.bits, a.uns || b.uns); }
+    if a.bits > b.bits { return (a.bits, a.uns); }
+    (b.bits, b.uns)
+}
+
+fn binOp(view str op, CVal a0, CVal b0, ref bool ok) : CVal {
+    ok = true;
+    if op == "&&" { return cvalBool(a0.v != 0 && b0.v != 0); }
+    if op == "||" { return cvalBool(a0.v != 0 || b0.v != 0); }
+    if op == "<<" || op == ">>" {
+        // the left operand's type; a count outside it is undefined in C
+        if b0.v < 0 || b0.v >= a0.bits {
+            ok = false;
+            return a0;
+        }
+        if op == "<<" { return cvalOf(a0.v << b0.v, a0.bits, a0.uns); }
+        if a0.uns && a0.bits == 64 { return cvalOf(int.wrap(u64.wrap(a0.v) >> u64(b0.v)), 64, true); }
+        return cvalOf(a0.v >> b0.v, a0.bits, a0.uns);
+    }
+    let (bits, uns) = convType(a0, b0);
+    let a = cvalOf(a0.v, bits, uns);
+    let b = cvalOf(b0.v, bits, uns);
+    // 32-bit values are extended to 64 bits as their type says, so only
+    // unsigned 64-bit ones need unsigned operations
+    let u64op = bits == 64 && uns;
+    if op == "==" { return cvalBool(a.v == b.v); }
+    if op == "!=" { return cvalBool(a.v != b.v); }
+    if op == "<" || op == ">" || op == "<=" || op == ">=" {
+        var lt = a.v < b.v;
+        var gt = a.v > b.v;
+        if u64op {
+            lt = cimport.ultI(a.v, b.v);
+            gt = cimport.ultI(b.v, a.v);
+        }
+        if op == "<" { return cvalBool(lt); }
+        if op == ">" { return cvalBool(gt); }
+        if op == "<=" { return cvalBool(!gt); }
+        return cvalBool(!lt);
+    }
+    if op == "+" { return cvalOf(a.v + b.v, bits, uns); }
+    if op == "-" { return cvalOf(a.v - b.v, bits, uns); }
+    if op == "*" { return cvalOf(a.v * b.v, bits, uns); }
+    if op == "&" { return cvalOf(a.v & b.v, bits, uns); }
+    if op == "|" { return cvalOf(a.v | b.v, bits, uns); }
+    if op == "^" { return cvalOf(a.v ^ b.v, bits, uns); }
+    if op == "/" || op == "%" {
+        if b.v == 0 {
+            ok = false;
+            return a;
+        }
+        if u64op {
+            let ua = u64.wrap(a.v);
+            let ub = u64.wrap(b.v);
+            if op == "/" { return cvalOf(int.wrap(ua / ub), bits, uns); }
+            return cvalOf(int.wrap(ua % ub), bits, uns);
+        }
+        if b.v == -1 {
+            // int.min / -1 wraps in C's two's complement targets
+            if op == "/" { return cvalOf(0 - a.v, bits, uns); }
+            return cvalOf(0, bits, uns);
+        }
+        if op == "/" { return cvalOf(a.v / b.v, bits, uns); }
+        return cvalOf(a.v % b.v, bits, uns);
+    }
+    ok = false;
+    a
+}
+
+fn mxUnary(ref MacroExpr e, view Bindgen g) : CVal {
+    let t = ref e.next();
+    if t == "" { return ref e.fail(); }
+    if t == "-" {
+        let x = mxUnary(ref e, g);
+        return cvalOf(0 - x.v, x.bits, x.uns);
+    }
+    if t == "+" { return mxUnary(ref e, g); }
+    if t == "~" {
+        let x = mxUnary(ref e, g);
+        return cvalOf(~x.v, x.bits, x.uns);
+    }
+    if t == "!" {
+        let x = mxUnary(ref e, g);
+        return cvalBool(x.v == 0);
+    }
+    if t == "(" {
+        var bits = 0;
+        var uns = false;
+        let end = castAhead(e, g, ref bits, ref uns);
+        if end >= 0 {
+            e.i = end + 1;
+            let x = mxUnary(ref e, g);
+            return castTo(x, bits, uns);
+        }
+        let x = mxCond(ref e, g);
+        ref e.expect(")");
+        return x;
+    }
+    let c0 = int(t.byteAt(0));
+    if c0 >= 48 && c0 <= 57 {
+        var lok = false;
+        let x = intLit(g, t, ref lok);
+        if !lok { return ref e.fail(); }
+        return x;
+    }
+    if !cimport.isIdentStart(c0) { return ref e.fail(); }
+    // UINT64_C(x) and the like: x with the type the suffix gives it
+    var cbits = 0;
+    var cuns = false;
+    if e.peek() == "(" && constMacroType(g, t, ref cbits, ref cuns) {
+        ref e.next();
+        let x = mxCond(ref e, g);
+        ref e.expect(")");
+        if cbits == 0 { return x; }
+        return castTo(x, cbits, cuns);
+    }
+    let ei = g.cm.enums.get(t);
+    if ei >= 0 {
+        let v = g.cm.enumVals[ei];
+        if v >= -2147483648 && v <= 2147483647 { return cvalOf(v, 32, false); }
+        return cvalOf(v, 64, false);
+    }
+    if g.cm.macros.has(t) {
+        var mok = false;
+        let x = evalMacroExpr(g, g.cm.macroBody(t), e.depth + 1, ref mok);
+        if !mok { return ref e.fail(); }
+        return x;
+    }
+    ref e.fail()
+}
+
+// castAhead reports, when the tokens after a ( are an integer type name
+// and a ), the index of the ) (else -1) and the type in bits and uns.
+fn castAhead(view MacroExpr e, view Bindgen g, ref int bits, ref bool uns) : int {
+    var words = List<str>();
+    var named = "";
+    var j = e.i;
+    while j < e.toks.len() && e.toks[j] != ")" {
+        let w = e.toks[j];
+        if w == "unsigned" || w == "signed" || w == "int" || w == "long" || w == "short" || w == "char" {
+            ref words.push(w);
+        } else if w == "const" || w == "volatile" {
+        } else if named == "" && words.len() == 0 && !g.cm.macros.has(w) && cimport.isIdentStart(int(w.byteAt(0))) {
+            named = w;
+        } else {
+            return -1;
+        }
+        j += 1;
+    }
+    if j >= e.toks.len() || j + 1 >= e.toks.len() { return -1; }
+    if named != "" {
+        if words.len() > 0 { return -1; }
+        if !namedIntType(g, named, 0, ref bits, ref uns) { return -1; }
+        return j;
+    }
+    if words.len() == 0 { return -1; }
+    if !primIntType(g, cimport.canonPrim(words), ref bits, ref uns) { return -1; }
+    j
+}
+
+// castTo converts x to an integer type of the given width; types narrower
+// than int are promoted back to int, as C does with the result.
+fn castTo(view CVal x, int bits, bool uns) : CVal {
+    if bits >= 32 { return cvalOf(x.v, bits, uns); }
+    let mask = (1 << bits) - 1;
+    var v = x.v & mask;
+    if !uns && v >= (1 << (bits - 1)) { v -= 1 << bits; }
+    CVal { v: v, bits: 32, uns: false }
+}
+
+// primIntType gives the width and signedness of a C integer type named as
+// cimport.canonPrim spells it.
+fn primIntType(view Bindgen g, view str n, ref int bits, ref bool uns) : bool {
+    let long = g.target == "windows" ? 32 : 64;
+    uns = n.startsWith("unsigned");
+    if n == "char" || n == "signed char" || n == "unsigned char" {
+        bits = 8;
+    } else if n == "short" || n == "unsigned short" {
+        bits = 16;
+    } else if n == "int" || n == "unsigned int" {
+        bits = 32;
+    } else if n == "long" || n == "unsigned long" {
+        bits = long;
+    } else if n == "long long" || n == "unsigned long long" {
+        bits = 64;
+    } else {
+        return false;
+    }
+    true
+}
+
+// namedIntType resolves a typedef name to an integer type: the header's
+// typedefs, else the <stdint.h> names when the header did not include it.
+fn namedIntType(view Bindgen g, view str name, int depth, ref int bits, ref bool uns) : bool {
+    let t = g.cm.typedefs.get(name);
+    if t >= 0 && depth < 16 {
+        if g.cm.tKind[t] == "prim" { return primIntType(g, g.cm.tName[t], ref bits, ref uns); }
+        if g.cm.tKind[t] == "typedef" { return namedIntType(g, g.cm.tName[t], depth + 1, ref bits, ref uns); }
+        return false;
+    }
+    uns = name.startsWith("u");
+    if name == "int8_t" || name == "uint8_t" {
+        bits = 8;
+    } else if name == "int16_t" || name == "uint16_t" {
+        bits = 16;
+    } else if name == "int32_t" || name == "uint32_t" {
+        bits = 32;
+    } else if name == "int64_t" || name == "uint64_t" || name == "intmax_t" || name == "uintmax_t" || name == "intptr_t" || name == "uintptr_t" {
+        bits = 64;
+    } else if name == "size_t" {
+        bits = 64;
+        uns = true;
+    } else if name == "ssize_t" || name == "ptrdiff_t" {
+        bits = 64;
+        uns = false;
+    } else {
+        return false;
+    }
+    true
+}
+
+// constMacroType recognizes <stdint.h>'s integer constant macros
+// (UINT64_C and the rest, and glibc's __UINT64_C forms) and gives the
+// type their suffix gives a literal: bits 0 for the ones that add none.
+fn constMacroType(view Bindgen g, view str name0, ref int bits, ref bool uns) : bool {
+    var name = name0;
+    while name.startsWith("_") { name = name.sub(1, name.len()); }
+    if !name.endsWith("_C") { return false; }
+    let base = name.sub(0, name.len() - 2);
+    uns = base.startsWith("U");
+    let s = uns ? base.sub(1, base.len()) : base;
+    if s == "INT64" || s == "INTMAX" {
+        bits = 64;
+    } else if s == "INT32" {
+        bits = uns ? 32 : 0;
+    } else if s == "INT16" || s == "INT8" {
+        bits = 0;
+    } else {
+        return false;
+    }
+    true
+}
+
+// intLit types an integer literal as C does: int, then (for hex and octal)
+// unsigned int, then long or long long, as the value and suffix need.
+fn intLit(view Bindgen g, view str t, ref bool ok) : CVal {
+    ok = false;
+    let digits = cimport.trimRightSet(t, "uUlL");
+    let suf = t.sub(digits.len(), t.len()).toLower();
+    var v = 0;
+    if !cUint(digits, ref v) { return CVal { v: 0, bits: 32, uns: false }; }
+    let sufU = suf.contains("u");
+    let nl = suf.len() - (sufU ? 1 : 0);
+    // u, l, ul, lu, ll, ull, llu
+    if nl > 2 || (sufU && !suf.startsWith("u") && !suf.endsWith("u")) { return CVal { v: 0, bits: 32, uns: false }; }
+    let hexOct = digits.len() > 1 && digits.byteAt(0) == 48;
+    var bits = 32;
+    if nl == 2 {
+        bits = 64;
+    } else if nl == 1 && g.target != "windows" {
+        bits = 64;
+    }
+    var uns = sufU;
+    while !litFits(v, bits, uns) {
+        if !uns && (hexOct || bits == 64) {
+            uns = true;
+        } else if bits == 32 {
+            bits = 64;
+            uns = sufU;
+        } else {
+            return CVal { v: 0, bits: 32, uns: false };
+        }
+    }
+    ok = true;
+    CVal { v: v, bits: bits, uns: uns }
+}
+
+// litFits reports whether v, a literal's value as the bits of a u64,
+// fits the type.
+fn litFits(int v, int bits, bool uns) : bool {
+    if bits == 64 { return uns || v >= 0; }
+    if uns { return v >= 0 && v <= 0xFFFFFFFF; }
+    v >= 0 && v <= 0x7FFFFFFF
 }
 
 fn zeroOf(view cimport.CModule m, int t, ref bool ok) : str {
