@@ -95,6 +95,10 @@ impl DrawList {
         if self.clips.len() > 1 { ref self.clips.pop(); }
     }
 
+    // setClip limits drawing to r, not narrowed by the current clip (a
+    // window's menu bar, outside its content), until popClip.
+    fn setClip(ref self, Rect r) { ref self.clips.push(r); }
+
     // reserve starts or continues the command for the current clip and
     // texture, and returns the index of the next vertex.
     priv fn reserve(ref self, int idx, int texture = 0) : u32 {
@@ -146,6 +150,33 @@ impl DrawList {
             ref self.rawUvs.push(at);
             ref self.rawUvs.push(at + 4);
         }
+    }
+
+    // placeholder adds a quad that is drawn here, under what follows, but
+    // placed and coloured later by setQuad (a table row's background, whose
+    // height is known once its cells are laid out). Until then it is empty
+    // and draws nothing. It returns the quad's first vertex.
+    fn placeholder(ref self) : int {
+        let b = ref self.reserve(6);
+        let w = white();
+        let none = rgba(0, 0, 0, 0);
+        for k in 0..4 { ref self.vertices.push(vtx(0.0, 0.0, w.x, w.y, none)); }
+        ref self.indices.push(b);
+        ref self.indices.push(b + 1);
+        ref self.indices.push(b + 2);
+        ref self.indices.push(b);
+        ref self.indices.push(b + 2);
+        ref self.indices.push(b + 3);
+        int(b)
+    }
+
+    // setQuad places a placeholder's quad over r in colour c.
+    fn setQuad(ref self, int at, Rect r, Rgba8 c) {
+        self.vertices[at].pos = vec2(r.x, r.y);
+        self.vertices[at + 1].pos = vec2(r.right(), r.y);
+        self.vertices[at + 2].pos = vec2(r.right(), r.bottom());
+        self.vertices[at + 3].pos = vec2(r.x, r.bottom());
+        for k in 0..4 { self.vertices[at + k].color = c; }
     }
 
     // rect fills a rectangle; nothing for an empty one or one outside the clip.

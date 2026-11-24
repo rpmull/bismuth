@@ -24,6 +24,7 @@ struct WindowOptions {
     bool move = true;           // dragged by its title bar
     bool collapse = true;       // the title bar's arrow folds it
     bool bringToFront = true;   // a click on it raises it above the others
+    bool menuBar = false;       // a menu bar under the title (beginMenuBar fills it)
 
     // panel is a window with none of them: placed and sized by the
     // program, drawn in the order it was first begun.

@@ -428,6 +428,16 @@ fn uiaControlType(view AccessNode n) : int {
         Link => 50005,          // Hyperlink
         TabList => 50018,       // Tab
         Tab => 50019,           // TabItem
+        MenuBar => 50010,
+        Menu => 50009,
+        MenuItem => 50011,
+        ComboBox => 50003,
+        ListItem => 50007,
+        Row => 50029,           // DataItem
+        Dialog => 50032,        // Window
+        Tooltip => 50022,
+        SpinButton => 50016,    // Spinner
+        ColorWell => 50025,     // Custom
     }
 }
 
