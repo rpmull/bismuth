@@ -3,6 +3,7 @@
 // happened to it in the same call, and no widget objects persist.
 //
 //     let gui = ui.new();
+//     gui.bindWindow(w);                                   // the system clipboard for text fields
 //     var volume = 50;
 //     var name = "ryan";
 //     while running {
@@ -94,6 +95,16 @@ impl Ui {
 
     // typeText enters text, as a window's Text events do.
     fn typeText(view self, str text) { ref self.s.typeText(text); }
+
+    // bindWindow connects the context to the window it draws in: text
+    // fields then cut, copy and paste (Ctrl+X, Ctrl+C, Ctrl+V; Command on
+    // macOS) through the system clipboard. Without one they use a
+    // clipboard of the context's own.
+    fn bindWindow(view self, window.Window w) { ref self.s.bindWindow(w); }
+
+    // setClipboard and clipboard are the clipboard text fields use.
+    fn setClipboard(view self, str text) { ref self.s.setClipboard(text); }
+    fn clipboard(view self) : str { ref self.s.clipboardText() }
 
     // ---------------------------------------------------------------- windows and regions
 

@@ -50,6 +50,15 @@ fn sysSetTitle(*State s, str title) unsafe {
     if s[0].sys.wayland { wlSetTitle(s, title); } else { x11SetTitle(s, title); }
 }
 
+fn sysSetClipboard(*State s, str text) unsafe {
+    if s[0].sys.wayland { wlSetClipboard(s, text); } else { x11SetClipboard(s, text); }
+}
+
+fn sysClipboard(*State s) : str? unsafe {
+    if s[0].sys.wayland { return wlClipboard(s); }
+    x11Clipboard(s)
+}
+
 fn sysNative(*State s) : Native unsafe {
     if s[0].sys.wayland { return wlNative(s); }
     x11Native(s)

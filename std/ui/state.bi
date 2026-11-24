@@ -5,7 +5,7 @@
 // InEvent is a key or typed text, kept in arrival order so that a text
 // field applies "type, backspace, type" as typed within one frame.
 enum InEvent {
-    Key(window.Key key, bool shift, bool ctrl),
+    Key(window.Key key, bool shift, bool ctrl, bool cmd),
     Text(str text),
 }
 
@@ -97,7 +97,13 @@ struct State {
     f32 wheel = 0.0;
     bool shift = false;
     bool ctrl = false;
+    bool cmd = false;            // Super (Command on macOS) is down
     List<InEvent> events;
+
+    // the platform: the window bindWindow gave, whose clipboard text
+    // fields use, else a clipboard of the context's own
+    window.Window? win = null;
+    str clip = "";
 
     // items
     List<u32> ids;
@@ -170,9 +176,11 @@ impl State {
             RightShift => { self.shift = true; },
             LeftControl => { self.ctrl = true; },
             RightControl => { self.ctrl = true; },
+            LeftSuper => { self.cmd = true; },
+            RightSuper => { self.cmd = true; },
             _ => {},
         }
-        ref self.events.push(InEvent.Key(k, self.shift, self.ctrl));
+        ref self.events.push(InEvent.Key(k, self.shift, self.ctrl, self.cmd));
     }
 
     fn keyUp(ref self, window.Key k) {
@@ -181,11 +189,28 @@ impl State {
             RightShift => { self.shift = false; },
             LeftControl => { self.ctrl = false; },
             RightControl => { self.ctrl = false; },
+            LeftSuper => { self.cmd = false; },
+            RightSuper => { self.cmd = false; },
             _ => {},
         }
     }
 
     fn typeText(ref self, str t) { ref self.events.push(InEvent.Text(t)); }
+
+    fn bindWindow(ref self, window.Window w) { self.win = w; }
+
+    // setClipboard and clipboardText go through the bound window, if any.
+    fn setClipboard(ref self, str t) {
+        self.clip = t;
+        let w = self.win;
+        if w != null { w.setClipboard(t); }
+    }
+
+    fn clipboardText(ref self) : str {
+        let w = self.win;
+        if w != null { return w.clipboard() ?? ""; }
+        self.clip
+    }
 
     fn feed(ref self, window.Event e) {
         match e {
@@ -204,6 +229,7 @@ impl State {
                 if !f {
                     self.shift = false;
                     self.ctrl = false;
+                    self.cmd = false;
                 }
             },
             Close => {},
