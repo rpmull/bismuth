@@ -445,6 +445,7 @@ impl State {
         ref self.regions.push(Region {
             id: hashStr(self.tableStack[k].id, "#col{c}"), layer: self.regions[at].layer, clip: clip,
             left: left, right: max(x + w - t.cellPadX, left), top: top, cursorY: top, maxY: top, maxX: left,
+            padBottom: t.cellPadY,
         });
         self.tableStack[k].col = c;
         self.tableStack[k].cellOpen = true;

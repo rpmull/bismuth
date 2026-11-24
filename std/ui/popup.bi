@@ -329,6 +329,7 @@ impl State {
         let right = hidden ? area.x + pad + max(p.minW - 2.0 * pad, (t.fontSize * 12.0).floor()) : area.right() - pad - bar;
         ref self.regions.push(Region {
             id: id, layer: wi, clip: clip, left: area.x + pad, right: right, top: top, cursorY: top, maxY: top, maxX: area.x + pad,
+            padBottom: pad,
         });
         // the popup's node (the item that opened it, a menu's or combo's, has the popup's id)
         let an = ref self.accessItem(hashStr(id, "#popup"), role, shown(title), rect);

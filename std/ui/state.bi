@@ -32,6 +32,8 @@ struct Win {
 struct ScrollState {
     f32 scroll;
     f32 contentH;
+    f32 scrollX = 0.0;      // a child region's sideways scroll and content width
+    f32 contentW = 0.0;
 }
 
 // Region is a box items are laid out in: the screen, a window's content,
@@ -67,6 +69,7 @@ struct Region {
     bool child = false; // a child region (beginChild)
     f32 scrollX = 0.0;  // a child region's horizontal scroll
     f32 maxRight = 0.0; // the right edge of the widest item, for horizontal scrolling
+    f32 padBottom = 0.0;   // the padding under its content (what a child region's height leaves)
 }
 
 // EditState is the text field being edited: its own copy of the text,
@@ -106,6 +109,7 @@ struct State {
     [3]bool pressed = [false, false, false];
     [3]bool released = [false, false, false];
     f32 wheel = 0.0;
+    f32 wheelX = 0.0;            // sideways, positive to the left
     bool shift = false;
     bool ctrl = false;
     bool cmd = false;            // Super (Command on macOS) is down
@@ -202,6 +206,7 @@ struct State {
     Map<u32, TableState> tables = Map<u32, TableState>();
     List<ClipperFrame> clippers = List<ClipperFrame>();
     Map<u32, f32> clipPitch = Map<u32, f32>();
+    List<ChildFrame> childStack = List<ChildFrame>();   // child regions being laid out (child.bi)
 
     // accessibility (access.bi): this frame's nodes, the containers open
     // (indices into anodes) with how many unnamed nodes each has, the ids
@@ -308,7 +313,10 @@ impl State {
             MouseMove(x, y) => ref self.mouseMove(x, y),
             MouseDown(b) => ref self.mouseButton(buttonIndex(b), true),
             MouseUp(b) => ref self.mouseButton(buttonIndex(b), false),
-            Scroll(dx, dy) => { self.wheel += dy; },
+            Scroll(dx, dy) => {
+                self.wheel += dy;
+                self.wheelX += dx;
+            },
             KeyDown(k, repeat, _) => ref self.keyDown(k),
             KeyUp(k, _) => ref self.keyUp(k),
             Text(t) => ref self.typeText(t),
@@ -405,7 +413,7 @@ impl State {
         let pad = self.theme.windowPad;
         ref self.regions.push(Region {
             id: 0, layer: -1, clip: screen, left: pad, right: f32(width) - pad,
-            top: pad, cursorY: pad,
+            top: pad, cursorY: pad, padBottom: pad,
         });
     }
 
@@ -459,6 +467,7 @@ impl State {
         self.pressed = [false, false, false];
         self.released = [false, false, false];
         self.wheel = 0.0;
+        self.wheelX = 0.0;
         ref self.events.clear();
         ref self.asks.clear();
         d
@@ -887,7 +896,7 @@ impl State {
         let top = area.y + t.windowPad - self.windows[wi].scroll;
         ref self.regions.push(Region {
             id: id, layer: wi, clip: clip, left: area.x + t.windowPad, right: area.right() - t.windowPad - bar2,
-            top: top, cursorY: top, maxY: top,
+            top: top, cursorY: top, maxY: top, padBottom: t.windowPad,
         });
         true
     }
@@ -1045,13 +1054,13 @@ impl State {
         let top = outer.y + t.padY - st.scroll;
         ref self.regions.push(Region {
             id: id, layer: parent.layer, clip: clip, left: outer.x + t.padX, right: outer.right() - t.padX - bar,
-            top: top, cursorY: top, maxY: top, outer: outer,
+            top: top, cursorY: top, maxY: top, outer: outer, padBottom: t.padY,
         });
     }
 
     fn endScroll(ref self) {
         let reg = self.region();
-        if self.regions.len() < 2 || reg.cols > 0 || (reg.layer >= 0 && reg.id == self.windows[reg.layer].id) {
+        if self.regions.len() < 2 || reg.cols > 0 || reg.child || (reg.layer >= 0 && reg.id == self.windows[reg.layer].id) {
             panic("ui: endScroll without beginScroll");
         }
         ref self.regions.pop();

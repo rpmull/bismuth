@@ -213,6 +213,22 @@ impl Ui {
 
     fn endScroll(view self) { ref self.s.endScroll(); }
 
+    // beginChild starts a child region (child.bi): a box w x h pixels in
+    // the layout (0: the rest of the line, or of the region in view below
+    // it; negative: that less -w or -h) with its own scroll and clip,
+    // childBg behind it, and opts' outline, padding, sideways scrolling or
+    // height fitted to its content. It reports whether any of it shows;
+    // call endChild either way.
+    fn beginChild(view self, str label, f32 w = 0.0, f32 h = 0.0, ChildOptions opts = ChildOptions {}) : bool {
+        ref self.s.beginChild(label, w, h, opts)
+    }
+    fn endChild(view self) { ref self.s.endChild(); }
+
+    // childScroll is how far the child region label (here) is scrolled,
+    // sideways and down; setChildScroll scrolls it.
+    fn childScroll(view self, str label) : vec2 { self.s.childScroll(self.s.id(label)) }
+    fn setChildScroll(view self, str label, vec2 at) { ref self.s.setChildScroll(self.s.id(label), at); }
+
     // ---------------------------------------------------------------- layout
 
     // nextItemWidth sets how wide the next slider or text field is,
