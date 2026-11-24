@@ -284,6 +284,67 @@ impl Value {
         }
     }
 
+    // take moves the whole value out, leaving Null: a parsed tree (or a
+    // subtree, through a slot) passed on without copying it.
+    fn take(ref self) : Value { mem.take(self) }
+
+    // takeKey moves the value of key out of an object, removing the member
+    // (the last one with the key, as v["key"] reads), or null if there is
+    // none.
+    fn takeKey(ref self, view str key) : Value? unsafe {
+        match self {
+            Object(ms) => {
+                let lp = mem.addr(ms);
+                let p = ms.asSlice().data();
+                var i = ms.len - 1;
+                while i >= 0 {
+                    if strEq(p[i].key, key) {
+                        var v = mem.take(p[i].value);
+                        ref lp[0].remove(i);
+                        return mem.take(v);
+                    }
+                    i -= 1;
+                }
+                null
+            },
+            _ => null,
+        }
+    }
+
+    // takeAt moves element i of an array (the value of member i of an
+    // object) out, leaving Null in its place so the others keep their
+    // places, or null when i is out of range or v holds neither.
+    fn takeAt(ref self, int i) : Value? unsafe {
+        match self {
+            Array(items) => {
+                if i < 0 || i >= items.len { return null; }
+                mem.take(mem.offset(items.asSlice().data(), i)[0])
+            },
+            Object(ms) => {
+                if i < 0 || i >= ms.len { return null; }
+                mem.take(ms.asSlice().data()[i].value)
+            },
+            _ => null,
+        }
+    }
+
+    // takeItems moves an array's elements out, leaving it empty (and
+    // other values as they are, with an empty list returned).
+    fn takeItems(ref self) : List<Value> unsafe {
+        match self {
+            Array(items) => mem.take(mem.addr(items)[0]),
+            _ => List<Value>(),
+        }
+    }
+
+    // takeMembers moves an object's members out, leaving it empty.
+    fn takeMembers(ref self) : List<Member> unsafe {
+        match self {
+            Object(ms) => mem.take(mem.addr(ms)[0]),
+            _ => List<Member>(),
+        }
+    }
+
     // toJson is stringify(self).
     fn toJson(view self) : str { stringify(self) }
 

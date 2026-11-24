@@ -353,7 +353,16 @@ impl str {
         self.sub(a, b)
     }
 
-    fn toUpper(view self) : str {
+    // toUpper and toLower map every character to its uppercase or
+    // lowercase by Unicode's case mappings (UnicodeData and SpecialCasing's
+    // unconditional ones: "straße" becomes "STRASSE"; no locale or context,
+    // so a final sigma lowers to σ). Bytes that are not UTF-8 stay as they
+    // are. toAsciiUpper and toAsciiLower change a..z and A..Z only, for
+    // protocol tokens.
+    fn toUpper(view self) : str unsafe { strCase(self, true) }
+    fn toLower(view self) : str unsafe { strCase(self, false) }
+
+    fn toAsciiUpper(view self) : str {
         var b = StrBuf.withCapacity(core.strLen(self));
         var i = 0;
         while i < core.strLen(self) {
@@ -364,7 +373,7 @@ impl str {
         ref b.take()
     }
 
-    fn toLower(view self) : str {
+    fn toAsciiLower(view self) : str {
         var b = StrBuf.withCapacity(core.strLen(self));
         var i = 0;
         while i < core.strLen(self) {
@@ -516,8 +525,23 @@ impl char {
     fn isSpace(self) : bool { self == ' ' || self == '\t' || self == '\n' || self == '\r' }
     fn isUpper(self) : bool { self >= 'A' && self <= 'Z' }
     fn isLower(self) : bool { self >= 'a' && self <= 'z' }
-    fn toUpper(self) : char { self.isLower() ? char(u32(self) - 32) : self }
-    fn toLower(self) : char { self.isUpper() ? char(u32(self) + 32) : self }
+
+    // toUpper and toLower are the character's simple Unicode case mapping
+    // (a character whose mapping is several, as ß's "SS", stays itself:
+    // str.toUpper maps those in full); toAsciiUpper and toAsciiLower
+    // change a..z and A..Z only.
+    fn toUpper(self) : char unsafe {
+        let c = int(self);
+        if c < 128 { return self.toAsciiUpper(); }
+        char(u32(caseRun(c, true)))
+    }
+    fn toLower(self) : char unsafe {
+        let c = int(self);
+        if c < 128 { return self.toAsciiLower(); }
+        char(u32(caseRun(c, false)))
+    }
+    fn toAsciiUpper(self) : char { self.isLower() ? char(u32(self) - 32) : self }
+    fn toAsciiLower(self) : char { self.isUpper() ? char(u32(self) + 32) : self }
 
     // isLetter reports a Unicode letter (general category L: Lu Ll Lt Lm
     // Lo), isNumber a Unicode number (N: Nd Nl No), isAlphanumeric either:
@@ -559,6 +583,176 @@ fn inRanges(view str t, int c) : bool {
         }
     }
     false
+}
+
+// strCase is str.toUpper (upper) or toLower: ASCII bytes changed in
+// place, each other UTF-8 character decoded, mapped (caseChar) and
+// encoded again; a byte that does not start a whole UTF-8 character is
+// copied as it is.
+fn strCase(view str s, bool upper) : str unsafe {
+    let n = core.strLen(s);
+    let p = core.strData(s);
+    var b = StrBuf.withCapacity(n);
+    var i = 0;
+    while i < n {
+        // a run of ASCII
+        var j = i;
+        if upper {
+            while j < n && p[j] < 128 {
+                let c = p[j];
+                ref b.writeByte(c >= 97 && c <= 122 ? c - 32 : c);
+                j += 1;
+            }
+        } else {
+            while j < n && p[j] < 128 {
+                let c = p[j];
+                ref b.writeByte(c >= 65 && c <= 90 ? c + 32 : c);
+                j += 1;
+            }
+        }
+        i = j;
+        if i >= n { break; }
+        let c = p[i];
+        let k = utf8Len(s, i);
+        if k == 0 {
+            ref b.writeByte(c);
+            i += 1;
+            continue;
+        }
+        var cp = int(c) & (k == 2 ? 0x1F : k == 3 ? 0x0F : 0x07);
+        for q in 1..k { cp = (cp << 6) | (int(p[i + q]) & 0x3F); }
+        caseChar(ref b, cp, upper);
+        i += k;
+    }
+    ref b.take()
+}
+
+// The case tables decoded from unicode.bi's text on first use (two
+// threads racing here write the same values): per direction, the runs as
+// (first, last, stride, delta) and the full mappings as (code point,
+// count, three code points).
+const CASE_RUNS_MAX = 256;
+const CASE_SPECIAL_MAX = 128;
+
+fn caseTables() : *int unsafe {
+    let t = mem.cast<int>(core.static<[3328]int>("rt.case"));
+    let ready = mem.cast<int>(core.static<[1]int>("rt.caseReady"));
+    if core.atomicLoad(ready) != 0 { return t; }
+    for d in 0..2 {
+        let runs = d == 1 ? UPPER_RUNS : LOWER_RUNS;
+        let base = d * 4 * CASE_RUNS_MAX;
+        let nr = runs.len / 19;
+        if nr > CASE_RUNS_MAX { panic("unicode.bi: {nr} case runs"); }
+        t[3320 + d] = nr;
+        for r in 0..nr {
+            var delta = hexField(runs, r * 19 + 13);
+            if delta >= 0x800000 { delta -= 0x1000000; }
+            t[base + 4 * r] = hexField(runs, r * 19);
+            t[base + 4 * r + 1] = hexField(runs, r * 19 + 6);
+            t[base + 4 * r + 2] = hexDigit(runs, r * 19 + 12);
+            t[base + 4 * r + 3] = delta;
+        }
+        let sp = d == 1 ? UPPER_SPECIAL : LOWER_SPECIAL;
+        let sbase = 8 * CASE_RUNS_MAX + d * 5 * CASE_SPECIAL_MAX;
+        let ns = sp.len / 25;
+        if ns > CASE_SPECIAL_MAX { panic("unicode.bi: {ns} special case mappings"); }
+        t[3322 + d] = ns;
+        for r in 0..ns {
+            t[sbase + 5 * r] = hexField(sp, r * 25);
+            t[sbase + 5 * r + 1] = hexDigit(sp, r * 25 + 6);
+            for q in 0..3 { t[sbase + 5 * r + 2 + q] = hexField(sp, r * 25 + 7 + 6 * q); }
+        }
+    }
+    // code points below U+0800 (two UTF-8 bytes: Latin, Greek, Cyrillic,
+    // ...) mapped directly, -1 for a full mapping of several
+    let small = caseSmall();
+    for d in 0..2 {
+        for c in 0..2048 {
+            small[d * 2048 + c] = i32.wrap(caseRunIn(t, c, d == 1));
+        }
+        let sbase = 8 * CASE_RUNS_MAX + d * 5 * CASE_SPECIAL_MAX;
+        for r in 0..t[3322 + d] {
+            let c = t[sbase + 5 * r];
+            if c < 2048 { small[d * 2048 + c] = -1; }
+        }
+    }
+    core.atomicStore(ready, 1);
+    t
+}
+
+fn caseSmall() : *i32 unsafe { mem.cast<i32>(core.static<[4096]i32>("rt.caseSmall")) }
+
+// caseRun maps the code point c by the runs of one direction: the last run
+// starting at or before c, if c is in it.
+fn caseRun(int c, bool upper) : int unsafe {
+    let t = caseTables();
+    if c < 2048 {
+        let m = int(caseSmall()[(upper ? 2048 : 0) + c]);
+        if m >= 0 { return m; }
+    }
+    caseRunIn(t, c, upper)
+}
+
+fn caseRunIn(*int t, int c, bool upper) : int unsafe {
+    let base = upper ? 4 * CASE_RUNS_MAX : 0;
+    var lo = 0;
+    var hi = t[3320 + (upper ? 1 : 0)];
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if t[base + 4 * mid] <= c { lo = mid + 1; } else { hi = mid; }
+    }
+    if lo == 0 { return c; }
+    let r = base + 4 * (lo - 1);
+    if c > t[r + 1] || (c - t[r]) % t[r + 2] != 0 { return c; }
+    c + t[r + 3]
+}
+
+// caseChar writes the code point c mapped in full: by its special
+// mapping if it has one, else by its runs.
+fn caseChar(ref StrBuf b, int c, bool upper) unsafe {
+    let t = caseTables();
+    if c < 2048 {
+        let m = int(caseSmall()[(upper ? 2048 : 0) + c]);
+        if m >= 0 {
+            ref b.writeChar(char(u32(m)));
+            return;
+        }
+    }
+    let sbase = 8 * CASE_RUNS_MAX + (upper ? 5 * CASE_SPECIAL_MAX : 0);
+    var lo = 0;
+    var hi = t[3322 + (upper ? 1 : 0)];
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let x = t[sbase + 5 * mid];
+        if x == c {
+            let r = sbase + 5 * mid;
+            for q in 0..t[r + 1] { ref b.writeChar(char(u32(t[r + 2 + q]))); }
+            return;
+        }
+        if x < c { lo = mid + 1; } else { hi = mid; }
+    }
+    ref b.writeChar(char(u32(caseRun(c, upper))));
+}
+
+// utf8Len is the length of the well-formed UTF-8 character at s[i] (a
+// byte 0x80 or more), or 0 if there is none there.
+fn utf8Len(view str s, int i) : int {
+    let n = core.strLen(s);
+    let c = int(s.byteAt(i));
+    let k = c >= 0xF0 && c <= 0xF4 ? 4 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xC2 && c < 0xE0 ? 2 : 0;
+    if k == 0 || i + k > n { return 0; }
+    for j in 1..k {
+        if int(s.byteAt(i + j)) & 0xC0 != 0x80 { return 0; }
+    }
+    let b1 = int(s.byteAt(i + 1));
+    // overlong forms, surrogates and code points past U+10FFFF
+    if (c == 0xE0 && b1 < 0xA0) || (c == 0xED && b1 >= 0xA0) || (c == 0xF0 && b1 < 0x90) || (c == 0xF4 && b1 >= 0x90) { return 0; }
+    k
+}
+
+fn hexDigit(view str t, int at) : int {
+    let b = int(t.byteAt(at));
+    b <= 57 ? b - 48 : b - 87
 }
 
 fn hexField(view str t, int at) : int {
