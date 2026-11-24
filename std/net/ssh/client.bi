@@ -136,9 +136,9 @@ impl Client {
 
     // algorithms are what the last key exchange settled on.
     fn algorithms(view self) : Negotiated unsafe {
-        core.syncLock(self.c[0].wsync);
+        wlock(self.c);
         let a = self.c[0].alg;
-        core.syncUnlock(self.c[0].wsync);
+        wunlock(self.c);
         a
     }
 

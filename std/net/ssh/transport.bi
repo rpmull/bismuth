@@ -4,11 +4,14 @@
 //
 // One reader per connection reads every packet and acts on it: a task
 // started by connect on clients, the serveConn call itself on servers.
-// Writers are any task: a packet goes out whole under wsync. Between our
-// KEXINIT and our NEWKEYS only key exchange packets may go out, so other
-// writers wait on wsync's condition; the reader never waits there, it
+// Writers are any task: a packet goes out whole under wsync, a task lock
+// (wlock, wunlock): a task that finds it held parks instead of blocking
+// its thread, and the holder may wait on the socket while it writes.
+// Between our KEXINIT and our NEWKEYS only key exchange packets may go
+// out, so other writers wait on kexQ; the reader never waits there, it
 // queues what it has to send (deferred) and the queue goes out right
-// after NEWKEYS. Lock order: wsync before sync, never the other way.
+// after NEWKEYS. Lock order: wsync before sync, never the other way (sync
+// is a thread lock, so nothing parks while holding it).
 // Every wait parks the task on a wait queue (guarded by sync) and the
 // reader wakes it, so a waiting task costs no thread: a wait on one
 // channel's state (data, window, EOF, close, a reply) on that channel's
@@ -31,7 +34,7 @@ const REKEY_NANOS = 3600000000000;   // an hour
 struct Core {
     int refs;
     Sync sync;
-    Sync wsync;
+    TaskLock wsync;         // the sending side (wlock, wunlock)
     net.Stream stream;
     bool server;
     str localVersion;
@@ -142,7 +145,7 @@ fn coreNew(net.Stream s, bool server) : *Core ! SshError unsafe {
     };
     let c = mem.alloc<Core>(1);
     mem.write(c, 0, Core {
-        refs: 1, sync: core.syncNew(), wsync: core.syncNew(), stream: s, server: server,
+        refs: 1, sync: core.syncNew(), wsync: TaskLock { lock: 0, locked: 0, waiters: emptyWaitQ() }, stream: s, server: server,
         localVersion: VERSION, remoteVersion: "", algs: Algorithms {}, host: "", port: 22,
         hostCheck: (str h, int p, PublicKey k) => false, scfg: ServerConfig.new([]),
         keepaliveNs: 0, keepaliveMax: 3, rekeyBytes: REKEY_BYTES, rekeyNs: REKEY_NANOS,
@@ -164,6 +167,11 @@ fn coreNew(net.Stream s, bool server) : *Core ! SshError unsafe {
 
 fn emptyWaitQ() : WaitQ unsafe { WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() } }
 
+// wlock takes the sending side's lock, parking the task while another
+// holds it; wunlock lets it go.
+fn wlock(*Core c) unsafe { core.taskLockAcquire(mem.addr(c[0].wsync)); }
+fn wunlock(*Core c) unsafe { core.taskLockRelease(mem.addr(c[0].wsync)); }
+
 fn coreRetain(*Core c) unsafe { core.atomicAdd(mem.addr(c[0].refs), 1); }
 
 // coreRelease drops a handle; the last one closes the connection, waits
@@ -175,7 +183,6 @@ fn coreRelease(*Core c) unsafe {
     joinTasks(c);
     for q in c[0].chanQ { mem.free(q); }
     core.syncFree(c[0].sync);
-    core.syncFree(c[0].wsync);
     mem.drop(c, 0);
     mem.free(c);
 }
@@ -260,9 +267,9 @@ fn sendDisconnect(*Core c, int reason, str why) unsafe {
     ref w.uint32(reason);
     ref w.text(why);
     ref w.text("");
-    core.syncLock(c[0].wsync);
+    wlock(c);
     let ignored = writePacketLocked(c, w.rawData(), w.len());
-    core.syncUnlock(c[0].wsync);
+    wunlock(c);
 }
 
 // failure is the error a dead connection gives callers.
@@ -341,9 +348,9 @@ fn waitKexSent(*Core c) : void ! SshError unsafe {
         parkerInit(mem.addr(p));
         waitqPush(mem.addr(c[0].kexQ), mem.addr(w));
         core.syncUnlock(c[0].sync);
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         parkerWait(mem.addr(p), mem.null<int>(), 0, true);
-        core.syncLock(c[0].wsync);
+        wlock(c);
         core.syncLock(c[0].sync);
         if w.linked != 0 { waitqRemove(mem.addr(c[0].kexQ), mem.addr(w)); }
         parkerDone(mem.addr(p));
@@ -362,24 +369,24 @@ fn isKexMessage(int t) : bool { t == MSG_DISCONNECT || t == MSG_KEXINIT || t == 
 // send sends a message from a task other than the reader, waiting out a
 // key exchange in progress.
 fn send(*Core c, view Writer w) : void ! SshError unsafe {
-    core.syncLock(c[0].wsync);
+    wlock(c);
     let r = sendLockedWaiting(c, w.rawData(), w.len());
-    core.syncUnlock(c[0].wsync);
+    wunlock(c);
     r
 }
 
 // lockForSend takes wsync and waits until a non-kex message may go out.
 fn lockForSend(*Core c) : void ! SshError unsafe {
-    core.syncLock(c[0].wsync);
+    wlock(c);
     match waitKexSent(c) {
         Ok(v) => {},
         Err(e) => {
-            core.syncUnlock(c[0].wsync);
+            wunlock(c);
             return e;
         },
     }
     if c[0].dead {
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         return deadError(c);
     }
 }
@@ -402,14 +409,14 @@ fn sendLockedWaiting(*Core c, *u8 p, int n) : void ! SshError unsafe {
 // sendFromReader sends a message from the reader: during a key exchange
 // a non-kex message waits in the deferred queue instead.
 fn sendFromReader(*Core c, view Writer w) : void ! SshError unsafe {
-    core.syncLock(c[0].wsync);
+    wlock(c);
     if c[0].kexSending && !isKexMessage(int(w.rawData()[0])) {
         ref c[0].deferred.push(w.bytes());
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         return;
     }
     let r = writePacketLocked(c, w.rawData(), w.len());
-    core.syncUnlock(c[0].wsync);
+    wunlock(c);
     r
 }
 
@@ -608,9 +615,9 @@ fn readLoop(*Core c) unsafe {
             },
         }
         if c[0].rxBytes >= c[0].rekeyBytes || c[0].rxPackets >= REKEY_PACKETS {
-            core.syncLock(c[0].wsync);
+            wlock(c);
             if !c[0].kexActive && c[0].firstKexDone { let ignored = startKexLocked(c); }
-            core.syncUnlock(c[0].wsync);
+            wunlock(c);
         }
         core.syncLock(c[0].sync);
         let dead = c[0].dead;
@@ -632,16 +639,16 @@ fn keepalive(*Core c) : void ! SshError unsafe {
     var w = Writer.msg(MSG_GLOBAL_REQUEST);
     ref w.text("keepalive@openssh.com");
     ref w.boolean(true);
-    core.syncLock(c[0].wsync);
+    wlock(c);
     if c[0].kexSending {
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         return;
     }
     core.syncLock(c[0].sync);
     ref c[0].globalPending.push(1);
     core.syncUnlock(c[0].sync);
     let r = writePacketLocked(c, w.rawData(), w.len());
-    core.syncUnlock(c[0].wsync);
+    wunlock(c);
     r
 }
 
@@ -726,10 +733,10 @@ fn onKexInit(*Core c, *u8 p, int n) : void ! SshError unsafe {
         if c[0].server && hasName(peer.kex, EXT_INFO_C) { c[0].extInfoWanted = true; }
     }
     c[0].peerKexInit = payload;
-    core.syncLock(c[0].wsync);
+    wlock(c);
     let started = startKexLocked(c);
     let ours = c[0].ourKexInit;
-    core.syncUnlock(c[0].wsync);
+    wunlock(c);
     started?;
     let me = parseKexInit(ours)?;
     let alg = c[0].server ? negotiate(peer, me)? : negotiate(me, peer)?;
@@ -808,7 +815,7 @@ fn onKexEcdh(*Core c, int t, *u8 p, int n) : void ! SshError unsafe {
 // keys, lets waiting writers go and sends what the reader deferred.
 fn sendNewKeys(*Core c, PacketCipher next) : void ! SshError unsafe {
     var w = Writer.msg(MSG_NEWKEYS);
-    core.syncLock(c[0].wsync);
+    wlock(c);
     let r = writePacketLocked(c, w.rawData(), w.len());
     if r.isOk() {
         c[0].tx = next;
@@ -828,7 +835,7 @@ fn sendNewKeys(*Core c, PacketCipher next) : void ! SshError unsafe {
     core.syncLock(c[0].sync);
     waitqWakeAllAway(mem.addr(c[0].kexQ), WAKE_OK);
     core.syncUnlock(c[0].sync);
-    core.syncUnlock(c[0].wsync);
+    wunlock(c);
     out
 }
 
@@ -851,11 +858,11 @@ fn onNewKeys(*Core c) : void ! SshError unsafe {
     c[0].rxPackets = 0;
     c[0].peerKexInit = List<u8>();
     c[0].eph = Ephemeral {};
-    core.syncLock(c[0].wsync);
+    wlock(c);
     c[0].kexActive = false;
     c[0].ourKexInit = List<u8>();
     c[0].lastKex = core.nowNanos();
-    core.syncUnlock(c[0].wsync);
+    wunlock(c);
     core.syncLock(c[0].sync);
     c[0].kexCount += 1;
     c[0].firstKexDone = true;
@@ -867,9 +874,9 @@ fn onNewKeys(*Core c) : void ! SshError unsafe {
 // the reader finishes it.
 fn handshake(*Core c, int deadline) : void ! SshError unsafe {
     exchangeVersions(c, deadline)?;
-    core.syncLock(c[0].wsync);
+    wlock(c);
     let r = startKexLocked(c);
-    core.syncUnlock(c[0].wsync);
+    wunlock(c);
     r
 }
 
@@ -890,12 +897,12 @@ fn waitFirstKex(*Core c, int deadline) : void ! SshError unsafe {
 
 // rekey starts a key exchange now (a no-op while one is running).
 fn rekeyNow(*Core c) : void ! SshError unsafe {
-    core.syncLock(c[0].wsync);
+    wlock(c);
     if c[0].kexActive {
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         return;
     }
     let r = startKexLocked(c);
-    core.syncUnlock(c[0].wsync);
+    wunlock(c);
     r
 }

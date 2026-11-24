@@ -11,7 +11,7 @@ import std.net.ssh;
 struct SftpCore {
     int refs;
     Sync sync;            // guards everything below but the channel's writes
-    Sync wsync;           // one request goes out at a time
+    TaskLock wsync;       // one request goes out at a time; a task waiting for it parks
     ssh.Channel ch;
     int version;
     List<str> extNames;
@@ -38,7 +38,7 @@ async fn open(view ssh.Client client) : Sftp ! SftpError {
 async fn openChannel(ssh.Channel ch) : Sftp ! SftpError unsafe {
     let s = mem.alloc<SftpCore>(1);
     mem.write(s, 0, SftpCore {
-        refs: 1, sync: core.syncNew(), wsync: core.syncNew(), ch: ch, version: 0,
+        refs: 1, sync: core.syncNew(), wsync: TaskLock { lock: 0, locked: 0, waiters: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() } }, ch: ch, version: 0,
         extNames: List<str>(), extValues: List<str>(), nextId: 1, done: Map<int, List<u8>>(),
         reading: false, waiters: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() }, inb: ssh.ByteQueue.new(), dead: false, failure: SftpError.Protocol("closed"),
     });
@@ -63,9 +63,9 @@ fn sendPacket(*SftpCore s, view ssh.Writer w) : void ! SftpError unsafe {
     var frame = ssh.Writer.withCapacity(w.len() + 4);
     ref frame.uint32(w.len());
     ref frame.rawPtr(w.rawData(), w.len());
-    core.syncLock(s[0].wsync);
+    core.taskLockAcquire(mem.addr(s[0].wsync));
     let r = await s[0].ch.write(frame.bytes());
-    core.syncUnlock(s[0].wsync);
+    core.taskLockRelease(mem.addr(s[0].wsync));
     match r {
         Ok(v) => {},
         Err(e) => { return SftpError.SshError(e); },
@@ -233,7 +233,6 @@ struct Sftp {
         if core.atomicAdd(mem.addr(self.s[0].refs), -1) == 1 {
             let ignored = await self.s[0].ch.close();
             core.syncFree(self.s[0].sync);
-            core.syncFree(self.s[0].wsync);
             mem.drop(self.s, 0);
             mem.free(self.s);
         }

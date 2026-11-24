@@ -9,6 +9,8 @@ extern c fn eventfd(u32 initval, i32 flags) : i32;
 @cname("read") extern c fn rtRead(i32 fd, *u8 buf, int n) : int;
 @cname("write") extern c fn rtWrite(i32 fd, *u8 buf, int n) : int;
 @cname("uname") extern c fn rtUname(*u8 buf) : i32;
+@cname("fcntl") extern c fn rtFcntl(i32 fd, i32 cmd, ...) : i32;
+@cname("getrlimit") extern c fn rtGetrlimit(i32 resource, *u8 rl) : i32;
 
 extern c fn getcontext(*u8 uc) : i32;
 extern c fn makecontext(*u8 uc, *u8 f, i32 argc, ...);
@@ -76,6 +78,30 @@ fn pollInit() unsafe {
     mem.cast<u32>(e)[0] = u32(EPOLLIN);
     // data 0 marks the wake descriptor
     epoll_ctl(ps[0].ep, 1, ps[0].wakeFd, e);
+    fdTableReserve(ps[0].wakeFd);
+}
+
+// RT_FD_RESERVE is how many descriptors the process's table holds from
+// the start (fewer when the soft RLIMIT_NOFILE is lower).
+const RT_FD_RESERVE = 1024;
+
+// fdTableReserve grows the descriptor table to RT_FD_RESERVE entries now,
+// while the scheduler has started no thread (fd is any open descriptor).
+// Linux grows the table on demand, and once threads share it each growth
+// waits out an RCU grace period (expand_fdtable's synchronize_rcu): for
+// several milliseconds every thread opening a descriptor (socket, accept)
+// is stuck, the monitor counts those workers blocked and starts more, and
+// a burst of new connections ran on twice the workers and slower (#579).
+fn fdTableReserve(i32 fd) unsafe {
+    var [2]int lim;
+    var n = RT_FD_RESERVE;
+    // RLIMIT_NOFILE is 7 on x86-64 and arm64; rlim_cur comes first
+    if rtGetrlimit(7, mem.cast<u8>(mem.addr(lim))) == 0 && lim[0] >= 0 && lim[0] < n { n = lim[0]; }
+    if n <= 64 || fd < 0 { return; }
+    // F_DUPFD (0): the lowest free descriptor from n - 1 up, so an open
+    // one there is left alone
+    let d = rtFcntl(fd, 0, i32(n - 1));
+    if d >= 0 { rtClose(d); }
 }
 
 fn evPut(*u8 e, int size, u32 events, int data) unsafe {

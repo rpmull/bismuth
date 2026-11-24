@@ -473,13 +473,13 @@ impl Channel {
         notifyChan(c, self.id);
         core.syncUnlock(c[0].sync);
         if skip {
-            core.syncUnlock(c[0].wsync);
+            wunlock(c);
             return;
         }
         var w = Writer.msg(MSG_CHANNEL_EOF);
         ref w.uint32(remote);
         let r = sendLockedWaiting(c, w.rawData(), w.len());
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         r
     }
 
@@ -495,13 +495,13 @@ impl Channel {
         notifyChan(c, self.id);
         core.syncUnlock(c[0].sync);
         if skip {
-            core.syncUnlock(c[0].wsync);
+            wunlock(c);
             return;
         }
         var w = Writer.msg(MSG_CHANNEL_CLOSE);
         ref w.uint32(remote);
         let r = sendLockedWaiting(c, w.rawData(), w.len());
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         r
     }
 
@@ -649,7 +649,7 @@ impl Channel {
         let ch = c[0].chans.slot(self.id);
         if ch[0].closeOut || ch[0].closeIn || ch[0].state != CH_OPEN {
             core.syncUnlock(c[0].sync);
-            core.syncUnlock(c[0].wsync);
+            wunlock(c);
             return SshError.Closed;
         }
         let ticket = ch[0].reqIssued;
@@ -662,7 +662,7 @@ impl Channel {
         ref w.boolean(true);
         ref w.rawPtr(body.rawData(), body.len());
         let r = writePacketLocked(c, w.rawData(), w.len());
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         r?;
         core.syncLock(c[0].sync);
         loop {
@@ -783,11 +783,11 @@ fn writeData(*Core c, int id, *u8 p, int n, int ext) : void ! SshError unsafe {
         let gone = c[0].chans[id].closeOut || c[0].chans[id].eofOut;
         core.syncUnlock(c[0].sync);
         if gone {
-            core.syncUnlock(c[0].wsync);
+            wunlock(c);
             return SshError.Closed;
         }
         let r = sendLockedWaiting(c, w.rawData(), w.len());
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         r?;
         off += k;
     }
@@ -1006,7 +1006,7 @@ fn globalRequest(*Core c, view Writer body, int deadline) : GlobalReply ! SshErr
     ref c[0].globalPending.push(0);
     core.syncUnlock(c[0].sync);
     let r = writePacketLocked(c, body.rawData(), body.len());
-    core.syncUnlock(c[0].wsync);
+    wunlock(c);
     r?;
     core.syncLock(c[0].sync);
     while c[0].globalReplies.len() <= base + ticket {
