@@ -1,17 +1,67 @@
 // std.crypto's AES against FIPS 197 appendix C (AES-128, -192 and -256)
 // and AES-GCM against the test cases of McGrew and Viega's GCM
 // specification (1-6 for AES-128, 13-16 for AES-256), which NIST's
-// validation uses; nonces of 12, 8 and 60 bytes.
+// validation uses; nonces of 12, 8 and 60 bytes. All of it runs on the
+// CPU's AES and carry-less multiply instructions where it has them
+// (crypto.useAesInstructions) and on the bitsliced software, which must
+// print the same; then the two must seal and open alike every length to
+// 300 bytes with 16, 24 and 32-byte keys.
 import std.crypto;
 import std.encoding.hex;
 
 fn h(str s) : List<u8> { hex.decode(s).expect("hex") }
 
 fn main() : void ! crypto.CryptoError {
+    crypto.useAesInstructions(true);
+    let hw = known()?;
+    crypto.useAesInstructions(false);
+    let sw = known()?;
+    print(hw);
+    print("software agrees {hw == sw}");
+    print("hardware and software differ {crossCheck()?} times");
+}
+
+// crossCheck seals and opens messages of every length to 300 bytes, with
+// associated data of 0 to 36 bytes and 12 or 8-byte nonces, under keys of
+// each size, with the instructions and without, and counts the results
+// that differ.
+fn crossCheck() : int ! crypto.CryptoError {
+    var fails = 0;
+    var u64 seed = 12345;
+    for klen in [16, 24, 32] {
+        var key = List<u8>();
+        for i in 0..klen { ref key.push(u8.wrap(i * 7 + klen)); }
+        var pt = List<u8>();
+        for n in 0..300 {
+            var aad = List<u8>();
+            for i in 0..(n % 37) { ref aad.push(u8.wrap(i * 3)); }
+            var nonce = List<u8>();
+            for i in 0..(if n % 5 == 0 { 8 } else { 12 }) { ref nonce.push(u8.wrap(n + i)); }
+            crypto.useAesInstructions(true);
+            let a = (crypto.AesGcm.new(key)?).seal(nonce, pt, aad)?;
+            let ab = (crypto.Aes.new(key)?).encryptBlock(a.asSlice().sub(0, 16).toList())?;
+            crypto.useAesInstructions(false);
+            let g = crypto.AesGcm.new(key)?;
+            let b = g.seal(nonce, pt, aad)?;
+            let bb = (crypto.Aes.new(key)?).encryptBlock(b.asSlice().sub(0, 16).toList())?;
+            if a != b || ab != bb { fails += 1; }
+            crypto.useAesInstructions(true);
+            if g.open(nonce, b, aad)? != pt { fails += 1; }
+            seed = seed * 6364136223846793005 + 1442695040888963407;
+            ref pt.push(u8.wrap(seed >> 33));
+        }
+    }
+    crypto.useAesInstructions(true);
+    fails
+}
+
+// known runs the known answers, returning what they print.
+fn known() : str ! crypto.CryptoError {
+    var out = StrBuf.new();
     let pt = h("00112233445566778899aabbccddeeff");
     for k in ["000102030405060708090a0b0c0d0e0f", "000102030405060708090a0b0c0d0e0f1011121314151617", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"] {
         let a = crypto.Aes.new(h(k))?;
-        print("aes-{k.len() * 4} {a.encryptBlock(pt)?:hex}");
+        ref out.write("aes-{k.len() * 4} {a.encryptBlock(pt)?:hex}\n");
     }
 
     let k3 = "feffe9928665731c6d6a8f9467308308";
@@ -35,12 +85,12 @@ fn main() : void ! crypto.CryptoError {
         let gcm = crypto.AesGcm.new(h(c[1]))?;
         let sealed = gcm.seal(h(c[2]), h(c[3]), h(c[4]))?;
         let n = sealed.len - 16;
-        print("case {c[0]}: c {sealed.asSlice().sub(0, n).toList():hex}");
-        print("         t {sealed.asSlice().sub(n, sealed.len).toList():hex}");
+        ref out.write("case {c[0]}: c {sealed.asSlice().sub(0, n).toList():hex}\n");
+        ref out.write("         t {sealed.asSlice().sub(n, sealed.len).toList():hex}\n");
         let opened = gcm.open(h(c[2]), sealed, h(c[4]))?;
         var bad = sealed;
         bad[0] = bad[0] ^ 1;
-        print("         open {crypto.constantTimeEqual(opened, h(c[3]))} tampered {gcm.open(h(c[2]), bad, h(c[4])).isErr()}");
+        ref out.write("         open {crypto.constantTimeEqual(opened, h(c[3]))} tampered {gcm.open(h(c[2]), bad, h(c[4])).isErr()}\n");
     }
 
     // every length up to 300 bytes round-trips, and in-place sealing
@@ -54,6 +104,7 @@ fn main() : void ! crypto.CryptoError {
         if sealed.len != n + 16 || !crypto.constantTimeEqual(back, data) { failures += 1; }
         ref data.push(u8.wrap(n * 31 + 7));
     }
-    print("roundtrip failures {failures}");
-    print("bad key {crypto.AesGcm.new(h("00")).isErr()} short {gcm.open(h("cafebabefacedbaddecaf888"), h("00"), List<u8>()).isErr()}");
+    ref out.write("roundtrip failures {failures}\n");
+    ref out.write("bad key {crypto.AesGcm.new(h("00")).isErr()} short {gcm.open(h("cafebabefacedbaddecaf888"), h("00"), List<u8>()).isErr()}");
+    out.str()
 }

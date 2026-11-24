@@ -192,6 +192,10 @@ const PALIGNR = 67108879;
 // pclmulqdq (66 0F3A 44 ib, PCLMULQDQ): imm bit 0 picks dst's 64-bit
 // half, bit 4 src's
 const PCLMULQDQ = 67108932;
+// AES-NI's aesenc and aesenclast (66 0F38 DC, DD, sse; VEX vaesenc and
+// vaesenclast in a function that uses AVX): the program asks CPUID first
+const AESENC = 16803548;
+const AESENCLAST = 16803549;
 
 // isSseShift reports whether op is a shift by an imm8 (sseShift).
 fn isSseShift(int op) : bool { op & (SSE_0F38 | SSE_NP38 | SSE_0F3A) == 0 && op >> 16 != 0 }
@@ -485,6 +489,8 @@ fn sseName(int op) : str {
         484979 => "pslldq",
         288370 => "psrad",
         16803328 => "pshufb",
+        16803548 => "aesenc",
+        16803549 => "aesenclast",
         33554635 => "sha256rnds2",
         33554636 => "sha256msg1",
         33554637 => "sha256msg2",

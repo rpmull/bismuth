@@ -135,7 +135,9 @@ sha256rnds2's third operand; `sha256h`, `sha256h2`, `sha256su0`,
 `sha256su1` of arm64, which x86-64 targets refuse; scalarized where a
 backend lacks them, as for the interpreter), the carry-less products of
 two 64-bit lanes (`clmullo`, `clmulhi`: pclmulqdq 0x00 and 0x11, pmull
-and pmull2), the moves between an `i64` and
+and pmull2), the CPUs' AES rounds (`aesenc`, `aesenclast` of x86-64's
+AES-NI; `aese`, `aesmc` of arm64, which x86-64 targets refuse; scalarized
+as the SHA ones), the moves between an `i64` and
 an `i32x4`'s low 8 bytes (`from64`, `to64`: with a load or a store,
 movq), and an `i32x8`'s 128-bit halves (`getlo`, `gethi`, `setlo`,
 `sethi`, `join`); std.core's `u8x16`, `i16x8`, `i32x4`, `u64x2` and

@@ -33,3 +33,5 @@ case 16: c 522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08
          open true tampered true
 roundtrip failures 0
 bad key true short true
+software agrees true
+hardware and software differ 0 times
