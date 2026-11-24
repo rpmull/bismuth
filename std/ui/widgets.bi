@@ -234,19 +234,32 @@ impl State {
             let inner = Rect.new(f.x + t.padX, f.y, f.w - 2.0 * t.padX, f.h);
             if editing {
                 ref self.pushClip(inner);
-                ref self.scrollToCaret(inner.w);
-                let s = self.edit.text;
+                // an input method's composition shows at the caret,
+                // underlined, with its own caret, until it is committed
+                let c = self.edit.caret;
+                let pre = self.preedit;
+                let composing = !pre.isEmpty();
+                let s = composing ? "{self.edit.text.sub(0, c)}{pre}{self.edit.text.sub(c, self.edit.text.len())}" : self.edit.text;
+                let caret = composing ? c + self.preeditCaret.clampTo(0, pre.len()) : c;
+                ref self.scrollToCaret(inner.w, s, caret);
                 let x = inner.x - self.edit.scrollX;
-                let a = min(self.edit.caret, self.edit.anchor);
-                let b = max(self.edit.caret, self.edit.anchor);
-                if a != b {
+                let a = min(c, self.edit.anchor);
+                let b = max(c, self.edit.anchor);
+                if a != b && !composing {
                     let xa = ref self.face.measure(s.sub(0, a));
                     let xb = ref self.face.measure(s.sub(0, b));
                     ref self.drawRect(Rect.new((x + xa).floor(), f.y + t.padY, (xb - xa).ceil(), self.lineH()), t.selection);
                 }
                 ref self.drawText(x, f.y + t.padY, s, t.text);
-                let xc = ref self.face.measure(s.sub(0, self.edit.caret));
-                ref self.drawRect(Rect.new((x + xc + 0.5).floor(), f.y + t.padY, 1.0, self.lineH()), t.caret);
+                if composing {
+                    let xa = ref self.face.measure(s.sub(0, c));
+                    let xb = ref self.face.measure(s.sub(0, c + pre.len()));
+                    ref self.drawRect(Rect.new((x + xa).floor(), f.y + t.padY + self.lineH() - 1.0, (xb - xa).ceil(), 1.0), t.text);
+                }
+                let xc = ref self.face.measure(s.sub(0, caret));
+                let cr = Rect.new((x + xc + 0.5).floor(), f.y + t.padY, 1.0, self.lineH());
+                ref self.drawRect(cr, t.caret);
+                self.caretRect = cr;
                 ref self.popClip();
             } else {
                 ref self.drawTextIn(inner, inner.x, f.y + t.padY, value, t.text);
@@ -259,6 +272,7 @@ impl State {
         self.focus = id;
         self.focusClaimed = true;
         self.edit = EditState { id: id, text: value, original: value, caret: value.len(), anchor: value.len(), scrollX: 0.0 };
+        self.preedit = "";
     }
 
     // caretAt is the code point boundary nearest the mouse in field f.
@@ -277,9 +291,10 @@ impl State {
         s.len()
     }
 
-    fn scrollToCaret(ref self, f32 innerW) {
-        let s = self.edit.text;
-        let xc = ref self.face.measure(s.sub(0, self.edit.caret));
+    // scrollToCaret keeps the caret (a byte offset in s, the text shown)
+    // inside the field.
+    fn scrollToCaret(ref self, f32 innerW, view str s, int caret) {
+        let xc = ref self.face.measure(s.sub(0, caret));
         let total = ref self.face.measure(s);
         var sx = self.edit.scrollX;
         if xc - sx > innerW - 1.0 { sx = (xc - innerW + 1.0).ceil(); }
@@ -338,6 +353,8 @@ impl State {
                     if !ins.isEmpty() { ref self.replaceSelection(ins); }
                 },
                 Key(key, shift, ctrl, cmd) => {
+                    // keys pressed while an input method composes are its own
+                    if !self.preedit.isEmpty() { continue; }
                     let s = self.edit.text;
                     // the clipboard and select-all: Ctrl, or Command on macOS
                     let short = ctrl || cmd;

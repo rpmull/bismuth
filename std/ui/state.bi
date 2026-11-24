@@ -105,6 +105,12 @@ struct State {
     window.Window? win = null;
     str clip = "";
 
+    // an input method's composition (Preedit events) for the field being
+    // edited, and where that field's caret was last drawn
+    str preedit = "";
+    int preeditCaret = 0;
+    Rect caretRect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+
     // items
     List<u32> ids;
     u32 hot = 0;
@@ -225,6 +231,10 @@ impl State {
             KeyDown(k, repeat) => ref self.keyDown(k),
             KeyUp(k) => ref self.keyUp(k),
             Text(t) => ref self.typeText(t),
+            Preedit(t, c) => {
+                self.preedit = t;
+                self.preeditCaret = c;
+            },
             Resize(w, h) => {
                 self.width = w;
                 self.height = h;
@@ -310,6 +320,18 @@ impl State {
         if self.pressed[0] && !self.focusClaimed { ref self.unfocus(); }
         if self.focus != 0 && !self.focusSeen { ref self.unfocus(); }
         self.cursorShown = self.cursorWant;
+        let w = self.win;
+        if w != null {
+            // what a bound window does for the GUI: text input (and its
+            // input method) while a field is edited, placed at the caret,
+            // and the pointer's shape
+            w.textInput(self.focus != 0);
+            if self.focus != 0 {
+                let r = self.caretRect;
+                w.setTextInputRect(int(r.x), int(r.y), max(int(r.w.ceil()), 1), int(r.h.ceil()));
+            }
+            w.setCursor(self.cursorShown);
+        }
         var d = DrawData.new(self.width, self.height);
         d.atlasWidth = self.face.atlas.width;
         d.atlasHeight = self.face.atlas.height;
@@ -333,6 +355,7 @@ impl State {
     fn unfocus(ref self) {
         self.focus = 0;
         self.edit = EditState {};
+        self.preedit = "";
     }
 
     // ---------------------------------------------------------------- drawing into the current layer

@@ -50,6 +50,7 @@ struct X11 {
     XCur cur;               // cursor_x11_linux.bi
     u32 lastTime;           // the last input event's time, for selection requests
     XClip clip;             // clipboard_x11_linux.bi
+    XText text;             // text_x11_linux.bi
 }
 
 const XCB_CW_EVENT_MASK = 2048;
@@ -74,6 +75,7 @@ fn x11Zero() : X11 unsafe {
         cur: xcurZero(),
         lastTime: 0,
         clip: xclipZero(),
+        text: xtextZero(),
     }
 }
 
@@ -218,7 +220,10 @@ fn handleXEvent(*State s, *u8 e) unsafe {
     let detail = int(e[1]);
     if kind >= 2 && kind <= 6 { s[0].sys.x.lastTime = u32At(e, 4); }    // keys, buttons, motion
     match kind {
-        2 => pushKey(s, detail - 8, true),
+        2 => {
+            pushKey(s, detail - 8, true);
+            x11Text(s, e);
+        },
         3 => {
             // an auto-repeat is a release and a press with the same time
             // and key; report it as one repeated KeyDown
@@ -226,8 +231,9 @@ fn handleXEvent(*State s, *u8 e) unsafe {
             let nx = x.pollForQueuedEvent(x.conn);
             if !mem.isNull(nx) {
                 if (int(nx[0]) & 127) == 2 && int(nx[1]) == detail && u32At(nx, 4) == u32At(e, 4) {
-                    cFree(nx);
                     push(s, Event.KeyDown(keyFromEvdev(detail - 8), true));
+                    x11Text(s, nx);
+                    cFree(nx);
                     return;
                 }
                 s[0].sys.x.pending = nx;
@@ -248,6 +254,7 @@ fn handleXEvent(*State s, *u8 e) unsafe {
         22 => pushResize(s, u16At(e, 20), u16At(e, 22)),
         33 => if u32At(e, 12) == s[0].sys.x.atomDelete { push(s, Event.Close); },
         29 => x11ClipClear(s, e),           // SelectionClear
+        34 => x11KeymapChanged(s),          // MappingNotify
         30 => x11ClipRequest(s, e),         // SelectionRequest
         _ => {},
     }
@@ -257,6 +264,7 @@ fn x11Close(*State s) unsafe {
     let x = s[0].sys.x;
     if !mem.isNull(x.pending) { cFree(x.pending); }
     x11CursorClose(s);
+    x11TextClose(s);
     x.destroyWindow(x.conn, x.win);
     x.flush(x.conn);
     x.disconnect(x.conn);

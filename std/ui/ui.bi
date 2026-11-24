@@ -3,7 +3,7 @@
 // happened to it in the same call, and no widget objects persist.
 //
 //     let gui = ui.new();
-//     gui.bindWindow(w);                                   // the system clipboard for text fields
+//     gui.bindWindow(w);                                   // clipboard, text input and IME, cursor shapes
 //     var volume = 50;
 //     var name = "ryan";
 //     while running {
@@ -16,7 +16,6 @@
 //             gui.endWindow();
 //         }
 //         let frame = gui.endFrame();                      // vertices, indices, draw commands
-//         w.setCursor(gui.cursor());                       // the pointer shape items asked for
 //         gui.render(frame, ref img);                      // on the CPU, or draw it on the GPU
 //     }
 //
@@ -98,9 +97,19 @@ impl Ui {
     fn typeText(view self, str text) { ref self.s.typeText(text); }
 
     // cursor is the pointer shape the last frame asked for: IBeam over a
-    // text field, a resize arrow over a window's grip, else Arrow. Pass it
-    // on after each frame: w.setCursor(gui.cursor()).
+    // text field, a resize arrow over a window's grip, else Arrow. A bound
+    // window gets it; else pass it on: w.setCursor(gui.cursor()).
     fn cursor(view self) : window.Cursor { self.s.cursorShown }
+
+    // wantsTextInput is whether a text field is being edited, and
+    // textInputRect where its caret is: a window bound with bindWindow
+    // gets them at each endFrame (w.textInput, w.setTextInputRect), so the
+    // input method composes beside the field and Preedit events show in it.
+    fn wantsTextInput(view self) : bool { self.s.focus != 0 }
+    fn textInputRect(view self) : Rect { self.s.caretRect }
+
+    // preedit is the composition shown in the field being edited.
+    fn preedit(view self) : str { self.s.preedit }
 
     // setCursor asks for a pointer shape this frame, as an item of your own
     // does while hovered (see reserve and interact); the last call wins.
@@ -108,8 +117,11 @@ impl Ui {
 
     // bindWindow connects the context to the window it draws in: text
     // fields then cut, copy and paste (Ctrl+X, Ctrl+C, Ctrl+V; Command on
-    // macOS) through the system clipboard. Without one they use a
-    // clipboard of the context's own.
+    // macOS) through the system clipboard, and each endFrame turns the
+    // window's text input on while a field is edited (and off after),
+    // tells its input method where the caret is, and sets the pointer's
+    // shape (cursor()). Without one, text fields use a clipboard of the
+    // context's own, and the program does those itself.
     fn bindWindow(view self, window.Window w) { ref self.s.bindWindow(w); }
 
     // setClipboard and clipboard are the clipboard text fields use.

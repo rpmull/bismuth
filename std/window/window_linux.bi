@@ -63,6 +63,14 @@ fn sysClipboard(*State s) : str? unsafe {
     x11Clipboard(s)
 }
 
+// sysTextInput: Wayland enables its input method from the pump
+// (wlTextSync); X11 has none.
+fn sysTextInput(*State s, bool on) unsafe {}
+
+fn sysTextRect(*State s) unsafe {
+    if s[0].sys.wayland { wlTextRect(s); }
+}
+
 fn sysNative(*State s) : Native unsafe {
     if s[0].sys.wayland { return wlNative(s); }
     x11Native(s)
