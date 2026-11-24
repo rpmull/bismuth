@@ -23,7 +23,8 @@
 // S on any layout), as games want them. Typed text is separate: after
 // w.textInput(true), Text events carry what the keyboard layout and input
 // method produce (on Wayland so far). w.setCursor(window.Cursor.IBeam)
-// changes the pointer's shape over the window.
+// changes the pointer's shape over the window. The clipboard holds text:
+// w.setClipboard(text), w.clipboard().
 
 enum WindowError {
     NoDisplay(str why),
@@ -182,6 +183,17 @@ impl Window {
     }
 
     fn cursor(view self) : Cursor unsafe { self.p[0].cursor }
+
+    // setClipboard puts text on the system clipboard (on X11, the CLIPBOARD
+    // selection, which this window then owns and serves to other programs
+    // while it is open).
+    fn setClipboard(view self, str text) unsafe { sysSetClipboard(self.p, text); }
+
+    // clipboard returns the system clipboard's text, or null when it holds
+    // none (empty, an image, or no owner). On X11 and Wayland another
+    // program sends it through the display server: this waits for it, a
+    // second at most, and queues the window's events that arrive meanwhile.
+    fn clipboard(view self) : str? unsafe { sysClipboard(self.p) }
 
     // close destroys the window; the handle must not be used after.
     fn close(view self) unsafe {

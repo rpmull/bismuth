@@ -171,6 +171,8 @@ struct Wl {
     DecorWindowState windowState;
     WlVoidFn frameUnref;
     WlVoidFn decorUnref;
+
+    WlClip clip;           // clipboard_wayland_linux.bi
 }
 
 const WL_MARSHAL_FLAG_DESTROY = 1;
@@ -270,6 +272,7 @@ fn wlOpen(*State s, Options o) : void ! WindowError unsafe {
     }
     wlLoadXkb(w);
     wlLoadCursor(w);
+    wlClipDevice(s);
 
     let m = w[0].marshal;
     w[0].surface = m(w[0].compositor, 0, w[0].ifSurface, wlV(w, w[0].compositor), 0, mem.null<u8>());
@@ -536,6 +539,7 @@ export c fn bicWlGlobal(*u8 data, *u8 registry, u32 name, *u8 iface, u32 version
         },
         "zxdg_decoration_manager_v1" => { w[0].decoManager = bind(p[0].decoManager, 1); },
         "zwp_text_input_manager_v3" => { w[0].textInputManager = bind(p[0].textInputManager, 1); },
+        "wl_data_device_manager" => wlClipBind(s, registry, name, version),
         _ => {},
     }
 }
@@ -621,6 +625,7 @@ export c fn bicWlPointerEnter(*u8 data, *u8 p, u32 serial, *u8 surface, i32 x, i
     w[0].pointerIn = surface == w[0].surface;
     if !w[0].pointerIn { return; }
     w[0].pointerSerial = serial;
+    wlClipSerial(s, serial);
     wlCursorShow(s);
     push(s, Event.MouseMove(wlFixed(x), wlFixed(y)));
 }
@@ -638,6 +643,7 @@ export c fn bicWlPointerMotion(*u8 data, *u8 p, u32 time, i32 x, i32 y) unsafe {
 export c fn bicWlPointerButton(*u8 data, *u8 p, u32 serial, u32 time, u32 button, u32 state) unsafe {
     let s = wlState(data);
     if !wlOf(s)[0].pointerIn { return; }
+    wlClipSerial(s, serial);
     // linux/input-event-codes.h: BTN_LEFT, BTN_RIGHT, BTN_MIDDLE
     let b = match int(button) {
         272 => MouseButton.Left,
@@ -708,7 +714,9 @@ export c fn bicWlKeymap(*u8 data, *u8 kb, u32 format, i32 fd, u32 size) unsafe {
     w[0].xkbState = state;
 }
 
-export c fn bicWlKeyboardEnter(*u8 data, *u8 kb, u32 serial, *u8 surface, *WlArray keys) {}
+export c fn bicWlKeyboardEnter(*u8 data, *u8 kb, u32 serial, *u8 surface, *WlArray keys) unsafe {
+    wlClipSerial(wlState(data), serial);
+}
 
 export c fn bicWlKeyboardLeave(*u8 data, *u8 kb, u32 serial, *u8 surface) unsafe {
     wlOf(wlState(data))[0].repeatCode = -1;
@@ -718,6 +726,7 @@ export c fn bicWlKey(*u8 data, *u8 kb, u32 serial, u32 time, u32 key, u32 state)
     let s = wlState(data);
     let w = wlOf(s);
     let code = int(key);
+    wlClipSerial(s, serial);
     if state == 0 {
         pushKey(s, code, false);
         if w[0].repeatCode == code { w[0].repeatCode = -1; }
@@ -905,6 +914,7 @@ fn wlNative(*State s) : Native unsafe {
 fn wlClose(*State s) unsafe {
     let w = wlOf(s);
     if mem.isNull(w[0].display) { return; }
+    wlClipClose(s);
     wlDestroy(w, w[0].textInput);
     if !mem.isNull(w[0].frame) {
         w[0].frameUnref(w[0].frame);

@@ -71,6 +71,7 @@ for e in w {
 }
 w.setTitle("..."); w.textInput(true); w.native(); w.close();
 w.setCursor(window.Cursor.IBeam);                  // Arrow, IBeam, Hand, Crosshair, Resize*, NotAllowed, Wait, Hidden
+w.setClipboard("text"); let s = w.clipboard();     // str?: null when it holds no text
 ```
 
 **Cursor shapes** come from the system: on X11 the desktop's cursor theme
@@ -85,6 +86,20 @@ moves. `Hidden` shows no pointer over the window (on macOS,
 `[NSCursor hide]` until another shape). `tests/gui/cursor_x11.bi` reads
 the shapes back through XFIXES under Xvfb, `tests/gui/cursor_windows.bi`
 through `GetCursor`.
+
+**Clipboard** (text only). X11: the `CLIPBOARD` selection; setting it
+makes the window its owner, which answers `SelectionRequest`s (`TARGETS`,
+`UTF8_STRING`, `STRING`, `TEXT`) from its pump, and reading converts it to
+`UTF8_STRING` into a property of the window, waiting up to a second for
+the owner (`INCR` transfers included) while queueing the window's other
+events. The text goes when the window does, unless a clipboard manager
+keeps it. Wayland: `wl_data_device_manager`, a `wl_data_source` set with
+the last input event's serial and served from the pump, and the focused
+window's `wl_data_offer` read through a pipe. Win32: `CF_UNICODETEXT`,
+with CRLF line ends on the clipboard. Cocoa: the general `NSPasteboard`.
+`tests/gui/clipboard_x11.bi` (under Xvfb, three processes),
+`tests/gui/clipboard_wayland.bi` (two processes, in weston's X11 backend)
+and `tests/gui/clipboard_windows.bi` check it.
 
 `Window` is a handle to heap state that never moves, because the OS
 callbacks (`WndProc`, Cocoa delegates) find the window by its address.
