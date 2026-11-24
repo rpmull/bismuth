@@ -56,13 +56,15 @@ fn wav(int tag, int channels, int rate, int bits, view List<u8> data, bool exten
 // show prints a sound's shape and its samples in 24-bit steps.
 fn show(str what, audio.Sound ! audio.AudioError r) {
     match r {
-        Ok(s) => {
-            var t = StrBuf.new();
-            for x in s.samples() { ref t.write(" {int(x * 8388608.0)}"); }
-            print("{what}: {s.frames()} frames x {s.channels()} at {s.rate()} Hz:{t.str()}");
-        },
+        Ok(s) => showSound(what, s),
         Err(e) => print("{what}: {e}"),
     }
+}
+
+fn showSound(str what, audio.Sound s) {
+    var t = StrBuf.new();
+    for x in s.samples() { ref t.write(" {int(x * 8388608.0)}"); }
+    print("{what}: {s.frames()} frames x {s.channels()} at {s.rate()} Hz:{t.str()}");
 }
 
 fn main() {
@@ -131,6 +133,16 @@ fn main() {
     let path = "audio_wav_test.wav";
     fs.writeBytes(path, wav(1, 2, 44100, 16, d16)).expect("write");
     show("load", audio.load(path));
+    // and a block at a time
+    match audio.openDecoder(path) {
+        Ok(d) => {
+            var dec = d;
+            var List<f32> got = List<f32>();
+            while (ref dec.read(ref got, 2)).or(0) > 0 { }
+            showSound("{dec.kind()} decoder", audio.Sound.fromSamples(got, dec.channels(), dec.rate()));
+        },
+        Err(e) => print("decoder: {e}"),
+    }
     fs.remove(path).expect("remove");
     match audio.load("no_such_file.wav") {
         Ok(s) => print("loaded a missing file"),

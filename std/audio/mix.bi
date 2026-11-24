@@ -143,6 +143,41 @@ fn streamFill(*Slot v, int frames, int step) unsafe {
         if got > 0 { fbufAppend(ref v[0].win, mem.cast<f32>(v[0].fed.asSlice().data()), got); }
         if !more { v[0].finished = true; }
     }
+    if need > 0 && v[0].dec != null && !v[0].finished { decFill(v, need); }
+}
+
+// decFill reads up to need frames from a decoder stream's decoder into its
+// window, rewinding it at the end when the stream loops.
+fn decFill(*Slot v, int need) unsafe {
+    let dq = v[0].dec;
+    if dq == null { return; }
+    var d = dq;
+    let ch = v[0].channels;
+    ref v[0].fed.clear();
+    var left = need;
+    var rewound = false;
+    while left > 0 {
+        match ref d.read(ref v[0].fed, left) {
+            Ok(n) => {
+                left -= n;
+                if n > 0 { rewound = false; }
+                if left > 0 {
+                    // the end: start over, unless it has nothing to give
+                    if !v[0].decLoop || rewound || (ref d.rewind()).isErr() {
+                        v[0].finished = true;
+                        break;
+                    }
+                    rewound = true;
+                }
+            },
+            Err(e) => {
+                v[0].finished = true;
+                break;
+            },
+        }
+    }
+    let got = v[0].fed.len() / ch * ch;
+    if got > 0 { fbufAppend(ref v[0].win, mem.cast<f32>(v[0].fed.asSlice().data()), got); }
 }
 
 // mixSlot adds one voice's next frames frames to out, ramping its gains

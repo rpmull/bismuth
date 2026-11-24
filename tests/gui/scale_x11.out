@@ -1,0 +1,10 @@
+scale 1.5
+focused true
+Event.Scale(2.0)
+scale 2.0
+Event.KeyDown(Grave, false, 41)
+Event.KeyUp(Grave, 41)
+Event.KeyDown(Unknown, false, 86)
+Event.KeyUp(Unknown, 86)
+Event.Scale(1.0)
+scale 1.0

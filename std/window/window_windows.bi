@@ -25,6 +25,7 @@ import std.interop.dl;
 @link("user32") extern c fn SetCapture(*u8 hwnd) : *u8;
 @link("user32") extern c fn ReleaseCapture() : i32;
 @link("user32") extern c fn SetForegroundWindow(*u8 hwnd) : i32;
+@link("user32") extern c fn SetWindowPos(*u8 hwnd, *u8 after, i32 x, i32 y, i32 w, i32 h, u32 flags) : i32;
 @link("kernel32") extern c fn GetModuleHandleW(*u16 name) : *u8;
 @link("kernel32") extern c fn MultiByteToWideChar(u32 cp, u32 flags, *u8 s, i32 n, *u16 out, i32 cap) : i32;
 
@@ -66,6 +67,8 @@ struct Sys {
     *u8 instance;
     *u8 cursor;        // the HCURSOR over the client area (null: hidden): cursor_windows.bi
     int highSurrogate; // a WM_CHAR's first half of a pair: text_windows.bi
+    WinDisp disp;      // state, fullscreen, monitors: display_windows.bi
+    WinPtr ptr;        // pointer lock: pointer_windows.bi
 }
 
 const GWLP_USERDATA = -21;
@@ -76,7 +79,7 @@ const CS_HREDRAW = 2;
 const CS_VREDRAW = 1;
 const CW_USEDEFAULT = -2147483648;
 
-fn sysZero() : Sys unsafe { Sys { hwnd: mem.null<u8>(), instance: mem.null<u8>(), cursor: mem.null<u8>(), highSurrogate: 0 } }
+fn sysZero() : Sys unsafe { Sys { hwnd: mem.null<u8>(), instance: mem.null<u8>(), cursor: mem.null<u8>(), highSurrogate: 0, disp: winDispZero(), ptr: winPtrZero() } }
 
 // utf16z converts to a NUL-terminated UTF-16 string the caller frees.
 fn utf16z(str s) : *u16 unsafe {
@@ -133,12 +136,21 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     let cls = mem.cast<u16>(core.bitcast<*u8>(classCell()[1]));
     s[0].sys.instance = inst;
     s[0].sys.cursor = winCursor(Cursor.Arrow);
+    s[0].focused = false;      // until WM_SETFOCUS
     let hwnd = CreateWindowExW(0, cls, title, style, i32(CW_USEDEFAULT), i32(CW_USEDEFAULT),
         r.right - r.left, r.bottom - r.top, mem.null<u8>(), mem.null<u8>(), inst, mem.cast<u8>(s));
     free(mem.cast<u8>(title));
     if mem.isNull(hwnd) { return WindowError.Failed("CreateWindowExW failed"); }
     s[0].sys.hwnd = hwnd;
+    s[0].scale = winScale(hwnd);
     sysTextInput(s, false);     // no IME until w.textInput(true)
+    if o.x != null || o.y != null {
+        let (cx, cy) = sysPosition(s) ?? (0, 0);
+        sysSetPosition(s, o.x ?? cx, o.y ?? cy);
+    } else if o.center {
+        let m = sysMonitor(s);
+        if m != null { sysSetPosition(s, m.workX + (m.workWidth - o.width) / 2, m.workY + (m.workHeight - o.height) / 2); }
+    }
     ShowWindow(hwnd, 1);    // SW_SHOWNORMAL
     SetForegroundWindow(hwnd);
     var cr = Rect { left: 0, top: 0, right: 0, bottom: 0 };
@@ -147,6 +159,17 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     s[0].height = int(cr.bottom - cr.top);
     // the size messages during creation are not news
     ref s[0].queue.clear();
+}
+
+// winScale is a window's DPI over 96 (GetDpiForWindow, Windows 10 1607 and
+// later; 1 before).
+fn winScale(*u8 hwnd) : f32 unsafe {
+    let u = dl.open("user32.dll");
+    if u == null { return 1.0; }
+    let f = u.sym("GetDpiForWindow");
+    if mem.isNull(f) { return 1.0; }
+    let dpi = core.bitcast<extern c fn(*u8) : u32>(f)(hwnd);
+    dpi == 0 ? 1.0 : f32(dpi) / 96.0
 }
 
 fn sysPump(*State s) unsafe {
@@ -169,6 +192,12 @@ fn sysNative(*State s) : Native unsafe {
 
 fn sysClose(*State s) unsafe {
     let h = s[0].sys.hwnd;
+    let d = s[0].sys.disp;
+    if d.exclusive && !d.modeAway { winModeBack(d.device); }
+    if s[0].pointerLock {
+        winRawMouse(s, false);
+        if s[0].sys.ptr.clipped { ClipCursor(mem.null<Rect>()); }
+    }
     SetWindowLongPtrW(h, i32(GWLP_USERDATA), mem.null<u8>());
     DestroyWindow(h);
 }
@@ -212,19 +241,28 @@ export c fn bicWndProc(*u8 hwnd, u32 msg, u64 wp, i64 lp) : i64 unsafe {
     if handled != null { return handled; }
     match int(msg) {
         16 => { push(s, Event.Close); return 0; },                     // WM_CLOSE
-        5 => { pushResize(s, loWord(lp), hiWord(lp)); return 0; },     // WM_SIZE
+        5 => { winSized(s, wp, lp); winClip(s); return 0; },           // WM_SIZE
+        6 => winActivated(s, wp),                                      // WM_ACTIVATE
         20 => { return 1; },                                           // WM_ERASEBKGND
+        736 => {                                                       // WM_DPICHANGED: take the size Windows suggests
+            let r = mem.cast<Rect>(core.bitcast<*u8>(lp));
+            pushScale(s, f32(loWord(i64.wrap(wp))) / 96.0);
+            SetWindowPos(hwnd, mem.null<u8>(), r[0].left, r[0].top, r[0].right - r[0].left, r[0].bottom - r[0].top, 20);   // SWP_NOZORDER | SWP_NOACTIVATE
+            return 0;
+        },
         32 => if loWord(lp) == 1 {                                     // WM_SETCURSOR, in the client area
             SetCursor(s[0].sys.cursor);
             return 1;
         },
-        7 => push(s, Event.Focus(true)),                               // WM_SETFOCUS
-        8 => push(s, Event.Focus(false)),                              // WM_KILLFOCUS
+        7 => { pushFocus(s, true); winClip(s); },                      // WM_SETFOCUS
+        8 => { pushFocus(s, false); winClip(s); },                     // WM_KILLFOCUS
+        3 => winClip(s),                                               // WM_MOVE
+        255 => winRawInput(s, lp),                                     // WM_INPUT
         256 => if wp != u64(VK_PROCESSKEY) { pushKey(s, winKey(wp, lp), true); },   // WM_KEYDOWN, unless the IME takes it
         260 => pushKey(s, winKey(wp, lp), true),                       // WM_SYSKEYDOWN
         257 => pushKey(s, winKey(wp, lp), false),                      // WM_KEYUP
         261 => pushKey(s, winKey(wp, lp), false),                      // WM_SYSKEYUP
-        512 => push(s, Event.MouseMove(f32(sx(loWord(lp))), f32(sx(hiWord(lp))))),
+        512 => pushMove(s, f32(sx(loWord(lp))), f32(sx(hiWord(lp)))),
         513 => { SetCapture(hwnd); push(s, Event.MouseDown(MouseButton.Left)); },
         514 => { ReleaseCapture(); push(s, Event.MouseUp(MouseButton.Left)); },
         516 => { SetCapture(hwnd); push(s, Event.MouseDown(MouseButton.Right)); },

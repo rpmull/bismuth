@@ -27,9 +27,14 @@ fn winCursor(Cursor c) : *u8 unsafe {
 }
 
 fn sysSetCursor(*State s, Cursor c) unsafe {
-    s[0].sys.cursor = winCursor(c);
-    // the pointer over the client area now: show it without waiting for
-    // the next WM_SETCURSOR
+    // none while the pointer is locked (pointer_windows.bi)
+    s[0].sys.cursor = s[0].pointerLock ? mem.null<u8>() : winCursor(c);
+    sysSetCursorNow(s);
+}
+
+// sysSetCursorNow shows the window's cursor if the pointer is over the
+// client area now, without waiting for the next WM_SETCURSOR.
+fn sysSetCursorNow(*State s) unsafe {
     var [2]i32 p = [0, 0];
     if GetCursorPos(mem.addr(p)) == 0 { return; }
     // POINT passed by value: x in the low 32 bits, y in the high
