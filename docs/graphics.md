@@ -55,8 +55,25 @@ What Bismuth takes from them:
   enum. Text (UTF-8, from the keymap and the input method) is a separate
   event kind, `Text`, sent only after `w.textInput(true)`: games bind
   physical keys and get no input method in their way, and text is a GUI
-  concern. Wayland sends it so far; X11 (`XLookupString` or xkbcommon-x11),
-  Win32 (`WM_CHAR`, `WM_IME_*`) and Cocoa (`NSTextInputClient`) are next.
+  concern. An input method's composition, the text not committed yet, is
+  `Preedit(text, caret)` (`""` when it ends), for the program to show at
+  its caret, whose box `w.setTextInputRect(x, y, w, h)` gives the input
+  method for its candidate list. Wayland: xkbcommon and
+  `zwp_text_input_v3` (below). X11: the core keyboard mapping (Shift, Caps
+  Lock, AltGr as Mod5, Num Lock), keysyms to UTF-8 through libxkbcommon's
+  `xkb_keysym_to_utf32` when it is there; no XIM (that needs Xlib), so no
+  input method or dead keys. Win32: `WM_CHAR` (surrogate pairs joined);
+  the window has an IME context only while text input is on
+  (`ImmAssociateContextEx`), and then draws the composition itself:
+  `WM_IME_COMPOSITION`'s `GCS_COMPSTR`/`GCS_CURSORPOS` are `Preedit`,
+  `GCS_RESULTSTR` is `Text`, the system composition window is off, the
+  candidate window goes below the text input rectangle, and keys the IME
+  takes (`VK_PROCESSKEY`) are no `KeyDown`. Cocoa: the content view is an
+  `NSView` subclass adopting `NSTextInputClient`; with text input on, key
+  presses go through `interpretKeyEvents:`, `insertText:` is `Text`,
+  `setMarkedText:` `Preedit`, `firstRectForCharacterRange:` the text input
+  rectangle. `tests/gui/text_x11.bi` (XTest under Xvfb) and
+  `tests/gui/text_windows.bi` check the X11 and Win32 halves.
 
 The slice's API (`std/window/window.bi`, `import std.window;`):
 
@@ -188,9 +205,11 @@ a release and a press with the same timestamp; a one-event lookahead
   `repeat_info` rate, checked on each pump. **Text**: after
   `w.textInput(true)`, `libxkbcommon.so.0` (loaded at run time) turns keys
   into `Text` events through the keymap the compositor sends, and the
-  compositor's input method commits text through `zwp_text_input_v3`,
-  enabled while the window has focus. Preedit strings and dead-key
-  composition (`xkb_compose`) are not reported yet.
+  compositor's input method composes through `zwp_text_input_v3`,
+  enabled while the window has focus: `preedit_string` and
+  `commit_string` are applied at `done` (`Preedit`, then `Text`), and
+  `w.setTextInputRect` is its `set_cursor_rectangle`. Dead-key
+  composition (`xkb_compose`) is not done yet.
 - **The pointer**: a cursor from `libwayland-cursor`'s default theme
   (`XCURSOR_SIZE`); buttons from `BTN_LEFT`...; scrolling in wheel notches
   from `axis_discrete`, or the `axis` value over 10 for touchpads, summed
@@ -594,7 +613,16 @@ that data to `gfx`.
 - **Input** comes from `std.window` events (`gui.feed(e)`) or from calls
   that tests make directly (`mouseMove`, `mouseDown`, `wheel`, `key`,
   `typeText`). Keys and typed text are queued in arrival order, so a text
-  field applies "type, Backspace, type" in one frame as typed.
+  field applies "type, Backspace, type" in one frame as typed. An input
+  method's `Preedit` shows underlined at the caret of the field being
+  edited, and keys pressed while it composes are the input method's.
+- **The window**: `gui.bindWindow(w)` gives text fields the system
+  clipboard (Ctrl, or Super/Command, + X, C, V), and each `endFrame` turns
+  the window's text input on while a field is edited, puts the input
+  method's candidate window at the caret (`w.setTextInputRect`) and sets
+  the pointer's shape the frame asked for (`IBeam` over text fields,
+  `ResizeNWSE` over a window's grip). Without a window, `wantsTextInput()`,
+  `textInputRect()` and `cursor()` say the same for the program.
 - **Layout**: lines stacking down a region, `sameLine`, equal `columns`,
   tables with headers, indentation for tree nodes, scrolling regions, and
   windows (title bar to drag, an arrow to collapse, a grip to resize,
@@ -742,9 +770,10 @@ logged on.
    cases; the lavapipe crash seen with Mesa 26.
 3. `std ui` (#21): the context, layout, widgets, TrueType text, the
    CPU renderer and drawing through `gfx` (`ui.gpu`, `std/ui/gpu.bi`)
-   are in (§5); next is `std window`'s text input on X11, Win32 and
-   Cocoa, IME composition, the clipboard, cursor shapes, kerning, and an
-   accessibility tree.
+   are in (§5), and so are `std window`'s text input on X11, Win32 and
+   Cocoa, IME composition (Wayland, Win32, Cocoa), the clipboard and
+   cursor shapes, which std.ui uses through `bindWindow`; next are
+   kerning and an accessibility tree.
 
 Native Wayland (#18), `.app` bundles with Windows resources (#19),
 struct-valued C callbacks on Windows (#20) and Bismuth shaders (#17, see
