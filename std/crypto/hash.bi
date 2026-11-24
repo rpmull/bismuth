@@ -188,8 +188,8 @@ struct Hasher {
     priv unsafe fn blocks(ref self, *u8 p, int count) {
         match self.algo {
             Sha1 => sha1Blocks(mem.cast<u32>(mem.addr(self.st)), p, count),
-            Sha224 => sha256Blocks(mem.cast<u32>(mem.addr(self.st)), p, count),
-            Sha256 => sha256Blocks(mem.cast<u32>(mem.addr(self.st)), p, count),
+            Sha224 => sha256Run(mem.cast<u32>(mem.addr(self.st)), p, count),
+            Sha256 => sha256Run(mem.cast<u32>(mem.addr(self.st)), p, count),
             Sha384 => sha512Blocks(mem.cast<u64>(mem.addr(self.st)), p, count),
             Sha512 => sha512Blocks(mem.cast<u64>(mem.addr(self.st)), p, count),
             Sha512t256 => sha512Blocks(mem.cast<u64>(mem.addr(self.st)), p, count),

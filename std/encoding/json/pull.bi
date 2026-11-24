@@ -77,7 +77,7 @@ impl Pull {
             ref self.buf.truncate(rest);
             self.pos = 0;
         }
-        for b in chunk.asSlice() { ref self.buf.push(b); }
+        ref self.buf.append(chunk);
     }
 
     // feedStr adds text.

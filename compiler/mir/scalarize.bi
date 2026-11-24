@@ -371,6 +371,35 @@ fn vopWords(ref ir.Func f, ref Lanes ls, ref Bld b, int v) : List<int> {
         }
         return out;
     }
+    if k == ir.VOP_CLMULLO || k == ir.VOP_CLMULHI {
+        var bw2 = List<int>();
+        for q in 0..4 { ref bw2.push(laneOf(ref f, ref ls, f.vArgs[v][1], q)); }
+        let off = if k == ir.VOP_CLMULHI { 2 } else { 0 };
+        return clmul64(ref f, ref b, aw[off], aw[off + 1], bw2[off], bw2[off + 1]);
+    }
+    if k == ir.VOP_ALIGNR || ir.vopSha(k) {
+        var ops = List<List<int>>();
+        ref ops.push(aw);
+        let vecs = if k == ir.VOP_ALIGNR { 2 } else { ir.vopArgs(k) };
+        for j in 1..vecs {
+            let y = f.vArgs[v][j];
+            var yw = List<int>();
+            for q in 0..4 { ref yw.push(laneOf(ref f, ref ls, y, q)); }
+            ref ops.push(yw);
+        }
+        if k == ir.VOP_ALIGNR {
+            // bytes n.. of b (low) then a (high)
+            let n = ir.vopByteCount(f, v);
+            if n < 0 { panic("scalarize: {f.name}: v{v}: alignr by a variable"); }
+            var bs = List<int>();
+            for j in 0..16 {
+                let src = j + n;
+                ref bs.push(if src < 16 { laneGet(ref f, ref b, ops[1], 8, src, false) } else if src < 32 { laneGet(ref f, ref b, ops[0], 8, src - 16, false) } else { k32(ref f, 0) });
+            }
+            return lanesPut(ref f, ref b, bs, 8);
+        }
+        return shaBlock(ref f, ref b, k, ops);
+    }
     var bw = List<int>();
     var amt = -1;
     if ir.vopArgs(k) == 2 {
@@ -409,6 +438,140 @@ fn vopWords(ref ir.Func f, ref Lanes ls, ref Bld b, int v) : List<int> {
         h += 1;
     }
     out
+}
+
+// clmul64 computes the four words of the carry-less product of the i64s
+// (alo, ahi) and (blo, bhi): for each bit i of b set, a << i xored in,
+// as 128 bits in two i64s.
+fn clmul64(ref ir.Func f, ref Bld b, int alo, int ahi, int blo, int bhi) : List<int> {
+    let k32w = ref f.constIntValue(ir.I64, 32);
+    let x = word64(ref f, ref b, alo, ahi, k32w);
+    let y = word64(ref f, ref b, blo, bhi, k32w);
+    let one = ref f.constIntValue(ir.I64, 1);
+    let zero = ref f.constIntValue(ir.I64, 0);
+    var lo = zero;
+    var hi = zero;
+    for i in 0..64 {
+        // mask: all ones where y's bit i is set
+        let bit = put(ref f, ref b, ref f.newValue2(ir.OP_AND, ir.I64, put(ref f, ref b, ref f.newValue2(ir.OP_LSHR, ir.I64, y, ref f.constIntValue(ir.I64, i))), one));
+        let mask = put(ref f, ref b, ref f.newValue2(ir.OP_SUB, ir.I64, zero, bit));
+        let l = put(ref f, ref b, ref f.newValue2(ir.OP_SHL, ir.I64, x, ref f.constIntValue(ir.I64, i)));
+        lo = put(ref f, ref b, ref f.newValue2(ir.OP_XOR, ir.I64, lo, put(ref f, ref b, ref f.newValue2(ir.OP_AND, ir.I64, l, mask))));
+        if i > 0 {
+            let h = put(ref f, ref b, ref f.newValue2(ir.OP_LSHR, ir.I64, x, ref f.constIntValue(ir.I64, 64 - i)));
+            hi = put(ref f, ref b, ref f.newValue2(ir.OP_XOR, ir.I64, hi, put(ref f, ref b, ref f.newValue2(ir.OP_AND, ir.I64, h, mask))));
+        }
+    }
+    var out = List<int>();
+    for w in [lo, hi] {
+        ref out.push(put(ref f, ref b, ref f.newValue1(ir.OP_TRUNC, ir.I32, w)));
+        ref out.push(put(ref f, ref b, ref f.newValue1(ir.OP_TRUNC, ir.I32, put(ref f, ref b, ref f.newValue2(ir.OP_LSHR, ir.I64, w, k32w)))));
+    }
+    out
+}
+
+// rotr32 is x rotated right by n (0 < n < 32).
+fn rotr32(ref ir.Func f, ref Bld b, int x, int n) : int {
+    op2(ref f, ref b, ir.OP_OR, op2(ref f, ref b, ir.OP_LSHR, x, k32(ref f, n)), op2(ref f, ref b, ir.OP_SHL, x, k32(ref f, 32 - n)))
+}
+
+// xor3 is x ^ y ^ z.
+fn xor3(ref ir.Func f, ref Bld b, int x, int y, int z) : int { op2(ref f, ref b, ir.OP_XOR, op2(ref f, ref b, ir.OP_XOR, x, y), z) }
+
+fn add32(ref ir.Func f, ref Bld b, int x, int y) : int { op2(ref f, ref b, ir.OP_ADD, x, y) }
+
+// SHA-256's functions (FIPS 180-4 section 4.1.2): the message
+// schedule's small sigmas, the rounds' big ones, Ch and Maj.
+fn shaS0(ref ir.Func f, ref Bld b, int x) : int { xor3(ref f, ref b, rotr32(ref f, ref b, x, 7), rotr32(ref f, ref b, x, 18), op2(ref f, ref b, ir.OP_LSHR, x, k32(ref f, 3))) }
+fn shaS1(ref ir.Func f, ref Bld b, int x) : int { xor3(ref f, ref b, rotr32(ref f, ref b, x, 17), rotr32(ref f, ref b, x, 19), op2(ref f, ref b, ir.OP_LSHR, x, k32(ref f, 10))) }
+fn shaB0(ref ir.Func f, ref Bld b, int x) : int { xor3(ref f, ref b, rotr32(ref f, ref b, x, 2), rotr32(ref f, ref b, x, 13), rotr32(ref f, ref b, x, 22)) }
+fn shaB1(ref ir.Func f, ref Bld b, int x) : int { xor3(ref f, ref b, rotr32(ref f, ref b, x, 6), rotr32(ref f, ref b, x, 11), rotr32(ref f, ref b, x, 25)) }
+
+fn shaCh(ref ir.Func f, ref Bld b, int x, int y, int z) : int {
+    op2(ref f, ref b, ir.OP_XOR, z, op2(ref f, ref b, ir.OP_AND, x, op2(ref f, ref b, ir.OP_XOR, y, z)))
+}
+
+fn shaMaj(ref ir.Func f, ref Bld b, int x, int y, int z) : int {
+    op2(ref f, ref b, ir.OP_OR, op2(ref f, ref b, ir.OP_AND, x, y), op2(ref f, ref b, ir.OP_AND, z, op2(ref f, ref b, ir.OP_OR, x, y)))
+}
+
+// shaBlock computes the four words of a SHA-256 VOp from its operands'
+// words, as Intel's SDM (sha256rnds2, sha256msg1, sha256msg2) and Arm's
+// ARM (SHA256hash, sha256su0, sha256su1) define the instructions.
+fn shaBlock(ref ir.Func f, ref Bld b, int k, view List<List<int>> o) : List<int> {
+    var out = List<int>();
+    if k == ir.VOP_SHA256RNDS2 {
+        // a = (h, g, d, c), b = (f, e, b, a), wk's lanes 0 and 1
+        var va = o[1][3];
+        var vb = o[1][2];
+        var vc = o[0][3];
+        var vd = o[0][2];
+        var ve = o[1][1];
+        var vf = o[1][0];
+        var vg = o[0][1];
+        var vh = o[0][0];
+        for i in 0..2 {
+            let t1 = add32(ref f, ref b, add32(ref f, ref b, add32(ref f, ref b, shaCh(ref f, ref b, ve, vf, vg), shaB1(ref f, ref b, ve)), o[2][i]), vh);
+            let t2 = add32(ref f, ref b, shaMaj(ref f, ref b, va, vb, vc), shaB0(ref f, ref b, va));
+            vh = vg;
+            vg = vf;
+            vf = ve;
+            ve = add32(ref f, ref b, t1, vd);
+            vd = vc;
+            vc = vb;
+            vb = va;
+            va = add32(ref f, ref b, t1, t2);
+        }
+        for w in [vf, ve, vb, va] { ref out.push(w); }
+        return out;
+    }
+    if k == ir.VOP_SHA256MSG1 || k == ir.VOP_SHA256SU0 {
+        // w[i] + sigma0(w[i + 1]), the fifth word b's lane 0
+        for i in 0..4 {
+            let nx = if i < 3 { o[0][i + 1] } else { o[1][0] };
+            ref out.push(add32(ref f, ref b, o[0][i], shaS0(ref f, ref b, nx)));
+        }
+        return out;
+    }
+    if k == ir.VOP_SHA256MSG2 {
+        // w16 = a0 + sigma1(w14), w17 = a1 + sigma1(w15), then on the new ones
+        let w16 = add32(ref f, ref b, o[0][0], shaS1(ref f, ref b, o[1][2]));
+        let w17 = add32(ref f, ref b, o[0][1], shaS1(ref f, ref b, o[1][3]));
+        let w18 = add32(ref f, ref b, o[0][2], shaS1(ref f, ref b, w16));
+        let w19 = add32(ref f, ref b, o[0][3], shaS1(ref f, ref b, w17));
+        for w in [w16, w17, w18, w19] { ref out.push(w); }
+        return out;
+    }
+    if k == ir.VOP_SHA256SU1 {
+        // t0 = (b1, b2, b3, c0); r[e] = a[e] + t0[e] + sigma1 of c2, c3,
+        // then of r0, r1
+        let r0 = add32(ref f, ref b, add32(ref f, ref b, o[0][0], o[1][1]), shaS1(ref f, ref b, o[2][2]));
+        let r1 = add32(ref f, ref b, add32(ref f, ref b, o[0][1], o[1][2]), shaS1(ref f, ref b, o[2][3]));
+        let r2 = add32(ref f, ref b, add32(ref f, ref b, o[0][2], o[1][3]), shaS1(ref f, ref b, r0));
+        let r3 = add32(ref f, ref b, add32(ref f, ref b, o[0][3], o[2][0]), shaS1(ref f, ref b, r1));
+        for w in [r0, r1, r2, r3] { ref out.push(w); }
+        return out;
+    }
+    // sha256h (x = a: abcd, y = b: efgh) and sha256h2 (x = b, y = a): four
+    // rounds with wk's lanes, the 256 bits y:x rotated by a word each
+    let h2 = k == ir.VOP_SHA256H2;
+    var x = (if h2 { o[1] } else { o[0] }).clone();
+    var y = (if h2 { o[0] } else { o[1] }).clone();
+    for e in 0..4 {
+        let chs = shaCh(ref f, ref b, y[0], y[1], y[2]);
+        let maj = shaMaj(ref f, ref b, x[0], x[1], x[2]);
+        let t = add32(ref f, ref b, add32(ref f, ref b, add32(ref f, ref b, y[3], shaB1(ref f, ref b, y[0])), chs), o[2][e]);
+        let x3 = add32(ref f, ref b, t, x[3]);
+        let y3 = add32(ref f, ref b, add32(ref f, ref b, t, shaB0(ref f, ref b, x[0])), maj);
+        // rotate y:x left by 32 bits: x = (y3, x0, x1, x2), y = (x3, y0, y1, y2)
+        let nx = [y3, x[0], x[1], x[2]];
+        let ny = [x3, y[0], y[1], y[2]];
+        for q in 0..4 {
+            x[q] = nx[q];
+            y[q] = ny[q];
+        }
+    }
+    if h2 { y } else { x }
 }
 
 // vop64 computes 128 bits (four words) of the 64-bit-lane VOp kind k: each

@@ -30,6 +30,7 @@ struct ServerConfig {
     priv List<Prompt> kbdPrompts = [];
     priv fn(str, List<str>) : bool kbdAuth = (str u, List<str> a) => false;
     priv fn(view Session) session = (view Session s) => {};
+    priv fn(view SessionRequest) : bool request = (view SessionRequest q) => true;
     priv fn(str, int) : bool directTcpip = (str h, int p) => false;
     priv fn(str, int) : bool tcpipForward = (str a, int p) => false;
 
@@ -67,6 +68,14 @@ struct ServerConfig {
     // the session ends (exit status 0 unless it called exit).
     fn onSession(ref self, fn(view Session) f) { self.session = f; }
 
+    // onRequest decides whether a client may start what it asks for on a
+    // session channel: exec (a command), shell or a subsystem, with the
+    // terminal and environment it asked for before. Refused, the client
+    // gets a failure reply and the channel stays open for another
+    // request; granted, onSession runs. Without it everything is granted.
+    // It runs on the connection's reader: decide quickly.
+    fn onRequest(ref self, fn(view SessionRequest) : bool f) { self.request = f; }
+
     // onDirectTcpip decides whether a client may open a connection to
     // (host, port) through the server; the server connects and copies.
     fn onDirectTcpip(ref self, fn(str, int) : bool f) { self.directTcpip = f; }
@@ -76,6 +85,30 @@ struct ServerConfig {
     fn onTcpipForward(ref self, fn(str, int) : bool f) { self.tcpipForward = f; }
 
     priv fn offer(ref self, str m) { if !hasName(self.methods, m) { ref self.methods.push(m); } }
+}
+
+// SessionRequest is what a client asks to start on a session channel,
+// for ServerConfig.onRequest: the fields of Session without the channel.
+struct SessionRequest {
+    str user;
+    str mode;                // "exec", "shell" or "subsystem"
+    str command;             // the command for exec, the name for a subsystem
+    bool pty;
+    str term;
+    int cols;
+    int rows;
+    int pxWidth;
+    int pxHeight;
+    List<str> envNames;
+    List<str> envValues;
+
+    // env is the value the client sent for an environment variable.
+    fn env(view self, str name) : str? {
+        for i in 0..self.envNames.len() {
+            if self.envNames[i] == name { return self.envValues[i]; }
+        }
+        null
+    }
 }
 
 // Session is a session channel a client started: the channel, who asked
@@ -90,6 +123,8 @@ struct Session {
     int cols;
     int rows;
     List<u8> modes;
+    int pxWidth = 0;          // the terminal's size in pixels, 0 if not given
+    int pxHeight = 0;
     List<str> envNames;      // environment variables the client sent
     List<str> envValues;
 
@@ -388,6 +423,7 @@ fn sessionRequest(*Core c, int id, view str kind, ref Reader r) : bool ! SshErro
         ch[0].pxWidth = pw;
         ch[0].pxHeight = ph;
         ch[0].resizes += 1;
+        pushEv(ref ch[0], ChanEv { kind: EV_RESIZE, a: cols, b: rows, c: pw, d: ph });
         notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return true;
@@ -396,12 +432,26 @@ fn sessionRequest(*Core c, int id, view str kind, ref Reader r) : bool ! SshErro
         let name = ref r.text()?;
         core.syncLock(c[0].sync);
         ref c[0].chans[id].signals.push(name);
+        pushEv(ref c[0].chans[id], ChanEv { kind: EV_SIGNAL, s: name });
         notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return true;
     }
     if kind == "exec" || kind == "shell" || kind == "subsystem" {
         let command = kind == "shell" ? "" : ref r.text()?;
+        core.syncLock(c[0].sync);
+        let ch0 = c[0].chans.slot(id);
+        if ch0[0].started || ch0[0].kind != "session" {
+            core.syncUnlock(c[0].sync);
+            return false;
+        }
+        // the server's own decision, outside the lock
+        let req = SessionRequest {
+            user: c[0].user, mode: kind, command: command, pty: ch0[0].pty, term: ch0[0].term, cols: ch0[0].cols, rows: ch0[0].rows,
+            pxWidth: ch0[0].pxWidth, pxHeight: ch0[0].pxHeight, envNames: ch0[0].envNames, envValues: ch0[0].envValues,
+        };
+        core.syncUnlock(c[0].sync);
+        if !c[0].scfg.request(req) { return false; }
         core.syncLock(c[0].sync);
         let ch = c[0].chans.slot(id);
         let ok = !ch[0].started && ch[0].kind == "session";
@@ -430,7 +480,7 @@ async fn runSession(Channel ch) unsafe {
     core.syncUnlock(c[0].sync);
     let s = Session {
         channel: ch, user: user, mode: st.mode, command: st.command, pty: st.pty, term: st.term,
-        cols: st.cols, rows: st.rows, modes: st.modes, envNames: st.envNames, envValues: st.envValues,
+        cols: st.cols, rows: st.rows, modes: st.modes, pxWidth: st.pxWidth, pxHeight: st.pxHeight, envNames: st.envNames, envValues: st.envValues,
     };
     c[0].scfg.session(s);
     core.syncLock(c[0].sync);

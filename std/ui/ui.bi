@@ -72,6 +72,12 @@ impl Ui {
     // render draws a frame over img on the CPU (see cpu.bi).
     fn render(view self, view DrawData d, ref image.Image img) { renderFrame(d, self.s.face.atlas, ref img); }
 
+    // renderWith draws a frame with images (image, drawImage) over img on
+    // the CPU: textures maps their ids to images.
+    fn renderWith(view self, view DrawData d, view Map<int, image.Image> textures, ref image.Image img) {
+        renderFrameWith(d, self.s.face.atlas, textures, ref img);
+    }
+
     // ---------------------------------------------------------------- input
 
     // feed passes on a std.window event: mouse, keys, text, the size.
@@ -134,7 +140,42 @@ impl Ui {
     // time; afterwards it stays where the user drags and sizes it. It
     // returns false while the window is collapsed: then skip its contents
     // and don't call endWindow.
-    fn beginWindow(view self, str title, Rect initial) : bool { ref self.s.beginWindow(title, initial) }
+    // opts leaves out parts of the window (see WindowOptions in panels.bi).
+    fn beginWindow(view self, str title, Rect initial, WindowOptions opts = WindowOptions {}) : bool { ref self.s.beginWindow(title, initial, opts) }
+
+    // setNextWindowPos places the next window begun at (x, y), and
+    // setNextWindowSize sizes it: every frame (Cond.Always, the default),
+    // the first time it is begun (Once) or when it shows again after a
+    // frame it didn't (Appearing). Between them the user moves and sizes it.
+    fn setNextWindowPos(view self, f32 x, f32 y, Cond cond = Cond.Always) { ref self.s.setNextWindowPos(x, y, cond); }
+    fn setNextWindowSize(view self, f32 w, f32 h, Cond cond = Cond.Always) { ref self.s.setNextWindowSize(w, h, cond); }
+
+    // setWindowRect moves and sizes a window that has shown, now.
+    fn setWindowRect(view self, str title, Rect r) { ref self.s.setWindowRect(title, r); }
+
+    // beginPanel begins a window at r every frame, with no title bar, grip
+    // or collapsing, that a click doesn't raise: a docked panel, in a
+    // slot that split or your own layout gives. End it with endWindow;
+    // false means it is not shown.
+    fn beginPanel(view self, str label, Rect r) : bool { ref self.s.beginPanel(label, r) }
+
+    // split divides area in two, left and right (vertical) or top and
+    // bottom, at a handle the user drags: at is the first side's width or
+    // height in pixels, kept between least and the area's size less least.
+    fn split(view self, str label, Rect area, ref f32 at, bool vertical = true, f32 least = 32.0) : (Rect, Rect) {
+        ref self.s.split(label, area, ref at, vertical, least)
+    }
+
+    // beginTabBar starts a row of tabs; tabItem is one, reporting whether
+    // it is the one shown (the first until another is clicked); end it with
+    // endTabBar. What the shown tab holds follows the bar:
+    //     gui.beginTabBar("tabs");
+    //     if gui.tabItem("Object") { gui.label("..."); }
+    //     if gui.tabItem("World") { gui.label("..."); }
+    //     gui.endTabBar();
+    fn beginTabBar(view self, str label) { ref self.s.beginTabBar(label); }
+    fn tabItem(view self, str label) : bool { ref self.s.tabItem(label) }
+    fn endTabBar(view self) { ref self.s.endTabBar(); }
 
     fn endWindow(view self) { ref self.s.endWindow(); }
 
@@ -197,6 +238,24 @@ impl Ui {
     // Escape restores the text from before, Tab moves to the next field.
     // value changes as it is typed, and it reports whether it changed.
     fn textField(view self, str label, ref str value) : bool { ref self.s.textField(label, ref value) }
+
+    // image shows a w x h pixel picture: texture is an id of yours (1 or
+    // more) that the renderer maps to an image (Gpu.setTexture for a gfx
+    // texture or render target, renderWith's map on the CPU). uv0 and uv1
+    // are the texture coordinates at its top-left and bottom-right corners
+    // (0 to 1 across the image), tint multiplies its colors, and a border
+    // color that isn't transparent outlines it.
+    fn image(view self, int texture, f32 w, f32 h, vec2 uv0 = vec2(0.0, 0.0), vec2 uv1 = vec2(1.0, 1.0),
+             Rgba8 tint = rgba(255, 255, 255, 255), Rgba8 border = rgba(0, 0, 0, 0)) {
+        ref self.s.image(texture, w, h, uv0, uv1, tint, border);
+    }
+
+    // imageButton is a button showing a picture (as image) instead of text;
+    // it reports whether it was clicked.
+    fn imageButton(view self, str label, int texture, f32 w, f32 h, vec2 uv0 = vec2(0.0, 0.0), vec2 uv1 = vec2(1.0, 1.0),
+                   Rgba8 tint = rgba(255, 255, 255, 255)) : bool {
+        ref self.s.imageButton(label, texture, w, h, uv0, uv1, tint)
+    }
 
     // progressBar shows a fraction from 0 to 1, with a percentage or overlay.
     fn progressBar(view self, f32 fraction, str overlay = "") { ref self.s.progressBar(fraction, overlay); }
@@ -366,6 +425,12 @@ impl Ui {
     // solid middle, for a see-through box: only its blurred edge shows.
     fn shadow(view self, Rect r, Rgba8 c, f32 blur = 8.0, f32 dx = 0.0, f32 dy = 0.0, f32 rounding = 0.0, f32 spread = 0.0, bool hollow = false) {
         ref self.s.shadow(r, c, blur, dx, dy, rounding, spread, hollow);
+    }
+
+    // drawImage draws texture (see image) over r, with uvs uv0 at its
+    // top-left corner and uv1 at its bottom-right, tinted.
+    fn drawImage(view self, int texture, Rect r, vec2 uv0 = vec2(0.0, 0.0), vec2 uv1 = vec2(1.0, 1.0), Rgba8 tint = rgba(255, 255, 255, 255)) {
+        ref self.s.drawImage(texture, r, uv0, uv1, tint);
     }
 
     // drawText draws a line of text with its top-left corner at (x, y).

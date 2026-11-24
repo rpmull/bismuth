@@ -25,6 +25,19 @@ const IPV6_V6ONLY = 27;
 const EAGAIN = 35;
 const EINTR = 4;
 const EINPROGRESS = 36;
+// what a connect can fail with (connectError)
+const ERR_PERM = 1;
+const ERR_ACCES = 13;
+const ERR_AFNOSUPPORT = 47;
+const ERR_ADDRINUSE = 48;
+const ERR_ADDRNOTAVAIL = 49;
+const ERR_NETDOWN = 50;
+const ERR_NETUNREACH = 51;
+const ERR_CONNRESET = 54;
+const ERR_TIMEDOUT = 60;
+const ERR_CONNREFUSED = 61;
+const ERR_HOSTDOWN = 64;
+const ERR_HOSTUNREACH = 65;
 const O_NONBLOCK = 4;
 // struct sockaddr starts with sa_len, then an 8-bit sa_family
 const SA_FAMILY_BYTE = true;
