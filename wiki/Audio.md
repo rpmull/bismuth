@@ -34,8 +34,9 @@ is stopped, its methods do nothing, so keeping an old one around is safe.
 `Sound`s are shared, not copied, so playing one a hundred times costs a
 hundred small voices.
 
-`audio.load` and `audio.decode` read WAV files: PCM at 8, 16, 24 and 32
-bits and 32- or 64-bit float. Ogg Vorbis files are recognised and refused
+`audio.load` and `audio.decode` read WAV files (PCM at 8, 16, 24 and 32
+bits and 32- or 64-bit float) and FLAC files (every bit depth from 4 to
+32, decoded bit for bit). Ogg Vorbis files are recognised and refused
 with `Unsupported` for now. `Sound.fromSamples(samples, channels, rate)`
 makes a sound from floats you compute.
 
@@ -58,6 +59,17 @@ A `Stream` is a voice fed from code. `dev.queue(channels, rate)` plays
 what you `push` (music decoded in chunks, voice chat, a synthesizer on the
 main thread); `dev.stream(channels, rate, feed)` asks a callback, on the
 mixer thread, for the next frames. Both are resampled like sounds.
+
+Music should not be decoded whole: a three-minute track is 60 MB of
+floats. `audio.openDecoder(path)` keeps the compressed file and decodes it
+a block at a time, and `dev.playStream(decoder, { looping: true })` plays
+it, the mixer thread pulling a few milliseconds' worth per pass and
+rewinding at the end when it loops. A `Decoder` can also be read by hand
+(`ref d.read(ref buf, frames)?`, `ref d.rewind()?`) to feed a `queue`.
+
+```bismuth
+let music = dev.playStream(audio.openDecoder("theme.flac")?, { looping: true, volume: 0.6 });
+```
 
 ```bismuth
 import std.audio;
