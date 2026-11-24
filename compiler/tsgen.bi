@@ -297,7 +297,7 @@ fn withRange(view checker.Checker c, view str doc, int t) : str {
         lo = "{c.ty.rFLo[ri]}";
         hi = "{c.ty.rFHi[ri]}";
         let d = c.ty.rDecl[ri];
-        if d >= 0 && c.tr.d[d] != 1 { hiTag = "@exclusiveMaximum"; }
+        if d >= 0 && c.tr.d.get(d) != 1 { hiTag = "@exclusiveMaximum"; }
     } else {
         lo = "{c.ty.rLo[ri]}";
         hi = "{c.ty.rHi[ri]}";

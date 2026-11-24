@@ -377,13 +377,13 @@ fn addrOf(ref lower.Lower L, int e) : int {
             let x = L.c.tr.a[e];
             var bt = L.c.finalType(x);
             var base = -1;
-            if L.c.nStr[e] == "ptr" {
+            if L.c.nStr.get(e) == "ptr" {
                 base = scalar(ref L, x);
                 bt = L.c.ty.elem[bt];
             } else {
                 base = placePtr(ref L, x);
             }
-            let deref = L.c.nInst2[e];
+            let deref = L.c.nInst2.get(e);
             if deref >= 0 {
                 var args = List<int>();
                 ref args.push(recvFromPtr(ref L, deref, base));
@@ -391,14 +391,14 @@ fn addrOf(ref lower.Lower L, int e) : int {
                 bt = L.c.ty.elem[L.c.fiRet[deref]];
             }
             if mk == checker.MK_TUPLEFIELD {
-                let off = ref L.tupleOffset(bt, L.c.nRef2[e]);
+                let off = ref L.tupleOffset(bt, L.c.nRef2.get(e));
                 return ref L.ptrAdd(base, off);
             }
             let off = ref L.fieldOffset(bt, L.c.nRef[e]);
             return ref L.ptrAdd(base, off);
         }
         if mk == checker.MK_CMEMBER {
-            let cs = L.c.nRef3[e];
+            let cs = L.c.nRef3.get(e);
             if L.c.cst.sKind[cs] == "var" {
                 let ga = ref L.emit0(ir.OP_GLOBALADDR, ir.PTR);
                 ref L.setSym(ga, L.c.cst.sName[cs]);
@@ -449,7 +449,7 @@ fn symAddr(ref lower.Lower L, int s) : int {
 }
 
 fn indexAddr(ref lower.Lower L, int ix) : int {
-    let b = L.c.nStr[ix];
+    let b = L.c.nStr.get(ix);
     let x = L.c.tr.a[ix];
     let i0 = L.c.tr.kid(ix, 0);
     if b == "ptr" {
@@ -1114,7 +1114,7 @@ fn memberExpr(ref lower.Lower L, int m) : lower.Lval {
         if L.c.syKind[s] == checker.S_CONST { return constVal(ref L, L.c.syConst[s], t); }
         if L.c.syKind[s] == checker.S_FUNC { return lcall.fnValue(ref L, L.c.nInst[m]); }
     } else if mk == checker.MK_CMEMBER {
-        let cs = L.c.nRef3[m];
+        let cs = L.c.nRef3.get(m);
         let ck = L.c.cst.sKind[cs];
         if L.c.cst.sHasConst[cs] && ck == "const" { return constVal(ref L, L.c.cst.sConst[cs], t); }
         if ck == "var" {
@@ -1143,7 +1143,7 @@ fn memberExpr(ref lower.Lower L, int m) : lower.Lval {
         let cv = cexpr.builtinTypeConst(ref L.c, m);
         if cv >= 0 { return constVal(ref L, cv, t); }
         let st = ref L.scalarOf(t);
-        let b = L.c.nStr[m];
+        let b = L.c.nStr.get(m);
         if b == "inf" { return lower.lv(ref L.fconst(st, core.bitcast<f64>(9218868437227405312)), false, false); }
         if b == "nan" { return lower.lv(ref L.fconst(st, core.bitcast<f64>(9221120237041090561)), false, false); }
         if b == "epsilon" {
@@ -1152,13 +1152,13 @@ fn memberExpr(ref lower.Lower L, int m) : lower.Lval {
         }
     } else if mk == checker.MK_BUILTIN {
         if safe { return safeMember(ref L, m); }
-        if L.c.nStr[m] == "len" { return lower.lv(ref L.i64(L.c.ty.n[L.c.tyOf(L.c.tr.a[m])]), false, false); }
+        if L.c.nStr.get(m) == "len" { return lower.lv(ref L.i64(L.c.ty.n[L.c.tyOf(L.c.tr.a[m])]), false, false); }
     } else if mk == checker.MK_PROP {
         // x?.len on a nullable x: the method runs only when x has a value
         if safe { return safeMember(ref L, m); }
         var via = List<int>();
-        if L.c.nInst2[m] >= 0 { ref via.push(L.c.nInst2[m]); }
-        return lvirt.methodCallV(ref L, L.c.nInst[m], L.c.tr.a[m], -1, via, L.c.nRef3[m], L.c.nRef2[m]);
+        if L.c.nInst2.get(m) >= 0 { ref via.push(L.c.nInst2.get(m)); }
+        return lvirt.methodCallV(ref L, L.c.nInst[m], L.c.tr.a[m], -1, via, L.c.nRef3.get(m), L.c.nRef2.get(m));
     }
     if safe { return safeMember(ref L, m); }
     let p = addrOf(ref L, m);
@@ -1174,13 +1174,13 @@ fn cloneMember(ref lower.Lower L, int m, int x) : int {
     ref L.c.grow();
     L.c.nSym[n] = L.c.nSym[m];
     L.c.nInst[n] = L.c.nInst[m];
-    L.c.nInst2[n] = L.c.nInst2[m];
+    ref L.c.nInst2.set(n, L.c.nInst2.get(m));
     L.c.nKind[n] = L.c.nKind[m];
     L.c.nRef[n] = L.c.nRef[m];
-    L.c.nRef2[n] = L.c.nRef2[m];
-    L.c.nRef3[n] = L.c.nRef3[m];
-    L.c.nStr[n] = L.c.nStr[m];
-    L.c.nFlags[n] = L.c.nFlags[m] & (checker.NF_SAFE ^ -1);
+    ref L.c.nRef2.set(n, L.c.nRef2.get(m));
+    ref L.c.nRef3.set(n, L.c.nRef3.get(m));
+    ref L.c.nStr.set(n, L.c.nStr.get(m));
+    ref L.c.nFlags.set(n, L.c.nFlags.get(m) & (checker.NF_SAFE ^ -1));
     n
 }
 
@@ -1203,8 +1203,8 @@ fn safeMember(ref lower.Lower L, int m) : lower.Lval {
     let mk = L.c.nKind[m];
     if mk == checker.MK_PROP {
         var via = List<int>();
-        if L.c.nInst2[m] >= 0 { ref via.push(L.c.nInst2[m]); }
-        val = lvirt.methodCallV(ref L, L.c.nInst[m], inner, -1, via, L.c.nRef3[m], L.c.nRef2[m]);
+        if L.c.nInst2.get(m) >= 0 { ref via.push(L.c.nInst2.get(m)); }
+        val = lvirt.methodCallV(ref L, L.c.nInst[m], inner, -1, via, L.c.nRef3.get(m), L.c.nRef2.get(m));
         vt = L.c.fiRet[L.c.nInst[m]];
     } else if mk == checker.MK_BUILTIN {
         val = lower.lv(ref L.i64(L.c.ty.n[elem]), false, false);
@@ -1244,7 +1244,7 @@ fn ownedLval(ref lower.Lower L, lower.Lval r, int t) : lower.Lval {
 fn memberFieldType(view lower.Lower L, int m, int base) : int {
     let mk = L.c.nKind[m];
     if mk == checker.MK_FIELD || mk == checker.MK_CFIELD || mk == checker.MK_RCFIELD { return L.c.ty.fType[L.c.nRef[m]]; }
-    if mk == checker.MK_TUPLEFIELD { return L.c.ty.listAt(base, L.c.nRef2[m]); }
+    if mk == checker.MK_TUPLEFIELD { return L.c.ty.listAt(base, L.c.nRef2.get(m)); }
     L.c.tyOf(m)
 }
 

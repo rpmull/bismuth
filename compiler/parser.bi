@@ -286,7 +286,7 @@ impl Parser {
             tr.a[n] = ref self.primary(ref tr);
             if self.isIdentText("as") {
                 ref self.adv();
-                tr.s2[n] = ref self.ident();
+                ref tr.s2.set(n, ref self.ident());
             }
             var links = List<int>();
             if self.isIdentText("link") {
@@ -308,10 +308,10 @@ impl Parser {
             ref sb.write(last);
         }
         tr.s[n] = sb.str();
-        tr.s2[n] = last;
+        ref tr.s2.set(n, last);
         if self.isIdentText("as") {
             ref self.adv();
-            tr.s2[n] = ref self.ident();
+            ref tr.s2.set(n, ref self.ident());
         }
         ref self.expect(lexer.P_SEMI, "';'");
         n
@@ -377,7 +377,7 @@ impl Parser {
         } else {
             tr.s[n] = ref self.ident();
         }
-        tr.e[n] = ref self.typeParams(ref tr);
+        ref tr.e.set(n, ref self.typeParams(ref tr));
         ref self.expect(lexer.P_LPAREN, "'('");
         var params = List<int>();
         var hasSelf = false;
@@ -418,7 +418,7 @@ impl Parser {
         if (flags & (ast.FN_EXTERNC | ast.FN_VIRTUAL)) != 0 && self.kind() == lexer.P_SEMI {
             ref self.adv();
             tr.f[n] = flags;
-            tr.d[n] = tr.kind.len();
+            ref tr.d.set(n, tr.kind.len());
             return n;
         }
         if self.kind() == lexer.P_LBRACE {
@@ -438,7 +438,7 @@ impl Parser {
             ref self.errExpected("a function body \{ ... }");
         }
         tr.f[n] = flags;
-        tr.d[n] = tr.kind.len();
+        ref tr.d.set(n, tr.kind.len());
         n
     }
 
@@ -511,7 +511,7 @@ impl Parser {
         ref self.adv();
         tr.pos[n] = self.pos();
         tr.s[n] = ref self.ident();
-        tr.e[n] = ref self.typeParams(ref tr);
+        ref tr.e.set(n, ref self.typeParams(ref tr));
         if ref self.accept(lexer.P_COLON) { tr.a[n] = ref self.typ(ref tr); }
         if self.isIdentText("packed") {
             ref self.adv();
@@ -519,7 +519,7 @@ impl Parser {
             if ref self.accept(lexer.P_LPAREN) {
                 let en = ref self.ident();
                 if en != "be" && en != "le" { ref self.fail("packed byte order must be be or le"); }
-                tr.s2[n] = en;
+                ref tr.s2.set(n, en);
                 ref self.expect(lexer.P_RPAREN, "')'");
             }
         }
@@ -546,7 +546,7 @@ impl Parser {
             for at in fattrs {
                 if tr.s[at] == "align" && tr.count(at) > 0 { tr.c[fd] = tr.a[tr.kid(at, 0)]; }
                 if tr.s[at] == "pad" && tr.count(at) > 0 {
-                    tr.d[fd] = tr.a[tr.kid(at, 0)];
+                    ref tr.d.set(fd, tr.a[tr.kid(at, 0)]);
                     isPad = true;
                 }
             }
@@ -577,7 +577,7 @@ impl Parser {
         ref self.adv();
         tr.pos[n] = self.pos();
         tr.s[n] = ref self.ident();
-        tr.e[n] = ref self.typeParams(ref tr);
+        ref tr.e.set(n, ref self.typeParams(ref tr));
         ref self.expect(lexer.P_LBRACE, "'\{'");
         var vs = List<int>();
         while self.kind() != lexer.P_RBRACE && self.kind() != lexer.T_EOF {
@@ -628,7 +628,7 @@ impl Parser {
     fn implDecl(ref self, ref ast.Ast tr) : int {
         let n = ref tr.node(ast.N_IMPL, self.pos());
         ref self.adv();
-        tr.e[n] = ref self.typeParams(ref tr);
+        ref tr.e.set(n, ref self.typeParams(ref tr));
         let tt = ref self.typ(ref tr);
         tr.a[n] = tt;
         tr.s[n] = tr.s[tt];
@@ -673,7 +673,7 @@ impl Parser {
             if tr.kind[r] == ast.N_RANGE {
                 tr.b[n] = tr.a[r];
                 tr.c[n] = tr.b[r];
-                tr.d[n] = tr.c[r];
+                ref tr.d.set(n, tr.c[r]);
             } else {
                 ref self.failAt(self.nodeOff(tr, r), "expected a range like 0..=100");
             }
@@ -1145,7 +1145,7 @@ impl Parser {
                 ref self.expect(lexer.P_LPAREN, "'('");
                 let rs = ref tr.node(ast.N_REDUCE, self.pos());
                 tr.a[rs] = self.kind();
-                tr.s2[rs] = self.text();
+                ref tr.s2.set(rs, self.text());
                 ref self.adv();
                 ref self.expect(lexer.P_RPAREN, "')'");
                 tr.s[rs] = ref self.ident();
@@ -1186,17 +1186,17 @@ impl Parser {
             tr.a[n] = tr.a[x];
             tr.b[n] = tr.b[x];
             tr.c[n] = body;
-            tr.d[n] = tr.c[x];
+            ref tr.d.set(n, tr.c[x]);
             // the range operator's position (Go's RangeExpr), kept negative
             // so that walks do not take it for a child node
-            tr.e[n] = -(tr.pos[x] + 2);
+            ref tr.e.set(n, -(tr.pos[x] + 2));
         } else {
             n = ref tr.node(ast.N_FORIN, ps);
             tr.a[n] = x;
             tr.b[n] = body;
         }
         tr.s[n] = tr.s[first];
-        tr.s2[n] = index;
+        ref tr.s2.set(n, index);
         tr.f[n] = flags;
         ref tr.setList(n, rest);
         ref tr.setList2(n, extras);
@@ -1331,7 +1331,7 @@ impl Parser {
                 ref pats.push(ref self.parsePattern(ref tr));
                 if !ref self.accept(lexer.P_PIPE) { break; }
             }
-            if ref self.accept(lexer.K_IF) { tr.e[arm] = ref self.guardExpr(ref tr); }
+            if ref self.accept(lexer.K_IF) { ref tr.e.set(arm, ref self.guardExpr(ref tr)); }
             ref self.expect(lexer.P_ARROW, "'=>'");
             ref tr.setList(arm, pats);
             var isBlock = false;
@@ -1404,14 +1404,14 @@ impl Parser {
                 tr.a[n] = v;
                 let hi = ref self.unary(ref tr);
                 tr.b[n] = patNodeValue(tr, hi);
-                tr.d[n] = lo;
-                tr.e[n] = hi;
+                ref tr.d.set(n, lo);
+                ref tr.e.set(n, hi);
                 tr.f[n] = if isChar { 1 } else { 0 };
                 return n;
             }
             let n = ref tr.node(ast.N_PINT, ps);
             tr.a[n] = v;
-            tr.e[n] = lo;
+            ref tr.e.set(n, lo);
             tr.f[n] = if isChar { 1 } else { 0 };
             return n;
         }
@@ -1447,7 +1447,7 @@ impl Parser {
         let n = ref tr.node(ast.N_PNAME, ps);
         var nm = ref self.ident();
         if ref self.accept(lexer.P_DOT) {
-            tr.s2[n] = nm;
+            ref tr.s2.set(n, nm);
             nm = ref self.ident();
         }
         tr.s[n] = nm;
@@ -1918,7 +1918,7 @@ impl Parser {
         } else {
             tr.a[n] = ref self.expr(ref tr);
         }
-        tr.d[n] = tr.kind.len();
+        ref tr.d.set(n, tr.kind.len());
         n
     }
 
@@ -1930,7 +1930,7 @@ impl Parser {
             let n = ref tr.node(ast.N_INT, ps);
             tr.a[n] = self.t.ival[self.p];
             tr.s[n] = intSuffix(self.text());
-            tr.s2[n] = self.text();
+            ref tr.s2.set(n, self.text());
             ref self.adv();
             return n;
         }

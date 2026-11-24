@@ -805,14 +805,14 @@ fn forStmt(ref checker.Checker c, ref B b, int v) {
             errf(ref c, ref b, v, "for loops in shader code go over a range (a..b) or a fixed array");
             return;
         }
-        if c.nSym2[v] >= 0 { errf(ref c, ref b, v, "for i, x in a range is not available in shader code"); }
+        if c.nSym2.get(v) >= 0 { errf(ref c, ref b, v, "for i, x in a range is not available in shader code"); }
         let i = symVar(ref c, ref b, c.nSym[v], v);
         let lo = expr(ref c, ref b, c.tr.a[v]);
         emit(ref b, ref c.sh.local(i, lo));
         let hi = newVar(ref c, ref b, "hi", c.sh.vT[i]);
         let hx = expr(ref c, ref b, c.tr.b[v]);
         emit(ref b, ref c.sh.local(hi, hx));
-        let op = if c.tr.d[v] != 0 { "<=" } else { "<" };
+        let op = if c.tr.d.get(v) != 0 { "<=" } else { "<" };
         let one = oneOf(ref c, c.sh.vT[i]);
         let body = stmts(ref c, ref b, bodyN);
         let ri = ref c.sh.ref_(i);
@@ -836,7 +836,7 @@ fn forStmt(ref checker.Checker c, ref B b, int v) {
         let ax = expr(ref c, ref b, it);
         emit(ref b, ref c.sh.local(arr, ax));
         var idx = newVar(ref c, ref b, "i", sir.TINT);
-        if c.nSym2[v] >= 0 { idx = symVar(ref c, ref b, c.nSym2[v], v); }
+        if c.nSym2.get(v) >= 0 { idx = symVar(ref c, ref b, c.nSym2.get(v), v); }
         let z = ref c.sh.cnst(sir.TINT, 0);
         emit(ref b, ref c.sh.local(idx, z));
         let x = symVar(ref c, ref b, c.nSym[v], v);
@@ -1002,7 +1002,7 @@ fn bad0(ref checker.Checker c) : int { ref c.sh.cnst(sir.TINT, 0) }
 // expr builds e with its contextual conversion.
 fn expr(ref checker.Checker c, ref B b, int e) : int {
     let x = raw(ref c, ref b, e);
-    let to = c.nTo[e];
+    let to = c.nTo.get(e);
     let from = c.nT[e];
     if to < 0 || to == from || from == types.K_UINT || from == types.K_UFLOAT { return x; }
     if c.ty.kind[to] == types.T_DISTINCT { return x; }
@@ -1264,13 +1264,13 @@ fn member(ref checker.Checker c, ref B b, int m) : int {
     } else if mk == checker.MK_STATIC {
         let cv = cexpr.builtinTypeConst(ref c, m);
         if c.outOk { return constVal(ref c, ref b, cv, t, m); }
-        let bn = c.nStr[m];
+        let bn = c.nStr.get(m);
         if bn == "inf" { return ref c.sh.cnst(sir.TFLOAT, 2139095040); }
         if bn == "nan" { return ref c.sh.cnst(sir.TFLOAT, 2143289344); }
         if bn == "epsilon" { return ref c.sh.cnst(sir.TFLOAT, 872415232); }
         errf(ref c, ref b, m, "{name} is not available in shader code");
     } else if mk == checker.MK_BUILTIN {
-        if c.nStr[m] == "len" {
+        if c.nStr.get(m) == "len" {
             let at = c.finalType(x0);
             if c.ty.kind[at] == types.T_ARRAY { return ref c.sh.cnst(sir.TINT, c.ty.n[at]); }
         }
@@ -1519,7 +1519,7 @@ fn call(ref checker.Checker c, ref B b, int cl) : int {
     let fin = c.l1(cl);
     if ck == checker.CK_FUNC { return callInstModes(ref c, ref b, c.nInst[cl], -1, fin, c.l2(cl), cl); }
     if ck == checker.CK_METHOD {
-        if c.nMode[cl] == ast.M_REF {
+        if c.nMode.get(cl) == ast.M_REF {
             errf(ref c, ref b, cl, "{displayName(c, c.nInst[cl])} mutates its receiver: mutating methods are not available in shader code yet");
             return bad0(ref c);
         }
@@ -1527,7 +1527,7 @@ fn call(ref checker.Checker c, ref B b, int cl) : int {
             errf(ref c, ref b, cl, "this method call is not available in shader code");
             return bad0(ref c);
         }
-        let recv = expr(ref c, ref b, c.nRecv[cl]);
+        let recv = expr(ref c, ref b, c.nRecv.get(cl));
         return callInstModes(ref c, ref b, c.nInst[cl], recv, fin, c.l2(cl), cl);
     }
     if ck == checker.CK_CONVERT {
@@ -1565,7 +1565,7 @@ fn call(ref checker.Checker c, ref B b, int cl) : int {
         return ref c.sh.convert(to, x);
     }
     if ck == checker.CK_BUILTIN {
-        let bn = c.nStr[cl];
+        let bn = c.nStr.get(cl);
         if bn == "core.fsqrt" || bn == "core.fabs" {
             let x = expr(ref c, ref b, fin[0]);
             let op = if bn == "core.fabs" { sir.B_ABS } else { sir.B_SQRT };

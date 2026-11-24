@@ -302,7 +302,7 @@ fn importC(ref checker.Checker c, int imp, int m) : int {
     var dir = c.mDir[m];
     if dir == "" { dir = "."; }
     let header = c.tr.s[c.tr.a[imp]];
-    let cm = newCModule(ref c.cst, c.tr.s2[imp], header, dir, c.targetOS());
+    let cm = newCModule(ref c.cst, c.tr.s2.get(imp), header, dir, c.targetOS());
     var i = 0;
     while i < c.tr.count(imp) {
         let l = c.tr.s[c.tr.kid(imp, i)];
@@ -1576,7 +1576,7 @@ fn cMember(ref checker.Checker c, int m, int cm, int want) : int {
         return types.K_VOID;
     }
     c.nKind[m] = checker.MK_CMEMBER;
-    c.nRef3[m] = s;
+    ref c.nRef3.set(m, s);
     if c.cst.sKind[s] == "func" {
         ref c.errf(m, "C function {name} must be called");
         return types.K_VOID;
@@ -1602,9 +1602,9 @@ fn cCall(ref checker.Checker c, int call, int m, int cm) : int {
         return types.K_VOID;
     }
     c.nKind[m] = checker.MK_CMEMBER;
-    c.nRef3[m] = s;
+    ref c.nRef3.set(m, s);
     c.nKind[call] = checker.CK_C;
-    c.nRef3[call] = s;
+    ref c.nRef3.set(call, s);
     var si = ccall.newSig();
     si.variadic = c.cst.sVariadic[s];
     si.ret = c.cst.sRet[s];

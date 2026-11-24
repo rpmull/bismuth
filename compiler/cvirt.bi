@@ -56,7 +56,7 @@ fn resolveFamilies(ref checker.Checker c) {
             while di < c.tr.count(f) {
                 let sd = c.tr.kid(f, di);
                 di += 1;
-                if c.tr.kind[sd] != ast.N_STRUCT || c.tr.e[sd] >= 0 { continue; }
+                if c.tr.kind[sd] != ast.N_STRUCT || c.tr.e.get(sd) >= 0 { continue; }
                 if c.mIsStd[m] && c.tr.a[sd] < 0 { continue; }
                 let st = ref c.instStruct(sd, List<int>());
                 ref c.resolveStruct(st);
@@ -198,7 +198,7 @@ fn satisfiesStruct(ref checker.Checker c, int t, str bound) : int {
     let s = c.lookupTypeSymQuiet(bound);
     if s < 0 { return -1; }
     let sd = c.syTypeDecl[s];
-    if sd < 0 || c.tr.kind[sd] != ast.N_STRUCT || c.tr.e[sd] >= 0 { return -1; }
+    if sd < 0 || c.tr.kind[sd] != ast.N_STRUCT || c.tr.e.get(sd) >= 0 { return -1; }
     let b = ref c.instStruct(sd, List<int>());
     ref c.resolveStruct(b);
     if c.ty.kind[t] == types.T_STRUCT && c.ty.extends(t, b) { 1 } else { 0 }
