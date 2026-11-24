@@ -326,6 +326,27 @@ case "$(uname -s)" in
           fi
         done
       fi
+      cb=tests/gui/clipboard_wayland
+      if ! command -v xvfb-run >/dev/null; then
+        echo "skip  $cb.bi: needs xvfb-run (for weston's X11 backend, which has a seat)"
+      elif ! "$bic" build --no-lint -o "$out/clipboard-wl" "$cb.bi"; then
+        bad "$cb.bi does not build"
+      else
+        rm -f "$out/clipboard-wl.out"
+        xvfb-run -a -s "-screen 0 1024x768x24" \
+          $weston --backend=x11 --renderer=pixman --shell=kiosk --width=640 --height=480 -- \
+          sh -c "'$out/clipboard-wl' >'$out/clipboard-wl.out'" >"$out/log" 2>&1
+        rc=$?
+        if [ $rc = 77 ] || grep -q 'did not start' "$out/log"; then
+          echo "skip  $cb.bi: weston's X11 backend does not start here"
+        elif [ $rc = 0 ] && cmp -s "$out/clipboard-wl.out" "$cb.out"; then
+          ok "$cb.bi"
+        else
+          bad "$cb.bi: exit $rc, output differs"
+          diff "$cb.out" "$out/clipboard-wl.out"
+          cat "$out/log"
+        fi
+      fi
     fi
     ;;
   Darwin)

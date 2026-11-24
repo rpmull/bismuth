@@ -83,8 +83,9 @@ keeps it. Wayland: `wl_data_device_manager`, a `wl_data_source` set with
 the last input event's serial and served from the pump, and the focused
 window's `wl_data_offer` read through a pipe. Win32: `CF_UNICODETEXT`,
 with CRLF line ends on the clipboard. Cocoa: the general `NSPasteboard`.
-`tests/gui/clipboard_x11.bi` (under Xvfb, three processes) and
-`tests/gui/clipboard_windows.bi` check it.
+`tests/gui/clipboard_x11.bi` (under Xvfb, three processes),
+`tests/gui/clipboard_wayland.bi` (two processes, in weston's X11 backend)
+and `tests/gui/clipboard_windows.bi` check it.
 
 `Window` is a handle to heap state that never moves, because the OS
 callbacks (`WndProc`, Cocoa delegates) find the window by its address.
