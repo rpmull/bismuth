@@ -538,6 +538,100 @@ impl Ui {
     // after the list's items; it reports whether the selection changed.
     fn multiSelectKeys(view self, ref Selection sel, int count) : bool { ref self.s.multiSelectKeys(ref sel, count) }
 
+    // ---------------------------------------------------------------- number fields (number.bi)
+
+    // dragFloat changes value as the mouse drags across the field, speed
+    // per pixel (Shift: ten times faster, Alt: ten times slower), kept
+    // from lo to hi when they differ, shown through format ("%.3f",
+    // "%.1f deg"). Ctrl+click or a double click types a number into it
+    // (applied as typed; Enter, Tab or a click elsewhere end, Escape puts
+    // it back). It reports whether value changed.
+    fn dragFloat(view self, str label, ref f32 value, f32 speed = 1.0, f32 lo = 0.0, f32 hi = 0.0, str format = "%.3f") : bool {
+        var List<f64> vs = [f64(value)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, false, List<Rgba8>()) { return false; }
+        value = f32(vs[0]);
+        true
+    }
+
+    // dragFloat2, 3 and 4 are fields of two to four parts side by side,
+    // each dragged or typed into alone; colors marks each part with a bar
+    // of its colour on its left (axis colours, say), and partRects gives
+    // where the parts went.
+    fn dragFloat2(view self, str label, ref vec2 value, f32 speed = 1.0, f32 lo = 0.0, f32 hi = 0.0, str format = "%.3f", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = [f64(value.x), f64(value.y)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, false, colors) { return false; }
+        value = vec2(f32(vs[0]), f32(vs[1]));
+        true
+    }
+    fn dragFloat3(view self, str label, ref vec3 value, f32 speed = 1.0, f32 lo = 0.0, f32 hi = 0.0, str format = "%.3f", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = [f64(value.x), f64(value.y), f64(value.z)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, false, colors) { return false; }
+        value = vec3(f32(vs[0]), f32(vs[1]), f32(vs[2]));
+        true
+    }
+    fn dragFloat4(view self, str label, ref vec4 value, f32 speed = 1.0, f32 lo = 0.0, f32 hi = 0.0, str format = "%.3f", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = [f64(value.x), f64(value.y), f64(value.z), f64(value.w)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, false, colors) { return false; }
+        value = vec4(f32(vs[0]), f32(vs[1]), f32(vs[2]), f32(vs[3]));
+        true
+    }
+
+    // dragFloatN is the same over any number of floats (1 to 4).
+    fn dragFloatN(view self, str label, MutSlice<f32> values, f32 speed = 1.0, f32 lo = 0.0, f32 hi = 0.0, str format = "%.3f", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = List<f64>();
+        for x in values { ref vs.push(f64(x)); }
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, false, colors) { return false; }
+        for k in 0..values.len() { values[k] = f32(vs[k]); }
+        true
+    }
+
+    // dragInt is dragFloat for whole numbers ("%d").
+    fn dragInt(view self, str label, ref int value, f32 speed = 1.0, int lo = 0, int hi = 0, str format = "%d") : bool {
+        var List<f64> vs = [f64(value)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, true, List<Rgba8>()) { return false; }
+        value = int(vs[0]);
+        true
+    }
+    fn dragInt2(view self, str label, ref ivec2 value, f32 speed = 1.0, int lo = 0, int hi = 0, str format = "%d", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = [f64(value.x), f64(value.y)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, true, colors) { return false; }
+        value = ivec2(i32(int(vs[0])), i32(int(vs[1])));
+        true
+    }
+    fn dragInt3(view self, str label, ref ivec3 value, f32 speed = 1.0, int lo = 0, int hi = 0, str format = "%d", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = [f64(value.x), f64(value.y), f64(value.z)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, true, colors) { return false; }
+        value = ivec3(i32(int(vs[0])), i32(int(vs[1])), i32(int(vs[2])));
+        true
+    }
+    fn dragIntN(view self, str label, MutSlice<int> values, f32 speed = 1.0, int lo = 0, int hi = 0, str format = "%d", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = List<f64>();
+        for x in values { ref vs.push(f64(x)); }
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, true, colors) { return false; }
+        for k in 0..values.len() { values[k] = int(vs[k]); }
+        true
+    }
+
+    // partRects is where the parts of the last number field went.
+    fn partRects(view self) : List<Rect> { self.s.parts }
+
+    // inputFloat is a text field holding a number (applied as typed), with
+    // - and + buttons stepping it by step (Ctrl: stepFast) when step isn't 0.
+    fn inputFloat(view self, str label, ref f32 value, f32 step = 0.0, f32 stepFast = 0.0, str format = "%.3f") : bool {
+        var v = f64(value);
+        if !ref self.s.inputNumber(label, ref v, f64(step), f64(stepFast), format, false) { return false; }
+        value = f32(v);
+        true
+    }
+
+    // inputInt is inputFloat for whole numbers, stepping by 1 (Ctrl: 100).
+    fn inputInt(view self, str label, ref int value, int step = 1, int stepFast = 100) : bool {
+        var v = f64(value);
+        if !ref self.s.inputNumber(label, ref v, f64(step), f64(stepFast), "%d", true) { return false; }
+        value = int(v);
+        true
+    }
+
     // ---------------------------------------------------------------- custom widgets
 
     // reserve places an item w by h pixels in the layout, as a widget

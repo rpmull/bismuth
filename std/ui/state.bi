@@ -109,6 +109,7 @@ struct State {
     bool shift = false;
     bool ctrl = false;
     bool cmd = false;            // Super (Command on macOS) is down
+    bool alt = false;
     List<InEvent> events;
 
     // the platform: the window bindWindow gave, whose clipboard text
@@ -186,6 +187,11 @@ struct State {
     List<PopupFrame> popupBegun = List<PopupFrame>();
     u32 clickClosed = 0;
     int tooltips = 0;
+    // number fields (number.bi): the drag being made, the field typed
+    // into, and the rectangles of the last multi-component field's parts
+    NumberDrag numDrag = NumberDrag {};
+    u32 numInput = 0;
+    List<Rect> parts = List<Rect>();
     List<SavedItem> savedItems = List<SavedItem>();
     vec2 menuBarAt = vec2(0.0, 0.0);      // a menu bar's next item
 
@@ -249,6 +255,8 @@ impl State {
             RightControl => { self.ctrl = true; },
             LeftSuper => { self.cmd = true; },
             RightSuper => { self.cmd = true; },
+            LeftAlt => { self.alt = true; },
+            RightAlt => { self.alt = true; },
             _ => {},
         }
         ref self.events.push(InEvent.Key(k, self.shift, self.ctrl, self.cmd));
@@ -262,6 +270,8 @@ impl State {
             RightControl => { self.ctrl = false; },
             LeftSuper => { self.cmd = false; },
             RightSuper => { self.cmd = false; },
+            LeftAlt => { self.alt = false; },
+            RightAlt => { self.alt = false; },
             _ => {},
         }
     }
@@ -307,6 +317,7 @@ impl State {
                     self.shift = false;
                     self.ctrl = false;
                     self.cmd = false;
+                    self.alt = false;
                 }
             },
             Access(node, action, value) => ref self.feedAccess(node, action, value),
