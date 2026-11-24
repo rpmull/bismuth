@@ -722,16 +722,94 @@ fn TestIntVectorLoadFromLanes(ref t.T t) {
     if r.err != "" || got[0] != 0x80000000 || got[1] != 0x12345678 || got[2] != 0x12345678 || got[3] != 7 { ref t.errorf("got {got} {r.err}"); }
 }
 
+// An integer phi that only carries a float's bits (SROA's lanes of an
+// f32x4 copied whole) becomes a float phi, and an integer load read only
+// as a float a float load (#536).
+fn TestFloatBitsPhiAndLoad(ref t.T t) {
+    let before = parse.parseModule(FLOAT_BITS_PHI);
+    let m = h.runPasses(ref t, FLOAT_BITS_PHI, ["instcombine", "copyelim", "dce"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f");
+    if opt.countOps(f, [ir.OP_BITCAST]) != 0 {
+        ref t.errorf("bitcasts left:\n{h.funcText(m, f)}");
+        return;
+    }
+    for n in [1, 3, 10] {
+        if !h.sameBehaviour(ref t, before, m, "f", [n]) { return; }
+    }
+    let g = h.fnOf(m, "g");
+    if opt.countOps(g, [ir.OP_BITCAST]) != 0 || !h.funcText(m, g).contains("f32 = Load") { ref t.errorf("load not retyped:\n{h.funcText(m, g)}"); }
+}
+
+// A || of float compares stays branches: if-conversion leaves it, the
+// phi's compare on the edge that decides it becomes a constant, and jump
+// threading sees through the inverted first compare (#536).
+fn TestFloatShortCircuitBranches(ref t.T t) {
+    let before = parse.parseModule(FLOAT_OR);
+    let m = h.runPasses(ref t, FLOAT_OR, ["ifconvert", "simplifycfg"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f");
+    if opt.countOps(f, [ir.OP_SELECT, ir.OP_PHI]) != 0 {
+        ref t.errorf("not branches:\n{h.funcText(m, f)}");
+        return;
+    }
+    for xs in [[0, 0], [0, 5], [3, 0], [3, 4]] {
+        if !h.sameBehaviour(ref t, before, m, "f", [xs[0], xs[1]]) { return; }
+    }
+    let k = h.runPasses(ref t, FLOAT_OR_KNOWN, ["instcombine"]);
+    if t.failed() { return; }
+    let g = h.fnOf(k, "g");
+    var consts = 0;
+    for b in g.blocks {
+        for v in g.bValues[b] {
+            if g.vOp[v] == ir.OP_PHI {
+                for a in g.vArgs[v] {
+                    if g.vOp[a] == ir.OP_CONST { consts += 1; }
+                }
+            }
+        }
+    }
+    if consts != 1 {
+        ref t.errorf("decided compare not a constant:\n{h.funcText(k, g)}");
+        return;
+    }
+    let kb = parse.parseModule(FLOAT_OR_KNOWN);
+    for xs in [[0, 0], [0, 5], [3, 0], [-3, 4]] {
+        if !h.sameBehaviour(ref t, kb, k, "g", [xs[0], xs[1]]) { return; }
+    }
+}
+
+// A float compare hoisted out of a loop is copied into the block that
+// selects on it, so the backend can blend on cmpss there (#536).
+fn TestSinkFloatCompares(ref t.T t) {
+    let before = parse.parseModule(SINK_FCMP);
+    let m = h.runPasses(ref t, SINK_FCMP, ["placeconsts"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f");
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            if f.vOp[v] == ir.OP_SELECT && f.vBlock[f.vArgs[v][0]] != b {
+                ref t.errorf("select on a compare of another block:\n{h.funcText(m, f)}");
+                return;
+            }
+        }
+    }
+    for xs in [[0, 4], [-1, 4], [2, 0], [5, 7]] {
+        if !h.sameBehaviour(ref t, before, m, "f", [xs[0], xs[1]]) { return; }
+    }
+}
+
 fn register(ref t.Suite s) {
     for n in ["TestMem2RegDiamond", "TestMem2RegLoop", "TestSROAStructCopies", "TestSROAEscapingStructKept",
-    "TestSCCPFoldsThroughBranches", "TestSCCPLoopInvariantPhi", "TestInstCombineRules", "TestInstCombineICmpCanonical", "TestUMulHFolds",
-    "TestArithExhaustiveI8", "TestSignedDivByPow2", "TestGVNCSEAndLoadForwarding", "TestGVNNoForwardAcrossClobber",
-    "TestGVNMemcpyForwarding", "TestDSE", "TestLICMAndRotate", "TestLICMNoHoistAcrossStore", "TestUnrollConstantTrip",
-    "TestUnrollUndefInLoop", "TestTailRecursion", "TestSwitchFormation", "TestSwitchFormationKeepsChainConsts",
-    "TestIfConvert", "TestSimplifyCFG", "TestInlineRespectsNoInlineAndRecursion", "TestPlaceConsts",
-    "TestBCEReverseAndMaskedIndex", "TestLikelyHints", "TestPureCalls", "TestJumpThreadingShortCircuit",
-    "TestAccumulatorTailRecursion", "TestSROAMixedWidth", "TestTypeBasedAlias", "TestCallSlot", "TestPromote",
-    "TestCopyForward", "TestVectorLoadFromLanes", "TestIntVectorLoadFromLanes"] {
+        "TestSCCPFoldsThroughBranches", "TestSCCPLoopInvariantPhi", "TestInstCombineRules", "TestInstCombineICmpCanonical", "TestUMulHFolds",
+        "TestArithExhaustiveI8", "TestSignedDivByPow2", "TestGVNCSEAndLoadForwarding", "TestGVNNoForwardAcrossClobber",
+        "TestGVNMemcpyForwarding", "TestDSE", "TestLICMAndRotate", "TestLICMNoHoistAcrossStore", "TestUnrollConstantTrip",
+        "TestUnrollUndefInLoop", "TestTailRecursion", "TestSwitchFormation", "TestSwitchFormationKeepsChainConsts",
+        "TestIfConvert", "TestSimplifyCFG", "TestInlineRespectsNoInlineAndRecursion", "TestPlaceConsts",
+        "TestBCEReverseAndMaskedIndex", "TestLikelyHints", "TestPureCalls", "TestJumpThreadingShortCircuit",
+        "TestAccumulatorTailRecursion", "TestSROAMixedWidth", "TestTypeBasedAlias", "TestCallSlot", "TestPromote",
+        "TestCopyForward", "TestVectorLoadFromLanes", "TestIntVectorLoadFromLanes", "TestFloatBitsPhiAndLoad",
+        "TestFloatShortCircuitBranches", "TestSinkFloatCompares"] {
         ref s.add(n);
     }
 }
@@ -776,6 +854,9 @@ fn run(str name, ref t.T tt) : bool {
         "TestCopyForward" => TestCopyForward(ref tt),
         "TestVectorLoadFromLanes" => TestVectorLoadFromLanes(ref tt),
         "TestIntVectorLoadFromLanes" => TestIntVectorLoadFromLanes(ref tt),
+        "TestFloatBitsPhiAndLoad" => TestFloatBitsPhiAndLoad(ref tt),
+        "TestFloatShortCircuitBranches" => TestFloatShortCircuitBranches(ref tt),
+        "TestSinkFloatCompares" => TestSinkFloatCompares(ref tt),
         _ => { return false; },
     }
     true
@@ -1624,4 +1705,116 @@ b0:
   v17:ptr = PtrAdd v0 v16
   v18:void = Store v17 v15
   Ret
+\}";
+
+// f: a float sum carried in an i32 phi; g: a float read through an i32 load
+const FLOAT_BITS_PHI = "func @f(i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:i32 = Const [1065353216]
+  v2:i64 = Const [0]
+  Plain -> b1
+b1: <- b0 b1
+  v3:i32 = Phi v1 v8
+  v4:i64 = Phi v2 v9
+  v5:f32 = Bitcast v3
+  v6:f32 = Const [0.5]
+  v7:f32 = FAdd v5 v6
+  v8:i32 = Bitcast v7
+  v10:i64 = Const [1]
+  v9:i64 = Add v4 v10
+  v11:i1 = ICmp [slt] v9 v0
+  If v11 -> b1 b2
+b2: <- b1
+  v12:f32 = Bitcast v3
+  v13:f32 = Const [4]
+  v14:f32 = FMul v12 v13
+  v15:i64 = FPToSI v14
+  Ret v15
+\}
+func @g(i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:ptr = Alloca [4, 4]
+  v2:f32 = SIToFP v0
+  v3:void = Store v1 v2
+  v4:i32 = Load v1
+  v5:f32 = Bitcast v4
+  v6:f32 = FAdd v5 v5
+  v7:i64 = FPToSI v6
+  Ret v7
+\}";
+
+// f: x != 0 || y != 0 lowered with the first test inverted (if x == 0)
+const FLOAT_OR = "func @f(i64, i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Param [1]
+  v2:f32 = SIToFP v0
+  v3:f32 = SIToFP v1
+  v4:f32 = Const [0]
+  v5:i1 = FCmp [feq] v2 v4
+  v6:i1 = FCmp [fne] v2 v4
+  If v5 -> b1 b2
+b1: <- b0
+  v7:i1 = FCmp [fne] v3 v4
+  Plain -> b2
+b2: <- b1 b0
+  v8:i1 = Phi v7 v6
+  If v8 -> b3 b4
+b3: <- b2
+  v9:i64 = Const [1]
+  Ret v9
+b4: <- b2
+  v10:i64 = Const [2]
+  Ret v10
+\}";
+
+// g: x < 0 || y > 0, the phi bringing the compare b0 branched on
+const FLOAT_OR_KNOWN = "func @g(i64, i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Param [1]
+  v2:f32 = SIToFP v0
+  v3:f32 = SIToFP v1
+  v4:f32 = Const [0]
+  v5:i1 = FCmp [flt] v2 v4
+  If v5 -> b2 b1
+b1: <- b0
+  v7:i1 = FCmp [fgt] v3 v4
+  Plain -> b2
+b2: <- b0 b1
+  v8:i1 = Phi v5 v7
+  v9:i64 = ZExt v8
+  Ret v9
+\}";
+
+// f: sum of (x >= 0 ? i : 0.5) for i in 0..n, the compare made before the loop
+const SINK_FCMP = "func @f(i64, i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Param [1]
+  v2:f32 = SIToFP v0
+  v3:f32 = Const [0]
+  v4:i1 = FCmp [fge] v2 v3
+  v5:i64 = Const [0]
+  v6:f32 = Const [0.5]
+  v20:i1 = ICmp [slt] v5 v1
+  If v20 -> b1 b2
+b1: <- b0 b1
+  v7:i64 = Phi v5 v12
+  v8:f32 = Phi v3 v11
+  v9:f32 = SIToFP v7
+  v10:f32 = Select v4 v9 v6
+  v11:f32 = FAdd v8 v10
+  v13:i64 = Const [1]
+  v12:i64 = Add v7 v13
+  v14:i1 = ICmp [slt] v12 v1
+  If v14 -> b1 b2
+b2: <- b0 b1
+  v15:f32 = Phi v3 v11
+  v16:f32 = Const [2]
+  v17:f32 = FMul v15 v16
+  v18:i64 = FPToSI v17
+  Ret v18
 \}";

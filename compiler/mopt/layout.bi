@@ -69,6 +69,68 @@ fn coldBlocks(view opt.Ctx c, view ir.Func f) : List<bool> {
     cold
 }
 
+// sinkCompares gives each block that branches or selects on a float
+// compare made in another block (LICM hoists a loop-invariant one) its own
+// copy of the compare, so the backend can feed ucomis/cmpss straight into
+// the jump or blend instead of keeping the compare as a byte and turning
+// it back into flags or a mask (setcc, movzx, neg, movq) at every use. A
+// compare with other uses keeps them.
+fn sinkCompares(ref ir.Func f) : bool {
+    var changed = false;
+    let nv = f.numValues();
+    var cmps = List<int>();
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            if f.vOp[v] == ir.OP_FCMP && f.vUses[v] > 0 { ref cmps.push(v); }
+        }
+    }
+    if cmps.len() == 0 { return false; }
+    var isCmp = util.bools(nv, false);
+    for v in cmps { isCmp[v] = true; }
+    // the copy of compare v in block b, by v * blocks + b
+    var copies = util.IntMap.new();
+    let nb = f.numBlocks();
+    for b in f.blocks {
+        var i = 0;
+        while i < f.bValues[b].len() {
+            let u = f.bValues[b][i];
+            i += 1;
+            if f.vOp[u] != ir.OP_SELECT || !ir.isFloat(f.vType[u]) { continue; }
+            let c = f.vArgs[u][0];
+            if c >= nv || !isCmp[c] || f.vBlock[c] == b { continue; }
+            let n0 = f.bValues[b].len();
+            let w = copyIn(ref f, ref copies, nb, c, b, i - 1);
+            // a new copy went in right before u
+            if f.bValues[b].len() > n0 { i += 1; }
+            ref f.setArg(u, 0, w);
+            changed = true;
+        }
+        if f.bKind[b] == ir.BLOCK_IF {
+            let c = f.bControls[b][0];
+            if c < nv && isCmp[c] && f.vBlock[c] != b {
+                ref f.setControl(b, copyIn(ref f, ref copies, nb, c, b, f.bValues[b].len()));
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+// copyIn returns block b's copy of compare c, making it at index at
+// (after b's phis) when b has none yet.
+fn copyIn(ref ir.Func f, ref util.IntMap copies, int nb, int c, int b, int at) : int {
+    let have = copies.get(c * nb + b);
+    if have >= 0 { return have; }
+    let w = ref f.newValue(ir.OP_FCMP, f.vType[c], f.vArgs[c].clone());
+    f.vAuxInt[w] = f.vAuxInt[c];
+    f.vPos[w] = f.vPos[c];
+    var k = at;
+    if k < f.numPhis(b) { k = f.numPhis(b); }
+    ref f.insertAt(b, k, w);
+    ref copies.put(c * nb + b, w);
+    w
+}
+
 // placeConsts moves each constant next to its uses: right before the
 // first user in each using block (one copy per block), or at the end of
 // the predecessor for phi uses. Go visits each constant's blocks in map
