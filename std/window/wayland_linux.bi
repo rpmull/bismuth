@@ -205,6 +205,7 @@ struct Wl {
     DecorSetSize frameSetMaxSize;
 
     WlClip clip;           // clipboard_wayland_linux.bi
+    WlBar bar;             // a client-drawn title bar: titlebar_wayland_linux.bi
 }
 
 const WL_MARSHAL_FLAG_DESTROY = 1;
@@ -341,7 +342,9 @@ fn wlOpen(*State s, Options o) : void ! WindowError unsafe {
     sl[0][3] = core.fnAddr(bicWlSurfacePreferredTransform);
     w[0].addListener(w[0].surface, mem.cast<u8>(sl), mem.cast<u8>(s));
     let appId = wlAppId();
-    if mem.isNull(w[0].decoManager) && (os.env("BISMUTH_LIBDECOR") ?? "") != "0" && wlLibdecor(s, o, appId) {
+    // a client-drawn title bar (titlebar_wayland_linux.bi) wants no decorations
+    s[0].clientBar = o.clientTitleBar;
+    if !o.clientTitleBar && mem.isNull(w[0].decoManager) && (os.env("BISMUTH_LIBDECOR") ?? "") != "0" && wlLibdecor(s, o, appId) {
         // libdecor made the xdg_surface and toplevel, and configures them
     } else {
         wlToplevel(s, o, appId);
@@ -415,7 +418,7 @@ fn wlToplevel(*State s, Options o, str appId) unsafe {
         m(w[0].toplevel, 7, wlNone(), tv, 0, i32.wrap(o.width), i32.wrap(o.height));   // set_max_size
         m(w[0].toplevel, 8, wlNone(), tv, 0, i32.wrap(o.width), i32.wrap(o.height));   // set_min_size
     }
-    if !mem.isNull(w[0].decoManager) {
+    if !mem.isNull(w[0].decoManager) && !o.clientTitleBar {
         w[0].decoration = m(w[0].decoManager, 1, p[0].decoration, wlV(w, w[0].decoManager), 0, none, w[0].toplevel);
         let dl = core.static<[1]*u8>("window.wl.decoration");
         dl[0][0] = core.fnAddr(bicWlDecorationConfigure);
@@ -900,7 +903,10 @@ export c fn bicWlPointerEnter(*u8 data, *u8 p, u32 serial, *u8 surface, i32 x, i
 // pixels.
 fn wlPointerAt(*State s, i32 x, i32 y) unsafe {
     let k = f32(wlOf(s)[0].bufScale);
-    pushMove(s, wlFixed(x) * k, wlFixed(y) * k);
+    let px = wlFixed(x) * k;
+    let py = wlFixed(y) * k;
+    wlBarMotion(s, px, py);
+    pushMove(s, px, py);
 }
 
 export c fn bicWlPointerLeave(*u8 data, *u8 p, u32 serial, *u8 surface) unsafe {
@@ -924,6 +930,9 @@ export c fn bicWlPointerButton(*u8 data, *u8 p, u32 serial, u32 time, u32 button
         274 => MouseButton.Middle,
         _ => MouseButton.Other,
     };
+    // the client-drawn title bar's presses (titlebar_wayland_linux.bi)
+    if state == 1 && wlBarPress(s, serial, time, button) { return; }
+    if state != 1 && (button == 272 || button == 273) && wlBarRelease(s) { return; }
     push(s, state == 1 ? Event.MouseDown(b) : Event.MouseUp(b));
 }
 

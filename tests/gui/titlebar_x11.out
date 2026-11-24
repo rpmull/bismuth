@@ -1,0 +1,9 @@
+client title bar true, 400x300, Normal
+hits: caption Caption, menus Client, buttons Minimize Maximize Close
+  edges Top Left Right Bottom BottomLeft, body Client
+requestClose:
+  Close
+  Event.State(Maximized)
+opened maximized: Maximized, 1024x768, no resize band Caption
+  Event.State(Normal)
+  restored: 400x300
