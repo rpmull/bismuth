@@ -7,6 +7,8 @@
 // compositor's window menu (show_window_menu), and a band along each edge
 // is xdg_toplevel.resize. Presses there are not reported to the program;
 // the window buttons and the excluded controls are its ordinary clicks.
+// Over the bands the pointer shows the edge's resize cursor (wlBarHover),
+// as libdecor's frame does.
 
 // WlBar is the client-drawn title bar's half of the Wayland state (zeroed
 // with it).
@@ -21,6 +23,7 @@ struct WlBar {
     u32 lastTime;       // the last caption press's, for a double click
     f32 lastX;
     f32 lastY;
+    int edgeShown;      // the resize edge whose cursor shows: edgeIndex + 1, 0 for none
 }
 
 fn wlBarBand(*State s) : int unsafe {
@@ -106,4 +109,16 @@ fn wlBarRelease(*State s) : bool unsafe {
     if !b[0].eatRelease { return false; }
     b[0].eatRelease = false;
     true
+}
+
+// wlBarHover shows a resize edge's cursor while the pointer is over the
+// edge's band, and the program's again when it leaves.
+fn wlBarHover(*State s) unsafe {
+    if !s[0].clientBar { return; }
+    let b = mem.addr(wlOf(s)[0].bar);
+    var edge = -1;
+    if !s[0].pointerLock && !b[0].pending { edge = edgeIndex(sysTitleBarHitWl(s, int(b[0].ptrX), int(b[0].ptrY))); }
+    if edge + 1 == b[0].edgeShown { return; }
+    b[0].edgeShown = edge + 1;
+    wlCursorUpdate(s);
 }

@@ -24,7 +24,7 @@
 # information) on Direct3D 11, with the version information and icon read
 # back through Windows. Linux: the text, cursor, scale, display, window
 # manager, pointer and clipboard tests (tests/gui/text_x11.bi,
-# cursor_x11.bi, scale_x11.bi, display_x11.bi, titlebar_x11.bi, wm_x11.bi, pointer_x11.bi,
+# cursor_x11.bi, scale_x11.bi, display_x11.bi, titlebar_x11.bi, titlebar_cursor_x11.bi, wm_x11.bi, pointer_x11.bi,
 # clipboard_x11.bi) under Xvfb, the
 # AT-SPI test (tests/gui/access_linux.bi) under Xvfb and dbus-run-session,
 # the compose and IBus test (tests/gui/im_x11.bi, with tools/ci/with-ibus.sh
@@ -471,6 +471,16 @@ case "$(uname -s)" in
     else
       bad "tests/gui/titlebar_x11.bi under Xvfb"
       diff tests/gui/titlebar_x11.out "$out/titlebar.out"
+    fi
+    if ! command -v xvfb-run >/dev/null; then
+      echo "skip  tests/gui/titlebar_cursor_x11.bi: needs xvfb-run"
+    elif ! "$bic" build --no-lint -o "$out/titlebar_cursor" tests/gui/titlebar_cursor_x11.bi; then
+      bad "tests/gui/titlebar_cursor_x11.bi does not build"
+    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/titlebar_cursor" >"$out/titlebar_cursor.out" 2>&1 && cmp -s "$out/titlebar_cursor.out" tests/gui/titlebar_cursor_x11.out; then
+      ok "tests/gui/titlebar_cursor_x11.bi under Xvfb"
+    else
+      bad "tests/gui/titlebar_cursor_x11.bi under Xvfb"
+      diff tests/gui/titlebar_cursor_x11.out "$out/titlebar_cursor.out"
     fi
     if ! command -v xvfb-run >/dev/null || ! ldconfig -p 2>/dev/null | grep -q 'libX11.so.6'; then
       echo "skip  tests/gui/wm_x11.bi: needs xvfb-run and libX11"

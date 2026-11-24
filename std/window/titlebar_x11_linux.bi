@@ -8,7 +8,9 @@
 // edge resizes (the same message with an edge). Presses there are not
 // reported to the program; the window buttons and the excluded controls
 // are its ordinary clicks. Without a window manager the bar does not move
-// the window (nothing would), only the double click works.
+// the window (nothing would), only the double click works. Over the
+// bands the pointer shows the edge's resize cursor (x11BarHover), as a
+// window manager's frame does.
 
 type XcbUngrab = extern c fn(*u8, u32) : u32;
 
@@ -21,9 +23,10 @@ struct XBar {
     u32 lastTime;       // the last caption press's time, for a double click
     int lastX;
     int lastY;
+    int edge;           // the resize edge the pointer is over (edgeIndex), whose cursor shows; -1 for none
 }
 
-fn xbarZero() : XBar { XBar { pending: false, eatRelease: false, pressX: 0, pressY: 0, lastTime: 0, lastX: 0, lastY: 0 } }
+fn xbarZero() : XBar { XBar { pending: false, eatRelease: false, pressX: 0, pressY: 0, lastTime: 0, lastX: 0, lastY: 0, edge: -1 } }
 
 // x11BarOpen turns the window manager's decorations off before the window
 // is mapped: _MOTIF_WM_HINTS { flags: MWM_HINTS_DECORATIONS, functions,
@@ -136,4 +139,17 @@ fn x11BarRelease(*State s) : bool unsafe {
     if !b[0].pending { return false; }
     b[0].pending = false;
     true
+}
+
+// x11BarHover shows a resize edge's cursor while the pointer is over the
+// edge's band (at (x, y) in the window), and the program's again when it
+// leaves.
+fn x11BarHover(*State s, int x, int y) unsafe {
+    if !s[0].clientBar { return; }
+    let b = mem.addr(s[0].sys.x.bar);
+    var edge = -1;
+    if !s[0].pointerLock && !b[0].pending { edge = edgeIndex(sysTitleBarHitX11(s, x, y)); }
+    if edge == b[0].edge { return; }
+    b[0].edge = edge;
+    x11ApplyCursor(s);
 }
