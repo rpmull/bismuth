@@ -11,4 +11,5 @@ short true 15
 unaligned match true
 stream pieces match true
 counter wrap matches true
+the SSSE3 code agrees true
 the AVX2 code agrees true

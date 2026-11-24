@@ -451,6 +451,8 @@ Ways to handle a result:
 | `f().expect("msg")` | Crash with msg on error, for bugs that should never happen |
 | `match f() { Ok(v) => ..., Err(e) => ... }` | Handle both cases explicitly |
 
+`fallback` is an ordinary argument, evaluated before the call whatever the result, so an argument that always leaves the function (`.or({ return e; })`, a `break`) is an error: to leave only on an error, use `?` or a `match` whose `Err` arm returns.
+
 Errors convert automatically only when the caller's error type declares it with `from`:
 
 ```bismuth
