@@ -1,0 +1,34 @@
+size: 24x24 viewBox 512; 64x32
+path: 4 ops, (3,1) (3,3), closed true
+numbers: 0.5,-0.5 then 10.5,-0.5
+arc: 3 ops, through 5.00,2.00 to 8.00,5.00
+transforms: 12.00,22.00 5.00,10.00
+colours: 255,136,0,255 18,52,86,120 0,128,255,128 0,128,128,255 none
+errors: not svg, bad xml at 23
+rect: 255,128,0,255 255,128,0,255, outside 0,0,0,0 0,0,0,0, area 20
+half pixels: 128 255 128 0, black 0,0,0,255
+evenodd: hole 0, ring 255; nonzero: 255, wound back 0
+larger than the image: area 16
+fitted into 20x10: 0 0 0 0 0 255 255 255 255 255 255 255 255 255 255 0 0 0 0 0
+group transform: rows 0 0 0 0 0 0 0 0 / 0 0 255 255 255 255 0 0, area 8
+curves: circle, ellipse, rounded rect and arcs within a pixel or so of their areas
+butt: 0 255 255 255 255 255 255 255 255 0 / 0 255 255 255 255 255 255 255 255 0, above 0 0 0 0 0 0 0 0 0 0
+square: 255 255 255 255 255 255 255 255 255 255
+round: the pixel past each end partly covered, 255 inside
+outlined rect: 0 255 255 255 255 255 255 255 255 0 / 0 255 255 0 0 0 0 255 255 0
+joins: miter reaches past round, round past bevel
+gradient: 239,0,16,255 16,0,239,255
+objectBoundingBox: 239,0,16,255 16,0,239,255
+gradientTransform: 159,0,96,255 0,0,255,255
+currentColor: 0,128,255,255, with color set 0,255,0,255
+opacity: 255,255,255,64
+style attribute over fill, display none: 0,0,255,255
+markup: 255,255,255,255
+atlas colours before: 0
+atlas colours after: true, version true
+commands' textures: [0]
+tinted: 255,0,0 255,0,0, outside 0,0,0
+own colours, on whole pixels: 247,0,8 8,0,247
+icon item: 8,8 8x8, 0,255,0
+the same size again bakes nothing: true
+scale 2: icon 16x16, button true

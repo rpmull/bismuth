@@ -216,6 +216,10 @@ struct State {
     List<f32> fontSizes;
     int fontCur = 0;
     List<int> fontStack = List<int>();
+    // icons (icons.bi): the SVGs added, by Icon id - 1, and where each
+    // size of each is baked in the atlas
+    List<Svg> icons = List<Svg>();
+    Map<IconKey, IconBake> iconBakes = Map<IconKey, IconBake>();
 
     // accessibility (access.bi): this frame's nodes, the containers open
     // (indices into anodes) with how many unnamed nodes each has, the ids

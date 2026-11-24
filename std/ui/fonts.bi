@@ -81,6 +81,7 @@ impl State {
             let v = self.face.atlas.version;
             self.face = Typeface.new(self.face.font, size0, self.face.pixel);
             self.face.atlas.version = v + 1;
+            ref self.iconBakes.clear();     // icons bake again into the new atlas
         }
         for k in 1..self.fonts.len() {
             let pixel = self.fonts[k].pixel;

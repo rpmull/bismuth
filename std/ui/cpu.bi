@@ -20,7 +20,7 @@ fn renderFrameWith(view DrawData d, view Atlas atlas, view Map<int, image.Image>
     // the textures a GPU would sample: Atlas.rgba's texels, and each image's
     var texels = List<List<vec4>>();
     var atlasTexels = List<vec4>.withCapacity(atlas.width * atlas.height);
-    for p in atlas.pixels { ref atlasTexels.push(vec4(1.0, 1.0, 1.0, f32(p) / 255.0)); }
+    for i in 0..atlas.pixels.len() { ref atlasTexels.push(atlas.texel(i)); }
     ref texels.push(atlasTexels);
     var List<int> ids = [0];
     var List<ivec2> sizes = [ivec2(i32(atlas.width), i32(atlas.height))];
