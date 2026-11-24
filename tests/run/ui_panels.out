@@ -1,0 +1,11 @@
+Always: 50,20 200x150
+Once, then dragged: 320,40 120x100
+Appearing: 200,300 100x60
+bare window's first item: 408,208 24x23
+split at 259.0: left 0,0 259x480, right 263,0 377x480
+Scene panel: 0,0 259x480
+Float still above the clicked panel: true
+dragged past the edge: 572.0
+World tab at 63,8 50x23
+Object shown per frame: [true, true, true, false, false, true]
+World shown per frame:  [false, false, false, true, false, false]

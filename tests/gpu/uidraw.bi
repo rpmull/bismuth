@@ -5,7 +5,10 @@
 // shadows, an overlay, clipped and scrolled text, anti-aliased shapes and
 // gradients; the second adds glyphs (the atlas is uploaded again) and
 // many more triangles (the buffers grow); the third is drawn over a
-// scene already in the pass. It prints "skip: ..." where no backend opens.
+// scene already in the pass; the fourth shows a texture of the program's
+// (image, drawImage with uvs and a tint, bilinear) beside text, and the
+// render target the third frame was drawn into. It prints "skip: ..."
+// where no backend opens.
 import std.gfx;
 import std.gfx.image;
 import std.ui;
@@ -43,12 +46,49 @@ fn frame(ui.Ui gui, int n, ref bool on, ref int v) : ui.DrawData {
     gui.endFrame()
 }
 
-fn cpuPixels(ui.Ui gui, view ui.DrawData d, image.Color bg) : image.Image {
+// gradient is a 16x16 texture: red across, green down.
+fn gradient() : image.Image {
+    var img = image.Image.new(16, 16);
+    for y in 0..16 {
+        for x in 0..16 { img[x, y] = image.Color { r: u8(x * 16 + 8), g: u8(y * 16 + 8), b: 128, a: 255 }; }
+    }
+    img
+}
+
+fn rgbaBytes(view image.Image img) : List<u8> {
+    var out = List<u8>.withCapacity(img.w * img.h * 4);
+    for y in 0..img.h {
+        for x in 0..img.w {
+            let c = img[x, y];
+            ref out.push(c.r);
+            ref out.push(c.g);
+            ref out.push(c.b);
+            ref out.push(c.a);
+        }
+    }
+    out
+}
+
+fn imageFrame(ui.Ui gui) : ui.DrawData {
+    gui.beginFrame(W, H);
+    if gui.beginWindow("Images", ui.Rect.new(8.0, 8.0, 220.0, 160.0)) {
+        gui.image(1, 64.0, 64.0);
+        gui.sameLine();
+        gui.label("text between");
+        gui.sameLine();
+        gui.image(2, 60.0, 45.0, border: ui.hex(0xffffff));
+        gui.endWindow();
+    }
+    gui.drawImage(1, ui.Rect.new(150.0, 120.0, 70.0, 40.0), vec2(0.25, 0.25), vec2(0.75, 0.5), ui.hex(0xffc080));
+    gui.endFrame()
+}
+
+fn cpuPixels(ui.Ui gui, view ui.DrawData d, image.Color bg, view Map<int, image.Image> textures = Map<int, image.Image>()) : image.Image {
     var img = image.Image.new(W, H);
     for y in 0..H {
         for x in 0..W { img[x, y] = bg; }
     }
-    gui.render(d, ref img);
+    gui.renderWith(d, textures, ref img);
     img
 }
 
@@ -129,6 +169,31 @@ fn main() {
         compare(what, cpuPixels(gui, d, cpuBg), px);
         if n == 2 { print("  {d.triangleCount()} triangles in {d.cmds.len()} draws"); }
     }
+    // the program's images: a texture, and the render target frame 3 drew
+    let grad = gradient();
+    let tex = dev.image({ width: 16, height: 16, format: .Rgba8, data: gfx.bytes(rgbaBytes(grad)) }).expect("texture");
+    let last = dev.readImage(rt).expect("readImage");
+    var shot = image.Image.new(W, H);
+    for y in 0..H {
+        for x in 0..W {
+            let i = (y * W + x) * 4;
+            shot[x, y] = image.Color { r: last[i], g: last[i + 1], b: last[i + 2], a: last[i + 3] };
+        }
+    }
+    let rt2 = dev.image({ width: W, height: H, format: .Rgba8, renderTarget: true }).expect("second target");
+    ref g.setTexture(1, tex);
+    ref g.setTexture(2, rt);
+    let d = imageFrame(gui);
+    (ref g.upload(gui, d)).expect("upload");
+    if !dev.beginPass({ color: rt2, clear: gfx.rgba(0.0, 0.0, 0.0, 1.0) }) { panic("beginPass"); }
+    var enc = dev.encoder();
+    g.draw(ref enc, d);
+    dev.endPass();
+    dev.commit();
+    var m = Map<int, image.Image>();
+    ref m.set(1, grad);
+    ref m.set(2, shot);
+    compare("a texture and a render target in the GUI, with uvs and a tint", cpuPixels(gui, d, bg, m), dev.readImage(rt2).expect("readImage"));
     ref g.destroy();
     dev.close();
 }

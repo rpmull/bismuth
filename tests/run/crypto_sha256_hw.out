@@ -1,0 +1,5 @@
+instructions where the CPU has them: known answers true
+scalar: known answers true
+lengths 0..300: 0 differ
+pieces same: true
+instructions: 0 wrong

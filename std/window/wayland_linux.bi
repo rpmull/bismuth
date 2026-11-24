@@ -157,6 +157,10 @@ struct Wl {
     // text input (zwp_text_input_v3)
     bool textFocus;
     bool textOn;
+    // what the events before the next done carry (C heap copies)
+    *u8 preeditText;
+    int preeditCaret;
+    *u8 commitText;
 
     // libdecor
     *u8 decorLib;
@@ -798,19 +802,53 @@ export c fn bicWlTextLeave(*u8 data, *u8 ti, *u8 surface) unsafe {
     let w = wlOf(wlState(data));
     w[0].textFocus = false;
     w[0].textOn = false;        // leaving disables it
+    pushPreedit(wlState(data), "", 0);
 }
 
-export c fn bicWlTextPreedit(*u8 data, *u8 ti, *u8 text, i32 begin, i32 end) {}
+// wlCopyC copies a C string to the C heap (null stays null).
+fn wlCopyC(*u8 text) : *u8 unsafe {
+    if mem.isNull(text) { return text; }
+    let n = core.strlen(text);
+    let p = cMalloc(n + 1);
+    memcpy(p, text, n + 1);
+    p
+}
+
+fn wlTakeC(ref *u8 p) : str unsafe {
+    if mem.isNull(p) { return ""; }
+    let t = core.strFromBytes(p, core.strlen(p));
+    cFree(p);
+    p = mem.null<u8>();
+    t
+}
+
+// preedit_string and commit_string wait for done, which applies them
+// together: the commit first, then the new preedit (none if none came)
+export c fn bicWlTextPreedit(*u8 data, *u8 ti, *u8 text, i32 begin, i32 end) unsafe {
+    let w = wlOf(wlState(data));
+    if !mem.isNull(w[0].preeditText) { cFree(w[0].preeditText); }
+    w[0].preeditText = wlCopyC(text);
+    w[0].preeditCaret = int(begin);       // -1: the caret is hidden
+}
 
 export c fn bicWlTextCommit(*u8 data, *u8 ti, *u8 text) unsafe {
-    let s = wlState(data);
-    if mem.isNull(text) || !s[0].textInput { return; }
-    let t = core.strFromBytes(text, core.strlen(text));
-    if t != "" { push(s, Event.Text(t)); }
+    let w = wlOf(wlState(data));
+    if !mem.isNull(w[0].commitText) { cFree(w[0].commitText); }
+    w[0].commitText = wlCopyC(text);
 }
 
 export c fn bicWlTextDelete(*u8 data, *u8 ti, u32 before, u32 after) {}
-export c fn bicWlTextDone(*u8 data, *u8 ti, u32 serial) {}
+
+export c fn bicWlTextDone(*u8 data, *u8 ti, u32 serial) unsafe {
+    let s = wlState(data);
+    let w = wlOf(s);
+    let commit = wlTakeC(ref w[0].commitText);
+    let caret = w[0].preeditCaret;
+    let pre = wlTakeC(ref w[0].preeditText);
+    w[0].preeditCaret = 0;
+    pushText(s, commit);
+    pushPreedit(s, pre, caret < 0 ? pre.len() : caret);
+}
 
 // wlTextSync enables the input method while Text events are wanted and the
 // window has keyboard focus, and disables it otherwise.
@@ -826,10 +864,31 @@ fn wlTextSync(*State s) unsafe {
     if want {
         m(ti, 1, wlNone(), v, 0);                       // enable
         m(ti, 5, wlNone(), v, 0, u32(0), u32(0));       // set_content_type(none, normal)
+        wlTextRectRequest(s);
     } else {
         m(ti, 2, wlNone(), v, 0);                       // disable
+        pushPreedit(s, "", 0);
     }
     m(ti, 7, wlNone(), v, 0);                           // commit
+}
+
+fn wlTextRectRequest(*State s) unsafe {
+    let w = wlOf(s);
+    let r = s[0].textRect;
+    if r[2] <= 0 && r[3] <= 0 { return; }
+    // set_cursor_rectangle, in surface coordinates
+    w[0].marshal(w[0].textInput, 6, wlNone(), wlV(w, w[0].textInput), 0,
+        i32.wrap(r[0]), i32.wrap(r[1]), i32.wrap(r[2]), i32.wrap(r[3]));
+}
+
+// wlTextRect sends w.setTextInputRect's box to the input method while it
+// is enabled.
+fn wlTextRect(*State s) unsafe {
+    let w = wlOf(s);
+    if mem.isNull(w[0].textInput) || !w[0].textOn { return; }
+    wlTextRectRequest(s);
+    w[0].marshal(w[0].textInput, 7, wlNone(), wlV(w, w[0].textInput), 0);     // commit
+    w[0].flush(w[0].display);
 }
 
 // libdecor's callbacks
@@ -915,6 +974,8 @@ fn wlClose(*State s) unsafe {
     let w = wlOf(s);
     if mem.isNull(w[0].display) { return; }
     wlClipClose(s);
+    wlTakeC(ref w[0].preeditText);
+    wlTakeC(ref w[0].commitText);
     wlDestroy(w, w[0].textInput);
     if !mem.isNull(w[0].frame) {
         w[0].frameUnref(w[0].frame);

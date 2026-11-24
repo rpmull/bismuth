@@ -22,7 +22,10 @@
 // the drawable area. Keys are physical positions (Key.A is the key left of
 // S on any layout), as games want them. Typed text is separate: after
 // w.textInput(true), Text events carry what the keyboard layout and input
-// method produce (on Wayland so far). w.setCursor(window.Cursor.IBeam)
+// method produce, and Preedit events the text an input method (IME) is
+// still composing, to show at the caret, whose place
+// w.setTextInputRect(x, y, w, h) tells the input method for its candidate
+// list. w.setCursor(window.Cursor.IBeam)
 // changes the pointer's shape over the window. The clipboard holds text:
 // w.setClipboard(text), w.clipboard().
 
@@ -82,6 +85,10 @@ enum Event {
     Scroll(f32 dx, f32 dy),             // wheel notches (or trackpad lines)
     Focus(bool focused),
     Text(str text),                     // typed UTF-8 text, after w.textInput(true)
+    // the text an input method is composing (not typed yet: a Text event
+    // commits it), with the caret's byte offset in it; "" when composing
+    // ends or is cancelled
+    Preedit(str text, int caret),
 }
 
 // Native names the OS objects a renderer draws into. kind is NATIVE_XCB
@@ -112,6 +119,8 @@ struct State {
     bool closed;
     bool textInput;    // Text events wanted (w.textInput)
     Cursor cursor;     // w.setCursor's
+    [4]int textRect;   // w.setTextInputRect's: x, y, width, height
+    bool composing;    // a Preedit with text was the last one sent
     [4]u64 keysDown;   // a bit per evdev code below 256: which keys are down
     Sys sys;
 }
@@ -131,6 +140,8 @@ fn open(Options o = Options {}) : Window ! WindowError unsafe {
         closed: false,
         textInput: false,
         cursor: Cursor.Arrow,
+        textRect: [0, 0, 0, 0],
+        composing: false,
         keysDown: [0, 0, 0, 0],
         sys: sysZero(),
     });
@@ -167,11 +178,30 @@ impl Window {
 
     fn native(view self) : Native unsafe { sysNative(self.p) }
 
-    // textInput turns Text events on or off (off at first, so games that
-    // bind keys get no input method in their way). On Wayland it also
-    // enables the compositor's input method (zwp_text_input_v3) while the
-    // window has focus. X11, Win32 and Cocoa send no Text events yet.
-    fn textInput(view self, bool on) unsafe { self.p[0].textInput = on; }
+    // textInput turns Text and Preedit events on or off (off at first, so
+    // games that bind keys get no input method in their way). It enables
+    // the input method too: zwp_text_input_v3 on Wayland (while the window
+    // has focus), the window's IME context on Windows, NSTextInputClient on
+    // macOS. X11 has no input method here: Text comes from the keyboard
+    // mapping (no dead keys, no composition).
+    fn textInput(view self, bool on) unsafe {
+        if self.p[0].textInput == on { return; }
+        self.p[0].textInput = on;
+        self.p[0].composing = false;
+        sysTextInput(self.p, on);
+    }
+
+    fn isTextInput(view self) : bool unsafe { self.p[0].textInput }
+
+    // setTextInputRect tells the input method where the text being edited
+    // is, in pixels like mouse positions (the caret's box), so it puts its
+    // candidate window beside it.
+    fn setTextInputRect(view self, int x, int y, int width, int height) unsafe {
+        let r = self.p[0].textRect;
+        if r[0] == x && r[1] == y && r[2] == width && r[3] == height { return; }
+        self.p[0].textRect = [x, y, width, height];
+        sysTextRect(self.p);
+    }
 
     // setCursor sets the pointer's shape while it is over the window (Arrow
     // at first). Setting the shape it already has costs nothing, so a GUI
@@ -210,6 +240,22 @@ impl Window {
 // ---------------------------------------------------------------- shared helpers for the OS halves
 
 fn push(*State s, Event e) unsafe { ref s[0].queue.push(e); }
+
+// pushText reports committed text when Text events are on; an input
+// method's commit also ends its composition.
+fn pushText(*State s, str t) unsafe {
+    if !s[0].textInput { return; }
+    if t != "" { push(s, Event.Text(t)); }
+}
+
+// pushPreedit reports the composition, skipping a repeat of "" (nothing
+// being composed).
+fn pushPreedit(*State s, str t, int caret) unsafe {
+    if !s[0].textInput { return; }
+    if t == "" && !s[0].composing { return; }
+    s[0].composing = t != "";
+    push(s, Event.Preedit(t, t == "" ? 0 : caret.clampTo(0, t.len())));
+}
 
 fn pushResize(*State s, int w, int h) unsafe {
     if w == s[0].width && h == s[0].height { return; }

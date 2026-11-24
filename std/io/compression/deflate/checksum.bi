@@ -40,7 +40,19 @@ fn load32le(*u8 p, int i) : u32 unsafe { mem.cast<u32>(mem.offset(p, i))[0] }
 fn load64le(*u8 p, int i) : u64 unsafe { mem.cast<u64>(mem.offset(p, i))[0] }
 fn store64le(*u8 p, int i, u64 v) unsafe { mem.cast<u64>(mem.offset(p, i))[0] = v; }
 
+// crc32Raw continues CRC-32 crc over the n bytes at p: runs of 64 bytes
+// or more by carry-less multiplication where the CPU has it (crc32Fold,
+// crc32hw*.bi), the rest (and everything elsewhere) by slicing-by-8.
 fn crc32Raw(u32 crc, *u8 p, int n) : u32 unsafe {
+    if n >= CRC_FOLD_MIN && crcFoldOn() {
+        let m = n & ~15;
+        return crc32Tables(crc32Fold(crc, p, m), mem.offset(p, m), n - m);
+    }
+    crc32Tables(crc, p, n)
+}
+
+// crc32Tables is crc32Raw by slicing-by-8.
+fn crc32Tables(u32 crc, *u8 p, int n) : u32 unsafe {
     let t = crcTables();
     var c = ~crc;
     var i = 0;

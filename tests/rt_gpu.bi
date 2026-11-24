@@ -477,5 +477,5 @@ fn testUIDrawGPU(ref rt.Ctx c, ref rt.T t) {
         if line.startsWith("FAIL") { ref t.errorf(line); }
         if line.startsWith("ok ") { oks += 1; }
     }
-    if oks != 3 { ref t.errorf("{oks} ok lines, want 3:\n{out}"); }
+    if oks != 4 { ref t.errorf("{oks} ok lines, want 4:\n{out}"); }
 }

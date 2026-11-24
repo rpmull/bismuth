@@ -65,6 +65,7 @@ struct Sys {
     *u8 hwnd;
     *u8 instance;
     *u8 cursor;        // the HCURSOR over the client area (null: hidden): cursor_windows.bi
+    int highSurrogate; // a WM_CHAR's first half of a pair: text_windows.bi
 }
 
 const GWLP_USERDATA = -21;
@@ -75,7 +76,7 @@ const CS_HREDRAW = 2;
 const CS_VREDRAW = 1;
 const CW_USEDEFAULT = -2147483648;
 
-fn sysZero() : Sys unsafe { Sys { hwnd: mem.null<u8>(), instance: mem.null<u8>(), cursor: mem.null<u8>() } }
+fn sysZero() : Sys unsafe { Sys { hwnd: mem.null<u8>(), instance: mem.null<u8>(), cursor: mem.null<u8>(), highSurrogate: 0 } }
 
 // utf16z converts to a NUL-terminated UTF-16 string the caller frees.
 fn utf16z(str s) : *u16 unsafe {
@@ -137,6 +138,7 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     free(mem.cast<u8>(title));
     if mem.isNull(hwnd) { return WindowError.Failed("CreateWindowExW failed"); }
     s[0].sys.hwnd = hwnd;
+    sysTextInput(s, false);     // no IME until w.textInput(true)
     ShowWindow(hwnd, 1);    // SW_SHOWNORMAL
     SetForegroundWindow(hwnd);
     var cr = Rect { left: 0, top: 0, right: 0, bottom: 0 };
@@ -202,6 +204,8 @@ export c fn bicWndProc(*u8 hwnd, u32 msg, u64 wp, i64 lp) : i64 unsafe {
     }
     let s = mem.cast<State>(GetWindowLongPtrW(hwnd, i32(GWLP_USERDATA)));
     if mem.isNull(mem.cast<u8>(s)) { return DefWindowProcW(hwnd, msg, wp, lp); }
+    let handled = winTextMessage(s, hwnd, msg, wp, lp);
+    if handled != null { return handled; }
     match int(msg) {
         16 => { push(s, Event.Close); return 0; },                     // WM_CLOSE
         5 => { pushResize(s, loWord(lp), hiWord(lp)); return 0; },     // WM_SIZE
@@ -212,7 +216,7 @@ export c fn bicWndProc(*u8 hwnd, u32 msg, u64 wp, i64 lp) : i64 unsafe {
         },
         7 => push(s, Event.Focus(true)),                               // WM_SETFOCUS
         8 => push(s, Event.Focus(false)),                              // WM_KILLFOCUS
-        256 => pushKey(s, winKey(wp, lp), true),                       // WM_KEYDOWN
+        256 => if wp != u64(VK_PROCESSKEY) { pushKey(s, winKey(wp, lp), true); },   // WM_KEYDOWN, unless the IME takes it
         260 => pushKey(s, winKey(wp, lp), true),                       // WM_SYSKEYDOWN
         257 => pushKey(s, winKey(wp, lp), false),                      // WM_KEYUP
         261 => pushKey(s, winKey(wp, lp), false),                      // WM_SYSKEYUP
