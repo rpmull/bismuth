@@ -1,16 +1,21 @@
-// std.actions: subscribable events, a lightweight signal type for game
+// std.actions: subscribable actions, a lightweight signal type for game
 // scripts and programs (an observer list, as C# events or a Rust
-// Vec<(u64, Box<dyn Fn(&T)>)>).
+// Vec<(u64, Box<dyn Fn(&T)>)>). An Action is usually a field of the struct
+// that raises it:
 //
-//     var hit = actions.Event<int>.new();
-//     let id = ref hit.subscribe(dmg => print("took {dmg}"));
-//     hit.emit(12);                  // "took 12"
-//     ref hit.unsubscribe(id);
+//     struct Enemy {
+//         actions.Action<int> damaged = {};
+//     }
+//
+//     var orc = Enemy {};
+//     let id = ref orc.damaged.subscribe(dmg => print("took {dmg}"));
+//     orc.damaged.emit(12);          // "took 12"
+//     ref orc.damaged.unsubscribe(id);
 //
 // Listeners are fn(view T) values. A listener is kept after the call that
-// subscribes it, so it may not capture a local of a block the event outlives
+// subscribes it, so it may not capture a local of a block the action outlives
 // (the compiler rejects that): capture Shared handles or values instead, or
-// keep the event in a Shared beside the state its listeners change.
+// keep the state its listeners change in a Shared.
 
 // One subscription: its id and the function emit calls.
 struct Listener<T> {
@@ -18,18 +23,19 @@ struct Listener<T> {
     fn(view T) f;
 }
 
-// An event of T: listeners subscribe, emit calls each one with the value.
-struct Event<T> {
+// An action raising a T: listeners subscribe, emit calls each one with the
+// value. As a field, `actions.Action<T> name = {};` starts it empty.
+struct Action<T> {
     priv List<Listener<T>> listeners = List<Listener<T>>();
     priv u64 nextId = 0;
 }
 
-impl<T> Event<T> {
-    // An event with no listeners.
-    fn new() : Event<T> { Event<T> {} }
+impl<T> Action<T> {
+    // An action with no listeners (as `Action<T> {}`).
+    fn new() : Action<T> { Action<T> {} }
 
     // Adds a listener, called by every later emit; returns its id for
-    // unsubscribe. Ids start at 0 and are never reused by this event.
+    // unsubscribe. Ids start at 0 and are never reused by this action.
     fn subscribe(ref self, fn(view T) listener) : u64 {
         let id = self.nextId;
         self.nextId += 1;
@@ -48,8 +54,8 @@ impl<T> Event<T> {
 
     // Calls every listener with value, in the order they subscribed. The
     // listeners are those subscribed when emit starts: one that subscribes
-    // or unsubscribes during the emit (through a Shared handle to the event)
-    // changes the next emit, not this one.
+    // or unsubscribes during the emit (through a Shared handle to the action
+    // or its owner) changes the next emit, not this one.
     fn emit(view self, view T value) {
         if self.listeners.len() == 0 { return; }
         let current = self.listeners.clone();
