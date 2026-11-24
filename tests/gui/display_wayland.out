@@ -1,0 +1,22 @@
+1 monitor(s): headless, 1024x640, mode 1024x640, scale 1.0, primary true
+the window's monitor: headless
+position unknown, setPosition false, center false
+  Event.Resize(500, 350)
+maximize
+  Event.State(Maximized)
+  Event.Resize(1024, 608)
+restore
+  Event.State(Normal)
+  Event.Resize(500, 350)
+fullscreen: true
+  Event.State(Fullscreen)
+  Event.Resize(1024, 640)
+windowed: true
+  Event.State(Normal)
+  Event.Resize(500, 350)
+exclusive (borderless here): true
+  Event.State(Fullscreen)
+  Event.Resize(1024, 640)
+  Event.State(Normal)
+  Event.Resize(500, 350)
+500x350, Normal

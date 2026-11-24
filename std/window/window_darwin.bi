@@ -19,11 +19,13 @@ struct Sys {
     bool cursorHidden;   // cursor_darwin.bi
     u64 markedLen;       // the input method's marked text, in UTF-16 units: text_darwin.bi
     str marked;
+    bool modeChanged;    // exclusive fullscreen changed the screen's mode: display_darwin.bi
+    bool pointerHeld;    // the pointer is locked now: pointer_darwin.bi
 }
 
 fn sysZero() : Sys unsafe {
     let n = mem.null<u8>();
-    Sys { app: n, win: n, content: n, delegate: n, runLoopMode: n, cursorHidden: false, markedLen: 0, marked: "" }
+    Sys { app: n, win: n, content: n, delegate: n, runLoopMode: n, cursorHidden: false, markedLen: 0, marked: "", modeChanged: false, pointerHeld: false }
 }
 
 // the associated-object key: any stable address
@@ -39,17 +41,34 @@ export c fn bicWindowShouldClose(*u8 obj, *u8 cmd, *u8 sender) : i8 unsafe {
 
 export c fn bicWindowDidResize(*u8 obj, *u8 cmd, *u8 note) unsafe {
     let s = stateOf(obj);
-    if !mem.isNull(mem.cast<u8>(s)) { updateSize(s); }
+    if !mem.isNull(mem.cast<u8>(s)) {
+        updateSize(s);
+        macState(s);     // zoomed or not
+    }
 }
 
 export c fn bicWindowDidBecomeKey(*u8 obj, *u8 cmd, *u8 note) unsafe {
     let s = stateOf(obj);
-    if !mem.isNull(mem.cast<u8>(s)) { push(s, Event.Focus(true)); }
+    if !mem.isNull(mem.cast<u8>(s)) {
+        pushFocus(s, true);
+        macPointerApply(s);
+    }
 }
 
 export c fn bicWindowDidResignKey(*u8 obj, *u8 cmd, *u8 note) unsafe {
     let s = stateOf(obj);
-    if !mem.isNull(mem.cast<u8>(s)) { push(s, Event.Focus(false)); }
+    if !mem.isNull(mem.cast<u8>(s)) {
+        pushFocus(s, false);
+        macPointerApply(s);
+    }
+}
+
+// the window moved to a screen with another backing scale
+export c fn bicWindowDidChangeBacking(*u8 obj, *u8 cmd, *u8 note) unsafe {
+    let s = stateOf(obj);
+    if mem.isNull(mem.cast<u8>(s)) { return; }
+    pushScale(s, f32(scale(s)));
+    updateSize(s);
 }
 
 fn contentRect(*State s) : NSRect unsafe {
@@ -67,6 +86,7 @@ fn updateSize(*State s) unsafe {
 
 fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     if !objc.load() { return WindowError.NoDisplay("no Objective-C runtime"); }
+    s[0].focused = false;      // until windowDidBecomeKey
     if objc.framework("AppKit") == null { return WindowError.NoDisplay("AppKit is not there"); }
     let sel = (str n) => objc.sel(n);
     let app = objc.call(objc.cls("NSApplication"), "sharedApplication");
@@ -79,6 +99,8 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     ref ms.push(("windowDidResize:", core.fnAddr(bicWindowDidResize), "v@:@"));
     ref ms.push(("windowDidBecomeKey:", core.fnAddr(bicWindowDidBecomeKey), "v@:@"));
     ref ms.push(("windowDidResignKey:", core.fnAddr(bicWindowDidResignKey), "v@:@"));
+    ref ms.push(("windowDidChangeBackingProperties:", core.fnAddr(bicWindowDidChangeBacking), "v@:@"));
+    macStateMethods(ref ms);
     let dcls = objc.subclass("BismuthWindowDelegate", "NSObject", ms);
     let delegate = objc.call(objc.call(dcls, "alloc"), "init");
     objc.setTag(delegate, stateKey(), mem.cast<u8>(s));
@@ -93,6 +115,7 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     objc.msgB(win, sel("setReleasedWhenClosed:"), false);
     objc.msg1(win, sel("setDelegate:"), delegate);
     objc.msgB(win, sel("setAcceptsMouseMovedEvents:"), true);
+    objc.msgU(win, sel("setCollectionBehavior:"), 128);     // NSWindowCollectionBehaviorFullScreenPrimary
     s[0].sys.app = app;
     s[0].sys.win = win;
     // the content view takes typed text (text_darwin.bi)
@@ -109,10 +132,15 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     }
     sysSetTitle(s, o.title);
     objc.call(win, "center");
+    if o.x != null || o.y != null {
+        let (cx, cy) = sysPosition(s) ?? (0, 0);
+        sysSetPosition(s, o.x ?? cx, o.y ?? cy);
+    }
     objc.msg1(win, sel("makeKeyAndOrderFront:"), mem.null<u8>());
     objc.msgB(app, sel("activateIgnoringOtherApps:"), true);
     let r = contentRect(s);
     let k = scale(s);
+    s[0].scale = f32(k);
     s[0].width = int((r.w * k).round());
     s[0].height = int((r.h * k).round());
 }
@@ -179,11 +207,11 @@ fn sysPump(*State s) unsafe {
             _ => {},
         }
         if kind == 5 || kind == 6 || kind == 7 || kind == 27 {
-            if objc.msg0(e, objc.sel("window")) == s[0].sys.win {
+            if objc.msg0(e, objc.sel("window")) == s[0].sys.win && !macDelta(s, e) {
                 let loc = objc.send<extern c fn(*u8, *u8) : NSPoint>()(e, objc.sel("locationInWindow"));
                 let r = contentRect(s);
                 let k = scale(s);
-                push(s, Event.MouseMove(f32(loc.x * k), f32((r.h - loc.y) * k)));
+                pushMove(s, f32(loc.x * k), f32((r.h - loc.y) * k));
                 macCursorMoved(s);
             }
         }
@@ -204,6 +232,8 @@ fn sysNative(*State s) : Native unsafe {
 }
 
 fn sysClose(*State s) unsafe {
+    macModeBack(s);
+    if s[0].sys.pointerHeld { cgAssociate(true); }
     if s[0].sys.cursorHidden { objc.call(objc.cls("NSCursor"), "unhide"); }
     let w = s[0].sys.win;
     objc.msg1(w, objc.sel("setDelegate:"), mem.null<u8>());

@@ -1,0 +1,8 @@
+warp unlocked: false
+unlocked: MouseMove true
+lock: true, true
+  Event.MouseDelta(30.0, 10.0)
+  Event.MouseDelta(-10.0, 40.0)
+no MouseMove while locked: true
+warp locked: true
+unlock: true, false

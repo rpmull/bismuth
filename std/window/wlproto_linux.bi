@@ -1,8 +1,9 @@
 // The Wayland protocol tables std window needs beyond the core ones that
 // libwayland-client exports (wl_compositor_interface and the rest, which
 // wayland_linux.bi looks up with dlsym): what wayland-scanner's
-// private-code output holds for xdg-shell.xml, xdg-decoration-unstable-v1.xml
-// and text-input-unstable-v3.xml, written here as data. libwayland reads
+// private-code output holds for xdg-shell.xml, xdg-decoration-unstable-v1.xml,
+// text-input-unstable-v3.xml, relative-pointer-unstable-v1.xml and
+// pointer-constraints-unstable-v1.xml, written here as data. libwayland reads
 // them to marshal requests (the signature of each message) and to check
 // the objects in events (the types), so they must match the XML.
 //
@@ -44,6 +45,12 @@ struct WlProto {
     *WlInterface decoration;
     *WlInterface textInputManager;
     *WlInterface textInput;
+    *WlInterface output;          // libwayland-client's wl_output_interface
+    *WlInterface relativeManager;
+    *WlInterface relativePointer;
+    *WlInterface constraints;
+    *WlInterface lockedPointer;
+    *WlInterface confinedPointer;
 }
 
 fn wlNewIface() : *WlInterface unsafe { mem.cast<WlInterface>(calloc(1, sizeof(WlInterface))) }
@@ -83,7 +90,7 @@ fn wlSetIface(*WlInterface it, str name, int version, List<(str, str, int)> requ
 
 // wlProto returns the tables, building them on first use from the core
 // interfaces they refer to.
-fn wlProto(*WlInterface surface, *WlInterface seat, *WlInterface output) : *WlProto unsafe {
+fn wlProto(*WlInterface surface, *WlInterface seat, *WlInterface output, *WlInterface pointer, *WlInterface region) : *WlProto unsafe {
     let p = core.static<WlProto>("window.wl.proto");
     if !mem.isNull(p[0].wmBase) { return p; }
     let n = mem.null<WlInterface>();
@@ -148,10 +155,38 @@ fn wlProto(*WlInterface surface, *WlInterface seat, *WlInterface output) : *WlPr
         ("destroy", "", 0), ("get_text_input", "no", 6),
     ], [], tt);
 
+    // relative-pointer-unstable-v1.xml
+    let relativeManager = wlNewIface();
+    let relativePointer = wlNewIface();
+    let rt = wlTypes([n, n, n, n, n, n, relativePointer, pointer]);
+    wlSetIface(relativeManager, "zwp_relative_pointer_manager_v1", 1, [
+        ("destroy", "", 0), ("get_relative_pointer", "no", 6),
+    ], [], rt);
+    wlSetIface(relativePointer, "zwp_relative_pointer_v1", 1, [("destroy", "", 0)], [
+        ("relative_motion", "uuffff", 0),
+    ], rt);
+
+    // pointer-constraints-unstable-v1.xml
+    let constraints = wlNewIface();
+    let lockedPointer = wlNewIface();
+    let confinedPointer = wlNewIface();
+    let ct = wlTypes([n, n, lockedPointer, surface, pointer, region, n, confinedPointer, surface, pointer, region, n, region, region]);
+    wlSetIface(constraints, "zwp_pointer_constraints_v1", 1, [
+        ("destroy", "", 0), ("lock_pointer", "noo?ou", 2), ("confine_pointer", "noo?ou", 7),
+    ], [], ct);
+    wlSetIface(lockedPointer, "zwp_locked_pointer_v1", 1, [
+        ("destroy", "", 0), ("set_cursor_position_hint", "ff", 0), ("set_region", "?o", 12),
+    ], [("locked", "", 0), ("unlocked", "", 0)], ct);
+    wlSetIface(confinedPointer, "zwp_confined_pointer_v1", 1, [
+        ("destroy", "", 0), ("set_region", "?o", 13),
+    ], [("confined", "", 0), ("unconfined", "", 0)], ct);
+
     p[0] = WlProto {
         wmBase: wmBase, positioner: positioner, xdgSurface: xdgSurface, toplevel: toplevel, popup: popup,
         decoManager: decoManager, decoration: decoration,
-        textInputManager: textInputManager, textInput: textInput,
+        textInputManager: textInputManager, textInput: textInput, output: output,
+        relativeManager: relativeManager, relativePointer: relativePointer,
+        constraints: constraints, lockedPointer: lockedPointer, confinedPointer: confinedPointer,
     };
     p
 }

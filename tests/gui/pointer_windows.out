@@ -1,0 +1,7 @@
+lock: true, true, clipped to the client area
+  Event.MouseDelta(10.0, 5.0)
+  Event.MouseDelta(-3.0, 7.0)
+no MouseMove while locked: true
+unlock: true, false, clipped to none
+warp: true
+  at 50,60 in the client area

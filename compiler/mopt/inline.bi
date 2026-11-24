@@ -393,21 +393,111 @@ fn sizeOf(view opt.Ctx c, view ir.Func f, bool withCold) : int {
             n += 1;
             continue;
         }
-        for v in f.bValues[b] {
-            let op = f.vOp[v];
-            if op == ir.OP_CONST || op == ir.OP_PARAM || op == ir.OP_COPY || op == ir.OP_PHI || op == ir.OP_UNDEF || op == ir.OP_ALLOCA {
-            } else if op == ir.OP_CALL || op == ir.OP_CALLIND {
-                n += 2 + f.vArgs[v].len() / 2;
-            } else if op == ir.OP_MEMCPY || op == ir.OP_MEMSET || op == ir.OP_MEMMOVE {
-                n += 2;
-            } else {
-                n += 1;
-            }
-        }
-        let k = f.bKind[b];
-        if k == ir.BLOCK_IF || k == ir.BLOCK_SWITCH { n += 1; }
+        n += blockSize(f, b);
     }
     n
+}
+
+fn blockSize(view ir.Func f, int b) : int {
+    var n = 0;
+    for v in f.bValues[b] {
+        let op = f.vOp[v];
+        if op == ir.OP_CONST || op == ir.OP_PARAM || op == ir.OP_COPY || op == ir.OP_PHI || op == ir.OP_UNDEF || op == ir.OP_ALLOCA {
+        } else if op == ir.OP_CALL || op == ir.OP_CALLIND {
+            n += 2 + f.vArgs[v].len() / 2;
+        } else if op == ir.OP_MEMCPY || op == ir.OP_MEMSET || op == ir.OP_MEMMOVE {
+            n += 2;
+        } else {
+            n += 1;
+        }
+    }
+    let k = f.bKind[b];
+    if k == ir.BLOCK_IF || k == ir.BLOCK_SWITCH { n += 1; }
+    n
+}
+
+// constArgSize is funcSize of callee as inlined at call cv in f, once its
+// branches on the call's constant arguments fold: an If on a parameter
+// compared (eq, ne) with a constant, or a Switch on a parameter, whose
+// parameter the call passes a constant, keeps only the successor taken,
+// and blocks reached only through the others are left out. -1 when the
+// callee has no such branch. u8x16.shlBytes is a 17-way match on its
+// count, about 100 units, that a constant count folds to one instruction
+// (#586).
+fn constArgSize(view opt.Ctx c, view ir.Func callee, view ir.Func f, int cv) : int {
+    // the constant each parameter value gets, by callee value
+    var known = util.IntMap.new();
+    for p in callee.bValues[callee.entry()] {
+        if callee.vOp[p] != ir.OP_PARAM { continue; }
+        let k = callee.vAuxInt[p];
+        if k < 0 || k >= f.vArgs[cv].len() { continue; }
+        let a = f.vArgs[cv][k];
+        if f.vOp[a] == ir.OP_CONST { ref known.put(p, k); }
+    }
+    if known.count == 0 { return -1; }
+    var folded = false;
+    var seen = util.bools(callee.numBlocks(), false);
+    var work = List<int>();
+    ref work.push(callee.entry());
+    seen[callee.entry()] = true;
+    while work.len() > 0 {
+        let b = ref work.pop() ?? 0;
+        let succs = callee.bSuccs[b];
+        var only = -1;
+        let kind = callee.bKind[b];
+        if kind == ir.BLOCK_IF && callee.bControls[b].len() == 1 && succs.len() == 2 {
+            let t = cmpConst(callee, callee.bControls[b][0], known, f, cv);
+            if t == 1 { only = succs[0]; } else if t == 0 { only = succs[1]; }
+        } else if kind == ir.BLOCK_SWITCH && callee.bControls[b].len() == 1 {
+            let k = known.get(callee.bControls[b][0]);
+            if k >= 0 {
+                let x = f.vAuxInt[f.vArgs[cv][k]];
+                only = succs[succs.len() - 1];
+                var i = 0;
+                while i < callee.bSwitchVals[b].len() && i < succs.len() {
+                    if callee.bSwitchVals[b][i] == x {
+                        only = succs[i];
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+        }
+        if only >= 0 { folded = true; }
+        for s in succs {
+            if (only < 0 || s == only) && !seen[s] {
+                seen[s] = true;
+                ref work.push(s);
+            }
+        }
+    }
+    if !folded { return -1; }
+    let cold = layout.coldBlocks(c, callee);
+    var n = 0;
+    for b in callee.blocks {
+        if !seen[b] { continue; }
+        n += if cold[b] { 1 } else { blockSize(callee, b) };
+    }
+    n
+}
+
+// cmpConst is the value of ICmp v (eq or ne) of a parameter in known and
+// a constant, with the parameter given the call's constant: 1 true, 0
+// false, -1 not known.
+fn cmpConst(view ir.Func callee, int v, view util.IntMap known, view ir.Func f, int cv) : int {
+    if callee.vOp[v] != ir.OP_ICMP || callee.vArgs[v].len() != 2 { return -1; }
+    let pred = callee.vAuxInt[v];
+    if pred != ir.PRED_EQ && pred != ir.PRED_NE { return -1; }
+    var p = callee.vArgs[v][0];
+    var k = callee.vArgs[v][1];
+    if known.get(p) < 0 {
+        p = callee.vArgs[v][1];
+        k = callee.vArgs[v][0];
+    }
+    let pi = known.get(p);
+    if pi < 0 || callee.vOp[k] != ir.OP_CONST { return -1; }
+    let eq = f.vAuxInt[f.vArgs[cv][pi]] == callee.vAuxInt[k];
+    if eq == (pred == ir.PRED_EQ) { 1 } else { 0 }
 }
 
 fn inlinable(view ir.Func callee, view ir.Func f, int call) : bool {
@@ -705,7 +795,7 @@ fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool
             if ci < 0 || c.m.funcs[ci].name == f.name || !inlinable(c.m.funcs[ci], f, cv) { continue; }
             if depthOf(depth, cv) > 3 { continue; }
             let b = if size > bud.big { budget2() } else { bud };
-            let cs = calleeSize(c, ref g, ci, false);
+            var cs = calleeSize(c, ref g, ci, false);
             let cname = c.m.funcs[ci].name;
             let k = g.sccOf.get(cname);
             if k == g.sccOf.get(f.name) {
@@ -725,6 +815,14 @@ fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool
             // an @inline callee within the hint budget is inlined whatever
             // the caller's size: the SIMD helpers are written to be, and as
             // calls their vector arguments and results go through memory
+            // An @inline callee is measured as its constant arguments leave
+            // it (constArgSize): the shlBytes match on a constant count is
+            // one instruction once inlined, though its body is over the
+            // hint budget.
+            if cs > limit && c.m.funcs[ci].inlineHint {
+                let k = constArgSize(c, c.m.funcs[ci], f, cv);
+                if k >= 0 && k < cs { cs = k; }
+            }
             let hinted = c.m.funcs[ci].inlineHint && cs <= b.hint;
             if cs > b.tiny && (cs > limit || (size + cs > b.maxCaller && !hinted)) { continue; }
             if c.isPunning(cname) { ref c.markPunning(f.name); }

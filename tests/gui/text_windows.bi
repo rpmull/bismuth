@@ -15,7 +15,7 @@ fn pump(window.Window w) {
             match e {
                 Text(t) => print("{e}"),
                 Preedit(t, c) => print("{e}"),
-                KeyDown(k, r) => print("{e}"),
+                KeyDown(k, r, _) => print("{e}"),
                 _ => {},
             }
         }
