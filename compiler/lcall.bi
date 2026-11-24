@@ -1897,8 +1897,12 @@ fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
         ref as.push(x);
         if ir.vopShift(k) || ir.vopByteShift(k) {
             ref as.push(fa(ref L, call, 1));
-        } else if ir.vopArgs(k) == 2 {
+        } else if k == ir.VOP_ALIGNR {
             ref as.push(simdVal(ref L, call, 1));
+            ref as.push(fa(ref L, call, 2));
+        } else if ir.vopArgs(k) >= 2 {
+            ref as.push(simdVal(ref L, call, 1));
+            if ir.vopArgs(k) == 3 { ref as.push(simdVal(ref L, call, 2)); }
         }
         let rt = if k == ir.VOP_GETLO || k == ir.VOP_GETHI { ir.I32X4 } else if k == ir.VOP_JOIN { ir.I32X8 } else { vt };
         let r = ref L.emit(ir.OP_VOP, rt, as);

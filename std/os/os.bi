@@ -113,6 +113,22 @@ struct SchedStats {
     [7]int stackDepths;       // fibers by the deepest their stack was seen to go: up to 16, 32, 64, 128, 256, 512 KiB and 1 MiB
 }
 
+// MemStats is what the process holds in memory at a moment (memStats),
+// as the system and the C library count it; -1 where they don't say.
+struct MemStats {
+    int resident;             // resident memory now: Linux's RSS, macOS's resident size, Windows's working set
+    int peakResident;         // the most resident memory so far (getrusage's maxrss; Windows's peak working set)
+    int cHeapInUse;           // bytes the C library's heap has handed out and not had back (malloc's; Bismuth's own heap is BismuthAllocator's to count)
+    int cHeapMapped;          // memory the C library's heap holds from the system, in use or free
+}
+
+// memStats reports the process's resident memory and the C library's heap:
+// glibc's mallinfo2 (looked up at run time: glibc 2.33 and later; -1
+// before), macOS's default malloc zone, Windows's process heap (UCRT's
+// malloc). The C heap's figures walk its arenas or zones, so call it to
+// log, not in a hot loop.
+fn memStats() : MemStats { sysMemStats() }
+
 // StackDepth is one fiber's deepest stack (deepestStacks).
 struct StackDepth {
     int bytes;                // the deepest its stack has been seen to go

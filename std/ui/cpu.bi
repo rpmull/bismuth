@@ -7,15 +7,46 @@
 // draw a GUI with no GPU at all.
 
 // renderFrame draws d over img, sampling atlas (the Typeface's, same size as
-// when the frame ended).
+// when the frame ended). Images (drawImage) need renderFrameWith.
 fn renderFrame(view DrawData d, view Atlas atlas, ref image.Image img) {
-    // the texture a GPU would sample: Atlas.rgba's texels
-    var texels = List<vec4>.withCapacity(atlas.width * atlas.height);
-    for p in atlas.pixels { ref texels.push(vec4(1.0, 1.0, 1.0, f32(p) / 255.0)); }
-    let tex = Texture2D.new(i32(atlas.width), i32(atlas.height), texels.asSlice());
-    let smp = Sampler { filter: SamplerFilter.Nearest };
+    renderFrameWith(d, atlas, Map<int, image.Image>(), ref img);
+}
+
+// renderFrameWith is renderFrame with the program's images: textures
+// maps each texture id drawImage and image were given to the image it
+// names, sampled with bilinear filtering as the Gpu does (commands with an
+// id it lacks are skipped).
+fn renderFrameWith(view DrawData d, view Atlas atlas, view Map<int, image.Image> textures, ref image.Image img) {
+    // the textures a GPU would sample: Atlas.rgba's texels, and each image's
+    var texels = List<List<vec4>>();
+    var atlasTexels = List<vec4>.withCapacity(atlas.width * atlas.height);
+    for p in atlas.pixels { ref atlasTexels.push(vec4(1.0, 1.0, 1.0, f32(p) / 255.0)); }
+    ref texels.push(atlasTexels);
+    var List<int> ids = [0];
+    var List<ivec2> sizes = [ivec2(i32(atlas.width), i32(atlas.height))];
+    for c in d.cmds {
+        if ids.contains(c.texture) { continue; }
+        let src = textures.get(c.texture);
+        if src == null { continue; }
+        var t = List<vec4>.withCapacity(src.w * src.h);
+        for y in 0..src.h {
+            for x in 0..src.w {
+                let p = src[x, y];
+                ref t.push(vec4(f32(p.r) / 255.0, f32(p.g) / 255.0, f32(p.b) / 255.0, f32(p.a) / 255.0));
+            }
+        }
+        ref texels.push(t);
+        ref ids.push(c.texture);
+        ref sizes.push(ivec2(i32(src.w), i32(src.h)));
+    }
+    let nearest = Sampler { filter: SamplerFilter.Nearest };
+    let linear = Sampler { filter: SamplerFilter.Linear };
     let u = gfx.UiUniforms.forScreen(f32(d.width), f32(d.height));
     for c in d.cmds {
+        let ti = ids.indexOf(c.texture);
+        if ti == null { continue; }
+        let tex = Texture2D.new(sizes[ti].x, sizes[ti].y, texels[ti].asSlice());
+        let smp = c.texture == 0 ? nearest : linear;
         // the scissor rectangle, in whole pixels inside the image
         let x0 = max(int(c.clip.x.floor()), 0);
         let y0 = max(int(c.clip.y.floor()), 0);

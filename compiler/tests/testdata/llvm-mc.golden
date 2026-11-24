@@ -1,4 +1,4 @@
-# llvm-mc -triple=aarch64 -mattr=+lse encodings of arm64_asm.bi's cases (BIC_UPDATE_GOLDEN=1 bic run unittest.bi -run Encodings)
+# llvm-mc -triple=aarch64 -mattr=+lse,+sha2,+aes encodings of arm64_asm.bi's cases (BIC_UPDATE_GOLDEN=1 bic run unittest.bi -run Encodings)
 4e20b841 abs v1.16b, v2.16b
 4ea0b841 abs v1.4s, v2.4s
 4e60b841 abs v1.8h, v2.8h
@@ -1889,6 +1889,10 @@ aa5028fe orr x30, x7, x16, lsr #10
 aa1d0267 orr x7, x19, x29
 aa5d1267 orr x7, x19, x29, lsr #4
 b2401fe9 orr x9, xzr, #0xff
+0ee3e041 pmull v1.1q, v2.1d, v3.1d
+0ee8e21f pmull v31.1q, v16.1d, v8.1d
+4ee3e041 pmull2 v1.1q, v2.2d, v3.2d
+4ee8e21f pmull2 v31.1q, v16.2d, v8.2d
 d65f03c0 ret
 6e600841 rev32 v1.8h, v2.8h
 6e600a1f rev32 v31.8h, v16.8h
@@ -1964,6 +1968,14 @@ fa100020 sbcs x0, x1, x16
 9acf0c3d sdiv x29, x1, x15
 9ad00cfe sdiv x30, x7, x16
 9add0e67 sdiv x7, x19, x29
+5e034041 sha256h q1, q2, v3.4s
+5e08421f sha256h q31, q16, v8.4s
+5e035041 sha256h2 q1, q2, v3.4s
+5e08521f sha256h2 q31, q16, v8.4s
+5e282841 sha256su0 v1.4s, v2.4s
+5e282a1f sha256su0 v31.4s, v16.4s
+5e036041 sha256su1 v1.4s, v2.4s, v3.4s
+5e08621f sha256su1 v31.4s, v16.4s, v8.4s
 4f415441 shl v1.2d, v2.2d, #1
 4f5a5441 shl v1.2d, v2.2d, #26
 4f7f5441 shl v1.2d, v2.2d, #63

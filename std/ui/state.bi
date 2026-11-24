@@ -71,6 +71,8 @@ struct EditState {
     int caret = 0;
     int anchor = 0;
     f32 scrollX = 0.0;
+    f32 wantX = -1.0;       // a text area's column for Up and Down, in pixels (-1: the caret's)
+    bool moved = false;     // the caret moved or the text changed this frame: scroll to it
 }
 
 // Interaction is what the mouse did to an item this frame.
@@ -122,6 +124,10 @@ struct State {
     bool focusSeen = false;
     bool focusClaimed = false;
     bool tabPending = false;
+    bool focusNext = false;      // setKeyboardFocusHere: the next text field or area takes focus
+    u32 focusWant = 0;           // focusItem: the field with this id does
+    int focusWantFrame = 0;      // the frame either was asked in
+    int areaPage = 1;            // the focused text area's lines in view, for PageUp and PageDown
     EditState edit;
     Rect lastItem = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
     u32 lastId = 0;
@@ -329,6 +335,11 @@ impl State {
         if self.active != 0 && !self.activeSeen { self.active = 0; }
         if self.pressed[0] && !self.focusClaimed { ref self.unfocus(); }
         if self.focus != 0 && !self.focusSeen { ref self.unfocus(); }
+        // a focus request no field took in the frame after the one it came in lapses
+        if self.frame > self.focusWantFrame {
+            self.focusNext = false;
+            self.focusWant = 0;
+        }
         self.cursorShown = self.cursorWant;
         let w = self.win;
         if w != null {
@@ -456,6 +467,11 @@ impl State {
     fn drawText(ref self, f32 x, f32 y, view str s, Rgba8 c) {
         let l = self.layer();
         if l < 0 { ref self.root.text(ref self.face, x, y, s, c); } else { ref self.windows[l].list.text(ref self.face, x, y, s, c); }
+    }
+
+    fn drawImage(ref self, int texture, Rect r, vec2 uv0, vec2 uv1, Rgba8 tint) {
+        let l = self.layer();
+        if l < 0 { ref self.root.image(texture, r, uv0, uv1, tint); } else { ref self.windows[l].list.image(texture, r, uv0, uv1, tint); }
     }
 
     fn pushClip(ref self, Rect r) {

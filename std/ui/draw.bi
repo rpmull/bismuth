@@ -41,7 +41,9 @@ impl Rect {
 }
 
 // DrawCmd draws indexCount indices from indexOffset with a scissor
-// rectangle and a texture (0 is the font atlas).
+// rectangle and a texture: 0 is the font atlas, others the program's
+// images (drawImage), each renderer told which image an id is (Gpu's
+// setTexture, renderFrameWith's map).
 struct DrawCmd {
     Rect clip;
     int texture;
@@ -57,6 +59,7 @@ struct DrawList {
     List<u32> indices;
     List<DrawCmd> cmds;
     priv List<Rect> clips;
+    priv List<int> rawUvs;      // vertex ranges [from, to) whose uvs are 0 to 1 already (images)
 }
 
 // white is the middle of the white block at the atlas's top-left corner,
@@ -67,7 +70,7 @@ priv fn vtx(f32 x, f32 y, f32 u, f32 v, Rgba8 c) : gfx.UiVertex { gfx.UiVertex {
 
 impl DrawList {
     fn new() : DrawList {
-        DrawList { vertices: List<gfx.UiVertex>(), indices: List<u32>(), cmds: List<DrawCmd>(), clips: List<Rect>() }
+        DrawList { vertices: List<gfx.UiVertex>(), indices: List<u32>(), cmds: List<DrawCmd>(), clips: List<Rect>(), rawUvs: List<int>() }
     }
 
     // reset empties the list for a new frame, keeping its memory.
@@ -76,6 +79,7 @@ impl DrawList {
         ref self.indices.clear();
         ref self.cmds.clear();
         ref self.clips.clear();
+        ref self.rawUvs.clear();
         ref self.clips.push(clip);
     }
 
@@ -91,13 +95,13 @@ impl DrawList {
         if self.clips.len() > 1 { ref self.clips.pop(); }
     }
 
-    // reserve starts or continues the command for the current clip, and
-    // returns the index of the next vertex.
-    priv fn reserve(ref self, int idx) : u32 {
+    // reserve starts or continues the command for the current clip and
+    // texture, and returns the index of the next vertex.
+    priv fn reserve(ref self, int idx, int texture = 0) : u32 {
         let c = self.clip();
         let n = self.cmds.len();
-        if n == 0 || self.cmds[n - 1].clip != c {
-            ref self.cmds.push(DrawCmd { clip: c, texture: 0, indexOffset: self.indices.len(), indexCount: 0 });
+        if n == 0 || self.cmds[n - 1].clip != c || self.cmds[n - 1].texture != texture {
+            ref self.cmds.push(DrawCmd { clip: c, texture: texture, indexOffset: self.indices.len(), indexCount: 0 });
         }
         self.cmds[self.cmds.len() - 1].indexCount += idx;
         u32(self.vertices.len())
@@ -116,6 +120,32 @@ impl DrawList {
         ref self.indices.push(b);
         ref self.indices.push(b + 2);
         ref self.indices.push(b + 3);
+    }
+
+    // image draws texture (a program's image, not 0) over r: uv0 is the
+    // texture coordinate at r's top-left corner and uv1 at its
+    // bottom-right, 0 to 1 across the image; tint multiplies its colors.
+    fn image(ref self, int texture, Rect r, vec2 uv0, vec2 uv1, Rgba8 tint) {
+        if r.w <= 0.0 || r.h <= 0.0 || tint.a == 0 || !r.overlaps(self.clip()) { return; }
+        let b = ref self.reserve(6, texture);
+        let at = self.vertices.len();
+        ref self.vertices.push(vtx(r.x, r.y, uv0.x, uv0.y, tint));
+        ref self.vertices.push(vtx(r.right(), r.y, uv1.x, uv0.y, tint));
+        ref self.vertices.push(vtx(r.right(), r.bottom(), uv1.x, uv1.y, tint));
+        ref self.vertices.push(vtx(r.x, r.bottom(), uv0.x, uv1.y, tint));
+        ref self.indices.push(b);
+        ref self.indices.push(b + 1);
+        ref self.indices.push(b + 2);
+        ref self.indices.push(b);
+        ref self.indices.push(b + 2);
+        ref self.indices.push(b + 3);
+        let n = self.rawUvs.len();
+        if n > 0 && self.rawUvs[n - 1] == at {
+            self.rawUvs[n - 1] = at + 4;
+        } else {
+            ref self.rawUvs.push(at);
+            ref self.rawUvs.push(at + 4);
+        }
     }
 
     // rect fills a rectangle; nothing for an empty one or one outside the clip.
@@ -225,6 +255,12 @@ impl DrawData {
         for v in l.vertices {
             ref self.vertices.push(gfx.UiVertex { pos: v.pos, uv: vec2(v.uv.x * sx, v.uv.y * sy), color: v.color });
         }
+        // images' uvs are their own, not the atlas's
+        var k = 0;
+        while k + 1 < l.rawUvs.len() {
+            for i in l.rawUvs[k]..l.rawUvs[k + 1] { self.vertices[base + i].uv = l.vertices[i].uv; }
+            k += 2;
+        }
         for i in l.indices { ref self.indices.push(i + u32(base)); }
         for c in l.cmds {
             let n = self.cmds.len();
@@ -263,6 +299,7 @@ impl DrawData {
             h = fnvInt(h, int(c.clip.h));
             h = fnvInt(h, c.indexOffset);
             h = fnvInt(h, c.indexCount);
+            if c.texture != 0 { h = fnvInt(h, c.texture); }
         }
         h
     }

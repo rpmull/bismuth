@@ -1,0 +1,3 @@
+known: resident true, peak true, heap true true
+after 64 MiB: resident +true, peak true, heap in use +true
+after free: heap in use back true, peak kept true
