@@ -40,6 +40,7 @@ type XkbContextNew = extern c fn(i32) : *u8;
 type XkbKeymapNew = extern c fn(*u8, *u8, i32, i32) : *u8;
 type XkbStateNew = extern c fn(*u8) : *u8;
 type XkbGetUtf8 = extern c fn(*u8, u32, *u8, u64) : i32;
+type XkbGetOneSym = extern c fn(*u8, u32) : u32;
 type XkbUpdateMask = extern c fn(*u8, u32, u32, u32, u32, u32, u32) : i32;
 type XkbKeyRepeats = extern c fn(*u8, u32) : i32;
 
@@ -141,6 +142,7 @@ struct Wl {
     XkbKeymapNew keymapNew;
     XkbStateNew stateNew;
     XkbGetUtf8 getUtf8;
+    XkbGetOneSym getSym;
     XkbUpdateMask updateMask;
     XkbKeyRepeats keyRepeats;
     WlVoidFn keymapUnref;
@@ -429,6 +431,7 @@ fn wlLoadXkb(*Wl w) unsafe {
     w[0].keymapNew = wlFn(lib, "xkb_keymap_new_from_string", ref missing);
     w[0].stateNew = wlFn(lib, "xkb_state_new", ref missing);
     w[0].getUtf8 = wlFn(lib, "xkb_state_key_get_utf8", ref missing);
+    w[0].getSym = wlFn(lib, "xkb_state_key_get_one_sym", ref missing);
     w[0].updateMask = wlFn(lib, "xkb_state_update_mask", ref missing);
     w[0].keyRepeats = wlFn(lib, "xkb_keymap_key_repeats", ref missing);
     w[0].keymapUnref = wlFn(lib, "xkb_keymap_unref", ref missing);
@@ -723,7 +726,9 @@ export c fn bicWlKeyboardEnter(*u8 data, *u8 kb, u32 serial, *u8 surface, *WlArr
 }
 
 export c fn bicWlKeyboardLeave(*u8 data, *u8 kb, u32 serial, *u8 surface) unsafe {
-    wlOf(wlState(data))[0].repeatCode = -1;
+    let s = wlState(data);
+    wlOf(s)[0].repeatCode = -1;
+    composeResetState(s, mem.addr(s[0].sys.compose));
 }
 
 export c fn bicWlKey(*u8 data, *u8 kb, u32 serial, u32 time, u32 key, u32 state) unsafe {
@@ -763,17 +768,24 @@ export c fn bicWlRepeatInfo(*u8 data, *u8 kb, i32 rate, i32 delay) unsafe {
     w[0].repeatDelay = int(delay);
 }
 
-// wlText reports the text a key types, through the keymap, when Text
-// events are on; control characters (Enter, Backspace, Escape) are keys,
-// not text.
+// wlText reports the text a key types, through the keymap and compose
+// sequences (dead keys, Multi_key: compose_linux.bi), when Text events are
+// on; control characters (Enter, Backspace, Escape) are keys, not text.
+// (With an input method the compositor sends it the keys instead, and
+// its text comes through zwp_text_input_v3.)
 fn wlText(*State s, int code) unsafe {
     let w = wlOf(s);
     if !s[0].textInput || mem.isNull(w[0].xkbState) { return; }
     var [64]u8 buf;
     let n = int(w[0].getUtf8(w[0].xkbState, u32.wrap(code + 8), mem.cast<u8>(mem.addr(buf)), 64));
-    if n <= 0 || n >= 64 { return; }
-    if n == 1 && (buf[0] < 32 || buf[0] == 127) { return; }
-    push(s, Event.Text(core.strFromBytes(mem.cast<u8>(mem.addr(buf)), n)));
+    var alone = "";
+    if n > 0 && n < 64 && !(n == 1 && (buf[0] < 32 || buf[0] == 127)) { alone = core.strFromBytes(mem.cast<u8>(mem.addr(buf)), n); }
+    let ks = w[0].getSym(w[0].xkbState, u32.wrap(code + 8));
+    match composeFeed(s, mem.addr(s[0].sys.compose), ks, alone) {
+        Done(text) => pushText(s, text),
+        Pass => if alone != "" { pushText(s, alone); },
+        _ => {},
+    }
 }
 
 // wlRepeat sends the held key's auto-repeats that are due.
