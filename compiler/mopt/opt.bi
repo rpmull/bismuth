@@ -316,7 +316,10 @@ fn dispatch(view Ctx c, ref ir.Func f, int p) : bool {
         15 => promote.promotePass(c, ref f),
         16 => inline.devirt(c, ref f),
         17 => layout.likelyHints(c, ref f),
-        18 => layout.placeConsts(ref f),
+        18 => {
+            let sunk = layout.sinkCompares(ref f);
+            layout.placeConsts(ref f) || sunk
+        },
         19 => cfg.ifConvert(c, ref f),
         20 => loops.loopSimplify(ref f),
         21 => loops.strengthReduce(c, ref f),

@@ -361,6 +361,18 @@ fn speculatable(view ir.Func f, int b, int limit) : bool {
     true
 }
 
+// shortCircuitOfFloats reports whether converting b's diamond into m would
+// turn a short-circuit condition on float compares (a || b, a && b, which
+// m branches on) into a select of booleans: each compare would become a
+// byte (two setccs for == and !=) instead of a ucomis feeding a jump.
+fn shortCircuitOfFloats(view ir.Func f, int b, int m, int ti, int fi) : bool {
+    if f.bKind[m] != ir.BLOCK_IF { return false; }
+    let c = f.bControls[m][0];
+    if f.vOp[c] != ir.OP_PHI || f.vBlock[c] != m || f.vType[c] != ir.I1 { return false; }
+    let cond = f.bControls[b][0];
+    f.vOp[cond] == ir.OP_FCMP || f.vOp[f.vArgs[c][ti]] == ir.OP_FCMP || f.vOp[f.vArgs[c][fi]] == ir.OP_FCMP
+}
+
 // ifConvert turns small diamonds and triangles that only compute phi
 // inputs into selects.
 fn ifConvert(view opt.Ctx c, ref ir.Func f) : bool {
@@ -395,6 +407,7 @@ fn ifConvert(view opt.Ctx c, ref ir.Func f) : bool {
         // incoming edges into m for the true and false paths
         let ti = if armT >= 0 { f.predIndex(m, armT) } else { f.edgePredIndex(b, 0) };
         let fi = if armF >= 0 { f.predIndex(m, armF) } else { f.edgePredIndex(b, 1) };
+        if shortCircuitOfFloats(f, b, m, ti, fi) { continue; }
         // hoist
         var arms = List<int>();
         ref arms.push(armT);
@@ -611,6 +624,11 @@ fn threadPhiBranches(ref ir.Func f) : bool {
             } else if f.bKind[p] == ir.BLOCK_IF && f.bControls[p][0] == a && f.bSuccs[p][0] != f.bSuccs[p][1] {
                 known = true;
                 val = f.bSuccs[p][0] == b;
+            } else if f.bKind[p] == ir.BLOCK_IF && f.bSuccs[p][0] != f.bSuccs[p][1] && negates(f, a, f.bControls[p][0]) {
+                // p branches on a's negation (!x || y once the branch
+                // was inverted)
+                known = true;
+                val = f.bSuccs[p][1] == b;
             }
             if !known {
                 j += 1;
@@ -644,6 +662,24 @@ fn threadPhiBranches(ref ir.Func f) : bool {
         }
     }
     changed
+}
+
+// negates reports whether booleans a and b always differ: one is the Not
+// of the other, or they compare the same operands with inverse predicates.
+fn negates(view ir.Func f, int a, int b) : bool {
+    if f.vOp[a] == ir.OP_NOT && f.vArgs[a][0] == b { return true; }
+    if f.vOp[b] == ir.OP_NOT && f.vArgs[b][0] == a { return true; }
+    let op = f.vOp[a];
+    if op != f.vOp[b] || (op != ir.OP_ICMP && op != ir.OP_FCMP) { return false; }
+    if f.vArgs[a][0] != f.vArgs[b][0] || f.vArgs[a][1] != f.vArgs[b][1] { return false; }
+    let pa = f.vAuxInt[a];
+    let pb = f.vAuxInt[b];
+    if op == ir.OP_FCMP {
+        // fne is true when unordered, so it is feq's exact negation
+        return (pa == ir.PRED_FEQ && pb == ir.PRED_FNE) || (pa == ir.PRED_FNE && pb == ir.PRED_FEQ) ||
+            (pa == ir.PRED_FUNO && pb == ir.PRED_FORD) || (pa == ir.PRED_FORD && pb == ir.PRED_FUNO);
+    }
+    pa != pb && ir.inverted(pa) == pb
 }
 
 // edgeOfPred returns the index in p's successors of the edge for pred
