@@ -5,6 +5,8 @@
 # "// error:" messages. A program named name_windows.bi, name_linux.bi or
 # name_darwin.bi runs only on that OS, and one whose output differs on an
 # OS has it in name.<os>.out (windows, linux, darwin) beside name.out.
+# --allocator=... is not passed to a program that declares its own
+# @allocator struct.
 # Run from the repository root:
 #
 #   tools/ci/check-programs.sh path/to/bic [bic flags, e.g. --interp]
@@ -30,8 +32,15 @@ for f in samples/*.bi tests/run/*.bi; do
   esac
   dir=$(dirname "$f")
   name=$(basename "$f")
+  # a program that picks its own allocator with an @allocator struct can't
+  # also take --allocator (bic refuses the pair), so that flag is dropped
+  args=("$@")
+  if grep -q '^[[:space:]]*@allocator' "$f"; then
+    args=()
+    for a in "$@"; do case "$a" in --allocator=*) ;; *) args+=("$a") ;; esac; done
+  fi
   got=$(mktemp)
-  (cd "$dir" && "$bic" run --no-lint "$@" "$name") >"$got" 2>"$got.err"
+  (cd "$dir" && "$bic" run --no-lint ${args[@]+"${args[@]}"} "$name") >"$got" 2>"$got.err"
   rc=$?
   if [ $rc -eq 0 ]; then
     if cmp -s "$got" "$want"; then
