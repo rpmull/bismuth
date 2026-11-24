@@ -46,10 +46,12 @@ struct X11 {
     XcbPoll pollForEvent;
     XcbPoll pollForQueuedEvent;
     XcbFlush flush;
+    u32 lastTime;           // the last input event's time, for selection requests
+    XClip clip;             // clipboard_x11_linux.bi
 }
 
 const XCB_CW_EVENT_MASK = 2048;
-const XCB_EVENT_MASKS = 2260095; // key press/release, button press/release, pointer motion, exposure, structure notify, focus change
+const XCB_EVENT_MASKS = 6454399; // key press/release, button press/release, pointer motion, exposure, structure notify, focus change, property change
 const XCB_ATOM_ATOM = 4;
 const XCB_ATOM_STRING = 31;
 const XCB_ATOM_WM_NAME = 39;
@@ -66,6 +68,8 @@ fn x11Zero() : X11 unsafe {
         pollForEvent: core.bitcast<XcbPoll>(n),
         pollForQueuedEvent: core.bitcast<XcbPoll>(n),
         flush: core.bitcast<XcbFlush>(n),
+        lastTime: 0,
+        clip: xclipZero(),
     }
 }
 
@@ -207,6 +211,7 @@ fn xButton(int b) : MouseButton {
 fn handleXEvent(*State s, *u8 e) unsafe {
     let kind = int(e[0]) & 127;
     let detail = int(e[1]);
+    if kind >= 2 && kind <= 6 { s[0].sys.x.lastTime = u32At(e, 4); }    // keys, buttons, motion
     match kind {
         2 => pushKey(s, detail - 8, true),
         3 => {
@@ -237,6 +242,8 @@ fn handleXEvent(*State s, *u8 e) unsafe {
         10 => push(s, Event.Focus(false)),
         22 => pushResize(s, u16At(e, 20), u16At(e, 22)),
         33 => if u32At(e, 12) == s[0].sys.x.atomDelete { push(s, Event.Close); },
+        29 => x11ClipClear(s, e),           // SelectionClear
+        30 => x11ClipRequest(s, e),         // SelectionRequest
         _ => {},
     }
 }
