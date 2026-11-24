@@ -1,0 +1,13 @@
+empty: true 0
+ids: 0 1, len 2
+unsubscribe a: true, again: false
+has a: false, has b: true
+hp -10, log ["a: sword -30", "b: 60", "b: 160", "orc died"]
+first hit only: 1
+hit 1
+hit 2
+late listener: 2
+listeners after: 2
+after clear: len 1, next id 2
+c: bow
+plain 7
