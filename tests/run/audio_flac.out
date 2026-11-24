@@ -1,0 +1,14 @@
+flac_s16_44k.flac: 13230 frames x 2 at 44100 Hz, flac says 13230, hash 9bde593b0d23c13d, streamed true, rewound true
+flac_s16_fixed.flac: 13230 frames x 2 at 44100 Hz, flac says 13230, hash 9bde593b0d23c13d, streamed true, rewound true
+flac_odd.flac: 11340 frames x 2 at 37800 Hz, flac says 11340, hash 8a00697c70aba961, streamed true, rewound true
+flac_s24_mono.flac: 12000 frames x 1 at 48000 Hz, flac says 12000, hash 443ac2f9e2713aba, streamed true, rewound true
+flac_u8_8k.flac: 2400 frames x 1 at 8000 Hz, flac says 2400, hash 261c363534597b7c, streamed true, rewound true
+flac_51.flac: 3307 frames x 2 at 22050 Hz, flac says 3307, hash c547d6068a9e6347, streamed true, rewound true
+flac_wasted.flac: 13230 frames x 2 at 44100 Hz, flac says 13230, hash e21f1f8798aa50d5, streamed true, rewound true
+flac_s32.flac: 4800 frames x 2 at 96000 Hz, flac says 4800, hash a9841f23d233a3c7, streamed true, rewound true
+flac_noise.flac: 3200 frames x 1 at 32000 Hz, flac says 3200, hash bd1a7d0c43836e96, streamed true, rewound true
+stream: 54920 of 54920 samples match, playing true
+loop off: playing false, voices 0
+flipped bit: true, 4096 frames dropped
+truncated: 4096 frames
+no STREAMINFO: AudioError.BadData("FLAC: the metadata runs past the end of the file")

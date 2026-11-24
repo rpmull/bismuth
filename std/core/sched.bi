@@ -29,6 +29,7 @@ const RT_POLL_STALE_NS = 100000; // the monitor polls when no worker has for thi
 const RT_RUNNEXT_NS = 3000;      // a busy worker's woken fiber may be stolen after this long
 const RT_THREAD_SPIN_NS = 50000; // a thread spins this long for a wake before it sleeps
 const RT_WORKER_SPIN_NS = 20000; // a spinning worker with nothing to run looks this long before it sleeps
+const RT_COOP_NS = 2000000;      // a task running this long without a wait yields at its next yieldIfLong
 const RT_IDLE_LOOK_NS = 1000000000; // an idle worker looks around this often
 const RT_RETIRE_NS = 10000000000;   // a surplus worker idle this long ends its thread
 const RT_TRIM_NS = 500000000;    // the monitor looks for idle fibers' stacks to trim this often
@@ -100,6 +101,8 @@ struct Worker {
     int retired;      // atomic: 1 while its thread has ended and newWorker may reuse it
     int spinUntil;    // when its spin for work ends (spinForWork; 0: not spinning)
     int heapGen;      // heapTrimGen when it last trimmed its heap while busy
+    int coopTick;     // tick when yieldIfLong first looked during this run
+    int coopSince;    // and when
 }
 
 struct Sched {
@@ -448,13 +451,21 @@ fn wakeWorker() unsafe {
         syncUnlock(s[0].idle);
         return;
     }
+    // decided under the idle lock: a worker counts in nidle only while it
+    // is a sleeper (counted with sleepers under this lock) or in the poller
+    // (polling set first), so with no sleeper and nobody polling no idle
+    // worker is about to look for work, and a new thread is wanted only if
+    // too few run. Judged from nidle alone, a worker on its way to sleep
+    // looked idle and unreachable, and a thread was started beside it (#582).
+    let poller = core.atomicLoad(mem.addr(s[0].polling)) != 0;
+    let start = !poller && activeWorkers() < s[0].target;
     syncUnlock(s[0].idle);
-    if core.atomicLoad(mem.addr(s[0].polling)) != 0 {
+    if poller {
         core.atomicAdd(mem.addr(s[0].nspinning), -1);
         pollWake();
         return;
     }
-    if activeWorkers() < s[0].target && newWorker(true) { return; }
+    if start && newWorker(true) { return; }
     core.atomicAdd(mem.addr(s[0].nspinning), -1);
 }
 
@@ -702,10 +713,21 @@ fn anyQueued() : bool unsafe {
 // idleWait parks the worker until there may be work: in the poller, when
 // no other worker is there and poll is true, or on the idle condition.
 // True when the worker is to retire instead (see mayRetire).
+//
+// The worker counts in nidle only once wakeWorker can reach it: after it
+// has taken the poller (pollWake), or together with sleepers under the
+// idle lock. Each side changes its count before it looks at the other's
+// (nidle here, then gLen; gLen in a readier, then nidle), so a readier
+// that sees no idle worker left its work where this one looks.
 fn idleWait(*Worker w, bool poll) : bool unsafe {
     let s = sched();
-    core.atomicAdd(mem.addr(s[0].nidle), 1);
     if poll && core.atomicCas(mem.addr(s[0].polling), 0, 1) {
+        core.atomicAdd(mem.addr(s[0].nidle), 1);
+        if core.atomicLoad(mem.addr(s[0].gLen)) > 0 {
+            core.atomicAdd(mem.addr(s[0].nidle), -1);
+            pollerLeft();
+            return false;
+        }
         var timeout = -1;
         let next = core.atomicLoad(mem.addr(s[0].tNext));
         if next != 0 {
@@ -751,6 +773,7 @@ fn idleWait(*Worker w, bool poll) : bool unsafe {
     // its heap; nothing here allocates or frees until heapBusy
     heapIdle();
     syncLock(s[0].idle);
+    core.atomicAdd(mem.addr(s[0].nidle), 1);
     s[0].sleepers += 1;
     var waited = 0;
     // wakeWorker wakes it for work; the timeout is a look around now and then,
@@ -773,8 +796,9 @@ fn idleWait(*Worker w, bool poll) : bool unsafe {
         core.atomicAdd(mem.addr(s[0].nretired), 1);
         retire = true;
     }
-    syncUnlock(s[0].idle);
+    // with sleepers, under the lock: see wakeWorker
     core.atomicAdd(mem.addr(s[0].nidle), -1);
+    syncUnlock(s[0].idle);
     heapBusy();
     retire
 }
@@ -1375,6 +1399,26 @@ fn yield() unsafe {
     let w = curWorker();
     w[0].after = AFTER_YIELD;
     ctxSwitchOut(w, f);
+}
+
+// yieldIfLong yields when the calling task has run for RT_COOP_NS since its
+// worker switched to it, for a loop that may never wait: a connection's
+// reader, or a server answering requests a client pipelines, finds its
+// next input ready every time. Without it such a task kept its thread
+// until the monitor took it for blocked and started a thread for the
+// work queued behind it (#591). One clock read; call it once per message.
+fn yieldIfLong() unsafe {
+    let w = curWorker();
+    if mem.isNull(w) || mem.isNull(w[0].cur) { return; }
+    let t = core.atomicLoad(mem.addr(w[0].tick));
+    let now = nowNanos();
+    if w[0].coopTick != t {
+        // the first look since the worker switched to this task
+        w[0].coopTick = t;
+        w[0].coopSince = now;
+        return;
+    }
+    if now - w[0].coopSince >= RT_COOP_NS { yield(); }
 }
 
 // ---------------------------------------------------------------- timers
