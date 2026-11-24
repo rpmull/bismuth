@@ -498,7 +498,9 @@ put the installed package's copy (`~/.local/share/bismuth/third_party`,
 `/usr/local/share/bismuth/third_party` with `--system`,
 `PREFIX/share/bismuth/third_party` with `--prefix`, and `third_party`
 beside `bin` on Windows), which may be another version's than the bic
-running.
+running. `bic_cxxrt.c`, bic's own part of the `openh264` recipe, is
+compiled from the copy built into bic (written into the cache), never the
+directory's, so an older install's copy is not linked in.
 
 | Recipe | Sources | Flags |
 |---|---|---|
