@@ -1149,8 +1149,8 @@ impl i32x8 {
 //
 // The lanes are stored as 32-bit words (low word first), so that they
 // pass through the compiler as the 32-bit lane types do; new, splat,
-// get and toArray convert. arm64 computes the 64-bit lane operations in
-// general registers.
+// get and toArray convert. On arm64 the operations are add, sub, shl and
+// ushr of .2d, and xtn and umull for mulLo32.
 
 struct u64x2 {
     priv u32 w0;
