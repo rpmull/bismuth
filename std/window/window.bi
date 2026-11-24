@@ -24,7 +24,8 @@
 // evdev code, the same on every OS). w.scale() is the content scale (DPI /
 // 96), a Scale event when it changes; w.state(), minimize(), maximize(),
 // restore() and setFullscreen() (display_*.bi) the window's state, a State
-// event when it changes; w.monitors() the displays and their video modes.
+// event when it changes; w.monitors() the displays and their video modes;
+// w.setPointerLock(true) mouse look (MouseDelta events: pointer_*.bi).
 // Typed text is separate: after
 // w.textInput(true), Text events carry what the keyboard layout and input
 // method produce, and Preedit events the text an input method (IME) is
@@ -137,6 +138,9 @@ enum Event {
     KeyDown(Key key, bool repeat, int scancode),
     KeyUp(Key key, int scancode),
     MouseMove(f32 x, f32 y),
+    // the mouse moved by (dx, dy) pixels while the pointer is locked
+    // (w.setPointerLock), with no pointer position: for mouse look
+    MouseDelta(f32 dx, f32 dy),
     MouseDown(MouseButton button),
     MouseUp(MouseButton button),
     Scroll(f32 dx, f32 dy),             // wheel notches (or trackpad lines)
@@ -191,6 +195,7 @@ struct State {
     f32 scale;         // the content scale (w.scale)
     bool focused;      // the last Focus event's
     WindowState state; // the last State event's
+    bool pointerLock;  // w.setPointerLock's
     Fullscreen fullscreen; // w.setFullscreen's
     AccessState access; // w.setAccessTree's tree and the OS adapter: access.bi
     Sys sys;
@@ -217,6 +222,7 @@ fn open(Options o = Options {}) : Window ! WindowError unsafe {
         scale: 1.0,
         focused: true,
         state: WindowState.Normal,
+        pointerLock: false,
         fullscreen: Fullscreen.Off,
         access: accessZero(),
         sys: sysZero(),
@@ -346,6 +352,38 @@ impl Window {
         sysSetSize(self.p, width, height);
     }
 
+    // setPointerLock locks the pointer for mouse look, or frees it: while
+    // locked it is hidden and held in the window, MouseMove events stop and
+    // MouseDelta events report how far the mouse moves (unaccelerated
+    // where the OS has it: raw input on Windows, zwp_relative_pointer on
+    // Wayland). The lock lets go while the window has no focus and comes
+    // back with it. X11: a pointer grab confined to the window, warped
+    // back to its middle after each motion; Wayland: zwp_locked_pointer_v1
+    // (false when the compositor has no pointer constraints); Windows:
+    // raw input (WM_INPUT) and ClipCursor; macOS:
+    // CGAssociateMouseAndMouseCursorPosition. false when the OS refused.
+    fn setPointerLock(view self, bool on) : bool unsafe {
+        if self.p[0].pointerLock == on { return true; }
+        if !on {
+            self.p[0].pointerLock = false;
+            sysPointerLock(self.p, false);
+            return true;
+        }
+        self.p[0].pointerLock = true;
+        let ok = sysPointerLock(self.p, true);
+        if !ok { self.p[0].pointerLock = false; }
+        ok
+    }
+
+    fn isPointerLocked(view self) : bool unsafe { self.p[0].pointerLock }
+
+    // warpPointer moves the pointer to (x, y) in the window, in pixels like
+    // mouse positions. While the pointer is locked it is where the pointer
+    // shows when the lock ends (on Wayland, the locked pointer's cursor
+    // position hint); Wayland lets a client warp only then, so it returns
+    // false there otherwise.
+    fn warpPointer(view self, f32 x, f32 y) : bool unsafe { sysWarpPointer(self.p, x, y) }
+
     fn setTitle(view self, str title) unsafe { sysSetTitle(self.p, title); }
 
     fn native(view self) : Native unsafe { sysNative(self.p) }
@@ -428,6 +466,11 @@ fn pushPreedit(*State s, str t, int caret) unsafe {
     if t == "" && !s[0].composing { return; }
     s[0].composing = t != "";
     push(s, Event.Preedit(t, t == "" ? 0 : caret.clampTo(0, t.len())));
+}
+
+// pushMove reports the pointer's position, unless it is locked.
+fn pushMove(*State s, f32 x, f32 y) unsafe {
+    if !s[0].pointerLock { push(s, Event.MouseMove(x, y)); }
 }
 
 fn pushFocus(*State s, bool focused) unsafe {

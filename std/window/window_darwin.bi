@@ -20,11 +20,12 @@ struct Sys {
     u64 markedLen;       // the input method's marked text, in UTF-16 units: text_darwin.bi
     str marked;
     bool modeChanged;    // exclusive fullscreen changed the screen's mode: display_darwin.bi
+    bool pointerHeld;    // the pointer is locked now: pointer_darwin.bi
 }
 
 fn sysZero() : Sys unsafe {
     let n = mem.null<u8>();
-    Sys { app: n, win: n, content: n, delegate: n, runLoopMode: n, cursorHidden: false, markedLen: 0, marked: "", modeChanged: false }
+    Sys { app: n, win: n, content: n, delegate: n, runLoopMode: n, cursorHidden: false, markedLen: 0, marked: "", modeChanged: false, pointerHeld: false }
 }
 
 // the associated-object key: any stable address
@@ -48,12 +49,18 @@ export c fn bicWindowDidResize(*u8 obj, *u8 cmd, *u8 note) unsafe {
 
 export c fn bicWindowDidBecomeKey(*u8 obj, *u8 cmd, *u8 note) unsafe {
     let s = stateOf(obj);
-    if !mem.isNull(mem.cast<u8>(s)) { pushFocus(s, true); }
+    if !mem.isNull(mem.cast<u8>(s)) {
+        pushFocus(s, true);
+        macPointerApply(s);
+    }
 }
 
 export c fn bicWindowDidResignKey(*u8 obj, *u8 cmd, *u8 note) unsafe {
     let s = stateOf(obj);
-    if !mem.isNull(mem.cast<u8>(s)) { pushFocus(s, false); }
+    if !mem.isNull(mem.cast<u8>(s)) {
+        pushFocus(s, false);
+        macPointerApply(s);
+    }
 }
 
 // the window moved to a screen with another backing scale
@@ -200,11 +207,11 @@ fn sysPump(*State s) unsafe {
             _ => {},
         }
         if kind == 5 || kind == 6 || kind == 7 || kind == 27 {
-            if objc.msg0(e, objc.sel("window")) == s[0].sys.win {
+            if objc.msg0(e, objc.sel("window")) == s[0].sys.win && !macDelta(s, e) {
                 let loc = objc.send<extern c fn(*u8, *u8) : NSPoint>()(e, objc.sel("locationInWindow"));
                 let r = contentRect(s);
                 let k = scale(s);
-                push(s, Event.MouseMove(f32(loc.x * k), f32((r.h - loc.y) * k)));
+                pushMove(s, f32(loc.x * k), f32((r.h - loc.y) * k));
                 macCursorMoved(s);
             }
         }
@@ -226,6 +233,7 @@ fn sysNative(*State s) : Native unsafe {
 
 fn sysClose(*State s) unsafe {
     macModeBack(s);
+    if s[0].sys.pointerHeld { cgAssociate(true); }
     if s[0].sys.cursorHidden { objc.call(objc.cls("NSCursor"), "unhide"); }
     let w = s[0].sys.win;
     objc.msg1(w, objc.sel("setDelegate:"), mem.null<u8>());

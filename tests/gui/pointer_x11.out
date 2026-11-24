@@ -1,0 +1,10 @@
+unlocked: MouseMove true
+lock: true, true
+  Event.MouseDelta(10.0, 5.0)
+  Event.MouseDelta(-3.0, 7.0)
+no MouseMove while locked: true; the pointer kept in the middle: 512,384
+warp while locked: true
+unlock: true, false
+  shown where warped to: 300,200
+warp: true
+  at 50,60, MouseMove true
