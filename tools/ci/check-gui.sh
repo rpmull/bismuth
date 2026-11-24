@@ -13,14 +13,16 @@
 # devices need no desktop, so this runs in a Windows service session too. Windows: the window event test
 # (tests/gui/events_windows.bi against its .out), the text, cursor, scale,
 # display and clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi,
-# scale_windows.bi, display_windows.bi, clipboard_windows.bi), the UI Automation test (tests/gui/access_windows.ps1
+# scale_windows.bi, display_windows.bi, clipboard_windows.bi), the pointer
+# lock test (tests/gui/pointer_windows.bi, in the desktop session), the UI Automation test (tests/gui/access_windows.ps1
 # driving access_windows.bi, in the desktop session) and examples/window for
 # 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11,
 # then its --app build (GUI subsystem, manifest, icon, version
 # information) on Direct3D 11, with the version information and icon read
 # back through Windows. Linux: the text, cursor, scale, display, window
-# manager and clipboard tests (tests/gui/text_x11.bi, cursor_x11.bi,
-# scale_x11.bi, display_x11.bi, wm_x11.bi, clipboard_x11.bi) under Xvfb, the
+# manager, pointer and clipboard tests (tests/gui/text_x11.bi,
+# cursor_x11.bi, scale_x11.bi, display_x11.bi, wm_x11.bi, pointer_x11.bi,
+# clipboard_x11.bi) under Xvfb, the
 # AT-SPI test (tests/gui/access_linux.bi) under Xvfb and dbus-run-session,
 # the compose and IBus test (tests/gui/im_x11.bi, with tools/ci/with-ibus.sh
 # when ibus is installed); examples/window
@@ -29,7 +31,8 @@
 # a headless weston (Wayland) when weston is there, with and without
 # libdecor, as are tests/gui/display_wayland.bi and scale_wayland.bi (under
 # weston --scale=2); the
-# Wayland window event test (tests/gui/events_wayland.bi) in
+# Wayland window event and pointer lock tests (tests/gui/events_wayland.bi,
+# pointer_wayland.bi) in
 # weston's X11 backend nested in Xvfb, which gives it a seat that XTest
 # drives. What a host lacks is skipped (the mesh runners may have no
 # weston); the packaged builds' resources are listed with llvm-readobj when
@@ -260,6 +263,26 @@ case "$(uname -s)" in
     else
       bad "tests/gui/clipboard_windows.bi does not build"
     fi
+    # SendInput and raw input need a desktop: from session 0, the logged-in one's
+    if "$bic" build --no-lint -o "$out/pointer.exe" tests/gui/pointer_windows.bi; then
+      psession=$(powershell -NoProfile -Command '(Get-Process -Id $PID).SessionId' | tr -d '\r')
+      pdesktops=$(powershell -NoProfile -Command '@(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -gt 0).Count' | tr -d '\r')
+      if [ "$psession" = 0 ] && [ "${pdesktops:-0}" = 0 ]; then
+        echo "skip  tests/gui/pointer_windows.bi: session 0 and no one logged on"
+      else
+        prun=("$out/pointer.exe")
+        [ "$psession" = 0 ] && prun=(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w tools/ci/run-desktop.ps1)" "$(cygpath -w "$out/pointer.exe")")
+        got=$("${prun[@]}" | tr -d '\r')
+        if [ "$got" = "$(tr -d '\r' < tests/gui/pointer_windows.out)" ]; then
+          ok "tests/gui/pointer_windows.bi (raw input, in the desktop session)"
+        else
+          bad "tests/gui/pointer_windows.bi: output differs"
+          diff <(tr -d '\r' < tests/gui/pointer_windows.out) <(echo "$got")
+        fi
+      fi
+    else
+      bad "tests/gui/pointer_windows.bi does not build"
+    fi
     # UI Automation needs a desktop: from session 0, the logged-in one's
     if "$bic" build --no-lint -o "$out/access.exe" tests/gui/access_windows.bi; then
       ps=(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w tests/gui/access_windows.ps1)" -Program "$(cygpath -w "$out/access.exe")")
@@ -430,6 +453,16 @@ case "$(uname -s)" in
       bad "tests/gui/wm_x11.bi under Xvfb"
       diff tests/gui/wm_x11.out "$out/wm.out"
     fi
+    if ! command -v xvfb-run >/dev/null || ! ldconfig -p 2>/dev/null | grep -q 'libXtst.so.6'; then
+      echo "skip  tests/gui/pointer_x11.bi: needs xvfb-run and libXtst"
+    elif ! "$bic" build --no-lint -o "$out/pointer" tests/gui/pointer_x11.bi; then
+      bad "tests/gui/pointer_x11.bi does not build"
+    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/pointer" >"$out/pointer.out" 2>&1 && cmp -s "$out/pointer.out" tests/gui/pointer_x11.out; then
+      ok "tests/gui/pointer_x11.bi under Xvfb"
+    else
+      bad "tests/gui/pointer_x11.bi under Xvfb"
+      diff tests/gui/pointer_x11.out "$out/pointer.out"
+    fi
     if ! command -v xvfb-run >/dev/null; then
       echo "skip  tests/gui/clipboard_x11.bi: needs xvfb-run"
     elif ! "$bic" build --no-lint -o "$out/clipboard" tests/gui/clipboard_x11.bi; then
@@ -510,6 +543,30 @@ case "$(uname -s)" in
           else
             bad "$ev.bi (libdecor $decor): exit $rc, output differs"
             diff "$ev.out" "$out/events.out"
+            cat "$out/log"
+          fi
+        done
+      fi
+      pt=tests/gui/pointer_wayland
+      if ! command -v xvfb-run >/dev/null || ! ldconfig -p 2>/dev/null | grep -q 'libXtst.so.6'; then
+        echo "skip  $pt.bi: needs xvfb-run and libXtst (to drive weston's X11 backend)"
+      elif ! "$bic" build --no-lint -o "$out/pointer-wl" "$pt.bi"; then
+        bad "$pt.bi does not build"
+      else
+        for decor in 1 0; do
+          rm -f "$out/pointer-wl.out"
+          BISMUTH_LIBDECOR=$decor xvfb-run -a -s "-screen 0 1024x768x24" \
+            $weston --backend=x11 --renderer=pixman --shell=kiosk --width=640 --height=480 -- \
+            sh -c "'$out/pointer-wl' >'$out/pointer-wl.out'" >"$out/log" 2>&1
+          rc=$?
+          if [ $rc = 77 ] || grep -q 'did not start' "$out/log"; then
+            echo "skip  $pt.bi: weston's X11 backend does not start here"
+            break
+          elif [ $rc = 0 ] && cmp -s "$out/pointer-wl.out" "$pt.out"; then
+            ok "$pt.bi (libdecor $decor)"
+          else
+            bad "$pt.bi (libdecor $decor): exit $rc, output differs"
+            diff "$pt.out" "$out/pointer-wl.out"
             cat "$out/log"
           fi
         done

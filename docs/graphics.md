@@ -103,6 +103,8 @@ w.minimize(); w.maximize(); w.restore(); w.state(); // Normal, Minimized, Maximi
 w.setFullscreen(window.Fullscreen.Borderless);     // Off, Borderless, Exclusive(mode): bool
 let ms = w.monitors(); let m = w.monitor();        // name, rectangle, work area, scale, primary, mode, modes
 w.position(); w.setPosition(x, y); w.center(); w.setSize(width, height);
+w.setPointerLock(true);                            // mouse look: MouseDelta(dx, dy) instead of MouseMove
+w.warpPointer(x, y);                               // bool: Wayland only while locked
 window.open({ title: "game", width: 1280, height: 720, center: true, fullscreen: .Borderless })?;
 w.setTitle("..."); w.textInput(true); w.native(); w.close();
 w.setCursor(window.Cursor.IBeam);                  // Arrow, IBeam, Hand, Crosshair, Resize*, NotAllowed, Wait, Hidden
@@ -225,6 +227,36 @@ drawable area; `Options` takes `x`, `y`, `center` and `fullscreen` too.
 with a small EWMH window manager in the test), `display_wayland.bi`
 (headless weston, with and without libdecor) and `display_windows.bi`
 check it.
+
+**Pointer lock and warping.** `w.setPointerLock(true)` hides the pointer
+and holds it in the window for mouse look: `MouseMove` stops and
+`MouseDelta(dx, dy)` reports the motion in pixels; the lock lets go while
+the window has no focus and comes back with it. `w.warpPointer(x, y)`
+moves the pointer to a point of the window; while locked, it is where the
+pointer shows when the lock ends.
+
+- X11: an active pointer grab confined to the window with the hidden
+  cursor; motion is measured from the last position and the pointer is
+  warped back to the window's middle once a pump (as GLFW does without
+  XInput2 raw motion, which needs libxcb-xinput). `xcb_warp_pointer`.
+- Wayland: `zwp_pointer_constraints_v1.lock_pointer` (persistent) and
+  `zwp_relative_pointer_v1`, whose unaccelerated motion is `MouseDelta`
+  while the compositor says `locked`; the cursor is hidden. Compositors
+  lock only when they choose (weston: the surface clicked last, with the
+  keyboard focus); without the protocols `setPointerLock` returns false.
+  Clients can't warp an unlocked pointer (`warpPointer` returns false);
+  locked, it is `set_cursor_position_hint`.
+- Win32: raw input (`RegisterRawInputDevices`, `WM_INPUT`: raw counts, or
+  absolute positions from tablets and remote desktops as differences),
+  the cursor hidden and clipped to the client area (`ClipCursor`) while
+  the window has the focus; `SetCursorPos`.
+- Cocoa: the cursor hidden, parked in the window's middle and detached
+  from the mouse (`CGAssociateMouseAndMouseCursorPosition(false)`), mouse
+  events' `deltaX`/`deltaY` as `MouseDelta`; `CGWarpMouseCursorPosition`.
+
+`tests/gui/pointer_x11.bi` (XTest's relative motion under Xvfb),
+`pointer_wayland.bi` (weston's X11 backend) and `pointer_windows.bi`
+(`SendInput` in the desktop session) check it.
 
 **Cursor shapes** come from the system: on X11 the desktop's cursor theme
 through `libxcb-cursor` when it is installed, else the server's core

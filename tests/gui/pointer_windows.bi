@@ -13,6 +13,7 @@ import std.window;
 @link("user32") extern c fn GetCursorPos(*[2]i32 p) : i32;
 @link("user32") extern c fn ClientToScreen(*u8 hwnd, *[2]i32 p) : i32;
 @link("user32") extern c fn GetSystemMetrics(i32 index) : i32;
+@link("user32") extern c fn GetForegroundWindow() : *u8;
 
 // moveBy sends a relative mouse move (INPUT { type 0, MOUSEINPUT { dx, dy,
 // mouseData, dwFlags MOUSEEVENTF_MOVE, time, dwExtraInfo } }, 40 bytes).
@@ -53,6 +54,12 @@ fn clip(window.Window w) : str unsafe {
 fn main() unsafe {
     let w = window.open({ title: "pointer", width: 400, height: 300, center: true }).expect("open");
     var moves = 0;
+    // raw input goes to the foreground window: wait until it is
+    var n = 0;
+    while GetForegroundWindow() != w.native().window && n < 400 {
+        pump(w, ref moves);
+        n += 30;
+    }
     pump(w, ref moves);
     w.warpPointer(200.0, 150.0);
     pump(w, ref moves);

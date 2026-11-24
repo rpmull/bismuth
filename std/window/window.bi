@@ -24,7 +24,8 @@
 // evdev code, the same on every OS). w.scale() is the content scale (DPI /
 // 96), a Scale event when it changes; w.state(), minimize(), maximize(),
 // restore() and setFullscreen() (display_*.bi) the window's state, a State
-// event when it changes; w.monitors() the displays and their video modes.
+// event when it changes; w.monitors() the displays and their video modes;
+// w.setPointerLock(true) mouse look (MouseDelta events: pointer_*.bi).
 // Typed text is separate: after
 // w.textInput(true), Text events carry what the keyboard layout and input
 // method produce, and Preedit events the text an input method (IME) is
