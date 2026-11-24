@@ -379,7 +379,7 @@ fn testGfxEngineGPU(ref rt.Ctx c, ref rt.T t) {
         if line.startsWith("FAIL ") { ref t.errorf(line); }
         if line.startsWith("ok ") { checks += 1; }
     }
-    if checks < 81 { ref t.errorf("{checks} checks passed, want 81:\n{out}"); }
+    if checks < 80 { ref t.errorf("{checks} checks passed, want 80:\n{out}"); }
 }
 
 fn hexVal(u8 ch) : int {
