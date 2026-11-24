@@ -3,7 +3,7 @@
 // std from a checkout (mlsp/server.bi stdFiles), so the two can't drift.
 
 // DIRS are std's top-level folders embedded with everything under them.
-const DIRS = "audio cli collections collision core crypto db desktop encoding gamepad gfx interop io linq media net noise os rand stream sync term text time uuid webview window";
+const DIRS = "actions audio cli collections collision core crypto db desktop encoding gamepad gfx interop io linq media net noise os rand stream sync term text time uuid webview window";
 
 // SHALLOW are std's top-level folders embedded by their own .bi files only,
 // without their subfolders (ui/fonts holds the font the sources carry).
