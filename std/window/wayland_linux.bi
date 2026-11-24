@@ -58,6 +58,7 @@ type DecorCommit = extern c fn(*u8, *u8, *u8);
 type DecorStateNew = extern c fn(i32, i32) : *u8;
 type DecorContentSize = extern c fn(*u8, *u8, *i32, *i32) : u8;
 type DecorWindowState = extern c fn(*u8, *i32) : u8;
+type DecorSetFull = extern c fn(*u8, *u8);
 
 type CursorThemeLoad = extern c fn(*u8, i32, *u8) : *u8;
 type CursorThemeGet = extern c fn(*u8, *u8) : *u8;
@@ -124,6 +125,10 @@ struct Wl {
     int pendingW;          // from the last xdg_toplevel.configure (0: ours to pick)
     int pendingH;
     bool pendingActive;
+    WindowState pendingState;   // from the configure's states
+    int winW;              // the logical size the window has when not maximized or fullscreen
+    int winH;
+    bool fixed;            // not resizable
     bool configured;
     bool focused;
     bool handedOff;        // native() was asked for: a renderer presents
@@ -186,6 +191,13 @@ struct Wl {
     DecorWindowState windowState;
     WlVoidFn frameUnref;
     WlVoidFn decorUnref;
+    WlVoidFn frameSetMax;
+    WlVoidFn frameUnsetMax;
+    WlVoidFn frameSetMin;
+    DecorSetFull frameSetFull;
+    WlVoidFn frameUnsetFull;
+    DecorSetSize frameSetMinSize;
+    DecorSetSize frameSetMaxSize;
 
     WlClip clip;           // clipboard_wayland_linux.bi
 }
@@ -199,6 +211,18 @@ struct WlOut {
     u32 global;            // its registry name
     int scale;
     bool entered;          // the window's surface is on it
+    int x;                 // wl_output.geometry: where, in the compositor's space
+    int y;
+    int transform;
+    [64]u8 name;           // wl_output.name (version 4), else make and model; NUL-ended
+    bool named;            // name came from wl_output.name
+    int curW;              // the current mode, in pixels, and its refresh in mHz
+    int curH;
+    int curR;
+    [16]int modeW;         // the modes it announced
+    [16]int modeH;
+    [16]int modeR;
+    int modeCount;
 }
 
 fn wlOf(*State s) : *Wl unsafe { s[0].sys.wl }
@@ -381,6 +405,7 @@ fn wlToplevel(*State s, Options o, str appId) unsafe {
     m(w[0].toplevel, 2, wlNone(), tv, 0, o.title);
     m(w[0].toplevel, 3, wlNone(), tv, 0, appId);
     if !o.resizable {
+        w[0].fixed = true;
         m(w[0].toplevel, 7, wlNone(), tv, 0, i32.wrap(o.width), i32.wrap(o.height));   // set_max_size
         m(w[0].toplevel, 8, wlNone(), tv, 0, i32.wrap(o.width), i32.wrap(o.height));   // set_min_size
     }
@@ -417,6 +442,13 @@ fn wlLibdecor(*State s, Options o, str appId) : bool unsafe {
     w[0].contentSize = wlFn(lib, "libdecor_configuration_get_content_size", ref missing);
     w[0].windowState = wlFn(lib, "libdecor_configuration_get_window_state", ref missing);
     w[0].frameUnref = wlFn(lib, "libdecor_frame_unref", ref missing);
+    w[0].frameSetMax = wlFn(lib, "libdecor_frame_set_maximized", ref missing);
+    w[0].frameUnsetMax = wlFn(lib, "libdecor_frame_unset_maximized", ref missing);
+    w[0].frameSetMin = wlFn(lib, "libdecor_frame_set_minimized", ref missing);
+    w[0].frameSetFull = wlFn(lib, "libdecor_frame_set_fullscreen", ref missing);
+    w[0].frameUnsetFull = wlFn(lib, "libdecor_frame_unset_fullscreen", ref missing);
+    w[0].frameSetMinSize = setMin;
+    w[0].frameSetMaxSize = setMax;
     w[0].decorUnref = wlFn(lib, "libdecor_unref", ref missing);
     if missing != "" { return false; }
     // struct libdecor_interface: error, then 10 reserved
@@ -442,6 +474,7 @@ fn wlLibdecor(*State s, Options o, str appId) : bool unsafe {
     w[0].frameSetTitle(frame, o.title.cstr());
     setAppId(frame, appId.cstr());
     if !o.resizable {
+        w[0].fixed = true;
         unsetCaps(frame, 2);       // LIBDECOR_ACTION_RESIZE
         setMin(frame, i32.wrap(o.width), i32.wrap(o.height));
         setMax(frame, i32.wrap(o.width), i32.wrap(o.height));
@@ -536,13 +569,26 @@ fn wlShowBuffer(*State s) unsafe {
 // its own.
 fn wlApply(*State s, int width, int height, bool active) unsafe {
     let w = wlOf(s);
+    let st = w[0].pendingState;
+    let windowed = st == WindowState.Normal;
+    // a windowed configure without a size: the size it had before it was
+    // maximized or fullscreen
+    if windowed && width <= 0 && w[0].winW > 0 {
+        w[0].logW = w[0].winW;
+        w[0].logH = w[0].winH;
+    }
     if width > 0 { w[0].logW = width; }
     if height > 0 { w[0].logH = height; }
+    if windowed {
+        w[0].winW = w[0].logW;
+        w[0].winH = w[0].logH;
+    }
     let nw = w[0].logW * w[0].bufScale;
     let nh = w[0].logH * w[0].bufScale;
     let first = !w[0].configured;
     w[0].configured = true;
     let changed = nw != s[0].width || nh != s[0].height;
+    pushState(s, st);
     pushResize(s, nw, nh);
     if active != w[0].focused {
         w[0].focused = active;
@@ -568,7 +614,7 @@ export c fn bicWlGlobal(*u8 data, *u8 registry, u32 name, *u8 iface, u32 version
         "wl_output" => wlOutputBind(s, registry, name, version),
         "wl_shm" => { w[0].shm = bind(w[0].ifShm, 1); },
         "xdg_wm_base" => {
-            w[0].wmBase = bind(p[0].wmBase, version < 5 ? version : 5);
+            w[0].wmBase = bind(p[0].wmBase, version < 6 ? version : 6);     // 6: the suspended state
             let l = core.static<[1]*u8>("window.wl.wmbase");
             l[0][0] = core.fnAddr(bicWlPing);
             w[0].addListener(w[0].wmBase, mem.cast<u8>(l), data);
@@ -603,7 +649,8 @@ export c fn bicWlGlobalRemove(*u8 data, *u8 registry, u32 name) unsafe {
         } else {
             w[0].proxyDestroy(o.proxy);
         }
-        w[0].outs[i] = WlOut { proxy: mem.null<u8>(), global: 0, scale: 1, entered: false };
+        w[0].outs[i].proxy = mem.null<u8>();
+        w[0].outs[i].entered = false;
         wlRescale(s);
     }
 }
@@ -620,7 +667,11 @@ fn wlOutputBind(*State s, *u8 registry, u32 name, u32 version) unsafe {
     let ifOutput = w[0].proto[0].output;
     let most = min(4, int(ifOutput[0].version));
     let proxy = wlBind(w, registry, name, ifOutput, u32(min(int(version), most)));
-    w[0].outs[slot] = WlOut { proxy: proxy, global: name, scale: 1, entered: false };
+    // the slot starts over (calloc'd memory, or a removed output's)
+    memset(mem.cast<u8>(mem.addr(w[0].outs[slot])), 0, sizeof(WlOut));
+    w[0].outs[slot].proxy = proxy;
+    w[0].outs[slot].global = name;
+    w[0].outs[slot].scale = 1;
     let l = core.static<[6]*u8>("window.wl.output");
     l[0][0] = core.fnAddr(bicWlOutputGeometry);
     l[0][1] = core.fnAddr(bicWlOutputMode);
@@ -639,11 +690,59 @@ fn wlOut(*Wl w, *u8 proxy) : int unsafe {
     -1
 }
 
-export c fn bicWlOutputGeometry(*u8 data, *u8 out, i32 x, i32 y, i32 pw, i32 ph, i32 subpixel, *u8 make, *u8 model, i32 transform) {}
-export c fn bicWlOutputMode(*u8 data, *u8 out, u32 flags, i32 width, i32 height, i32 refresh) {}
+export c fn bicWlOutputGeometry(*u8 data, *u8 out, i32 x, i32 y, i32 pw, i32 ph, i32 subpixel, *u8 make, *u8 model, i32 transform) unsafe {
+    let w = wlOf(wlState(data));
+    let i = wlOut(w, out);
+    if i < 0 { return; }
+    w[0].outs[i].x = int(x);
+    w[0].outs[i].y = int(y);
+    w[0].outs[i].transform = int(transform);
+    if !w[0].outs[i].named {
+        let mk = core.strFromBytes(make, core.strlen(make));
+        let md = core.strFromBytes(model, core.strlen(model));
+        wlOutName(w, i, "{mk} {md}".trim());
+    }
+}
+
+export c fn bicWlOutputMode(*u8 data, *u8 out, u32 flags, i32 width, i32 height, i32 refresh) unsafe {
+    let w = wlOf(wlState(data));
+    let i = wlOut(w, out);
+    if i < 0 { return; }
+    let o = mem.addr(w[0].outs[i]);
+    if (flags & 1) != 0 {          // WL_OUTPUT_MODE_CURRENT
+        o[0].curW = int(width);
+        o[0].curH = int(height);
+        o[0].curR = int(refresh);
+    }
+    for k in 0..o[0].modeCount {
+        if o[0].modeW[k] == int(width) && o[0].modeH[k] == int(height) && o[0].modeR[k] == int(refresh) { return; }
+    }
+    if o[0].modeCount >= 16 { return; }
+    let k = o[0].modeCount;
+    o[0].modeW[k] = int(width);
+    o[0].modeH[k] = int(height);
+    o[0].modeR[k] = int(refresh);
+    o[0].modeCount = k + 1;
+}
+
 export c fn bicWlOutputDone(*u8 data, *u8 out) unsafe { wlRescale(wlState(data)); }
-export c fn bicWlOutputName(*u8 data, *u8 out, *u8 name) {}
+
+export c fn bicWlOutputName(*u8 data, *u8 out, *u8 name) unsafe {
+    let w = wlOf(wlState(data));
+    let i = wlOut(w, out);
+    if i < 0 { return; }
+    wlOutName(w, i, core.strFromBytes(name, core.strlen(name)));
+    w[0].outs[i].named = true;
+}
+
 export c fn bicWlOutputDescription(*u8 data, *u8 out, *u8 text) {}
+
+fn wlOutName(*Wl w, int i, str name) unsafe {
+    let n = min(name.len(), 63);
+    let buf = mem.cast<u8>(mem.addr(w[0].outs[i].name));
+    memcpy(buf, name.cstr(), n);
+    buf[n] = 0;
+}
 
 export c fn bicWlOutputScale(*u8 data, *u8 out, i32 factor) unsafe {
     let w = wlOf(wlState(data));
@@ -719,13 +818,21 @@ export c fn bicWlToplevelConfigure(*u8 data, *u8 tl, i32 width, i32 height, *WlA
     w[0].pendingW = int(width);
     w[0].pendingH = int(height);
     var active = false;
+    var maxed = false;
+    var full = false;
+    var suspended = false;
     let st = mem.cast<u32>(states[0].data);
     var i = 0;
     while i < int(states[0].size / 4) {
-        if st[i] == 4 { active = true; }     // XDG_TOPLEVEL_STATE_ACTIVATED
+        // XDG_TOPLEVEL_STATE_ MAXIMIZED, FULLSCREEN, ACTIVATED, SUSPENDED
+        if st[i] == 1 { maxed = true; }
+        if st[i] == 2 { full = true; }
+        if st[i] == 4 { active = true; }
+        if st[i] == 9 { suspended = true; }
         i += 1;
     }
     w[0].pendingActive = active;
+    w[0].pendingState = wlStateOf(maxed, full, suspended);
 }
 
 export c fn bicWlToplevelClose(*u8 data, *u8 tl) unsafe { push(wlState(data), Event.Close); }
@@ -1064,15 +1171,21 @@ export c fn bicWlDecorError(*u8 decor, i32 error, *u8 message) unsafe {
 export c fn bicWlFrameConfigure(*u8 frame, *u8 config, *u8 data) unsafe {
     let s = wlState(data);
     let w = wlOf(s);
+    var i32 ws = 0;
+    var active = w[0].focused;
+    if w[0].windowState(config, mem.addr(ws)) != 0 {
+        // LIBDECOR_WINDOW_STATE_ ACTIVE, MAXIMIZED, FULLSCREEN, SUSPENDED
+        active = (ws & 1) != 0;
+        w[0].pendingState = wlStateOf((ws & 2) != 0, (ws & 4) != 0, (ws & 128) != 0);
+    }
     var i32 width = 0;
     var i32 height = 0;
     if w[0].contentSize(config, frame, mem.addr(width), mem.addr(height)) == 0 {
-        width = i32.wrap(w[0].logW);
-        height = i32.wrap(w[0].logH);
+        // ours to pick: the windowed size back, or the size it has
+        let back = w[0].pendingState == WindowState.Normal && w[0].winW > 0;
+        width = i32.wrap(back ? w[0].winW : w[0].logW);
+        height = i32.wrap(back ? w[0].winH : w[0].logH);
     }
-    var i32 ws = 0;
-    var active = w[0].focused;
-    if w[0].windowState(config, mem.addr(ws)) != 0 { active = (ws & 1) != 0; }   // LIBDECOR_WINDOW_STATE_ACTIVE
     let st = w[0].stateNewDecor(width, height);
     w[0].frameCommit(frame, st, config);
     w[0].stateFree(st);

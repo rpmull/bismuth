@@ -76,6 +76,55 @@ fn sysTextRect(*State s) unsafe {
     if s[0].sys.wayland { wlTextRect(s); } else { ibusRect(s); }
 }
 
+fn sysMinimize(*State s) unsafe {
+    if s[0].sys.wayland { wlMinimize(s); } else { x11Minimize(s); }
+}
+
+fn sysMaximize(*State s) unsafe {
+    if s[0].sys.wayland { wlMaximize(s); } else { x11Maximize(s); }
+}
+
+fn sysRestore(*State s) unsafe {
+    if s[0].sys.wayland { wlRestore(s); } else { x11Restore(s); }
+}
+
+fn sysSetFullscreen(*State s, Fullscreen f) : bool unsafe {
+    if s[0].sys.wayland { return wlSetFullscreen(s, f); }
+    x11SetFullscreen(s, f)
+}
+
+fn sysMonitors(*State s) : List<Monitor> unsafe {
+    if s[0].sys.wayland { return wlMonitors(s); }
+    x11Monitors(s)
+}
+
+fn sysMonitor(*State s) : Monitor? unsafe {
+    if s[0].sys.wayland { return wlMonitor(s); }
+    x11Monitor(s)
+}
+
+// sysPosition, sysSetPosition: Wayland clients can't know or choose where
+// their windows are.
+fn sysPosition(*State s) : (int, int)? unsafe {
+    if s[0].sys.wayland { return null; }
+    x11Position(s)
+}
+
+fn sysSetPosition(*State s, int x, int y) : bool unsafe {
+    if s[0].sys.wayland { return false; }
+    x11SetPosition(s, x, y)
+}
+
+// sysDesktopSize is the window's size in monitor coordinates.
+fn sysDesktopSize(*State s) : (int, int) unsafe {
+    if s[0].sys.wayland { return wlDesktopSize(s); }
+    (s[0].width, s[0].height)
+}
+
+fn sysSetSize(*State s, int w, int h) unsafe {
+    if s[0].sys.wayland { wlSetSize(s, w, h); } else { x11SetSize(s, w, h); }
+}
+
 fn sysNative(*State s) : Native unsafe {
     if s[0].sys.wayland { return wlNative(s); }
     x11Native(s)

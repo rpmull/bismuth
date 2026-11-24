@@ -41,6 +41,54 @@ struct Options {
     int  width = 1280;
     int  height = 720;
     bool resizable = true;
+    // where the drawable area's top-left corner goes on the desktop (see
+    // w.setPosition); null: where the OS puts it
+    int? x = null;
+    int? y = null;
+    bool center = false;             // centered on its monitor's work area (x and y win)
+    Fullscreen fullscreen = .Off;    // opens fullscreen (w.setFullscreen)
+}
+
+// WindowState is what the window manager shows the window as (w.state(),
+// Event.State).
+enum WindowState { Normal, Minimized, Maximized, Fullscreen }
+
+// VideoMode is a monitor's resolution in pixels and refresh rate in hertz
+// (0 when the OS doesn't say).
+struct VideoMode {
+    int width;
+    int height;
+    f32 refresh;
+}
+
+// Fullscreen is w.setFullscreen's choice: Borderless covers the monitor
+// the window is on at its current mode (what games call windowed
+// fullscreen); Exclusive switches that monitor to mode first (one of
+// monitor.modes), and back when the window leaves fullscreen or closes.
+enum Fullscreen {
+    Off,
+    Borderless,
+    Exclusive(VideoMode mode),
+}
+
+// Monitor is a display (w.monitors(), w.monitor()). Its rectangle and work
+// area (the part panels and docks leave free) are in desktop coordinates:
+// pixels on X11 and Windows, points on macOS, the compositor's logical
+// space on Wayland (which tells no client where its windows are).
+struct Monitor {
+    str name;
+    int x;
+    int y;
+    int width;
+    int height;
+    int workX;
+    int workY;
+    int workWidth;
+    int workHeight;
+    f32 scale;                  // its content scale (see w.scale)
+    bool primary;
+    VideoMode mode;             // the current one
+    List<VideoMode> modes;      // all it offers, largest first
 }
 
 enum MouseButton { Left, Right, Middle, Other }
@@ -101,6 +149,9 @@ enum Event {
     // the content scale changed (the window moved to a monitor with another
     // DPI, or the user changed it): see w.scale()
     Scale(f32 scale),
+    // the window was minimized, maximized, made fullscreen or restored
+    // (w.state())
+    State(WindowState state),
 }
 
 // Native names the OS objects a renderer draws into. kind is NATIVE_XCB
@@ -136,6 +187,8 @@ struct State {
     [4]u64 keysDown;   // a bit per evdev code below 256: which keys are down
     f32 scale;         // the content scale (w.scale)
     bool focused;      // the last Focus event's
+    WindowState state; // the last State event's
+    Fullscreen fullscreen; // w.setFullscreen's
     AccessState access; // w.setAccessTree's tree and the OS adapter: access.bi
     Sys sys;
 }
@@ -160,11 +213,20 @@ fn open(Options o = Options {}) : Window ! WindowError unsafe {
         keysDown: [0, 0, 0, 0],
         scale: 1.0,
         focused: true,
+        state: WindowState.Normal,
+        fullscreen: Fullscreen.Off,
         access: accessZero(),
         sys: sysZero(),
     });
     match sysOpen(p, o) {
-        Ok => Window { p: p },
+        Ok => {
+            let w = Window { p: p };
+            match o.fullscreen {
+                Off => {},
+                _ => { w.setFullscreen(o.fullscreen); },
+            }
+            w
+        },
         Err(e) => {
             mem.drop(p, 0);
             mem.free(p);
@@ -209,6 +271,77 @@ impl Window {
     // isFocused is whether the window has the keyboard focus (the last
     // Focus event's).
     fn isFocused(view self) : bool unsafe { self.p[0].focused }
+
+    // state is whether the window is shown normally, minimized, maximized
+    // or fullscreen, as the window manager last said (a State event
+    // reports each change). Wayland tells no client it is minimized: a
+    // compositor may say it is suspended (xdg-shell 6), which counts.
+    fn state(view self) : WindowState unsafe { self.p[0].state }
+
+    // minimize, maximize and restore ask the window manager; the State
+    // event says when it has. restore undoes a minimize, else a maximize
+    // (not fullscreen: setFullscreen(.Off)). Wayland has no request to
+    // restore a minimized window. On X11 with no window manager running
+    // the window does it itself (unmaps, covers its monitor's work area).
+    fn minimize(view self) unsafe { sysMinimize(self.p); }
+    fn maximize(view self) unsafe { sysMaximize(self.p); }
+    fn restore(view self) unsafe { sysRestore(self.p); }
+
+    // setFullscreen makes the window fullscreen on the monitor it is on, or
+    // windowed again (Off), back at the position, size and maximized state
+    // it had. Exclusive switches the monitor's video mode, to one of its
+    // modes (false, and no change, when it has no such mode); Wayland
+    // compositors switch no modes, so it is Borderless there, and macOS
+    // shows fullscreen windows in their own space (toggleFullScreen:).
+    // false when the window manager can't (or the mode change failed).
+    fn setFullscreen(view self, Fullscreen f) : bool unsafe {
+        if fullscreenSame(self.p[0].fullscreen, f) { return true; }
+        let ok = sysSetFullscreen(self.p, f);
+        if ok { self.p[0].fullscreen = f; }
+        ok
+    }
+
+    // fullscreen is setFullscreen's last choice that worked.
+    fn fullscreen(view self) : Fullscreen unsafe { self.p[0].fullscreen }
+
+    // monitors lists the displays, the primary one first.
+    fn monitors(view self) : List<Monitor> unsafe {
+        let ms = sysMonitors(self.p);
+        var out = List<Monitor>();
+        for m in ms { if m.primary { ref out.push(m); } }
+        for m in ms { if !m.primary { ref out.push(m); } }
+        out
+    }
+
+    // monitor is the display the window is on (the one with most of it),
+    // or null when the OS can't tell yet (Wayland, before the window shows).
+    fn monitor(view self) : Monitor? unsafe { sysMonitor(self.p) }
+
+    // position is where the drawable area's top-left corner is on the
+    // desktop; null on Wayland, where clients can't know.
+    fn position(view self) : (int, int)? unsafe { sysPosition(self.p) }
+
+    // setPosition moves the drawable area's top-left corner to (x, y) on
+    // the desktop (Monitor coordinates); false on Wayland, where only the
+    // compositor places windows.
+    fn setPosition(view self, int x, int y) : bool unsafe { sysSetPosition(self.p, x, y) }
+
+    // center puts the window in the middle of its monitor's work area;
+    // false where it can't (Wayland).
+    fn center(view self) : bool unsafe {
+        let m = sysMonitor(self.p);
+        if m == null { return false; }
+        let (fw, fh) = sysDesktopSize(self.p);
+        sysSetPosition(self.p, m.workX + (m.workWidth - fw) / 2, m.workY + (m.workHeight - fh) / 2)
+    }
+
+    // setSize resizes the drawable area to width x height framebuffer
+    // pixels (a Resize event follows); a fixed-size window stays fixed at
+    // the new size. Not while maximized or fullscreen.
+    fn setSize(view self, int width, int height) unsafe {
+        if width <= 0 || height <= 0 { return; }
+        sysSetSize(self.p, width, height);
+    }
 
     fn setTitle(view self, str title) unsafe { sysSetTitle(self.p, title); }
 
@@ -297,6 +430,54 @@ fn pushPreedit(*State s, str t, int caret) unsafe {
 fn pushFocus(*State s, bool focused) unsafe {
     s[0].focused = focused;
     push(s, Event.Focus(focused));
+}
+
+fn pushState(*State s, WindowState st) unsafe {
+    if st == s[0].state { return; }
+    s[0].state = st;
+    push(s, Event.State(st));
+}
+
+fn fullscreenSame(Fullscreen a, Fullscreen b) : bool {
+    match a {
+        Off => match b { Off => true, _ => false },
+        Borderless => match b { Borderless => true, _ => false },
+        Exclusive(m) => match b { Exclusive(n) => m == n, _ => false },
+    }
+}
+
+// sortModes orders video modes largest first, then by refresh rate, without
+// repeats.
+fn sortModes(List<VideoMode> ms) : List<VideoMode> {
+    var out = List<VideoMode>();
+    for m in ms.sortBy((a, b) => a.width * a.height > b.width * b.height || (a.width * a.height == b.width * b.height && (a.width > b.width || (a.width == b.width && a.refresh > b.refresh)))) {
+        if !out.contains(m) { ref out.push(m); }
+    }
+    out
+}
+
+// overlap is how much of a rectangle another covers, in pixels.
+fn overlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) : int {
+    let w = min(ax + aw, bx + bw) - max(ax, bx);
+    let h = min(ay + ah, by + bh) - max(ay, by);
+    w > 0 && h > 0 ? w * h : 0
+}
+
+// monitorAt picks the monitor with the most of a rectangle, else the
+// primary one.
+fn monitorAt(List<Monitor> ms, int x, int y, int w, int h) : Monitor? {
+    var Monitor? best = null;
+    var most = 0;
+    for m in ms {
+        let o = overlap(x, y, max(w, 1), max(h, 1), m.x, m.y, m.width, m.height);
+        if o > most {
+            most = o;
+            best = m;
+        }
+    }
+    if best != null { return best; }
+    for m in ms { if m.primary { return m; } }
+    ms.len() > 0 ? ms[0] : null
 }
 
 fn pushScale(*State s, f32 scale) unsafe {

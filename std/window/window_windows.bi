@@ -67,6 +67,7 @@ struct Sys {
     *u8 instance;
     *u8 cursor;        // the HCURSOR over the client area (null: hidden): cursor_windows.bi
     int highSurrogate; // a WM_CHAR's first half of a pair: text_windows.bi
+    WinDisp disp;      // state, fullscreen, monitors: display_windows.bi
 }
 
 const GWLP_USERDATA = -21;
@@ -77,7 +78,7 @@ const CS_HREDRAW = 2;
 const CS_VREDRAW = 1;
 const CW_USEDEFAULT = -2147483648;
 
-fn sysZero() : Sys unsafe { Sys { hwnd: mem.null<u8>(), instance: mem.null<u8>(), cursor: mem.null<u8>(), highSurrogate: 0 } }
+fn sysZero() : Sys unsafe { Sys { hwnd: mem.null<u8>(), instance: mem.null<u8>(), cursor: mem.null<u8>(), highSurrogate: 0, disp: winDispZero() } }
 
 // utf16z converts to a NUL-terminated UTF-16 string the caller frees.
 fn utf16z(str s) : *u16 unsafe {
@@ -142,6 +143,13 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     s[0].sys.hwnd = hwnd;
     s[0].scale = winScale(hwnd);
     sysTextInput(s, false);     // no IME until w.textInput(true)
+    if o.x != null || o.y != null {
+        let (cx, cy) = sysPosition(s) ?? (0, 0);
+        sysSetPosition(s, o.x ?? cx, o.y ?? cy);
+    } else if o.center {
+        let m = sysMonitor(s);
+        if m != null { sysSetPosition(s, m.workX + (m.workWidth - o.width) / 2, m.workY + (m.workHeight - o.height) / 2); }
+    }
     ShowWindow(hwnd, 1);    // SW_SHOWNORMAL
     SetForegroundWindow(hwnd);
     var cr = Rect { left: 0, top: 0, right: 0, bottom: 0 };
@@ -183,6 +191,8 @@ fn sysNative(*State s) : Native unsafe {
 
 fn sysClose(*State s) unsafe {
     let h = s[0].sys.hwnd;
+    let d = s[0].sys.disp;
+    if d.exclusive && !d.modeAway { winModeBack(d.device); }
     SetWindowLongPtrW(h, i32(GWLP_USERDATA), mem.null<u8>());
     DestroyWindow(h);
 }
@@ -226,7 +236,8 @@ export c fn bicWndProc(*u8 hwnd, u32 msg, u64 wp, i64 lp) : i64 unsafe {
     if handled != null { return handled; }
     match int(msg) {
         16 => { push(s, Event.Close); return 0; },                     // WM_CLOSE
-        5 => { pushResize(s, loWord(lp), hiWord(lp)); return 0; },     // WM_SIZE
+        5 => { winSized(s, wp, lp); return 0; },                       // WM_SIZE
+        6 => winActivated(s, wp),                                      // WM_ACTIVATE
         20 => { return 1; },                                           // WM_ERASEBKGND
         736 => {                                                       // WM_DPICHANGED: take the size Windows suggests
             let r = mem.cast<Rect>(core.bitcast<*u8>(lp));
