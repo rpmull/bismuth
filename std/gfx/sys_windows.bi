@@ -91,6 +91,35 @@ fn sysReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
 fn sysReadBuffer(*DevState s, *BufferObj o) : List<u8> ! GfxError unsafe {
     match s[0].backend { Vulkan => vkReadBuffer(s, o), D3D12 => d12ReadBuffer(s, o), _ => d3dReadBuffer(s, o) }
 }
+fn sysUpdateRegion(*DevState s, *ImageObj o, ImageRegion r, Slice<u8> data) unsafe {
+    match s[0].backend { Vulkan => vkUpdateRegion(s, o, r, data), D3D12 => d12UpdateRegion(s, o, r, data), _ => d3dUpdateRegion(s, o, r, data) }
+}
+fn sysCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion t) unsafe {
+    match s[0].backend { Vulkan => vkCopyImage(s, a, r, b, t), D3D12 => d12CopyImage(s, a, r, b, t), _ => d3dCopyImage(s, a, r, b, t) }
+}
+fn sysReadImageAsync(*DevState s, ref ReadbackObj rb, *ImageObj o, ImageRegion r) : void ! GfxError unsafe {
+    match s[0].backend { Vulkan => vkReadImageAsync(s, ref rb, o, r), D3D12 => d12ReadImageAsync(s, ref rb, o, r), _ => d3dReadImageAsync(s, ref rb, o, r) }
+}
+fn sysReadBufferAsync(*DevState s, ref ReadbackObj rb, *BufferObj o, int offset, int n) : void ! GfxError unsafe {
+    match s[0].backend {
+        Vulkan => vkReadBufferAsync(s, ref rb, o, offset, n),
+        D3D12 => d12ReadBufferAsync(s, ref rb, o, offset, n),
+        _ => d3dReadBufferAsync(s, ref rb, o, offset, n),
+    }
+}
+fn sysFinish(*DevState s) : void ! GfxError unsafe {
+    // Direct3D 11 waits in Map
+    match s[0].backend { Vulkan => vkFinish(s), D3D12 => d12Finish(s), _ => {} }
+}
+fn sysReadbackReady(*DevState s, *ReadbackObj o) : bool unsafe {
+    match s[0].backend { Vulkan => vkReadbackReady(s, o), D3D12 => d12ReadbackReady(s, o), _ => d3dReadbackReady(s, o) }
+}
+fn sysReadbackTake(*DevState s, *ReadbackObj o) : List<u8> ! GfxError unsafe {
+    match s[0].backend { Vulkan => vkReadbackTake(s, o), D3D12 => d12ReadbackTake(s, o), _ => d3dReadbackTake(s, o) }
+}
+fn sysDropReadback(*DevState s, *ReadbackObj o) unsafe {
+    match s[0].backend { Vulkan => vkDropReadback(s, o), D3D12 => d12DropReadback(s, o), _ => d3dDropReadback(s, o) }
+}
 fn sysGenerateMipmaps(*DevState s, *ImageObj o) unsafe {
     match s[0].backend { Vulkan => vkGenerateMipmaps(s, o), D3D12 => d12GenerateMipmaps(s, o), _ => d3dGenerateMipmaps(s, o) }
 }

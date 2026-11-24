@@ -680,6 +680,21 @@ struct VkCommandBufferInheritanceRenderingInfo {
     u32 samples;
 }
 
+struct VkImageCopy {
+    VkImageSubresourceLayers src;
+    [3]i32 srcOffset;
+    VkImageSubresourceLayers dst;
+    [3]i32 dstOffset;
+    VkExtent3D extent;
+}
+
+// VkReadback is a readback's host-visible buffer and the submission that
+// copies into it.
+struct VkReadback {
+    VkMem buf;
+    u64 serial;
+}
+
 struct VkBufferImageCopy {
     u64 bufferOffset;
     u32 rowLength;
@@ -856,6 +871,8 @@ struct Vk {
     extern c fn(*u8, *VkFlagsCreateInfo, *u8, *u64) : i32 createFence;
     extern c fn(*u8, u64, *u8) destroyFence;
     extern c fn(*u8, u32, *u64, u32, u64) : i32 waitForFences;
+    extern c fn(*u8, u64) : i32 getFenceStatus;
+    extern c fn(*u8, u64, i32, u64, i32, u32, *VkImageCopy) cmdCopyImage;
     extern c fn(*u8, u32, *u64) : i32 resetFences;
     extern c fn(*u8, *VkBufferCreateInfo, *u8, *u64) : i32 createBuffer;
     extern c fn(*u8, u64, *u8) destroyBuffer;
@@ -949,6 +966,9 @@ struct Vk {
     [2]u64 acquiredSem;     // per frame in flight
     [2]u64 fences;
     [2]bool submitted;      // the slot's fence will be signaled
+    u64 submits;            // frame command buffers submitted so far
+    [2]u64 slotSerial;      // which of them each slot's fence signals
+    u64 doneSerial;         // the last one known to have finished
     int slot;               // the frame in flight being recorded
     bool open;              // its command buffer is recording
     bool uploads;           // copies recorded since the last pass
@@ -1313,6 +1333,8 @@ fn vkLoadDevice(*Vk v, bool headless, ref str missing) unsafe {
     v[0].createFence = vkDev(v, "vkCreateFence", ref missing);
     v[0].destroyFence = vkDev(v, "vkDestroyFence", ref missing);
     v[0].waitForFences = vkDev(v, "vkWaitForFences", ref missing);
+    v[0].getFenceStatus = vkDev(v, "vkGetFenceStatus", ref missing);
+    v[0].cmdCopyImage = vkDev(v, "vkCmdCopyImage", ref missing);
     v[0].resetFences = vkDev(v, "vkResetFences", ref missing);
     v[0].createBuffer = vkDev(v, "vkCreateBuffer", ref missing);
     v[0].destroyBuffer = vkDev(v, "vkDestroyBuffer", ref missing);
@@ -1667,6 +1689,7 @@ fn vkFrame(*Vk v) unsafe {
         v[0].waitForFences(dev, 1, mem.addr(v[0].fences[f]), 1, VK_WHOLE);
         v[0].resetFences(dev, 1, mem.addr(v[0].fences[f]));
         v[0].submitted[f] = false;
+        if v[0].slotSerial[f] > v[0].doneSerial { v[0].doneSerial = v[0].slotSerial[f]; }
         if v[0].timed[f] { vkReadTimestamps(v, f); }
     }
     v[0].timed[f] = false;
@@ -2203,6 +2226,23 @@ fn vkReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
 // bytes it copied into rb, which it frees. Recording goes on in the
 // same slot.
 fn vkReadBack(*Vk v, VkMem rb, int n) : List<u8> ! GfxError unsafe {
+    match vkSubmitWait(v) {
+        Ok => {},
+        Err(e) => {
+            vkDoomMem(v, rb);
+            return e;
+        },
+    }
+    var out = List<u8>.withCapacity(n);
+    for k in 0..n { ref out.push(rb.map[k]); }
+    v[0].destroyBuffer(v[0].device, rb.buf, mem.null<u8>());
+    v[0].freeMemory(v[0].device, rb.mem, mem.null<u8>());
+    out
+}
+
+// vkSubmitWait submits the frame recorded so far and waits for it.
+// Recording goes on in the same slot.
+fn vkSubmitWait(*Vk v) : void ! GfxError unsafe {
     let f = v[0].slot;
     let cb = v[0].cmd[f];
     v[0].endCommandBuffer(cb);
@@ -2214,16 +2254,157 @@ fn vkReadBack(*Vk v, VkMem rb, int n) : List<u8> ! GfxError unsafe {
     let r = v[0].queueSubmit(v[0].queue, 1, mem.addr(si), v[0].fences[f]);
     v[0].submitted[f] = true;
     v[0].open = false;
-    if r != 0 {
-        vkDoomMem(v, rb);
-        return GfxError.Failed("vkQueueSubmit failed (VkResult {r})");
-    }
+    v[0].submits += 1;
+    v[0].slotSerial[f] = v[0].submits;
+    if r != 0 { return GfxError.Failed("vkQueueSubmit failed (VkResult {r})"); }
     v[0].waitForFences(v[0].device, 1, mem.addr(v[0].fences[f]), 1, VK_WHOLE);
-    var out = List<u8>.withCapacity(n);
-    for k in 0..n { ref out.push(rb.map[k]); }
-    v[0].destroyBuffer(v[0].device, rb.buf, mem.null<u8>());
-    v[0].freeMemory(v[0].device, rb.mem, mem.null<u8>());
+    v[0].doneSerial = v[0].submits;
+}
+
+// vkFinish submits what is recorded and waits for everything submitted.
+fn vkFinish(*DevState s) : void ! GfxError unsafe {
+    let v = vkState(s);
+    if v[0].open {
+        if v[0].acquired { return GfxError.Invalid("reading back after a pass into the window: commit() first"); }
+        return vkSubmitWait(v);
+    }
+    for f in 0..VK_FRAMES {
+        if v[0].submitted[f] { v[0].waitForFences(v[0].device, 1, mem.addr(v[0].fences[f]), 1, VK_WHOLE); }
+    }
+    v[0].doneSerial = v[0].submits;
+}
+
+// vkRegionCopy is a buffer-image copy of region r, tightly packed from
+// offset.
+fn vkRegionCopy(ImageRegion r, int offset) : VkBufferImageCopy {
+    VkBufferImageCopy {
+        bufferOffset: u64(offset), rowLength: 0, imageHeight: 0,
+        layers: VkImageSubresourceLayers { aspectMask: 1, mipLevel: u32.wrap(r.level), baseArrayLayer: u32.wrap(r.layer), layerCount: 1 },
+        offset: [i32.wrap(r.x), i32.wrap(r.y), 0], extent: VkExtent3D { width: u32.wrap(r.width), height: u32.wrap(r.height), depth: 1 },
+    }
+}
+
+// vkUpdateRegion records a copy of data into region r of an image.
+fn vkUpdateRegion(*DevState s, *ImageObj o, ImageRegion r, Slice<u8> data) unsafe {
+    let v = vkState(s);
+    vkFrame(v);
+    let cb = v[0].cmd[v[0].slot];
+    let i = mem.cast<VkImgObj>(o[0].be);
+    var u64 sb = 0;
+    let off = vkStage(v, data.len(), ref sb);
+    mem.copy(vkStagePtr(v, off), data.data(), data.len());
+    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_READ, LAYOUT_TRANSFER_DST, ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_WRITE,
+        STAGE_SHADERS | STAGE_TRANSFER | STAGE_COLOR_OUTPUT, STAGE_TRANSFER);
+    var region = vkRegionCopy(r, off);
+    v[0].cmdCopyBufferToImage(cb, sb, i[0].image, LAYOUT_TRANSFER_DST, 1, mem.addr(region));
+    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_TRANSFER_DST, LAYOUT_READ, ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS);
+}
+
+// vkCopyImage records a copy of region r of image a into image b at t;
+// within one image, both sides are in the GENERAL layout.
+fn vkCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion t) unsafe {
+    let v = vkState(s);
+    vkFrame(v);
+    let cb = v[0].cmd[v[0].slot];
+    let x = mem.cast<VkImgObj>(a[0].be);
+    let y = mem.cast<VkImgObj>(b[0].be);
+    let same = x[0].image == y[0].image;
+    let i32 srcLayout = same ? 1 : LAYOUT_TRANSFER_SRC;
+    let i32 dstLayout = same ? 1 : LAYOUT_TRANSFER_DST;
+    let u32 written = ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE;
+    let u32 before = STAGE_SHADERS | STAGE_TRANSFER | STAGE_COLOR_OUTPUT;
+    vkImageBarrier(v, cb, x[0].image, 1, LAYOUT_READ, srcLayout, written, ACCESS_TRANSFER_READ | (same ? ACCESS_TRANSFER_WRITE : 0), before, STAGE_TRANSFER);
+    if !same { vkImageBarrier(v, cb, y[0].image, 1, LAYOUT_READ, dstLayout, written, ACCESS_TRANSFER_WRITE, before, STAGE_TRANSFER); }
+    var c = VkImageCopy {
+        src: VkImageSubresourceLayers { aspectMask: 1, mipLevel: u32.wrap(r.level), baseArrayLayer: u32.wrap(r.layer), layerCount: 1 },
+        srcOffset: [i32.wrap(r.x), i32.wrap(r.y), 0],
+        dst: VkImageSubresourceLayers { aspectMask: 1, mipLevel: u32.wrap(t.level), baseArrayLayer: u32.wrap(t.layer), layerCount: 1 },
+        dstOffset: [i32.wrap(t.x), i32.wrap(t.y), 0],
+        extent: VkExtent3D { width: u32.wrap(r.width), height: u32.wrap(r.height), depth: 1 },
+    };
+    v[0].cmdCopyImage(cb, x[0].image, srcLayout, y[0].image, dstLayout, 1, mem.addr(c));
+    vkImageBarrier(v, cb, x[0].image, 1, srcLayout, LAYOUT_READ, ACCESS_TRANSFER_READ | ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS);
+    if !same { vkImageBarrier(v, cb, y[0].image, 1, dstLayout, LAYOUT_READ, ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS); }
+}
+
+// vkReadImageAsync records a copy of region r of an image into a
+// host-visible buffer, filled by the frame's next submission.
+fn vkReadImageAsync(*DevState s, ref ReadbackObj rb, *ImageObj o, ImageRegion r) : void ! GfxError unsafe {
+    let v = vkState(s);
+    let buf = vkMakeBuffer(v, rb.size, 2, true)?;        // TRANSFER_DST
+    vkFrame(v);
+    let cb = v[0].cmd[v[0].slot];
+    let i = mem.cast<VkImgObj>(o[0].be);
+    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_READ, LAYOUT_TRANSFER_SRC, ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_READ,
+        STAGE_COLOR_OUTPUT | STAGE_TRANSFER, STAGE_TRANSFER);
+    var region = vkRegionCopy(r, 0);
+    v[0].cmdCopyImageToBuffer(cb, i[0].image, LAYOUT_TRANSFER_SRC, buf.buf, 1, mem.addr(region));
+    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_TRANSFER_SRC, LAYOUT_READ, 0, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS);
+    vkMemoryBarrier(v, cb, ACCESS_TRANSFER_WRITE, ACCESS_HOST_READ, STAGE_TRANSFER, STAGE_HOST);
+    vkNewReadback(v, ref rb, buf);
+}
+
+fn vkNewReadback(*Vk v, ref ReadbackObj rb, VkMem buf) unsafe {
+    let x = mem.cast<VkReadback>(calloc(1, sizeof(VkReadback)));
+    x[0] = VkReadback { buf: buf, serial: v[0].submits + 1 };
+    rb.be = mem.cast<u8>(x);
+}
+
+// vkReadBufferAsync records a copy of n bytes of a buffer from offset, as
+// vkReadImageAsync does.
+fn vkReadBufferAsync(*DevState s, ref ReadbackObj rb, *BufferObj o, int offset, int n) : void ! GfxError unsafe {
+    let v = vkState(s);
+    let buf = vkMakeBuffer(v, n, 2, true)?;
+    vkFrame(v);
+    let cb = v[0].cmd[v[0].slot];
+    let b = mem.cast<VkBufObj>(o[0].be);
+    let from = o[0].dynamic ? b[0].copies[b[0].active].buf : b[0].copies[0].buf;
+    vkMemoryBarrier(v, cb, ACCESS_SHADER_WRITE | ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_READ, STAGE_SHADERS | STAGE_TRANSFER, STAGE_TRANSFER);
+    var region = VkBufferCopy { src: u64(offset), dst: 0, size: u64(n) };
+    v[0].cmdCopyBuffer(cb, from, buf.buf, 1, mem.addr(region));
+    vkMemoryBarrier(v, cb, ACCESS_TRANSFER_WRITE, ACCESS_HOST_READ, STAGE_TRANSFER, STAGE_HOST);
+    vkNewReadback(v, ref rb, buf);
+}
+
+// vkReadbackReady reports whether the submission that fills a readback
+// has finished, asking the fences without waiting.
+fn vkReadbackReady(*DevState s, *ReadbackObj o) : bool unsafe {
+    let v = vkState(s);
+    let x = mem.cast<VkReadback>(o[0].be);
+    if v[0].doneSerial >= x[0].serial { return true; }
+    if x[0].serial > v[0].submits { return false; }
+    for f in 0..VK_FRAMES {
+        // a queue finishes its submissions in order
+        if v[0].submitted[f] && v[0].slotSerial[f] >= x[0].serial && v[0].getFenceStatus(v[0].device, v[0].fences[f]) == 0 {
+            if v[0].slotSerial[f] > v[0].doneSerial { v[0].doneSerial = v[0].slotSerial[f]; }
+            return true;
+        }
+    }
+    false
+}
+
+fn vkReadbackTake(*DevState s, *ReadbackObj o) : List<u8> ! GfxError unsafe {
+    let v = vkState(s);
+    let x = mem.cast<VkReadback>(o[0].be);
+    if !vkReadbackReady(s, o) {
+        if x[0].serial > v[0].submits { return GfxError.Invalid("takeReadback before the frame that copies it is committed: commit() first"); }
+        for f in 0..VK_FRAMES {
+            if v[0].submitted[f] && v[0].slotSerial[f] >= x[0].serial {
+                v[0].waitForFences(v[0].device, 1, mem.addr(v[0].fences[f]), 1, VK_WHOLE);
+                if v[0].slotSerial[f] > v[0].doneSerial { v[0].doneSerial = v[0].slotSerial[f]; }
+            }
+        }
+    }
+    var out = List<u8>.withCapacity(o[0].size);
+    for k in 0..o[0].size { ref out.push(x[0].buf.map[k]); }
     out
+}
+
+fn vkDropReadback(*DevState s, *ReadbackObj o) unsafe {
+    let v = vkState(s);
+    let x = mem.cast<VkReadback>(o[0].be);
+    vkDoomMem(v, x[0].buf);
+    free(o[0].be);
 }
 
 fn vkReadBuffer(*DevState s, *BufferObj o) : List<u8> ! GfxError unsafe {
@@ -3193,6 +3374,8 @@ fn vkCommit(*DevState s) unsafe {
     v[0].queueSubmit(v[0].queue, 1, mem.addr(si), v[0].fences[f]);
     v[0].submitted[f] = true;
     v[0].open = false;
+    v[0].submits += 1;
+    v[0].slotSerial[f] = v[0].submits;
     if acquired {
         var sc = v[0].swapchain;
         var u32 ii = v[0].imageIndex;

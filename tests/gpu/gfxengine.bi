@@ -3,7 +3,8 @@
 // operations, write masks, blend constants and alpha to coverage;
 // depth-only passes, separate depth load actions and depth bias;
 // screen-space derivatives; comparison samplers; several color targets;
-// more pixel formats and sampler state; cube and array images. Each
+// more pixel formats and sampler state; cube and array images; image
+// region updates, copies and readbacks, sync and async. Each
 // check prints "ok <what>" or "FAIL <what>"; "skip: <why>" when no
 // backend opens.
 import std.gfx;
@@ -570,6 +571,82 @@ fn layerChecks(gfx.Device dev) {
     check(ta.sample(smp, vec2(0.5, 0.75), 2).x == 5.0 && ta.load(ivec2(0, 0), 1).x == 2.0 && ta.size() == ivec3(1, 2, 3), "Texture2DArray on the CPU");
 }
 
+// solid is w x h texels of color c, rows of stride bytes (0: tight).
+fn solid(int w, int h, [4]int c, int stride = 0) : List<u8> {
+    let pitch = stride == 0 ? w * 4 : stride;
+    var b = List<u8>();
+    for y in 0..h {
+        rgba8(ref b, w, c);
+        for i in (w * 4)..pitch { ref b.push(0); }
+    }
+    b
+}
+
+fn regionChecks(gfx.Device dev) {
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let black = [0, 0, 0, 255];
+    let a = dev.image({ width: 4, height: 4, data: solid(4, 4, black).asSlice() }).expect("image");
+    let padded = solid(2, 2, red, 12);
+    dev.updateImageRegion(a, { x: 1, y: 1, width: 2, height: 2 }, padded.asSlice(), 12);
+    let px = dev.readImage(a).expect("readImage");
+    check(pixel(px, 4, 0, 0) == black && pixel(px, 4, 1, 1) == red && pixel(px, 4, 2, 2) == red && pixel(px, 4, 3, 3) == black && pixel(px, 4, 3, 1) == black,
+        "updateImageRegion writes its rectangle, rows stride bytes apart");
+    let part = dev.readImageRegion(a, { x: 1, y: 1, width: 2, height: 2 }).expect("readImageRegion");
+    check(part.len() == 16 && pixel(part, 2, 0, 0) == red && pixel(part, 2, 1, 1) == red, "readImageRegion reads its rectangle");
+
+    let b = dev.image({ width: 4, height: 4, data: solid(4, 4, blue).asSlice() }).expect("image");
+    dev.copyImage(a, { x: 1, y: 1, width: 2, height: 2 }, b, { x: 0, y: 2 });
+    let bp = dev.readImage(b).expect("readImage");
+    check(pixel(bp, 4, 0, 2) == red && pixel(bp, 4, 1, 3) == red && pixel(bp, 4, 2, 2) == blue && pixel(bp, 4, 0, 1) == blue, "copyImage copies a rectangle between images");
+
+    var layers = solid(2, 2, red);
+    for x in solid(2, 2, blue) { ref layers.push(x); }
+    let arr = dev.image({ width: 2, height: 2, kind: .D2Array, layers: 2, data: layers.asSlice() }).expect("array image");
+    dev.copyImage(arr, { width: 1, height: 1, layer: 0 }, arr, { x: 1, y: 1, layer: 1 });
+    let l1 = dev.readImageRegion(arr, { layer: 1 }).expect("readImageRegion");
+    check(pixel(l1, 2, 1, 1) == red && pixel(l1, 2, 0, 0) == blue, "copyImage between layers of one image");
+
+    let mipped = dev.image({ width: 4, height: 4, mipLevels: 3, data: solid(4, 4, black).asSlice() }).expect("mipmapped image");
+    dev.updateImageRegion(mipped, { level: 1 }, solid(2, 2, blue).asSlice());
+    let m1 = dev.readImageRegion(mipped, { level: 1 }).expect("readImageRegion");
+    let m0 = dev.readImageRegion(mipped, { width: 1, height: 1 }).expect("readImageRegion");
+    check(m1.len() == 16 && pixel(m1, 2, 1, 1) == blue && pixel(m0, 1, 0, 0) == black, "updateImageRegion and readImageRegion of a mip level");
+
+    // asynchronous readback of a render target a pass cleared
+    let rt = target(dev, 4, 4);
+    dev.beginPass({ color: rt, clear: gfx.rgb(0.0, 1.0, 0.0) });
+    dev.endPass();
+    let rb = dev.readImageAsync(rt, { x: 2, y: 2 }).expect("readImageAsync");
+    dev.commit();
+    var frames = 0;
+    while !dev.readbackReady(rb) && frames < 1000 {
+        dev.commit();
+        frames += 1;
+    }
+    let got = dev.takeReadback(rb).expect("takeReadback");
+    check(got.len() == 16 && pixel(got, 2, 1, 1) == [0, 255, 0, 255], "readImageAsync arrives after commit ({frames} more frames)");
+    check(dev.takeReadback(rb).isErr() && !dev.readbackReady(rb), "a readback is taken once");
+
+    let rb2 = dev.readImageAsync(a).expect("readImageAsync");
+    dev.commit();
+    let all = dev.takeReadback(rb2).expect("takeReadback");
+    check(all.len() == 64 && pixel(all, 4, 1, 1) == red, "takeReadback waits for the GPU");
+
+    var words = List<u32>();
+    for i in 0..8 { ref words.push(u32(i * 10)); }
+    let sb = dev.buffer({ usage: .Storage, data: gfx.bytes(words) }).expect("storage buffer");
+    let rb3 = dev.readBufferAsync(sb, 8, 12).expect("readBufferAsync");
+    dev.commit();
+    let bytes = dev.takeReadback(rb3).expect("takeReadback");
+    check(bytes.len() == 12 && bytes[0] == 20 && bytes[4] == 30 && bytes[8] == 40, "readBufferAsync reads a range of a buffer");
+
+    check(dev.readImageRegion(a, { x: 3, y: 3, width: 2, height: 1 }).isErr() && dev.readImageRegion(a, { level: 1 }).isErr()
+        && dev.readImageAsync(a, { layer: 1 }).isErr() && dev.readBufferAsync(sb, 0, 64).isErr(), "regions outside the image or buffer are refused");
+    for img in [a, b, arr, mipped, rt] { dev.destroyImage(img); }
+    dev.destroyBuffer(sb);
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -587,5 +664,6 @@ fn main() {
     formatChecks(dev);
     samplerChecks(dev);
     layerChecks(dev);
+    regionChecks(dev);
     dev.close();
 }

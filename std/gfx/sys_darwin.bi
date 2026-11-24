@@ -583,6 +583,106 @@ fn sysReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     out
 }
 
+fn mtlOrigin(ImageRegion r) : MTLOrigin { MTLOrigin { x: u64(r.x), y: u64(r.y), z: 0 } }
+fn mtlSizeOf(ImageRegion r) : MTLSize { MTLSize { w: u64(r.width), h: u64(r.height), d: 1 } }
+
+// sysUpdateRegion copies data into the region from a staging buffer in a
+// blit encoder, in order with the frame's passes.
+fn sysUpdateRegion(*DevState s, *ImageObj o, ImageRegion r, Slice<u8> data) unsafe {
+    let m = mtlState(s);
+    let staging = mtlBuffer(m, data.len(), data).expect("gfx: Metal staging buffer");
+    mtlFrame(m);
+    let blit = objc.call(m[0].cmd, "blitCommandEncoder");
+    let row = rowBytes(o[0].format, r.width);
+    objc.send<extern c fn(*u8, *u8, *u8, u64, u64, u64, MTLSize, *u8, u64, u64, MTLOrigin)>()(blit,
+        objc.sel("copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:"),
+        staging.buf, 0, u64(row), u64(data.len()), mtlSizeOf(r), o[0].be, u64(r.layer), u64(r.level), mtlOrigin(r));
+    objc.call(blit, "endEncoding");
+    mtlDoomObj(m, staging.buf);
+}
+
+fn sysCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion t) unsafe {
+    let m = mtlState(s);
+    mtlFrame(m);
+    let blit = objc.call(m[0].cmd, "blitCommandEncoder");
+    objc.send<extern c fn(*u8, *u8, *u8, u64, u64, MTLOrigin, MTLSize, *u8, u64, u64, MTLOrigin)>()(blit,
+        objc.sel("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:"),
+        a[0].be, u64(r.layer), u64(r.level), mtlOrigin(r), mtlSizeOf(r), b[0].be, u64(t.layer), u64(t.level), mtlOrigin(t));
+    objc.call(blit, "endEncoding");
+}
+
+// MtlReadback is a readback: a shared buffer a blit copies into, and the
+// command buffer (retained) that does it.
+struct MtlReadback {
+    *u8 buf;
+    *u8 cmd;
+}
+
+fn mtlNewReadback(*Mtl m, ref ReadbackObj rb, *u8 buf) unsafe {
+    let x = mem.cast<MtlReadback>(calloc(1, sizeof(MtlReadback)));
+    x[0] = MtlReadback { buf: buf, cmd: objc.call(m[0].cmd, "retain") };
+    rb.be = mem.cast<u8>(x);
+}
+
+fn sysReadImageAsync(*DevState s, ref ReadbackObj rb, *ImageObj o, ImageRegion r) : void ! GfxError unsafe {
+    let m = mtlState(s);
+    let buf = mtlBuffer(m, rb.size, noBytes())?;
+    mtlFrame(m);
+    let blit = objc.call(m[0].cmd, "blitCommandEncoder");
+    objc.send<extern c fn(*u8, *u8, *u8, u64, u64, MTLOrigin, MTLSize, *u8, u64, u64, u64)>()(blit,
+        objc.sel("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:"),
+        o[0].be, u64(r.layer), u64(r.level), mtlOrigin(r), mtlSizeOf(r), buf.buf, 0, u64(rowBytes(o[0].format, r.width)), u64(rb.size));
+    objc.call(blit, "endEncoding");
+    mtlNewReadback(m, ref rb, buf.buf);
+}
+
+fn sysReadBufferAsync(*DevState s, ref ReadbackObj rb, *BufferObj o, int offset, int n) : void ! GfxError unsafe {
+    let m = mtlState(s);
+    let buf = mtlBuffer(m, n, noBytes())?;
+    mtlFrame(m);
+    let b = mem.cast<MtlBuf>(o[0].be);
+    let blit = objc.call(m[0].cmd, "blitCommandEncoder");
+    objc.send<extern c fn(*u8, *u8, *u8, u64, *u8, u64, u64)>()(blit, objc.sel("copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:"),
+        b[0].copies[b[0].active].buf, u64(offset), buf.buf, 0, u64(n));
+    objc.call(blit, "endEncoding");
+    mtlNewReadback(m, ref rb, buf.buf);
+}
+
+fn sysFinish(*DevState s) : void ! GfxError unsafe {
+    let m = mtlState(s);
+    if m[0].open {
+        if !mem.isNull(m[0].drawable) { return GfxError.Invalid("reading back after a pass into the window: commit() first"); }
+        mtlFinish(m);
+    }
+    for f in 0..MTL_FRAMES {
+        if !mem.isNull(m[0].last[f]) { objc.call(m[0].last[f], "waitUntilCompleted"); }
+    }
+}
+
+// mtlStatus is a command buffer's MTLCommandBufferStatus: 2 committed,
+// 4 completed.
+fn mtlStatus(*u8 cmd) : u64 unsafe { objc.send<extern c fn(*u8, *u8) : u64>()(cmd, objc.sel("status")) }
+
+fn sysReadbackReady(*DevState s, *ReadbackObj o) : bool unsafe { mtlStatus(mem.cast<MtlReadback>(o[0].be)[0].cmd) >= 4 }
+
+fn sysReadbackTake(*DevState s, *ReadbackObj o) : List<u8> ! GfxError unsafe {
+    let x = mem.cast<MtlReadback>(o[0].be);
+    if mtlStatus(x[0].cmd) < 2 { return GfxError.Invalid("takeReadback before the frame that copies it is committed: commit() first"); }
+    objc.call(x[0].cmd, "waitUntilCompleted");
+    let p = objc.call(x[0].buf, "contents");
+    var out = List<u8>.withCapacity(o[0].size);
+    for k in 0..o[0].size { ref out.push(p[k]); }
+    out
+}
+
+fn sysDropReadback(*DevState s, *ReadbackObj o) unsafe {
+    let m = mtlState(s);
+    let x = mem.cast<MtlReadback>(o[0].be);
+    objc.call(x[0].cmd, "release");
+    mtlDoomObj(m, x[0].buf);
+    free(o[0].be);
+}
+
 fn sysSampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
     let m = mtlState(s);
     let sd = objc.call(objc.call(objc.cls("MTLSamplerDescriptor"), "alloc"), "init");

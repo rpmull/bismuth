@@ -1611,6 +1611,154 @@ fn d12ReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     out
 }
 
+fn d12Sub(*D12Img x, ImageRegion r) : u32 unsafe { u32.wrap(r.level + r.layer * x[0].levels) }
+
+fn d12UpdateRegion(*DevState s, *ImageObj o, ImageRegion r, Slice<u8> data) unsafe {
+    let d = d12State(s);
+    d12Frame(d);
+    let x = mem.cast<D12Img>(o[0].be);
+    let row = rowBytes(o[0].format, r.width);
+    let rows = rowCount(o[0].format, r.height);
+    let pitch = (row + 255) & -256;
+    var src = mem.null<u8>();
+    let off = d12Stage(d, pitch * rows, ref src);
+    let base = mem.offset(d[0].upload[d[0].slot].map, off);
+    for y in 0..rows { mem.copy(mem.offset(base, y * pitch), mem.offset(data.data(), y * row), row); }
+    let sub = d12Sub(x, r);
+    d12SubBarrier(d, x[0].res, sub, ST_SHADER_READ, ST_COPY_DEST);
+    var dst = D12CopyLoc { res: x[0].res, kind: 0, offset: u64(sub), format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
+    var from = D12CopyLoc {
+        res: src, kind: 1, offset: u64(off), format: x[0].format, width: u32.wrap(r.width), height: u32.wrap(r.height), depth: 1, rowPitch: u32.wrap(pitch),
+    };
+    let ListCopyTexture ct = com(d[0].list, 16);
+    ct(d[0].list, mem.addr(dst), u32.wrap(r.x), u32.wrap(r.y), 0, mem.addr(from), mem.null<u8>());
+    d12SubBarrier(d, x[0].res, sub, ST_COPY_DEST, ST_SHADER_READ);
+}
+
+fn d12CopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion t) unsafe {
+    let d = d12State(s);
+    d12Frame(d);
+    let x = mem.cast<D12Img>(a[0].be);
+    let y = mem.cast<D12Img>(b[0].be);
+    let ss = d12Sub(x, r);
+    let ds = d12Sub(y, t);
+    d12SubBarrier(d, x[0].res, ss, ST_SHADER_READ, ST_COPY_SOURCE);
+    d12SubBarrier(d, y[0].res, ds, ST_SHADER_READ, ST_COPY_DEST);
+    var dst = D12CopyLoc { res: y[0].res, kind: 0, offset: u64(ds), format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
+    var src = D12CopyLoc { res: x[0].res, kind: 0, offset: u64(ss), format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
+    var box = d3d11.Box { left: u32.wrap(r.x), top: u32.wrap(r.y), front: 0, right: u32.wrap(r.x + r.width), bottom: u32.wrap(r.y + r.height), back: 1 };
+    let ListCopyTexture ct = com(d[0].list, 16);
+    ct(d[0].list, mem.addr(dst), u32.wrap(t.x), u32.wrap(t.y), 0, mem.addr(src), mem.cast<u8>(mem.addr(box)));
+    d12SubBarrier(d, x[0].res, ss, ST_COPY_SOURCE, ST_SHADER_READ);
+    d12SubBarrier(d, y[0].res, ds, ST_COPY_DEST, ST_SHADER_READ);
+}
+
+// D12Readback is a readback: a readback-heap buffer the copy goes into
+// (rows of row bytes at pitch), filled once the fence reaches value; or
+// the bytes themselves when they were on the CPU already.
+struct D12Readback {
+    *u8 res;
+    u64 value;
+    int row;
+    int rows;
+    int pitch;
+    *u8 bytes;
+}
+
+fn d12NewReadback(ref ReadbackObj rb, D12Readback x) unsafe {
+    let p = mem.cast<D12Readback>(calloc(1, sizeof(D12Readback)));
+    p[0] = x;
+    rb.be = mem.cast<u8>(p);
+}
+
+fn d12ReadImageAsync(*DevState s, ref ReadbackObj rb, *ImageObj o, ImageRegion r) : void ! GfxError unsafe {
+    let d = d12State(s);
+    let x = mem.cast<D12Img>(o[0].be);
+    let row = rowBytes(o[0].format, r.width);
+    let rows = rowCount(o[0].format, r.height);
+    let pitch = (row + 255) & -256;
+    let res = d12Resource(d, 3, d12BufferDesc(pitch * rows), ST_COPY_DEST, mem.null<D12ClearValue>())?;
+    d12Frame(d);
+    let sub = d12Sub(x, r);
+    d12SubBarrier(d, x[0].res, sub, ST_SHADER_READ, ST_COPY_SOURCE);
+    var dst = D12CopyLoc {
+        res: res, kind: 1, offset: 0, format: x[0].format, width: u32.wrap(r.width), height: u32.wrap(r.height), depth: 1, rowPitch: u32.wrap(pitch),
+    };
+    var src = D12CopyLoc { res: x[0].res, kind: 0, offset: u64(sub), format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
+    var box = d3d11.Box { left: u32.wrap(r.x), top: u32.wrap(r.y), front: 0, right: u32.wrap(r.x + r.width), bottom: u32.wrap(r.y + r.height), back: 1 };
+    let ListCopyTexture ct = com(d[0].list, 16);
+    ct(d[0].list, mem.addr(dst), 0, 0, 0, mem.addr(src), mem.cast<u8>(mem.addr(box)));
+    d12SubBarrier(d, x[0].res, sub, ST_COPY_SOURCE, ST_SHADER_READ);
+    d12NewReadback(ref rb, D12Readback { res: res, value: d[0].fenceValue + 1, row: row, rows: rows, pitch: pitch, bytes: mem.null<u8>() });
+}
+
+fn d12ReadBufferAsync(*DevState s, ref ReadbackObj rb, *BufferObj o, int offset, int n) : void ! GfxError unsafe {
+    let d = d12State(s);
+    let b = mem.cast<D12Buf>(o[0].be);
+    if o[0].dynamic {
+        // the GPU only reads dynamic buffers: their bytes are the last update's
+        let bytes = calloc(n, 1);
+        mem.copy(bytes, mem.offset(b[0].copies[b[0].active].map, offset), n);
+        d12NewReadback(ref rb, D12Readback { res: mem.null<u8>(), value: 0, row: n, rows: 1, pitch: n, bytes: bytes });
+        return;
+    }
+    let res = d12Resource(d, 3, d12BufferDesc(n), ST_COPY_DEST, mem.null<D12ClearValue>())?;
+    d12Frame(d);
+    let was = b[0].state;
+    d12BufState(d, b, ST_COPY_SOURCE);
+    let ListCopyBuffer cb = com(d[0].list, 15);
+    cb(d[0].list, res, 0, b[0].copies[0].res, u64(offset), u64(n));
+    d12BufState(d, b, was);
+    d12NewReadback(ref rb, D12Readback { res: res, value: d[0].fenceValue + 1, row: n, rows: 1, pitch: n, bytes: mem.null<u8>() });
+}
+
+fn d12Finish(*DevState s) : void ! GfxError unsafe {
+    let d = d12State(s);
+    if d[0].open {
+        if d[0].acquired { return GfxError.Invalid("reading back after a pass into the window: commit() first"); }
+        d12Submit(d);
+    }
+    d12WaitValue(d, d[0].fenceValue);
+}
+
+fn d12ReadbackReady(*DevState s, *ReadbackObj o) : bool unsafe {
+    let d = d12State(s);
+    let x = mem.cast<D12Readback>(o[0].be);
+    if mem.isNull(x[0].res) { return true; }
+    if x[0].value > d[0].fenceValue { return false; }
+    let ComGetU64 done = com(d[0].fence, 8);
+    done(d[0].fence) >= x[0].value
+}
+
+fn d12ReadbackTake(*DevState s, *ReadbackObj o) : List<u8> ! GfxError unsafe {
+    let d = d12State(s);
+    let x = mem.cast<D12Readback>(o[0].be);
+    var out = List<u8>.withCapacity(o[0].size);
+    if mem.isNull(x[0].res) {
+        for k in 0..o[0].size { ref out.push(x[0].bytes[k]); }
+        return out;
+    }
+    if x[0].value > d[0].fenceValue { return GfxError.Invalid("takeReadback before the frame that copies it is committed: commit() first"); }
+    d12WaitValue(d, x[0].value);
+    var p = mem.null<u8>();
+    let ResMap map = com(x[0].res, 8);
+    let h = map(x[0].res, 0, mem.null<u8>(), mem.addr(p));
+    if h < 0 { return GfxError.Failed("Map (readback) failed ({hr(h)})"); }
+    for y in 0..x[0].rows {
+        let r = mem.offset(p, y * x[0].pitch);
+        for i in 0..x[0].row { ref out.push(r[i]); }
+    }
+    out
+}
+
+fn d12DropReadback(*DevState s, *ReadbackObj o) unsafe {
+    let d = d12State(s);
+    let x = mem.cast<D12Readback>(o[0].be);
+    if !mem.isNull(x[0].res) { d12DoomObj(d, x[0].res); }
+    if !mem.isNull(x[0].bytes) { free(x[0].bytes); }
+    free(o[0].be);
+}
+
 fn d12Supports(*DevState s, PixelFormat f, bool target) : bool unsafe {
     let d = d12State(s);
     // D3D12_FEATURE_DATA_FORMAT_SUPPORT: format, Support1, Support2

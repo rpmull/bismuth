@@ -687,6 +687,128 @@ fn d3dReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     out
 }
 
+// d3dRegionBox is region r as a box, and its subresource in an image
+// of mips levels.
+fn d3dRegionBox(ImageRegion r) : d3d11.Box {
+    d3d11.Box { left: u32.wrap(r.x), top: u32.wrap(r.y), front: 0, right: u32.wrap(r.x + r.width), bottom: u32.wrap(r.y + r.height), back: 1 }
+}
+
+fn d3dSub(ImageRegion r, int mips) : u32 { u32.wrap(r.level + r.layer * mips) }
+
+fn d3dUpdateRegion(*DevState s, *ImageObj o, ImageRegion r, Slice<u8> data) unsafe {
+    let d = d3d11State(s);
+    let x = mem.cast<D3D11Img>(o[0].be);
+    var b = d3dRegionBox(r);
+    let d3d11.UpdateSubresourceFn up = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UPDATESUBRESOURCE);
+    up(d[0].ctx, x[0].tex, d3dSub(r, o[0].mipLevels), mem.addr(b), data.data(), u32.wrap(rowBytes(o[0].format, r.width)), 0);
+}
+
+fn d3dCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion t) unsafe {
+    let d = d3d11State(s);
+    var box = d3dRegionBox(r);
+    let d3d11.CopySubresourceRegionFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYSUBRESOURCEREGION);
+    cp(d[0].ctx, mem.cast<D3D11Img>(b[0].be)[0].tex, d3dSub(t, b[0].mipLevels), u32.wrap(t.x), u32.wrap(t.y), 0,
+        mem.cast<D3D11Img>(a[0].be)[0].tex, d3dSub(r, a[0].mipLevels), mem.addr(box));
+}
+
+// D3D11Readback is a readback: a staging resource the copy went into
+// (rows of row bytes, rows of them, at the mapped pitch), or the bytes
+// themselves when there was nothing on the GPU to copy.
+struct D3D11Readback {
+    *u8 staging;
+    int row;
+    int rows;
+    *u8 bytes;
+}
+
+fn d3dReadImageAsync(*DevState s, ref ReadbackObj rb, *ImageObj o, ImageRegion r) : void ! GfxError unsafe {
+    let d = d3d11State(s);
+    var desc = d3d11.Texture2DDesc {
+        width: u32.wrap(r.width), height: u32.wrap(r.height), mipLevels: 1, arraySize: 1, format: dxgiFormat(o[0].format),
+        sampleDesc: dxgi.SampleDesc { count: 1, quality: 0 }, usage: u32(d3d11.USAGE_STAGING), bindFlags: 0,
+        cpuAccessFlags: u32(d3d11.CPU_ACCESS_READ), miscFlags: 0,
+    };
+    var st = mem.null<u8>();
+    let d3d11.CreateTexture2DFn ct = com(d[0].device, d3d11.ID3D11DEVICE_CREATETEXTURE2D);
+    let h = ct(d[0].device, mem.addr(desc), mem.null<d3d11.SubresourceData>(), mem.addr(st));
+    if h < 0 { return GfxError.Failed("CreateTexture2D (staging, {r.width}x{r.height}) failed ({hr(h)})"); }
+    var box = d3dRegionBox(r);
+    let d3d11.CopySubresourceRegionFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYSUBRESOURCEREGION);
+    cp(d[0].ctx, st, 0, 0, 0, 0, mem.cast<D3D11Img>(o[0].be)[0].tex, d3dSub(r, o[0].mipLevels), mem.addr(box));
+    let x = mem.cast<D3D11Readback>(calloc(1, sizeof(D3D11Readback)));
+    x[0] = D3D11Readback { staging: st, row: rowBytes(o[0].format, r.width), rows: rowCount(o[0].format, r.height), bytes: mem.null<u8>() };
+    rb.be = mem.cast<u8>(x);
+}
+
+fn d3dReadBufferAsync(*DevState s, ref ReadbackObj rb, *BufferObj o, int offset, int n) : void ! GfxError unsafe {
+    let d = d3d11State(s);
+    let b = mem.cast<D3D11Buf>(o[0].be);
+    let x = mem.cast<D3D11Readback>(calloc(1, sizeof(D3D11Readback)));
+    x[0] = D3D11Readback { staging: mem.null<u8>(), row: n, rows: 1, bytes: mem.null<u8>() };
+    rb.be = mem.cast<u8>(x);
+    if mem.isNull(b[0].buf) {
+        // a storage buffer no pass has bound yet: its bytes are here
+        x[0].bytes = calloc(n, 1);
+        mem.copy(x[0].bytes, mem.offset(b[0].data, offset), n);
+        return;
+    }
+    var desc = d3d11.BufferDesc {
+        byteWidth: u32.wrap(n), usage: u32(d3d11.USAGE_STAGING), bindFlags: 0, cpuAccessFlags: u32(d3d11.CPU_ACCESS_READ), miscFlags: 0, structureByteStride: 0,
+    };
+    let d3d11.CreateBufferFn cb = com(d[0].device, d3d11.ID3D11DEVICE_CREATEBUFFER);
+    let h = cb(d[0].device, mem.addr(desc), mem.null<d3d11.SubresourceData>(), mem.addr(x[0].staging));
+    if h < 0 {
+        free(rb.be);
+        rb.be = mem.null<u8>();
+        return GfxError.Failed("CreateBuffer (staging, {n} bytes) failed ({hr(h)})");
+    }
+    var box = d3d11.Box { left: u32.wrap(offset), top: 0, front: 0, right: u32.wrap(offset + n), bottom: 1, back: 1 };
+    let d3d11.CopySubresourceRegionFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYSUBRESOURCEREGION);
+    cp(d[0].ctx, x[0].staging, 0, 0, 0, 0, b[0].buf, 0, mem.addr(box));
+}
+
+// d3dReadbackReady maps the staging resource without waiting
+// (MAP_FLAG_DO_NOT_WAIT fails while the GPU is still copying).
+fn d3dReadbackReady(*DevState s, *ReadbackObj o) : bool unsafe {
+    let d = d3d11State(s);
+    let x = mem.cast<D3D11Readback>(o[0].be);
+    if mem.isNull(x[0].staging) { return true; }
+    var m = d3d11.MappedSubresource { data: mem.null<u8>(), rowPitch: 0, depthPitch: 0 };
+    let d3d11.MapFn map = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_MAP);
+    if map(d[0].ctx, x[0].staging, 0, u32(d3d11.MAP_READ), u32(d3d11.MAP_FLAG_DO_NOT_WAIT), mem.addr(m)) < 0 { return false; }
+    let d3d11.UnmapFn unmap = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UNMAP);
+    unmap(d[0].ctx, x[0].staging, 0);
+    true
+}
+
+fn d3dReadbackTake(*DevState s, *ReadbackObj o) : List<u8> ! GfxError unsafe {
+    let d = d3d11State(s);
+    let x = mem.cast<D3D11Readback>(o[0].be);
+    var out = List<u8>.withCapacity(o[0].size);
+    if mem.isNull(x[0].staging) {
+        for k in 0..o[0].size { ref out.push(x[0].bytes[k]); }
+        return out;
+    }
+    var m = d3d11.MappedSubresource { data: mem.null<u8>(), rowPitch: 0, depthPitch: 0 };
+    let d3d11.MapFn map = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_MAP);
+    let r = map(d[0].ctx, x[0].staging, 0, u32(d3d11.MAP_READ), 0, mem.addr(m));
+    if r < 0 { return GfxError.Failed("Map (staging) failed ({hr(r)})"); }
+    for y in 0..x[0].rows {
+        let p = mem.offset(m.data, y * int(m.rowPitch));
+        for i in 0..x[0].row { ref out.push(p[i]); }
+    }
+    let d3d11.UnmapFn unmap = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UNMAP);
+    unmap(d[0].ctx, x[0].staging, 0);
+    out
+}
+
+fn d3dDropReadback(*DevState s, *ReadbackObj o) unsafe {
+    let x = mem.cast<D3D11Readback>(o[0].be);
+    release(x[0].staging);
+    if !mem.isNull(x[0].bytes) { free(x[0].bytes); }
+    free(o[0].be);
+}
+
 fn d3dSampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
     let d = d3d11State(s);
     var desc = d3dSamplerDesc(o.desc);

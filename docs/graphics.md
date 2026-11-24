@@ -656,6 +656,8 @@ default. `tests/gpu/gfxengine.bi` checks them on a headless device.
 | `SamplerDesc { minFilter, magFilter, wrapU, wrapV, wrapW, border, maxAnisotropy, lodBias, minLod, maxLod }` | the rest of a sampler: filters and wraps apart (`filter` and `wrap` set them all), `Wrap.Border` with a `BorderColor` (transparent black, opaque black or white: what every API has), anisotropic filtering up to 16 (the device's limit), a LOD bias and the levels sampled. Metal has no LOD bias on a sampler, so `lodBias` does nothing there |
 | `ddx`, `ddy`, `fwidth` in fragment stages | screen-space derivatives ([shaders.md](shaders.md#built-ins)), for normal maps' tangent frames, specular antialiasing and grid lines |
 | `ImageDesc.kind: ImageKind` (`.D2`, `.Cube`, `.D2Array`), `ImageDesc.layers`, `TextureCube`, `Texture2DArray`, `PassDesc.layer` | cube maps (six square faces, +X, -X, +Y, -Y, +Z, -Z) and arrays of up to `MAX_LAYERS` (2048) 2D layers: their data is level 0 of each layer in turn, `updateImage` and `readImage` take and give every layer, and mip levels are made per layer. Shaders sample them as `TextureCube` (by direction) and `Texture2DArray` (by uv and layer) ([shaders.md](shaders.md#built-ins)); a draw that binds an image of another kind to one panics. A pass into a cube or array render target draws into its `PassDesc.layer` (a 2D target beside it, such as a shared depth image, draws into its only one). Layered images are not multisampled |
+| `dev.updateImageRegion(img, ImageRegion { x, y, width, height, level, layer }, data, stride)`, `dev.copyImage(src, from, dst, to)`, `dev.readImageRegion(img, region)` | a rectangle of one level and layer (a width or height of 0 reaches the edge): written from rows `stride` bytes apart (bgfx's pitch; 0: tight), copied on the GPU between images of one format (or levels and layers of one image), or read back. Updates and copies are recorded ahead of the next pass and leave lower mip levels alone (`generateMipmaps` remakes them); `readImageRegion` waits, as `readImage` does. Compressed images' regions are whole blocks |
+| `dev.readImageAsync(img, region)`, `dev.readBufferAsync(buf, offset, size)`, `dev.readbackReady(rb)`, `dev.takeReadback(rb)`, `dev.destroyReadback(rb)` | readback without a stall, as bgfx's `readTexture`: the copy is recorded into the frame and returns a `Readback` at once; once the frame is committed and the GPU has finished it (a frame or two later), `readbackReady` says so without waiting and `takeReadback` gives the bytes (waiting if they have not arrived) and lets it go |
 
 How the backends do it: Vulkan's color blend attachment state and
 multisample state, with the blend constants as dynamic state
@@ -678,6 +680,18 @@ resource views and a render target or depth view of each layer (Direct3D
 12 draws each layer's mip levels with `mipArrayFs`); and Metal `Cube` and
 `2DArray` textures, written and read a slice at a time, a pass setting its
 attachments' `slice`.
+Region updates are copies from the staging memory (`vkCmdCopyBufferToImage`,
+`CopyTextureRegion` from a placed footprint, a Metal blit from a staging
+buffer) or `UpdateSubresource` with a box on Direct3D 11; copies are
+`vkCmdCopyImage` (in the `GENERAL` layout within one image),
+`CopySubresourceRegion` and `CopyTextureRegion`, and a blit encoder's
+`copyFromTexture:...toTexture:`. A readback copies into host-visible
+memory (a Vulkan host buffer, a Direct3D 12 readback-heap buffer, a
+Direct3D 11 staging resource, a shared Metal buffer) and is ready when the
+submission that copies it has finished: Vulkan counts its submissions and
+asks the fences (`vkGetFenceStatus`), Direct3D 12 compares the fence's
+completed value, Direct3D 11 maps the staging resource with
+`MAP_FLAG_DO_NOT_WAIT`, and Metal reads the command buffer's `status`.
 
 
 ### Backends

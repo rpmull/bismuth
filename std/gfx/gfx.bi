@@ -99,12 +99,19 @@ struct Shader { u32 id = 0; }
 struct Pipeline { u32 id = 0; }
 struct Bindings { u32 id = 0; }
 
+// Readback is a copy of an image region or a buffer range on its way back
+// from the GPU (dev.readImageAsync, readBufferAsync): it is ready once the
+// frame that recorded it has finished on the GPU, and takeReadback gives
+// its bytes.
+struct Readback { u32 id = 0; }
+
 impl Buffer { fn valid(view self) : bool { self.id != 0 } }
 impl Image { fn valid(view self) : bool { self.id != 0 } }
 impl Sampler { fn valid(view self) : bool { self.id != 0 } }
 impl Shader { fn valid(view self) : bool { self.id != 0 } }
 impl Pipeline { fn valid(view self) : bool { self.id != 0 } }
 impl Bindings { fn valid(view self) : bool { self.id != 0 } }
+impl Readback { fn valid(view self) : bool { self.id != 0 } }
 
 // ---------------------------------------------------------------- descriptors
 
@@ -270,6 +277,19 @@ struct ImageDesc {
     bool        renderTarget = false; // a pass can draw into it (color or depth)
     int         mipLevels = 1;        // 0: a full chain down to 1x1; levels below 0 come from it (generateMipmaps)
     int         samples = 1;          // a multisampled render target: 2, 4 or 8 (resolved by a pass, never sampled)
+}
+
+// ImageRegion is a rectangle of one mip level of one layer (cube face)
+// of an image, in texels from the level's top-left corner. A width or
+// height of 0 reaches the level's right or bottom edge. A compressed
+// image's regions are whole 4x4 blocks, but at the level's edges.
+struct ImageRegion {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    int level = 0;
+    int layer = 0;
 }
 
 struct SamplerDesc {
@@ -497,6 +517,14 @@ struct ImageObj {
     ImageKind   kind = ImageKind.D2;
     int         layers = 1;    // 1, 6 for a cube, or a D2Array's
     *u8         be;
+}
+
+// ReadbackObj is a readback: size bytes, which the backend's be holds
+// once the GPU has copied them.
+struct ReadbackObj {
+    int  size;
+    bool image;          // of an image region (else of a buffer range)
+    *u8  be;
 }
 
 struct SamplerObj {
@@ -812,6 +840,7 @@ struct DevState {
     Pool<ShaderObj>   shaders;
     Pool<PipelineObj> pipelines;
     Pool<BindingsObj> bindings;
+    Pool<ReadbackObj> readbacks;
 
     List<PassRec> passes;     // this frame's
     **EncState encs;          // every encoder made so far, reused each frame
@@ -870,6 +899,7 @@ fn newState(Options o, int width, int height, bool headless) : *DevState unsafe 
         shaders: Pool<ShaderObj>.new(),
         pipelines: Pool<PipelineObj>.new(),
         bindings: Pool<BindingsObj>.new(),
+        readbacks: Pool<ReadbackObj>.new(),
         passes: List<PassRec>(),
         encs: mem.null<*EncState>(),
         nencs: 0,
@@ -890,6 +920,7 @@ fn freeState(*DevState p) unsafe {
     ref p[0].shaders.release();
     ref p[0].pipelines.release();
     ref p[0].bindings.release();
+    ref p[0].readbacks.release();
     var i = 0;
     while i < p[0].nencs {
         let e = p[0].encs[i];
@@ -1331,6 +1362,146 @@ impl Device {
         sysReadBuffer(s, o)
     }
 
+    // updateImageRegion replaces the texels of a region of an image: data
+    // is its rows top to bottom, stride bytes apart (0: tightly packed,
+    // rowBytes(format, width)), as bgfx's pitch. It is recorded ahead of the next pass, like
+    // updateImage, but leaves the levels below alone: generateMipmaps
+    // remakes them from level 0.
+    fn updateImageRegion(view self, Image img, ImageRegion region, Slice<u8> data, int stride = 0) unsafe {
+        let s = self.p;
+        let o = s[0].images.get(img.id);
+        if mem.isNull(o) { panic("gfx: updateImageRegion of a destroyed image"); }
+        if s[0].inPass { panic("gfx: updateImageRegion inside a pass"); }
+        if o[0].samples > 1 || isDepth(o[0].format) { panic("gfx: updateImageRegion of a {o[0].samples > 1 ? "multisampled" : "depth"} image"); }
+        let r = match regionOf(o, region) {
+            Ok(r) => r,
+            Err(e) => panic("gfx: updateImageRegion: {e}"),
+        };
+        let row = rowBytes(o[0].format, r.width);
+        let rows = rowCount(o[0].format, r.height);
+        let pitch = stride == 0 ? row : stride;
+        if pitch < row { panic("gfx: updateImageRegion: rows of {pitch} bytes; a {r.width}-wide {o[0].format} row is {row}"); }
+        if data.len() < pitch * (rows - 1) + row { panic("gfx: updateImageRegion needs {pitch * (rows - 1) + row} bytes for {r.width}x{r.height}, got {data.len()}"); }
+        if pitch == row {
+            sysUpdateRegion(s, o, r, data.sub(0, row * rows));
+            return;
+        }
+        // the backends take tightly packed rows
+        var packed = List<u8>.withCapacity(row * rows);
+        for y in 0..rows {
+            for i in 0..row { ref packed.push(data[y * pitch + i]); }
+        }
+        sysUpdateRegion(s, o, r, packed.asSlice());
+    }
+
+    // copyImage copies a region of src into dst at to's x, y, level and
+    // layer (its width and height are from's), on the GPU, ahead of the
+    // next pass. The images have the same format and are neither
+    // multisampled nor depth images; src and dst may be one image, with
+    // different levels or layers.
+    fn copyImage(view self, Image src, ImageRegion from, Image dst, ImageRegion to) unsafe {
+        let s = self.p;
+        let a = s[0].images.get(src.id);
+        let b = s[0].images.get(dst.id);
+        if mem.isNull(a) || mem.isNull(b) { panic("gfx: copyImage of a destroyed image"); }
+        if s[0].inPass { panic("gfx: copyImage inside a pass"); }
+        if a[0].format != b[0].format { panic("gfx: copyImage from {a[0].format} to {b[0].format}: the formats differ"); }
+        if a[0].samples > 1 || b[0].samples > 1 || isDepth(a[0].format) { panic("gfx: copyImage copies single-sample color images"); }
+        let r = match regionOf(a, from) {
+            Ok(r) => r,
+            Err(e) => panic("gfx: copyImage from: {e}"),
+        };
+        let t = match regionOf(b, ImageRegion { x: to.x, y: to.y, width: r.width, height: r.height, level: to.level, layer: to.layer }) {
+            Ok(t) => t,
+            Err(e) => panic("gfx: copyImage to: {e}"),
+        };
+        if src.id == dst.id && r.level == t.level && r.layer == t.layer { panic("gfx: copyImage within one level of one layer"); }
+        sysCopyImage(s, a, r, b, t);
+    }
+
+    // readImageRegion reads a region of an image back, rows top to bottom
+    // and tightly packed. It waits for the GPU to finish everything
+    // committed so far.
+    fn readImageRegion(view self, Image img, ImageRegion region) : List<u8> ! GfxError unsafe {
+        let s = self.p;
+        let rb = self.readImageAsync(img, region)?;
+        let o = s[0].readbacks.get(rb.id);
+        match sysFinish(s) {
+            Ok => {},
+            Err(e) => {
+                self.destroyReadback(rb);
+                return e;
+            },
+        }
+        let out = sysReadbackTake(s, o);
+        self.destroyReadback(rb);
+        out
+    }
+
+    // readImageAsync records a copy of a region of an image (level 0 of
+    // layer 0, whole, by default) into memory the CPU reads, in this frame,
+    // and returns at once: the bytes are there once the GPU has finished
+    // the frame (readbackReady), a frame or two after commit(), and
+    // takeReadback gives them, rows top to bottom and tightly packed.
+    fn readImageAsync(view self, Image img, ImageRegion region = ImageRegion {}) : Readback ! GfxError unsafe {
+        let s = self.p;
+        let o = s[0].images.get(img.id);
+        if mem.isNull(o) { return GfxError.Invalid("readImageAsync: a destroyed image"); }
+        if s[0].inPass { return GfxError.Invalid("readImageAsync inside a pass"); }
+        if o[0].samples > 1 { return GfxError.Invalid("readImageAsync of a multisampled image: read the image a pass resolves it into"); }
+        if isDepth(o[0].format) { return GfxError.Invalid("readImageAsync of a depth image"); }
+        let r = regionOf(o, region)?;
+        var rb = ReadbackObj { size: imageBytes(o[0].format, r.width, r.height), image: true, be: mem.null<u8>() };
+        sysReadImageAsync(s, ref rb, o, r)?;
+        Readback { id: ref s[0].readbacks.add(rb) }
+    }
+
+    // readBufferAsync records a copy of size bytes of a buffer from offset
+    // (0: the rest), as readImageAsync does an image's.
+    fn readBufferAsync(view self, Buffer buf, int offset = 0, int size = 0) : Readback ! GfxError unsafe {
+        let s = self.p;
+        let o = s[0].buffers.get(buf.id);
+        if mem.isNull(o) { return GfxError.Invalid("readBufferAsync: a destroyed buffer"); }
+        if s[0].inPass { return GfxError.Invalid("readBufferAsync inside a pass"); }
+        let n = size == 0 ? o[0].size - offset : size;
+        if offset < 0 || n <= 0 || offset + n > o[0].size || offset % 4 != 0 || n % 4 != 0 {
+            return GfxError.Invalid("readBufferAsync of bytes {offset}..{offset + n} of a {o[0].size}-byte buffer: a range inside it, at a multiple of 4 bytes");
+        }
+        var rb = ReadbackObj { size: n, image: false, be: mem.null<u8>() };
+        sysReadBufferAsync(s, ref rb, o, offset, n)?;
+        Readback { id: ref s[0].readbacks.add(rb) }
+    }
+
+    // readbackReady reports whether a readback's bytes have arrived (its
+    // frame was committed and the GPU has finished it). It never waits.
+    fn readbackReady(view self, Readback rb) : bool unsafe {
+        let s = self.p;
+        let o = s[0].readbacks.get(rb.id);
+        if mem.isNull(o) { return false; }
+        sysReadbackReady(s, o)
+    }
+
+    // takeReadback returns a readback's bytes and lets it go, waiting for
+    // the GPU when they have not arrived yet. Its frame must have been
+    // committed.
+    fn takeReadback(view self, Readback rb) : List<u8> ! GfxError unsafe {
+        let s = self.p;
+        let o = s[0].readbacks.get(rb.id);
+        if mem.isNull(o) { return GfxError.Invalid("takeReadback: a readback already taken or destroyed"); }
+        let out = sysReadbackTake(s, o);
+        self.destroyReadback(rb);
+        out
+    }
+
+    // destroyReadback lets a readback go without reading it.
+    fn destroyReadback(view self, Readback rb) unsafe {
+        let s = self.p;
+        let o = s[0].readbacks.get(rb.id);
+        if mem.isNull(o) { return; }
+        sysDropReadback(s, o);
+        ref s[0].readbacks.remove(rb.id);
+    }
+
     // destroy* free an object once the frames in flight are done with it.
     fn destroyBuffer(view self, Buffer b) unsafe {
         let s = self.p;
@@ -1555,6 +1726,10 @@ impl Device {
     // close waits for the GPU and frees everything the device made.
     fn close(view self) unsafe {
         let s = self.p;
+        for i in 0..s[0].readbacks.used {
+            let id = s[0].readbacks.idAt(i);
+            if id != 0 { sysDropReadback(s, s[0].readbacks.get(id)); }
+        }
         sysClose(s);
         freeState(s);
     }
@@ -1587,6 +1762,26 @@ fn boundImage(*DevState s, *BindingsObj bo, view ShaderCode code, ShaderBinding 
     };
     if io[0].kind != want { panic("gfx: {code.name} reads texture {k} as a {x.textureKind()} texture, and image {k} is a {io[0].kind} image"); }
     io
+}
+
+// regionOf is region of image o with its width and height filled in, or
+// why it is not one of o's.
+fn regionOf(*ImageObj o, ImageRegion region) : ImageRegion ! GfxError unsafe {
+    var r = region;
+    if r.level < 0 || r.level >= o[0].mipLevels { return GfxError.Invalid("level {r.level} of an image with {o[0].mipLevels}"); }
+    if r.layer < 0 || r.layer >= o[0].layers { return GfxError.Invalid("layer {r.layer} of an image with {o[0].layers}"); }
+    let w = mipSize(o[0].width, r.level);
+    let h = mipSize(o[0].height, r.level);
+    if r.width == 0 { r.width = w - r.x; }
+    if r.height == 0 { r.height = h - r.y; }
+    if r.x < 0 || r.y < 0 || r.width <= 0 || r.height <= 0 || r.x + r.width > w || r.y + r.height > h {
+        return GfxError.Invalid("{r.width}x{r.height} at ({r.x}, {r.y}) is not inside level {r.level} ({w}x{h})");
+    }
+    if isCompressed(o[0].format) {
+        let edges = (r.x + r.width == w || r.width % 4 == 0) && (r.y + r.height == h || r.height % 4 == 0);
+        if r.x % 4 != 0 || r.y % 4 != 0 || !edges { return GfxError.Invalid("a {o[0].format} region is whole 4x4 blocks, not {r.width}x{r.height} at ({r.x}, {r.y})"); }
+    }
+    r
 }
 
 // depthLoad is what a pass does with its depth target first.

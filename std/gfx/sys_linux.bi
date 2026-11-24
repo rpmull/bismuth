@@ -71,6 +71,14 @@ fn sysUpdate(*DevState s, *BufferObj o, Slice<u8> data) { vkUpdate(s, o, data) }
 fn sysUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) { vkUpdateImage(s, o, data) }
 fn sysReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError { vkReadImage(s, o) }
 fn sysReadBuffer(*DevState s, *BufferObj o) : List<u8> ! GfxError { vkReadBuffer(s, o) }
+fn sysUpdateRegion(*DevState s, *ImageObj o, ImageRegion r, Slice<u8> data) { vkUpdateRegion(s, o, r, data) }
+fn sysCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion t) { vkCopyImage(s, a, r, b, t) }
+fn sysReadImageAsync(*DevState s, ref ReadbackObj rb, *ImageObj o, ImageRegion r) : void ! GfxError { vkReadImageAsync(s, ref rb, o, r) }
+fn sysReadBufferAsync(*DevState s, ref ReadbackObj rb, *BufferObj o, int offset, int n) : void ! GfxError { vkReadBufferAsync(s, ref rb, o, offset, n) }
+fn sysFinish(*DevState s) : void ! GfxError { vkFinish(s) }
+fn sysReadbackReady(*DevState s, *ReadbackObj o) : bool { vkReadbackReady(s, o) }
+fn sysReadbackTake(*DevState s, *ReadbackObj o) : List<u8> ! GfxError { vkReadbackTake(s, o) }
+fn sysDropReadback(*DevState s, *ReadbackObj o) { vkDropReadback(s, o) }
 fn sysGenerateMipmaps(*DevState s, *ImageObj o) { vkGenerateMipmaps(s, o) }
 fn sysDropBuffer(*DevState s, *BufferObj o) { vkDropBuffer(s, o) }
 fn sysDropImage(*DevState s, *ImageObj o) { vkDropImage(s, o) }
