@@ -22,6 +22,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestSymbolsFormattingRename");
     ref s.add("TestStdDocuments");
     ref s.add("TestPositionsUTF16");
+    ref s.add("TestWindowsDriveURIs");
     ref s.add("TestCodeActions");
     ref s.add("TestTypeHoverLinks");
     ref s.add("TestStdFilesEmbedded");
@@ -34,6 +35,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestSymbolsFormattingRename" { TestSymbolsFormattingRename(ref tt); return true; }
     if name == "TestStdDocuments" { TestStdDocuments(ref tt); return true; }
     if name == "TestPositionsUTF16" { TestPositionsUTF16(ref tt); return true; }
+    if name == "TestWindowsDriveURIs" { TestWindowsDriveURIs(ref tt); return true; }
     if name == "TestCodeActions" { TestCodeActions(ref tt); return true; }
     if name == "TestTypeHoverLinks" { TestTypeHoverLinks(ref tt); return true; }
     if name == "TestStdFilesEmbedded" { TestStdFilesEmbedded(ref tt); return true; }
@@ -432,6 +434,21 @@ fn TestPositionsUTF16(ref t.T tt) {
         return;
     }
     if pos.unitsToByte(line, u, false) != b { ref tt.errorf("round trip"); }
+}
+
+// TestWindowsDriveURIs: a Windows file URI's path starts at its drive, C:/dir,
+// not /C:/dir, which Windows reads as relative to the working directory, so
+// bils looked for the imports beside a file in the wrong folder (#617).
+fn TestWindowsDriveURIs(ref t.T tt) {
+    let List<str> uris = ["file:///C:/Projects/lib_test/main.bi", "file:///c%3A/Projects/lib%20test/main.bi", "file:///D:/", "file:///home/ryan/main.bi", "file:///C:dir/x.bi"];
+    let List<str> wants = ["C:/Projects/lib_test/main.bi", "c:/Projects/lib test/main.bi", "D:", "/home/ryan/main.bi", "/C:dir/x.bi"];
+    for i in 0..uris.len() {
+        let got = pos.uriToPath(uris[i]);
+        if got != wants[i] { ref tt.errorf("uriToPath({uris[i]}) = {got}, want {wants[i]}"); }
+    }
+    let back = pos.pathToURI("C:/Projects/lib_test/main.bi");
+    if back != "file:///C:/Projects/lib_test/main.bi" { ref tt.errorf("pathToURI = {back}"); }
+    if pos.uriToPath(back) != "C:/Projects/lib_test/main.bi" { ref tt.errorf("round trip: {pos.uriToPath(back)}"); }
 }
 
 const FIXES = "// Problems with quick fixes.

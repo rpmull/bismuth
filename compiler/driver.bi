@@ -321,7 +321,7 @@ fn main() {
         ref c.useEmbeddedStd(paths, srcs);
     }
     c.noLint = fl.noLint;
-    for d in fl.includes { ref c.userPath.push(checker.absDir(d)); }
+    for d in fl.includes { ref c.userPath.push(fpath.toSlash(checker.absDir(d))); }
     if fl.library {
         if cmd == "run" { die("a --library build is loaded by a program, not run: bic build --library {file}"); }
         if target == "darwin" { die("--library writes a .so on Linux and a .dll on Windows; macOS .dylib output is not supported yet"); }
