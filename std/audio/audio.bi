@@ -1,12 +1,12 @@
 // audio: sound playback through the OS's own audio API, with a mixer on
-// its own thread, and WAV, FLAC and MP3 decoders, whole (load) or a block
-// at a time (openDecoder) (Ogg Vorbis is recognised, not yet decoded).
+// its own thread, and WAV, FLAC, MP3 and Ogg Vorbis decoders, whole (load)
+// or a block at a time (openDecoder).
 //
 //     let dev = audio.open()?;                  // the default output device
 //     defer dev.close();
 //     let boom = audio.load("boom.wav")?;
 //     let v = dev.play(boom, { volume: 0.8, pan: -0.3 });
-//     let music = dev.playStream(audio.openDecoder("theme.flac")?, { looping: true });
+//     let music = dev.playStream(audio.openDecoder("theme.ogg")?, { looping: true });
 //     music.setPitch(1.1);
 //
 // The mixer runs at the device's rate (48 kHz unless the device insists
@@ -133,8 +133,8 @@ fn firstTwo(view List<f32> s, int ch) : List<f32> {
     out
 }
 
-// decode reads a WAV, FLAC or MP3 file's bytes (and, later, Ogg Vorbis),
-// by their signature.
+// decode reads a WAV, FLAC, MP3 or Ogg Vorbis file's bytes, by their
+// signature.
 fn decode(view List<u8> bytes) : Sound ! AudioError {
     if hasMagic(bytes, 0, "RIFF") || hasMagic(bytes, 0, "RIFX") { return decodeWav(bytes); }
     if hasMagic(bytes, 0, "OggS") { return decodeVorbis(bytes); }
