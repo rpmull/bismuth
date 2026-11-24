@@ -76,8 +76,8 @@ the numbers).
 | clear-only frame, CPU | 0.66 | 0.27 | 0.53 | 0.13 | ahead (razer: against bgfx's clear-only frame run alone) |
 | clear-only frame, interval | 1.46 | 0.60 | 0.53 | 0.61 | d6 Vulkan behind by 27 µs (0.086 against 0.059 ms), as torus's Vulkan |
 | 1k sprites over 50 pipelines, CPU | 0.32 | 0.29 | 0.46 | 0.28 | ahead |
-| create and destroy a 4 KB buffer | 0.37 | 0.003 | 4.70 | 0.16 | ahead, except **D3D11 on d6** (25 against 5.4 µs) |
-| create and destroy a 64x64 image | 0.29 | 0.014 | 1.32 | 0.96 | ahead or level, except **D3D11 on d6** |
+| create and destroy a 4 KB buffer | 0.37 | 0.003 | 0.99 | 0.16 | ahead, level on D3D11 (5.3 against 5.4 µs, after #587; 25 µs before) |
+| create and destroy a 64x64 image | 0.29 | 0.014 | 0.49 | 0.96 | ahead or level (D3D11 after #587) |
 | 64 MB of dynamic updates (GB/s, above 1 is faster) | 7.40 | 9.68 | 7.27 | 7.48 | ahead |
 
 ## All results
@@ -447,8 +447,8 @@ d6 and razer: run by hand on 24 November 2026 (main at `4383801`); the raw TSVs 
 | frame | 1k sprites, 50 pipelines | frame_ms | 0.336 ms | 0.726 ms | 0.46 |
 | frame | 1k sprites, 50 pipelines | frame_ms_p99 | 0.581 ms | 0.99 ms | 0.59 |
 | frame | 1k sprites, 50 pipelines | gpu_ms | 0.325 ms | 0.0994 ms | 3.27 |
-| churn | 1k 4 KB buffers a frame | us_per_create_destroy | 25.3 us | 5.38 us | 4.70 |
-| churn | 1k 64x64 images a frame | us_per_create_destroy | 31.7 us | 24 us | 1.32 |
+| churn | 1k 4 KB buffers a frame | us_per_create_destroy | 5.31 us | 5.38 us | 0.99 |
+| churn | 1k 64x64 images a frame | us_per_create_destroy | 11.7 us | 24 us | 0.49 |
 | churn | 64 MB of dynamic updates a frame | upload_gb_per_s | 33.6 GB/s | 4.62 GB/s | 7.27 (rate) |
 | churn | 64 MB of dynamic updates a frame | frame_ms | 2.13 ms | 39.4 ms | 0.054 |
 
@@ -586,8 +586,22 @@ d6 and razer: run by hand on 24 November 2026 (main at `4383801`); the raw TSVs 
   objects: bgfx creates them in `frame()`. std.gfx places small buffers
   and images in 64 MB blocks of device memory (Vulkan) or 64 MB heaps
   (D3D12); D3D11 leaves that to the driver. On d6's D3D11, std.gfx's
-  4 KB buffer takes 25 µs to create and destroy against bgfx's 5.4 µs,
-  while on torus the two were level (#587).
+  4 KB buffer took 25 µs to create and destroy against bgfx's 5.4 µs
+  (#587): its device was thread-safe, and d6's driver spent about 20 µs
+  of each CreateBuffer on that, and a headless frame reached the GPU only
+  when the next commit waited for it, so that wait was the frame's whole
+  GPU time (3.8 ms for 1k buffers). The device is now SINGLETHREADED, as
+  bgfx's is (std.gfx calls D3D11 from one thread at a time), and commit
+  flushes a headless frame. The d6 D3D11 churn rows are from after the
+  fix (the `perf/d3d11-resource-churn` branch's std built with the bic
+  0.1.1265 release, same settings, two runs:
+  4.37 and 5.31 µs a buffer, 10.8 and 11.7 µs an image; the table has the
+  slower run); before it, on the same day, 32.2 and 26.2 µs, and 35.3
+  and 35.7 µs. The dynamic update rows are the original run: the change
+  leaves them within run-to-run noise (24.6 to 32.0 GB/s before, 26.0
+  and 26.7 after). On torus the two were level and stay so (41.2 µs a
+  buffer and 42.2 µs an image, before and after, against bgfx's 42.9 and
+  44 µs in run 380).
 - **Uploads**: 64 dynamic buffers of 1 MB each updated every frame.
   std.gfx writes straight into persistently mapped memory; bgfx copies into
   its own memory (`bgfx::copy`) and uploads in `frame()`.

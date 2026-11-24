@@ -98,8 +98,14 @@ fn d3dOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     var ctx = none;
     var i32 got = 0;
     var warp = false;
-    // BGRA support, and the debug layer when asked for (it needs the SDK layers)
-    var u32 flags = u32(d3d11.CREATE_DEVICE_BGRA_SUPPORT);
+    // BGRA support, and the debug layer when asked for (it needs the SDK
+    // layers). SINGLETHREADED drops the device's own locking: std.gfx
+    // calls D3D11 from one thread at a time (objects, passes and commit;
+    // encoders never call it, and passes are replayed on one thread), as
+    // bgfx's device does. With a thread-safe device, creating and
+    // releasing a 4 KB buffer took 23 us on a Ryzen 5600U's Radeon
+    // driver, against 5 us without (#587).
+    var u32 flags = u32(d3d11.CREATE_DEVICE_BGRA_SUPPORT | d3d11.CREATE_DEVICE_SINGLETHREADED);
     if s[0].debug { flags = flags | u32(d3d11.CREATE_DEVICE_DEBUG); }
     var res = 0;
     if s[0].headless {
@@ -108,7 +114,7 @@ fn d3dOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
         let create = core.bitcast<d3d11.CreateDeviceFn>(createp);
         res = int(create(none, i32(d3d11.DRIVER_TYPE_HARDWARE), none, flags, mem.cast<i32>(mem.addr(levels)), 2, u32(d3d11.SDK_VERSION), mem.addr(dev), mem.addr(got), mem.addr(ctx)));
         if res < 0 && (flags & u32(d3d11.CREATE_DEVICE_DEBUG)) != 0 {
-            flags = u32(d3d11.CREATE_DEVICE_BGRA_SUPPORT);
+            flags = flags & ~u32(d3d11.CREATE_DEVICE_DEBUG);
             res = int(create(none, i32(d3d11.DRIVER_TYPE_HARDWARE), none, flags, mem.cast<i32>(mem.addr(levels)), 2, u32(d3d11.SDK_VERSION), mem.addr(dev), mem.addr(got), mem.addr(ctx)));
         }
         if res < 0 {
@@ -134,7 +140,7 @@ fn d3dOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
         res = int(create(none, i32(d3d11.DRIVER_TYPE_HARDWARE), none, flags, mem.cast<i32>(mem.addr(levels)), 2, u32(d3d11.SDK_VERSION), mem.addr(desc),
             mem.addr(swap), mem.addr(dev), mem.addr(got), mem.addr(ctx)));
         if res < 0 && (flags & u32(d3d11.CREATE_DEVICE_DEBUG)) != 0 {
-            flags = u32(d3d11.CREATE_DEVICE_BGRA_SUPPORT);
+            flags = flags & ~u32(d3d11.CREATE_DEVICE_DEBUG);
             res = int(create(none, i32(d3d11.DRIVER_TYPE_HARDWARE), none, flags, mem.cast<i32>(mem.addr(levels)), 2, u32(d3d11.SDK_VERSION), mem.addr(desc),
                 mem.addr(swap), mem.addr(dev), mem.addr(got), mem.addr(ctx)));
         }
@@ -1135,6 +1141,13 @@ fn d3dCommit(*DevState s) unsafe {
         d[0].timed[f] = true;
     }
     end(d[0].ctx, d[0].frameQueries[f]);
+    // Submit the frame now, so that the GPU works on it while the CPU
+    // makes the next one: without a swapchain nothing else flushes, and
+    // the frame went to the GPU only when d3dThrottle waited for it a
+    // frame later, so the wait was the frame's whole GPU time (3.8 ms a
+    // frame of 1k buffer creations on d6, #587).
+    let d3d11.VoidFn flush = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_FLUSH);
+    if mem.isNull(d[0].swap) { flush(d[0].ctx); }
     d[0].queried[f] = true;
     d[0].slot = 1 - f;
     if !mem.isNull(d[0].swap) {
