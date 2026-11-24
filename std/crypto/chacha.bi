@@ -307,10 +307,10 @@ fn useSsse3(bool on) : bool unsafe {
 }
 
 // chachaPoly4Shifts is chachaPoly4 with SSE2's rotates: two word
-// shuffles for 16, two shifts and an or for the rest. It runs the
-// core.simd* intrinsics rather than u32x4's methods and operators, and
-// transposes the words back into blocks itself rather than in a helper:
-// a u32x4 passed by value to an inlined function goes through memory.
+// shuffles for 16, two shifts and an or for the rest. Like chachaPoly8 it
+// runs the core.simd* intrinsics and transposes the words back into
+// blocks itself, rather than through u32x4's methods and a helper, so
+// that its speed does not hang on how well those inline (#537).
 @noinline
 fn chachaPoly4Shifts(*u32 s, u32 ctr, *u8 src, *u8 dst, int groups, *u64 poly, int lag) unsafe {
     let k0 = u32x4.splat(s[0]);
