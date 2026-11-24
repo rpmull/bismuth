@@ -275,6 +275,14 @@ impl State {
         let fw = ref self.itemWidth(tw, 4.0 * t.padX);
         let r = ref self.place(fw + tw, self.frameH());
         let f = Rect.new(r.x, r.y, fw, r.h);
+        ref self.editField(id, text, r, f, ref value, true)
+    }
+
+    // editField is a text field's behaviour and drawing: f is the field,
+    // r the field and its label text to the right (text may be empty);
+    // access adds its accessibility node. Number fields edit through it.
+    fn editField(ref self, u32 id, view str text, Rect r, Rect f, ref str value, bool access) : bool {
+        let t = self.theme;
         let i = ref self.behave(id, f);
         var changed = false;
         if i.hovered || (i.held && self.focus == id) { self.cursorWant = window.Cursor.IBeam; }
@@ -330,7 +338,7 @@ impl State {
             }
             if done != 0 { ref self.unfocus(); }
         }
-        let an = ref self.accessItem(id, window.AccessRole.TextField, text, f);
+        let an = access ? ref self.accessItem(id, window.AccessRole.TextField, text, f) : -1;
         if an >= 0 {
             self.anodes[an].value = self.focus == id ? self.edit.text : value;
             self.anodes[an].caret = self.focus == id ? self.edit.caret : -1;
@@ -688,6 +696,11 @@ impl State {
     }
 
     fn endTable(ref self) {
+        // a beginTableWith table (table.bi), unless columns are open in its cell
+        if self.region().cols == 0 && self.curTable() >= 0 {
+            ref self.endTableWith();
+            return;
+        }
         let r = ref self.endCells();
         if !r.table { panic("ui: endTable closing columns: use endColumns"); }
         let t = self.theme;

@@ -133,8 +133,16 @@ fn typeName(ref TextGen g, int t) : str {
         useType(ref g, t);
         return getStr(g, g.snames, t);
     }
-    if k == sir.TK_TEXTURE { return if g.hlsl { "Texture2D<float4>" } else { "texture2d<float>" }; }
-    if k == sir.TK_SAMPLER { return if g.hlsl { "SamplerState" } else { "sampler" }; }
+    if k == sir.TK_TEXTURE {
+        if g.h.tN[t] == sir.TEX_DEPTH { return if g.hlsl { "Texture2D<float>" } else { "depth2d<float>" }; }
+        if g.h.tN[t] == sir.TEX_CUBE { return if g.hlsl { "TextureCube<float4>" } else { "texturecube<float>" }; }
+        if g.h.tN[t] == sir.TEX_ARRAY { return if g.hlsl { "Texture2DArray<float4>" } else { "texture2d_array<float>" }; }
+        return if g.hlsl { "Texture2D<float4>" } else { "texture2d<float>" };
+    }
+    if k == sir.TK_SAMPLER {
+        if g.hlsl && g.h.tN[t] == sir.SMP_COMPARE { return "SamplerComparisonState"; }
+        return if g.hlsl { "SamplerState" } else { "sampler" };
+    }
     fail(ref g, "no {lang(g)} type for {g.h.typeStr(t)}");
     ""
 }
@@ -456,10 +464,10 @@ fn hlslResources(ref TextGen g) {
             ref g.out.write("};\n");
             putStr(ref g.strs, ref g.cbuf, v, name);
         } else if k == sir.P_TEXTURE {
-            ref g.out.write("Texture2D<float4> {name} : register(t{g.m.bHLSL[pi]});\n");
+            ref g.out.write("{typeName(ref g, vt)} {name} : register(t{g.m.bHLSL[pi]});\n");
             putStr(ref g.strs, ref g.global, v, name);
         } else if k == sir.P_SAMPLER {
-            ref g.out.write("SamplerState {name} : register(s{g.m.bHLSL[pi]});\n");
+            ref g.out.write("{typeName(ref g, vt)} {name} : register(s{g.m.bHLSL[pi]});\n");
             putStr(ref g.strs, ref g.global, v, name);
         } else if k == sir.P_STORAGE {
             let el = storageElem(ref g, vt);
@@ -971,6 +979,23 @@ fn arrayInit(ref TextGen g, int c) : str {
     arrayInitArgs(args)
 }
 
+// arrayTexture reads a Texture2DArray: args are the texture, the
+// sampler (not for load), the coordinate, the layer and a level.
+fn arrayTexture(ref TextGen g, int op, view List<str> args, bool frag) : str {
+    if op == sir.B_LOAD {
+        if g.hlsl { return "{args[0]}.Load(int4({args[1]}, {args[2]}, 0))"; }
+        return "{args[0]}.read(uint2({args[1]}), uint({args[2]}))";
+    }
+    let level = op == sir.B_SAMPLELEVEL ? args[4] : "0.0";
+    if g.hlsl {
+        let c = "float3({args[2]}, float({args[3]}))";
+        if op == sir.B_SAMPLE && frag { return "{args[0]}.Sample({args[1]}, {c})"; }
+        return "{args[0]}.SampleLevel({args[1]}, {c}, {level})";
+    }
+    if op == sir.B_SAMPLE && frag { return "{args[0]}.sample({args[1]}, {args[2]}, uint({args[3]}))"; }
+    "{args[0]}.sample({args[1]}, {args[2]}, uint({args[3]}), level({level}))"
+}
+
 fn arrayInitArgs(view List<str> args) : str { "\{{joinStrs(args, ", ")}}" }
 
 fn builtin(ref TextGen g, int e) : str {
@@ -981,6 +1006,14 @@ fn builtin(ref TextGen g, int e) : str {
         for a in as { ref args.push(expr(ref g, a)); }
     }
     let frag = g.m.stage == sir.FRAGMENT;
+    var variant = sir.TEX_2D;
+    if op == sir.B_SAMPLE || op == sir.B_SAMPLELEVEL || op == sir.B_LOAD || op == sir.B_TEXSIZE {
+        let tt = ref g.h.exprType(as[0]);
+        variant = g.h.tN[tt];
+    }
+    if variant == sir.TEX_ARRAY && op != sir.B_TEXSIZE {
+        return arrayTexture(ref g, op, args, frag);
+    }
     let joined = joinStrs(args, ", ");
     if op == sir.B_ABS {
         let at = ref g.h.exprType(as[0]);
@@ -1005,9 +1038,26 @@ fn builtin(ref TextGen g, int e) : str {
     } else if op == sir.B_SAMPLELEVEL {
         if g.hlsl { return "{args[0]}.SampleLevel({args[1]}, {args[2]}, {args[3]})"; }
         return "{args[0]}.sample({args[1]}, {args[2]}, level({args[3]}))";
+    } else if op == sir.B_SAMPLECMP && frag {
+        if g.hlsl { return "{args[0]}.SampleCmp({args[1]}, {args[2]}, {args[3]})"; }
+        return "{args[0]}.sample_compare({args[1]}, {args[2]}, {args[3]})";
+    } else if op == sir.B_SAMPLECMP || op == sir.B_SAMPLECMPLZ {
+        if g.hlsl { return "{args[0]}.SampleCmpLevelZero({args[1]}, {args[2]}, {args[3]})"; }
+        return "{args[0]}.sample_compare({args[1]}, {args[2]}, {args[3]}, level(0))";
     } else if op == sir.B_LOAD {
         if g.hlsl { return "{args[0]}.Load(int3({args[1]}, 0))"; }
         return "{args[0]}.read(uint2({args[1]}))";
+    } else if op == sir.B_TEXSIZE && variant == sir.TEX_ARRAY {
+        let t = expr(ref g, as[0]);
+        if g.hlsl {
+            let w = tmp(ref g);
+            let h = tmp(ref g);
+            let n = tmp(ref g);
+            preLine(ref g, "uint {w}, {h}, {n};");
+            preLine(ref g, "{t}.GetDimensions({w}, {h}, {n});");
+            return "int3(int({w}), int({h}), int({n}))";
+        }
+        return "int3(int({t}.get_width()), int({t}.get_height()), int({t}.get_array_size()))";
     } else if op == sir.B_TEXSIZE {
         let t = expr(ref g, as[0]);
         if g.hlsl {
@@ -1097,7 +1147,7 @@ fn entry(ref TextGen g) {
             }
         } else if k == sir.P_TEXTURE {
             if !g.hlsl {
-                ref params.push("texture2d<float> {pn} [[texture({g.m.bMetal[pi]})]]");
+                ref params.push("{typeName(ref g, vt)} {pn} [[texture({g.m.bMetal[pi]})]]");
                 ref args.push(pn);
             }
         } else if k == sir.P_SAMPLER {

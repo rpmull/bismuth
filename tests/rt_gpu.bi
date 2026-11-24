@@ -356,6 +356,32 @@ fn testGfxMoreGPU(ref rt.Ctx c, ref rt.T t) {
     if checks < 23 { ref t.errorf("{checks} checks passed, want 23:\n{out}"); }
 }
 
+// testGfxEngineGPU runs tests/gpu/gfxengine.bi on a headless device: what
+// an engine renderer ported from bgfx needs (blend factors, operations,
+// write masks, blend constants, alpha to coverage, depth-only passes,
+// depth load actions, depth bias, derivatives, comparison samplers,
+// several color targets, pixel formats and sampler state, cube and array
+// images, region updates, copies and readbacks, vertex layouts, uniform
+// bytes and slots, firstInstance, buffers at offsets, indirect draws and
+// dispatches), each printing
+// ok or FAIL. It skips where no backend opens.
+fn testGfxEngineGPU(ref rt.Ctx c, ref rt.T t) {
+    let r = gfxRun(c, ref t, "gfxengine.bi", []);
+    if r == null { return; }
+    let out = r.out;
+    if out.startsWith("skip:") {
+        ref t.skip(out.trim());
+        return;
+    }
+    ref t.log(r.err.trim());
+    var checks = 0;
+    for line in out.split("\n") {
+        if line.startsWith("FAIL ") { ref t.errorf(line); }
+        if line.startsWith("ok ") { checks += 1; }
+    }
+    if checks < 80 { ref t.errorf("{checks} checks passed, want 80:\n{out}"); }
+}
+
 fn hexVal(u8 ch) : int {
     let x = int(ch);
     if x >= 48 && x <= 57 { return x - 48; }

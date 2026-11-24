@@ -28,9 +28,17 @@ impl Atlas {
         a
     }
 
+    // blank is an atlas of no texels, for a Typeface that bakes its
+    // glyphs into another's (a context's faces share one).
+    fn blank() : Atlas {
+        Atlas { width: 0, height: 0, pixels: List<u8>(), version: 0, shelfX: 0, shelfY: 0, shelfH: 0 }
+    }
+
     // alloc reserves a w x h area (with a texel of space around it, so
     // linear filtering never bleeds a neighbour in) and returns its corner.
     fn alloc(ref self, int w, int h) : ivec2 {
+        if self.width == 0 || self.height == 0 { panic("ui: a glyph baked into a blank atlas"); }
+        if w + 1 > self.width { ref self.widen(w + 1); }
         if self.shelfX + w + 1 > self.width {
             self.shelfY += self.shelfH + 1;
             self.shelfX = 0;
@@ -50,6 +58,20 @@ impl Atlas {
         let more = self.width * self.height;
         for i in 0..more { ref self.pixels.push(0); }
         self.height *= 2;
+        self.version += 1;
+    }
+
+    // widen doubles the width until it is at least w (a glyph wider than
+    // the atlas, from a large face), keeping texels where they are.
+    priv fn widen(ref self, int w) {
+        var nw = self.width;
+        while nw < w { nw *= 2; }
+        var px = List<u8>.withCapacity(nw * self.height);
+        for y in 0..self.height {
+            for x in 0..nw { ref px.push(x < self.width ? self.pixels[y * self.width + x] : 0); }
+        }
+        self.pixels = px;
+        self.width = nw;
         self.version += 1;
     }
 
@@ -109,25 +131,38 @@ struct Typeface {
     int lineHeight;    // pixels from one baseline to the next
     Atlas atlas;
     priv Map<int, Glyph> glyphs;
+    bool pixel = false;   // a pixel font: outlines, advances and metrics on whole pixels
 }
 
 impl Typeface {
     // new bakes the printable ASCII range at once; other characters are
-    // baked when first drawn or measured.
-    fn new(Font font, f32 size) : Typeface {
-        let scale = font.scaleForPixelHeight(size);
-        let asc = int((f32(font.ascent) * scale).ceil());
-        let desc = int((f32(-font.descent) * scale).ceil());
-        let gap = int((f32(font.lineGap) * scale + 0.5).floor());
+    // baked when first drawn or measured. pixel is for a pixel font (a
+    // bitmap face such as ProggyClean, at its size or a whole multiple):
+    // its outlines, advances and metrics are snapped to whole pixels so
+    // it draws crisp.
+    fn new(Font font, f32 size, bool pixel = false) : Typeface {
         // wide enough for any glyph, and for a few rows of them at once
         var width = 256;
         while f32(width) < size * 8.0 { width *= 2; }
-        var t = Typeface {
-            font: font, size: size, scale: scale, ascent: asc, lineHeight: asc + desc + gap,
-            atlas: Atlas.new(width, 64), glyphs: Map<int, Glyph>(),
-        };
+        var t = Typeface.bare(font, size, pixel, Atlas.new(width, 64));
         for cp in 32..127 { ref t.glyph(cp); }
         t
+    }
+
+    // bare is a typeface with no glyphs baked, baking into atlas.
+    fn bare(Font font, f32 size, bool pixel, Atlas atlas) : Typeface {
+        let scale = font.scaleForPixelHeight(size);
+        var asc = int((f32(font.ascent) * scale).ceil());
+        var desc = int((f32(-font.descent) * scale).ceil());
+        if pixel {
+            asc = int((f32(font.ascent) * scale).round());
+            desc = int((f32(-font.descent) * scale).round());
+        }
+        let gap = int((f32(font.lineGap) * scale + 0.5).floor());
+        Typeface {
+            font: font, size: size, scale: scale, ascent: asc, lineHeight: asc + desc + gap,
+            atlas: atlas, glyphs: Map<int, Glyph>(), pixel: pixel,
+        }
     }
 
     // glyph returns a character's glyph, baking it first if needed. A
@@ -136,10 +171,11 @@ impl Typeface {
         let have = self.glyphs.get(cp);
         if have != null { return have; }
         let index = self.font.glyphIndex(cp);
-        let bm = rasterize(self.font, index, self.scale);
+        let bm = rasterize(self.font, index, self.scale, self.pixel);
+        let adv = f32(self.font.advance(index)) * self.scale;
         var g = Glyph {
             cp: cp, index: index, x0: bm.x0, y0: bm.y0, w: bm.w, h: bm.h, ax: 0, ay: 0,
-            advance: f32(self.font.advance(index)) * self.scale,
+            advance: self.pixel ? adv.round() : adv,
         };
         if bm.w > 0 && bm.h > 0 {
             let at = ref self.atlas.alloc(bm.w, bm.h);

@@ -47,7 +47,49 @@ struct ShaderVertexAttr {
     ShaderVertexFormat format;
 }
 
-enum ShaderVertexFormat { None, Float, Float2, Float3, Float4, Int, Int2, Int3, Int4, Uint, Uint2, Uint3, Uint4, Unorm8x4 }
+// ShaderVertexFormat is how an attribute is stored in its vertex buffer
+// (gfx.VertexFormat): 32-bit floats, signed or unsigned integers; 8- and
+// 16-bit integers read as integers (Uint8x4, Sint16x2, ...) or as floats
+// normalized to 0..1 (Unorm) or -1..1 (Snorm); half floats; and four
+// unsigned normalized channels of 10, 10, 10 and 2 bits. A stage's own
+// attributes are 32-bit, or Unorm8x4 for an Rgba8 field; a pipeline's
+// vertex layout (gfx.VertexLayout) may store them in another format of
+// their kind: floats (Float*, Unorm*, Snorm*, Half*, Unorm1010102) for
+// f32 and vecN fields, Sint* for i32 and ivecN, Uint* for u32. A format
+// with fewer components than the field fills the rest with 0, and w with 1.
+enum ShaderVertexFormat {
+    None, Float, Float2, Float3, Float4, Int, Int2, Int3, Int4, Uint, Uint2, Uint3, Uint4, Unorm8x4,
+    Unorm8x2, Snorm8x2, Snorm8x4, Uint8x2, Uint8x4, Sint8x2, Sint8x4,
+    Unorm16x2, Unorm16x4, Snorm16x2, Snorm16x4, Uint16x2, Uint16x4, Sint16x2, Sint16x4,
+    Half2, Half4, Unorm1010102,
+}
+
+impl ShaderVertexFormat {
+    // size is the bytes one attribute of the format takes.
+    fn size(self) : int {
+        match self {
+            None => 0,
+            Float => 4, Int => 4, Uint => 4,
+            Float2 => 8, Int2 => 8, Uint2 => 8,
+            Float3 => 12, Int3 => 12, Uint3 => 12,
+            Float4 => 16, Int4 => 16, Uint4 => 16,
+            Unorm8x2 => 2, Snorm8x2 => 2, Uint8x2 => 2, Sint8x2 => 2,
+            Unorm8x4 => 4, Snorm8x4 => 4, Uint8x4 => 4, Sint8x4 => 4, Unorm16x2 => 4, Snorm16x2 => 4, Uint16x2 => 4, Sint16x2 => 4,
+            Half2 => 4, Unorm1010102 => 4,
+            Unorm16x4 => 8, Snorm16x4 => 8, Uint16x4 => 8, Sint16x4 => 8, Half4 => 8,
+        }
+    }
+
+    // kind is what shaders read the format as: 0 floats, 1 signed
+    // integers, 2 unsigned integers.
+    fn kind(self) : int {
+        match self {
+            Int => 1, Int2 => 1, Int3 => 1, Int4 => 1, Sint8x2 => 1, Sint8x4 => 1, Sint16x2 => 1, Sint16x4 => 1,
+            Uint => 2, Uint2 => 2, Uint3 => 2, Uint4 => 2, Uint8x2 => 2, Uint8x4 => 2, Uint16x2 => 2, Uint16x4 => 2,
+            _ => 0,
+        }
+    }
+}
 
 enum ShaderBindingKind { Uniform, Texture, Sampler, Storage, StorageReadOnly }
 
@@ -56,8 +98,9 @@ enum ShaderBindingKind { Uniform, Texture, Sampler, Storage, StorageReadOnly }
 // sampler table index `metal`; the D3D register `hlsl` of its class (b for
 // uniforms, t for textures and read-only storage, s for samplers, u for
 // read-write storage). `slot` numbers the stage's bindings of one kind in
-// parameter order; `size` is a uniform block's size or a storage
-// buffer's element stride.
+// parameter order (a uniform block's is its @uniform(slot: n), when
+// given); `size` is a uniform block's size, a storage buffer's
+// element stride, or a texture's ShaderTextureKind (textureKind()).
 struct ShaderBinding {
     ShaderBindingKind kind;
     i32 slot;
@@ -66,6 +109,22 @@ struct ShaderBinding {
     i32 binding;
     i32 metal;
     i32 hlsl;
+}
+
+// ShaderTextureKind is what a texture binding reads: a Texture2D, a
+// DepthTexture2D, a TextureCube or a Texture2DArray.
+enum ShaderTextureKind { Plain, Depth, Cube, Array }
+
+impl ShaderBinding {
+    // textureKind is a texture binding's kind.
+    fn textureKind(view self) : ShaderTextureKind {
+        match int(self.size) {
+            1 => ShaderTextureKind.Depth,
+            2 => ShaderTextureKind.Cube,
+            3 => ShaderTextureKind.Array,
+            _ => ShaderTextureKind.Plain,
+        }
+    }
 }
 
 impl ShaderCode {
@@ -152,6 +211,194 @@ fn wrapIndex(SamplerWrap w, i32 i, i32 n) : i32 {
     i.clampTo(0, n - 1)
 }
 
+// TextureCube is a cube map: six square faces, sampled by direction. On
+// the GPU it is a texture binding (a stage's k-th texture of any type
+// reads images[k], an image made with ImageKind.Cube); on the CPU it
+// reads the faces from memory, +X, -X, +Y, -Y, +Z, -Z, each row-major,
+// top row first, as gfx images take them.
+struct TextureCube {
+    priv i32 n;
+    priv Slice<vec4> texels;
+}
+
+impl TextureCube {
+    fn new(i32 size, Slice<vec4> texels) : TextureCube {
+        if 6 * int(size) * int(size) > texels.len() {
+            panic("TextureCube {size}x{size} needs {6 * int(size) * int(size)} texels, got {texels.len()}");
+        }
+        TextureCube { n: size, texels: texels }
+    }
+
+    // size is a face's size in texels.
+    fn size(view self) : ivec2 { ivec2(self.n, self.n) }
+
+    // sample filters the face dir points at (dir need not be unit
+    // length), clamped at the face's edges.
+    fn sample(view self, Sampler s, vec3 dir) : vec4 {
+        let f = cubeFace(dir);
+        let base = int(f.z) * int(self.n) * int(self.n);
+        let face = Texture2D.new(self.n, self.n, self.texels.sub(base, base + int(self.n) * int(self.n)));
+        face.sample(Sampler { filter: s.filter, wrap: SamplerWrap.Clamp }, f.xy)
+    }
+
+    // sampleLevel samples mip level lod; CPU textures have one level.
+    fn sampleLevel(view self, Sampler s, vec3 dir, f32 lod) : vec4 { self.sample(s, dir) }
+}
+
+// cubeFace is the face a direction points at (in z) and where on it (in
+// x and y, 0..1 from the face's top-left corner), as Vulkan, Direct3D
+// and Metal pick them.
+fn cubeFace(vec3 d) : vec3 {
+    let ax = d.x.abs();
+    let ay = d.y.abs();
+    let az = d.z.abs();
+    var f32 face = 0.0;
+    var f32 sc = 0.0;
+    var f32 tc = 0.0;
+    var f32 ma = 1.0;
+    if ax >= ay && ax >= az {
+        face = d.x >= 0.0 ? 0.0 : 1.0;
+        sc = d.x >= 0.0 ? -d.z : d.z;
+        tc = -d.y;
+        ma = ax;
+    } else if ay >= az {
+        face = d.y >= 0.0 ? 2.0 : 3.0;
+        sc = d.x;
+        tc = d.y >= 0.0 ? d.z : -d.z;
+        ma = ay;
+    } else {
+        face = d.z >= 0.0 ? 4.0 : 5.0;
+        sc = d.z >= 0.0 ? d.x : -d.x;
+        tc = -d.y;
+        ma = az;
+    }
+    if ma == 0.0 { ma = 1.0; }
+    vec3((sc / ma + 1.0) * 0.5, (tc / ma + 1.0) * 0.5, face)
+}
+
+// Texture2DArray is an array of same-sized 2D layers, sampled by uv and
+// a layer index. On the GPU it is a texture binding (an image made with
+// ImageKind.D2Array); on the CPU it reads the layers from memory, one
+// after another, each row-major, top row first.
+struct Texture2DArray {
+    priv i32 w;
+    priv i32 h;
+    priv i32 n;
+    priv Slice<vec4> texels;
+}
+
+impl Texture2DArray {
+    fn new(i32 width, i32 height, i32 layers, Slice<vec4> texels) : Texture2DArray {
+        if int(width) * int(height) * int(layers) > texels.len() {
+            panic("Texture2DArray {width}x{height}x{layers} needs {int(width) * int(height) * int(layers)} texels, got {texels.len()}");
+        }
+        Texture2DArray { w: width, h: height, n: layers, texels: texels }
+    }
+
+    // size is a layer's size in texels and the number of layers.
+    fn size(view self) : ivec3 { ivec3(self.w, self.h, self.n) }
+
+    // load reads one texel of a layer, with no filtering.
+    fn load(view self, ivec2 p, i32 layer) : vec4 { self.layer(layer).load(p) }
+
+    // sample filters a layer at uv (0..1 across it); the layer is clamped
+    // to the array.
+    fn sample(view self, Sampler s, vec2 uv, i32 layer) : vec4 { self.layer(layer).sample(s, uv) }
+
+    // sampleLevel samples mip level lod; CPU textures have one level.
+    fn sampleLevel(view self, Sampler s, vec2 uv, i32 layer, f32 lod) : vec4 { self.sample(s, uv, layer) }
+
+    fn layer(view self, i32 k) : Texture2D {
+        let size = int(self.w) * int(self.h);
+        let base = int(k.clampTo(0, self.n - 1)) * size;
+        Texture2D.new(self.w, self.h, self.texels.sub(base, base + size))
+    }
+}
+
+// DepthTexture2D is a depth texture (a shadow map) read through a
+// comparison sampler: sampleCompare compares a reference depth with the
+// texels around uv and filters the results (hardware percentage-closer
+// filtering). On the GPU it is a texture binding, like Texture2D (a
+// stage's k-th texture of either type reads images[k]); on the CPU it
+// reads depths from memory (row-major, top row first).
+struct DepthTexture2D {
+    priv i32 w;
+    priv i32 h;
+    priv Slice<f32> depths;
+}
+
+// SamplerCompare is how a comparison sampler compares: reference <op>
+// texel, 1 where it holds and 0 where not.
+enum SamplerCompare { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always }
+
+// SamplerCmp is a comparison sampler. On the GPU it is a sampler binding
+// (samplers[k], counted with Sampler parameters) configured by the
+// renderer (gfx.SamplerDesc.compare); these fields drive the CPU
+// implementation.
+struct SamplerCmp {
+    SamplerCompare compare = SamplerCompare.LessEqual;
+    SamplerFilter filter = SamplerFilter.Linear;
+}
+
+impl SamplerCmp {
+    fn test(view self, f32 r, f32 d) : f32 {
+        let pass = match self.compare {
+            Never => false,
+            Less => r < d,
+            Equal => r == d,
+            LessEqual => r <= d,
+            Greater => r > d,
+            NotEqual => r != d,
+            GreaterEqual => r >= d,
+            Always => true,
+        };
+        pass ? 1.0 : 0.0
+    }
+}
+
+impl DepthTexture2D {
+    fn new(i32 width, i32 height, Slice<f32> depths) : DepthTexture2D {
+        if int(width) * int(height) > depths.len() {
+            panic("DepthTexture2D {width}x{height} needs {int(width) * int(height)} depths, got {depths.len()}");
+        }
+        DepthTexture2D { w: width, h: height, depths: depths }
+    }
+
+    fn size(view self) : ivec2 { ivec2(self.w, self.h) }
+
+    // load reads one depth, with no comparison.
+    fn load(view self, ivec2 p) : f32 { self.depth(p.x.clampTo(0, self.w - 1), p.y.clampTo(0, self.h - 1)) }
+
+    // sampleCompare compares r with the texels at uv (clamped to the
+    // edge): the nearest one, or the four around uv blended bilinearly.
+    fn sampleCompare(view self, SamplerCmp s, vec2 uv, f32 r) : f32 {
+        let fx = uv.x * f32(self.w);
+        let fy = uv.y * f32(self.h);
+        if s.filter == SamplerFilter.Nearest { return s.test(r, self.depth(self.cx(i32(fx.floor())), self.cy(i32(fy.floor())))); }
+        let x = fx - 0.5;
+        let y = fy - 0.5;
+        let x0 = x.floor();
+        let y0 = y.floor();
+        let tx = x - x0;
+        let ty = y - y0;
+        let ix = i32(x0);
+        let iy = i32(y0);
+        let a = s.test(r, self.depth(self.cx(ix), self.cy(iy)));
+        let b = s.test(r, self.depth(self.cx(ix + 1), self.cy(iy)));
+        let c = s.test(r, self.depth(self.cx(ix), self.cy(iy + 1)));
+        let d = s.test(r, self.depth(self.cx(ix + 1), self.cy(iy + 1)));
+        mix(mix(a, b, tx), mix(c, d, tx), ty)
+    }
+
+    // sampleCompareLevelZero is sampleCompare of mip level 0, for stages
+    // other than fragment ones (CPU textures have one level).
+    fn sampleCompareLevelZero(view self, SamplerCmp s, vec2 uv, f32 r) : f32 { self.sampleCompare(s, uv, r) }
+
+    fn depth(view self, i32 x, i32 y) : f32 { self.depths[int(y) * int(self.w) + int(x)] }
+    fn cx(view self, i32 i) : i32 { i.clampTo(0, self.w - 1) }
+    fn cy(view self, i32 i) : i32 { i.clampTo(0, self.h - 1) }
+}
+
 // Rgba8 is a color as four bytes. As a field of a vertex struct it is a
 // normalized 8-bit attribute (4 bytes in the vertex buffer); shader code
 // reads it with toVec4().
@@ -173,6 +420,14 @@ impl Rgba8 {
 // discard ends a fragment invocation without writing its outputs. On the
 // CPU it panics.
 fn discard() : never { panic("fragment discarded") }
+
+// ddx, ddy and fwidth are screen-space derivatives of x (f32 or vec2 to
+// vec4) in fragment stages: how much x changes to the next pixel right
+// (ddx) and down (ddy), and abs(ddx(x)) + abs(ddy(x)). On the CPU, where
+// there are no neighbouring pixels, they are 0.
+fn ddx<T>(T x) : T { x - x }
+fn ddy<T>(T x) : T { x - x }
+fn fwidth<T>(T x) : T { x - x }
 
 // ---------------------------------------------------------------- math
 

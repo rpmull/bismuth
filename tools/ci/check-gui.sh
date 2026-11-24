@@ -9,7 +9,9 @@
 # Windows; Metal on macOS) and its pixels are compared with
 # tests/gpu/draw.bi's CPU rasterizer, and tests/gpu/gfxmore.bi runs its
 # checks of compute passes, storage buffers, mipmaps, MSAA, depth
-# sampling, sorted passes, parallel translation and GPU timing; headless
+# sampling, sorted passes, parallel translation and GPU timing, and
+# tests/gpu/gfxengine.bi its checks of what an engine renderer ported from
+# bgfx needs (blend state, depth-only passes, ...); headless
 # devices need no desktop, so this runs in a Windows service session too. Windows: the window event test
 # (tests/gui/events_windows.bi against its .out), the text, cursor, scale,
 # display and clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi,
@@ -143,29 +145,34 @@ gfxdraw() {
   fi
 }
 
-# gfxmore <backend>: tests/gpu/gfxmore.bi on a headless device, every
-# check ok
-gfxmore() {
-  local be=$1 exe=$out/gfxmore
+# gfxchecks <name> <min> <backend>: tests/gpu/<name>.bi on a headless
+# device, every check ok and at least <min> of them
+gfxchecks() {
+  local name=$1 min=$2 be=$3 exe=$out/$1
   case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=$exe.exe ;; esac
   if [ ! -x "$exe" ]; then
-    "$bic" build --no-lint -o "$exe" tests/gpu/gfxmore.bi || { bad "tests/gpu/gfxmore.bi does not build"; return; }
+    "$bic" build --no-lint -o "$exe" "tests/gpu/$name.bi" || { bad "tests/gpu/$name.bi does not build"; return; }
   fi
-  BISMUTH_GFX=$be "$exe" 2>"$out/gfxmore.err" | tr -d '\r' >"$out/gfxmore.txt"
-  if grep -q '^skip:' "$out/gfxmore.txt"; then
-    echo "skip  gfxmore, $be: $(head -1 "$out/gfxmore.txt")"
+  BISMUTH_GFX=$be "$exe" 2>"$out/$name.err" | tr -d '\r' >"$out/$name.txt"
+  if grep -q '^skip:' "$out/$name.txt"; then
+    echo "skip  $name, $be: $(head -1 "$out/$name.txt")"
     return
   fi
   local adapter n
-  adapter=$(tr -d '\r' <"$out/gfxmore.err" | sed -n 's/^adapter: //p')
-  n=$(grep -c '^ok' "$out/gfxmore.txt")
-  if grep -q '^FAIL' "$out/gfxmore.txt" || [ "$n" -lt 23 ]; then
-    bad "gfxmore, $be ($adapter)"
-    cat "$out/gfxmore.txt" "$out/gfxmore.err"
+  adapter=$(tr -d '\r' <"$out/$name.err" | sed -n 's/^adapter: //p')
+  n=$(grep -c '^ok' "$out/$name.txt")
+  if grep -q '^FAIL' "$out/$name.txt" || [ "$n" -lt "$min" ]; then
+    bad "$name, $be ($adapter)"
+    cat "$out/$name.txt" "$out/$name.err"
   else
-    ok "gfxmore, $be ($adapter): $n checks"
+    ok "$name, $be ($adapter): $n checks"
   fi
 }
+
+# gfxmore <backend>: tests/gpu/gfxmore.bi (slice 3); gfxengine
+# <backend>: tests/gpu/gfxengine.bi (what an engine renderer needs)
+gfxmore() { gfxchecks gfxmore 23 "$1"; }
+gfxengine() { gfxchecks gfxengine 80 "$1"; }
 
 # shadercache <backend>: with the precompiled DXBC ignored, the first run
 # compiles HLSL and fills an empty shader cache; the second compiles none
@@ -189,7 +196,7 @@ shadercache() {
 
 case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*)
-    for be in vulkan d3d12 d3d11; do gfxdraw $be; gfxmore $be; done
+    for be in vulkan d3d12 d3d11; do gfxdraw $be; gfxmore $be; gfxengine $be; done
     # bic on Windows precompiles HLSL: packages carry DXBC and D3D loads it
     if [ -s "$out/shaders/colorVs.dxbc" ] && grep -q '^source compiles: 0$' "$out/gfxdraw.txt"; then
       ok "precompiled DXBC: bic shader wrote colorVs.dxbc and gfxdraw, d3d11 compiled no HLSL"
@@ -363,7 +370,7 @@ case "$(uname -s)" in
     for d in /usr/share/vulkan/icd.d /etc/vulkan/icd.d; do ls "$d"/*.json >/dev/null 2>&1 && vulkan=1; done
     [ -n "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ] && vulkan=1
     "$bic" build --no-lint -o "$out/window" examples/window/main.bi
-    if [ $vulkan = 1 ] && [ $native = 1 ]; then gfxdraw vulkan; gfxmore vulkan; fi
+    if [ $vulkan = 1 ] && [ $native = 1 ]; then gfxdraw vulkan; gfxmore vulkan; gfxengine vulkan; fi
     if command -v xvfb-run >/dev/null && [ $vulkan = 1 ] && [ $native = 1 ]; then
       frames "examples/window, Vulkan under Xvfb (X11)" env BISMUTH_WINDOW=x11 xvfb-run -a "$out/window" --backend vulkan
       for ex in triangle sprites ui; do
@@ -597,6 +604,7 @@ case "$(uname -s)" in
   Darwin)
     gfxdraw metal
     gfxmore metal
+    gfxengine metal
     "$bic" build --no-lint -o "$out/window" examples/window/main.bi
     frames "examples/window, Metal" "$out/window" --backend metal
     for ex in triangle sprites ui; do

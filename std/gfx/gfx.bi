@@ -99,15 +99,24 @@ struct Shader { u32 id = 0; }
 struct Pipeline { u32 id = 0; }
 struct Bindings { u32 id = 0; }
 
+// Readback is a copy of an image region or a buffer range on its way back
+// from the GPU (dev.readImageAsync, readBufferAsync): it is ready once the
+// frame that recorded it has finished on the GPU, and takeReadback gives
+// its bytes.
+struct Readback { u32 id = 0; }
+
 impl Buffer { fn valid(view self) : bool { self.id != 0 } }
 impl Image { fn valid(view self) : bool { self.id != 0 } }
 impl Sampler { fn valid(view self) : bool { self.id != 0 } }
 impl Shader { fn valid(view self) : bool { self.id != 0 } }
 impl Pipeline { fn valid(view self) : bool { self.id != 0 } }
 impl Bindings { fn valid(view self) : bool { self.id != 0 } }
+impl Readback { fn valid(view self) : bool { self.id != 0 } }
 
 // ---------------------------------------------------------------- descriptors
 
+// PixelFormat is an image's texel format. Not every device has every
+// one: dev.supports(format) says, and image() refuses one it lacks.
 enum PixelFormat {
     Default,       // in a PipelineDesc: the window's format (color) or depth buffer (depth)
     None,
@@ -117,6 +126,20 @@ enum PixelFormat {
     Rgba16F,
     Rgba32F,
     Depth32F,
+    R16F,
+    Rg16F,
+    R32F,
+    Rg32F,
+    Rgba16,           // 16-bit unsigned normalized channels
+    Rgba8Srgb,        // sRGB-encoded color: sampling decodes it, drawing encodes it
+    Bgra8Srgb,
+    Depth16,
+    Depth24Stencil8,  // the stencil is not used yet
+    R32U,             // unsigned integers: not filtered or blended (render targets, copies, compute)
+    Bc1,              // block-compressed (4x4 texels a block): BC1 (DXT1, RGBA, 8 bytes a block)
+    Bc3,              // BC3 (DXT5, 16 bytes)
+    Bc5,              // BC5 (two channels, 16 bytes)
+    Bc7,              // BC7 (16 bytes)
 }
 
 // A Storage buffer is read and written by compute stages (MutSlice<T>
@@ -128,12 +151,73 @@ enum IndexType { U16, U32 }
 
 enum Primitive { Triangles, TriangleStrip, Lines, LineStrip, Points }
 
+// Blend is a blend preset; PipelineDesc.blendState spells out any other.
 enum Blend {
     None,             // replace
-    Alpha,            // color: src * a + dst * (1 - a); alpha: src + dst * (1 - a)
+    Alpha,            // color: src * a + dst * (1 - a); alpha: src + dst * (1 - a) (bgfx's BLEND_ALPHA: BlendState.alpha())
     Premultiplied,    // src + dst * (1 - src.a)
     Additive,         // src * a + dst
 }
+
+// BlendFactor scales a blend's source or destination: by the source
+// fragment (Src), the target's value (Dst) or the pass's blend constant
+// (Constant: enc.setBlendConstant). In an alpha factor the Color ones
+// read alpha.
+enum BlendFactor {
+    Zero, One, SrcColor, OneMinusSrcColor, SrcAlpha, OneMinusSrcAlpha, DstColor, OneMinusDstColor,
+    DstAlpha, OneMinusDstAlpha, SrcAlphaSaturated, Constant, OneMinusConstant,
+}
+
+// BlendOp combines the scaled source and destination. Min and Max ignore
+// the factors.
+enum BlendOp { Add, Subtract, ReverseSubtract, Min, Max }
+
+// BlendState is a blend equation for color (rgb) and alpha:
+// result = src * srcFactor <op> dst * dstFactor. The default replaces.
+struct BlendState {
+    BlendFactor srcColor = BlendFactor.One;
+    BlendFactor dstColor = BlendFactor.Zero;
+    BlendOp     opColor = BlendOp.Add;
+    BlendFactor srcAlpha = BlendFactor.One;
+    BlendFactor dstAlpha = BlendFactor.Zero;
+    BlendOp     opAlpha = BlendOp.Add;
+}
+
+impl BlendState {
+    // alpha is straight alpha blending on alpha too (bgfx's
+    // BGFX_STATE_BLEND_ALPHA): src * a + dst * (1 - a) in every channel.
+    fn alpha() : BlendState {
+        BlendState { srcColor: .SrcAlpha, dstColor: .OneMinusSrcAlpha, srcAlpha: .SrcAlpha, dstAlpha: .OneMinusSrcAlpha }
+    }
+
+    // replaces reports whether the state writes the source unchanged,
+    // which needs no blending.
+    fn replaces(view self) : bool {
+        self.srcColor == BlendFactor.One && self.dstColor == BlendFactor.Zero && self.opColor == BlendOp.Add
+            && self.srcAlpha == BlendFactor.One && self.dstAlpha == BlendFactor.Zero && self.opAlpha == BlendOp.Add
+    }
+}
+
+impl Blend {
+    // state is the preset's blend equation.
+    fn state(self) : BlendState {
+        match self {
+            None => BlendState {},
+            Alpha => BlendState { srcColor: .SrcAlpha, dstColor: .OneMinusSrcAlpha, srcAlpha: .One, dstAlpha: .OneMinusSrcAlpha },
+            Premultiplied => BlendState { srcColor: .One, dstColor: .OneMinusSrcAlpha, srcAlpha: .One, dstAlpha: .OneMinusSrcAlpha },
+            Additive => BlendState { srcColor: .SrcAlpha, dstColor: .One, srcAlpha: .One, dstAlpha: .One },
+        }
+    }
+}
+
+// Color write masks (PipelineDesc.writeMask): the channels a pipeline
+// writes into its color target.
+const u8 WRITE_RED = 1;
+const u8 WRITE_GREEN = 2;
+const u8 WRITE_BLUE = 4;
+const u8 WRITE_ALPHA = 8;
+const u8 WRITE_RGB = 7;
+const u8 WRITE_ALL = 15;
 
 enum Cull { None, Back, Front }
 
@@ -146,7 +230,10 @@ enum Compare { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, A
 enum Filter { Nearest, Linear }
 // MipFilter picks between an image's mip levels: None reads level 0 only.
 enum MipFilter { None, Nearest, Linear }
-enum Wrap { Clamp, Repeat, Mirror }
+enum Wrap { Clamp, Repeat, Mirror, Border }   // Border: SamplerDesc.border outside the image
+// BorderColor is what Wrap.Border reads outside an image: the three
+// colors every API has.
+enum BorderColor { TransparentBlack, OpaqueBlack, OpaqueWhite }
 
 enum LoadAction { Clear, Load, DontCare }
 
@@ -169,23 +256,143 @@ struct BufferDesc {
     int         size = 0;             // bytes; 0: data's length
     bool        dynamic = false;      // written with update() each frame; a copy per frame in flight (read-only to shaders)
     bool        storage = false;      // a vertex or index buffer that shaders also bind as a storage buffer
+    bool        indirect = false;     // holds draw or dispatch arguments (DrawArgs, DrawIndexedArgs, DispatchArgs) for enc.drawIndirect ...
 }
+
+// DrawArgs are the arguments of one enc.drawIndirect draw, as a buffer
+// holds them (the same layout on every API).
+struct DrawArgs {
+    u32 vertexCount;
+    u32 instanceCount;
+    u32 firstVertex;
+    u32 firstInstance;
+}
+
+// DrawIndexedArgs are one enc.drawIndexedIndirect draw's.
+struct DrawIndexedArgs {
+    u32 indexCount;
+    u32 instanceCount;
+    u32 firstIndex;
+    i32 baseVertex;
+    u32 firstInstance;
+}
+
+// DispatchArgs are one enc.dispatchIndirect dispatch's workgroup counts.
+struct DispatchArgs {
+    u32 x;
+    u32 y;
+    u32 z;
+}
+
+// ImageKind is an image's shape: one 2D image, a cube map (six square
+// faces, sampled by direction: TextureCube in shaders), or an array of
+// 2D layers (Texture2DArray). A cube's faces are its layers 0 to 5, in
+// the order +X, -X, +Y, -Y, +Z, -Z.
+enum ImageKind { D2, Cube, D2Array }
+
+// MAX_LAYERS is how many layers a D2Array image has at most.
+const MAX_LAYERS = 2048;
 
 struct ImageDesc {
     int         width;
     int         height;
     PixelFormat format = PixelFormat.Rgba8;
-    Slice<u8>   data = noBytes();     // level 0's rows top to bottom, tightly packed
+    ImageKind   kind = ImageKind.D2;
+    int         layers = 1;           // a D2Array's layers (1 to MAX_LAYERS); a cube has 6
+    Slice<u8>   data = noBytes();     // level 0's rows top to bottom, tightly packed; each layer's (face's) in turn
     bool        renderTarget = false; // a pass can draw into it (color or depth)
     int         mipLevels = 1;        // 0: a full chain down to 1x1; levels below 0 come from it (generateMipmaps)
     int         samples = 1;          // a multisampled render target: 2, 4 or 8 (resolved by a pass, never sampled)
 }
 
-struct SamplerDesc {
-    Filter    filter = Filter.Linear;
-    Wrap      wrap = Wrap.Clamp;
-    MipFilter mipFilter = MipFilter.Linear;
+// ImageRegion is a rectangle of one mip level of one layer (cube face)
+// of an image, in texels from the level's top-left corner. A width or
+// height of 0 reaches the level's right or bottom edge. A compressed
+// image's regions are whole 4x4 blocks, but at the level's edges.
+struct ImageRegion {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    int level = 0;
+    int layer = 0;
 }
+
+struct SamplerDesc {
+    Filter    filter = Filter.Linear;       // minification and magnification, unless set apart below
+    Wrap      wrap = Wrap.Clamp;            // every axis, unless set apart below
+    MipFilter mipFilter = MipFilter.Linear;
+    Compare   compare = Compare.Never;   // Never: an ordinary sampler; else a comparison sampler (SamplerCmp in shaders)
+    Filter?   minFilter = null;          // null: filter
+    Filter?   magFilter = null;
+    Wrap?     wrapU = null;              // null: wrap
+    Wrap?     wrapV = null;
+    Wrap?     wrapW = null;
+    BorderColor border = BorderColor.TransparentBlack;
+    int       maxAnisotropy = 1;         // 1: off; up to 16 (clamped to what the device has)
+    f32       lodBias = 0.0;
+    f32       minLod = 0.0;
+    f32       maxLod = 1000.0;           // mipFilter None reads level 0 whatever this says
+}
+
+impl SamplerDesc {
+    fn minF(view self) : Filter { self.minFilter ?? self.filter }
+    fn magF(view self) : Filter { self.magFilter ?? self.filter }
+    fn u(view self) : Wrap { self.wrapU ?? self.wrap }
+    fn v(view self) : Wrap { self.wrapV ?? self.wrap }
+    fn w(view self) : Wrap { self.wrapW ?? self.wrap }
+    // lodRange is the levels sampled, as min and max level.
+    fn lodRange(view self) : [2]f32 { [self.minLod, self.mipFilter == MipFilter.None ? 0.0 : self.maxLod] }
+    fn anisotropy(view self) : int { self.maxAnisotropy < 1 ? 1 : self.maxAnisotropy > 16 ? 16 : self.maxAnisotropy }
+}
+
+// VertexFormat is how a vertex attribute is stored in its buffer
+// (ShaderVertexFormat): 32-bit floats and integers, normalized or integer
+// 8- and 16-bit components, half floats and 10-10-10-2.
+type VertexFormat = ShaderVertexFormat;
+
+// VertexBufferLayout is how a pipeline steps through vertex buffer slot
+// i: stride bytes per vertex (a multiple of 4; 0 reads one element for
+// every vertex), or per instance with instance set.
+struct VertexBufferLayout {
+    int  stride;
+    bool instance = false;
+}
+
+// VertexAttr says where the vertex stage's attribute at location (its
+// k-th field, counted across its vertex struct parameters) comes from:
+// buffer slot buffer, at offset bytes into each element, stored as
+// format (one of the attribute's kind: see ShaderVertexFormat).
+struct VertexAttr {
+    int          location;
+    int          buffer = 0;
+    int          offset = 0;
+    VertexFormat format;
+}
+
+// VertexLayout replaces the vertex input a vertex stage's struct
+// parameters give (one buffer per parameter, its fields tightly packed
+// as declared): vertex data laid out by another program (bgfx's
+// VertexLayout, a model file) is drawn as it is. Every attribute the
+// stage reads must be in attrs; ones it does not read are ignored.
+struct VertexLayout {
+    List<VertexBufferLayout> buffers = List<VertexBufferLayout>();
+    List<VertexAttr>         attrs = List<VertexAttr>();
+}
+
+// ColorTarget is how a pipeline writes one of several color targets
+// (PipelineDesc.colorTargets): the target's format, and its blending and
+// write mask as PipelineDesc's blend, blendState and writeMask say for one.
+struct ColorTarget {
+    PixelFormat format;
+    Blend       blend = Blend.None;
+    BlendState? blendState = null;
+    u8          writeMask = WRITE_ALL;
+}
+
+// MAX_COLOR_TARGETS is how many color targets a pass and a pipeline have
+// at most.
+const MAX_COLOR_TARGETS = 8;
 
 struct PipelineDesc {
     ShaderCode  vertex;
@@ -193,13 +400,21 @@ struct PipelineDesc {
     Primitive   primitive = Primitive.Triangles;
     IndexType   indexType = IndexType.U32;
     Blend       blend = Blend.None;
+    BlendState? blendState = null;               // any blend equation; overrides blend when set
+    u8          writeMask = WRITE_ALL;           // the color channels written (WRITE_RED | ... ); 0 writes none
+    bool        alphaToCoverage = false;         // with MSAA: the fragment's alpha decides the samples it covers
     Cull        cull = Cull.None;
     Winding     frontFace = Winding.Ccw;
     Compare     depthCompare = Compare.Always;   // Always and no depthWrite: no depth test
     bool        depthWrite = false;
-    PixelFormat colorFormat = PixelFormat.Default;
+    PixelFormat colorFormat = PixelFormat.Default;   // None: no color target (a depth-only pass's pipelines)
+    List<ColorTarget> colorTargets = List<ColorTarget>();   // several color targets (MRT), in the fragment stage's result order; overrides colorFormat, blend, blendState and writeMask
     PixelFormat depthFormat = PixelFormat.Default;
+    VertexLayout? vertexLayout = null;           // the vertex buffers' layout; null: as the vertex stage's struct parameters declare it
     int         samples = 0;                     // 0: the window's (Options.samples); a pass's samples must match
+    f32         depthBias = 0.0;                 // added to each fragment's depth, in the depth format's smallest steps
+    f32         depthBiasSlope = 0.0;            // times the triangle's depth slope, added too (shadow casters)
+    f32         depthBiasClamp = 0.0;            // the bias's largest size (or smallest, below 0); 0: no clamp
 }
 
 // ComputeDesc describes a compute pipeline: a @compute stage, run by
@@ -211,8 +426,10 @@ struct ComputeDesc {
 // BindingsDesc is what one draw reads: vertex buffers by slot (the vertex
 // stage's struct parameters in order), an index buffer for drawIndexed,
 // and images and samplers by slot. A stage's texture k and sampler k
-// (its k-th Texture2D and Sampler parameters) read images[k] and
-// samplers[k], in either stage; its k-th storage buffer (MutSlice<T> or
+// (its k-th texture parameter, of any kind, and Sampler parameter) read
+// images[k] and samplers[k], in either stage: an image of the kind the
+// texture reads (a Cube one for a TextureCube, a D2Array one for a
+// Texture2DArray, else a D2 one); its k-th storage buffer (MutSlice<T> or
 // Slice<T> parameter, of either kind, in parameter order) reads
 // storage[k].
 struct BindingsDesc {
@@ -225,18 +442,22 @@ struct BindingsDesc {
     List<Buffer>  storage = List<Buffer>();
 }
 
-// PassDesc describes a pass: into the window's swapchain when color is
-// not set, else into a render target image. A multisampled color target
-// resolves into resolve at the pass's end; the window's does into the
-// window.
+// PassDesc describes a pass: into a render target image (color), or
+// with only a depth image (depth) a depth-only pass, or else into the
+// window's swapchain. A multisampled color target resolves into resolve
+// at the pass's end; the window's does into the window.
 struct PassDesc {
     Color      clear = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
     LoadAction action = LoadAction.Clear;
+    LoadAction? depthAction = null;   // what the pass does with depth first; null: action
     Image      color = Image {};
-    Image      depth = Image {};      // a Depth32F render target; the window's own with Options.depth
+    List<Image> colors = List<Image>();   // several color targets (MRT), in place of color: the fragment stage's results in order
+    List<Color> clears = List<Color>();   // per color target, for a Clear action; missing ones are clear
+    Image      depth = Image {};      // a depth render target; the window's own with Options.depth when color is not set either
     f32        clearDepth = 1.0;
     Image      resolve = Image {};    // a single-sample render target of color's size and format
     bool       sort = false;          // draw in order of sort key (enc.setSortKey), then pipeline, then bindings
+    int        layer = 0;             // the layer (cube face) of the Cube and D2Array targets drawn into; D2 targets have one
 }
 
 // Stats counts the last committed frame's work.
@@ -343,6 +564,7 @@ struct BufferObj {
     int  size;
     bool dynamic;
     bool storage;        // shaders may bind it as a storage buffer
+    bool indirect;       // draws and dispatches read their arguments from it
     int  frameUpdated;   // the frame its last update() wrote
     *u8  be;
 }
@@ -354,7 +576,17 @@ struct ImageObj {
     bool        renderTarget;
     int         mipLevels;
     int         samples;
+    ImageKind   kind = ImageKind.D2;
+    int         layers = 1;    // 1, 6 for a cube, or a D2Array's
     *u8         be;
+}
+
+// ReadbackObj is a readback: size bytes, which the backend's be holds
+// once the GPU has copied them.
+struct ReadbackObj {
+    int  size;
+    bool image;          // of an image region (else of a buffer range)
+    *u8  be;
 }
 
 struct SamplerObj {
@@ -392,6 +624,14 @@ struct StorageUse {
     int  hlsl;     // u<hlsl> when written, else t<hlsl>
 }
 
+// TargetState is how a pipeline writes one of its color targets.
+struct TargetState {
+    PixelFormat format;
+    bool        blend;        // blending on: state is not a plain replace
+    BlendState  state;
+    u8          writeMask;    // WRITE_* bits
+}
+
 // A compute pipeline (compute is set) keeps its stage in desc.vertex and
 // in vs; desc.fragment is the same code and fs is not set. stageCount
 // says how many of desc's stages a backend looks at.
@@ -401,6 +641,8 @@ struct PipelineObj {
     Shader       fs;
     bool         compute;
     bool         ownShaders;            // made from ShaderCode: destroy them with it
+    int          ntargets;              // color targets: 0 (a depth-only pipeline) or more
+    [8]TargetState targets;
     int          nuniforms;
     [16]UniformUse uniforms;
     int          nimages;               // textures read, over both stages: slots 0..nimages-1
@@ -439,18 +681,26 @@ const OP_BINDINGS = 2;
 const OP_UNIFORMS = 3;      // header | slot << 8, size in bytes, then the data in words
 const OP_SCISSOR = 4;
 const OP_VIEWPORT = 5;
-const OP_DRAW = 6;          // first, count, instances
-const OP_DRAW_INDEXED = 7;  // count, firstIndex, baseVertex, instances
+const OP_DRAW = 6;          // first, count, instances, firstInstance
+const OP_DRAW_INDEXED = 7;  // count, firstIndex, baseVertex, instances, firstInstance
 const OP_DISPATCH = 8;      // x, y, z workgroups
 const OP_SORT_KEY = 9;      // the key for the following draws (sorted passes)
+const OP_BLEND_CONSTANT = 10; // r, g, b, a as f32 bits
+const OP_VERTEX_BUFFER = 11;  // header | slot << 8, buffer id, offset in bytes
+const OP_INDEX_BUFFER = 12;   // buffer id, offset in bytes
+const OP_DRAW_INDIRECT = 13;  // header | indexed << 8, buffer id, offset, count, stride
+const OP_DISPATCH_INDIRECT = 14;  // buffer id, offset
 
 // opWords is the length in words of the command at words[i].
 fn opWords(*u32 words, int i) : int unsafe {
     let op = int(words[i] & 255);
     if op == OP_UNIFORMS { return 2 + (int(words[i + 1]) + 3) / 4; }
     if op == OP_PIPELINE || op == OP_BINDINGS || op == OP_SORT_KEY { return 2; }
-    if op == OP_DRAW || op == OP_DISPATCH { return 4; }
-    5       // scissor, viewport, drawIndexed
+    if op == OP_VERTEX_BUFFER || op == OP_INDEX_BUFFER || op == OP_DISPATCH_INDIRECT { return 3; }
+    if op == OP_DISPATCH { return 4; }
+    if op == OP_DRAW_INDIRECT { return 5; }
+    if op == OP_DRAW_INDEXED { return 6; }
+    5       // scissor, viewport, draw, blend constant
 }
 
 // EncState is an encoder's command stream, kept by the device and reused
@@ -499,21 +749,66 @@ impl Encoder {
         e[0].len += 2;
     }
 
-    // setUniforms sets uniform block `slot` (a stage's k-th @uniform
-    // parameter) for the following draws, in every stage of the pipeline
-    // that has that slot. The value's bytes are copied now.
+    // setUniforms sets uniform block `slot` (a stage's @uniform parameter
+    // of that slot: @uniform(slot: n), else its place among the stage's
+    // blocks) for the following draws, in every stage of the pipeline that
+    // has that slot. The value's bytes are copied now.
     fn setUniforms<T>(ref self, int slot, view T data) unsafe {
-        let size = sizeof(T);
+        ref self.uniformBytes(slot, mem.cast<u8>(mem.addr(data)), sizeof(T));
+    }
+
+    // setUniformBytes is setUniforms with the block's bytes, of a size
+    // known at run time (bgfx's uniform buffers). A draw panics when they
+    // are so much shorter than the pipeline's block that the GPU would read
+    // past them.
+    fn setUniformBytes(ref self, int slot, Slice<u8> data) unsafe {
+        if data.len() > 65536 { panic("gfx: setUniformBytes of {data.len()} bytes; a uniform block has at most 65536"); }
+        ref self.uniformBytes(slot, data.data(), data.len());
+    }
+
+    priv fn uniformBytes(ref self, int slot, *u8 data, int size) unsafe {
+        if slot < 0 || slot > 15 { panic("gfx: uniform slot {slot}; slots are 0 to 15"); }
         let n = (size + 3) / 4;
         let e = self.p;
         if e[0].len + 2 + n > e[0].cap { self.grow(2 + n); }
         let w = mem.offset(e[0].words, e[0].len);
         w[0] = u32.wrap(OP_UNIFORMS | (slot << 8));
         w[1] = u32.wrap(size);
-        w[n + 1] = 0;
-        mem.copy(mem.cast<u8>(mem.offset(w, 2)), mem.cast<u8>(mem.addr(data)), size);
+        if n > 0 { w[n + 1] = 0; }
+        mem.copy(mem.cast<u8>(mem.offset(w, 2)), data, size);
         e[0].len += 2 + n;
         e[0].uniformBytes += (size + 255) & -256;
+    }
+
+    // setVertexBuffer reads vertex buffer slot from b, offset bytes in, for
+    // the following draws, in place of the bindings' (bgfx's
+    // setVertexBuffer: one buffer of many meshes or a frame's transient
+    // vertices, without a Bindings per offset). setBindings puts the
+    // bindings' buffers back.
+    fn setVertexBuffer(ref self, int slot, Buffer b, int offset = 0) unsafe {
+        if slot < 0 || slot >= 8 { panic("gfx: setVertexBuffer slot {slot}; slots are 0 to 7"); }
+        if offset < 0 { panic("gfx: setVertexBuffer at offset {offset}"); }
+        let e = self.p;
+        if e[0].len + 3 > e[0].cap { self.grow(3); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = u32.wrap(OP_VERTEX_BUFFER | (slot << 8));
+        w[1] = b.id;
+        w[2] = u32.wrap(offset);
+        e[0].len += 3;
+    }
+
+    // setIndexBuffer reads indices from b, offset bytes in, for the
+    // following drawIndexed calls, in place of the bindings' index buffer,
+    // until setBindings.
+    fn setIndexBuffer(ref self, Buffer b, int offset = 0) unsafe {
+        if offset < 0 { panic("gfx: setIndexBuffer at offset {offset}"); }
+        let e = self.p;
+        if e[0].len + 3 > e[0].cap { self.grow(3); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = OP_INDEX_BUFFER;
+        w[1] = b.id;
+        w[2] = u32.wrap(offset);
+        e[0].len += 3;
     }
 
     // setScissor limits the following draws to r (clamped to the target).
@@ -542,31 +837,82 @@ impl Encoder {
         e[0].len += 5;
     }
 
-    // draw draws count vertices from first, instances times.
-    fn draw(ref self, int first, int count, int instances = 1) unsafe {
+    // draw draws count vertices from first, instances times, the
+    // instances numbered from firstInstance: per-instance vertex buffers
+    // are read from that instance on. @instanceIndex counts from
+    // firstInstance on Vulkan and Metal, and from 0 on Direct3D, whose
+    // SV_InstanceID leaves it out.
+    fn draw(ref self, int first, int count, int instances = 1, int firstInstance = 0) unsafe {
         let e = self.p;
-        if e[0].len + 4 > e[0].cap { self.grow(4); }
+        if e[0].len + 5 > e[0].cap { self.grow(5); }
         let w = mem.offset(e[0].words, e[0].len);
         w[0] = OP_DRAW;
         w[1] = u32.wrap(first);
         w[2] = u32.wrap(count);
         w[3] = u32.wrap(instances);
-        e[0].len += 4;
+        w[4] = u32.wrap(firstInstance);
+        e[0].len += 5;
         e[0].draws += 1;
     }
 
-    // drawIndexed draws count indices from firstIndex of the bindings'
-    // index buffer, adding baseVertex to each, instances times.
-    fn drawIndexed(ref self, int count, int firstIndex = 0, int baseVertex = 0, int instances = 1) unsafe {
+    // drawIndexed draws count indices from firstIndex of the index buffer
+    // (the bindings', or setIndexBuffer's), adding baseVertex to each,
+    // instances times from firstInstance (as draw).
+    fn drawIndexed(ref self, int count, int firstIndex = 0, int baseVertex = 0, int instances = 1, int firstInstance = 0) unsafe {
         let e = self.p;
-        if e[0].len + 5 > e[0].cap { self.grow(5); }
+        if e[0].len + 6 > e[0].cap { self.grow(6); }
         let w = mem.offset(e[0].words, e[0].len);
         w[0] = OP_DRAW_INDEXED;
         w[1] = u32.wrap(count);
         w[2] = u32.wrap(firstIndex);
         w[3] = u32.wrap(baseVertex);
         w[4] = u32.wrap(instances);
+        w[5] = u32.wrap(firstInstance);
+        e[0].len += 6;
+        e[0].draws += 1;
+    }
+
+    // drawIndirect draws count times with the DrawArgs in buffer args from
+    // offset, stride bytes apart (a compute pass may have written them:
+    // the GPU reads them when it draws). args is made with
+    // BufferDesc.indirect.
+    fn drawIndirect(ref self, Buffer args, int offset = 0, int count = 1, int stride = 16) unsafe {
+        ref self.indirectDraw(false, args, offset, count, stride, 16);
+    }
+
+    // drawIndexedIndirect is drawIndirect with DrawIndexedArgs (20 bytes)
+    // and the index buffer drawIndexed reads.
+    fn drawIndexedIndirect(ref self, Buffer args, int offset = 0, int count = 1, int stride = 20) unsafe {
+        ref self.indirectDraw(true, args, offset, count, stride, 20);
+    }
+
+    priv fn indirectDraw(ref self, bool indexed, Buffer args, int offset, int count, int stride, int size) unsafe {
+        if offset < 0 || offset % 4 != 0 || count < 0 || stride < size || stride % 4 != 0 {
+            panic("gfx: an indirect draw at offset {offset} (a multiple of 4), {count} times, {stride} bytes apart (at least {size}, a multiple of 4)");
+        }
+        let e = self.p;
+        if e[0].len + 5 > e[0].cap { self.grow(5); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = u32.wrap(OP_DRAW_INDIRECT | (indexed ? 256 : 0));
+        w[1] = args.id;
+        w[2] = u32.wrap(offset);
+        w[3] = u32.wrap(count);
+        w[4] = u32.wrap(stride);
         e[0].len += 5;
+        e[0].draws += 1;
+    }
+
+    // dispatchIndirect runs the compute pipeline on the workgroup counts
+    // the DispatchArgs in buffer args at offset give.
+    fn dispatchIndirect(ref self, Buffer args, int offset = 0) unsafe {
+        if offset < 0 || offset % 4 != 0 { panic("gfx: dispatchIndirect at offset {offset}; a multiple of 4"); }
+        let e = self.p;
+        if e[0].len + 3 > e[0].cap { self.grow(3); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = OP_DISPATCH_INDIRECT;
+        w[1] = args.id;
+        w[2] = u32.wrap(offset);
+        e[0].len += 3;
         e[0].draws += 1;
     }
 
@@ -583,6 +929,21 @@ impl Encoder {
         w[3] = u32.wrap(z);
         e[0].len += 4;
         e[0].draws += 1;
+    }
+
+    // setBlendConstant sets the color the Constant and OneMinusConstant
+    // blend factors read, for the following draws. Each pass starts with
+    // (0, 0, 0, 0).
+    fn setBlendConstant(ref self, Color c) unsafe {
+        let e = self.p;
+        if e[0].len + 5 > e[0].cap { self.grow(5); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = OP_BLEND_CONSTANT;
+        w[1] = core.bitcast<u32>(c.r);
+        w[2] = core.bitcast<u32>(c.g);
+        w[3] = core.bitcast<u32>(c.b);
+        w[4] = core.bitcast<u32>(c.a);
+        e[0].len += 5;
     }
 
     // setSortKey sets the key of the following draws, in a pass made with
@@ -607,8 +968,11 @@ struct PassRec {
     int      encCount;
     int      width;       // the target's size
     int      height;
-    PixelFormat colorFormat;
+    PixelFormat colorFormat;   // the first color target's, or None
     PixelFormat depthFormat;
+    int      ncolors;          // color targets: 0 to MAX_COLOR_TARGETS (the window is one)
+    [8]Image colors;           // the color target images (the window's: none)
+    [8]PixelFormat colorFormats;
     int      samples;
     int      sorted;      // with desc.sort: the first of the sorted streams in DevState.sortEncs, which replace the encoders
     int      sortedCount;
@@ -641,6 +1005,7 @@ struct DevState {
     Pool<ShaderObj>   shaders;
     Pool<PipelineObj> pipelines;
     Pool<BindingsObj> bindings;
+    Pool<ReadbackObj> readbacks;
 
     List<PassRec> passes;     // this frame's
     **EncState encs;          // every encoder made so far, reused each frame
@@ -699,6 +1064,7 @@ fn newState(Options o, int width, int height, bool headless) : *DevState unsafe 
         shaders: Pool<ShaderObj>.new(),
         pipelines: Pool<PipelineObj>.new(),
         bindings: Pool<BindingsObj>.new(),
+        readbacks: Pool<ReadbackObj>.new(),
         passes: List<PassRec>(),
         encs: mem.null<*EncState>(),
         nencs: 0,
@@ -719,6 +1085,7 @@ fn freeState(*DevState p) unsafe {
     ref p[0].shaders.release();
     ref p[0].pipelines.release();
     ref p[0].bindings.release();
+    ref p[0].readbacks.release();
     var i = 0;
     while i < p[0].nencs {
         let e = p[0].encs[i];
@@ -758,7 +1125,8 @@ fn headless(Options o = Options {}) : Device ! GfxError unsafe {
     }
 }
 
-// formatSize is a pixel format's bytes per pixel.
+// formatSize is a pixel format's bytes per pixel, or for a compressed
+// format bytes per 4x4 block; 0 for Default and None.
 fn formatSize(PixelFormat f) : int {
     match f {
         R8 => 1,
@@ -767,13 +1135,51 @@ fn formatSize(PixelFormat f) : int {
         Rgba16F => 8,
         Rgba32F => 16,
         Depth32F => 4,
+        R16F => 2,
+        Rg16F => 4,
+        R32F => 4,
+        Rg32F => 8,
+        Rgba16 => 8,
+        Rgba8Srgb => 4,
+        Bgra8Srgb => 4,
+        Depth16 => 2,
+        Depth24Stencil8 => 4,
+        R32U => 4,
+        Bc1 => 8,
+        Bc3 => 16,
+        Bc5 => 16,
+        Bc7 => 16,
         _ => 0,
     }
 }
 
-fn isDepth(PixelFormat f) : bool { f == PixelFormat.Depth32F }
+fn isDepth(PixelFormat f) : bool { f == PixelFormat.Depth32F || f == PixelFormat.Depth16 || f == PixelFormat.Depth24Stencil8 }
+
+fn hasStencil(PixelFormat f) : bool { f == PixelFormat.Depth24Stencil8 }
+
+// isCompressed reports a block-compressed format: images of it are
+// sampled only, and their mip levels below 0 are not generated.
+fn isCompressed(PixelFormat f) : bool { f == PixelFormat.Bc1 || f == PixelFormat.Bc3 || f == PixelFormat.Bc5 || f == PixelFormat.Bc7 }
+
+// isInteger reports an integer format, which is neither filtered nor blended.
+fn isInteger(PixelFormat f) : bool { f == PixelFormat.R32U }
+
+// rowBytes is the bytes in one row of a w-wide image's data: a row of
+// pixels, or for a compressed format a row of 4x4 blocks.
+fn rowBytes(PixelFormat f, int w) : int { isCompressed(f) ? (w + 3) / 4 * formatSize(f) : w * formatSize(f) }
+
+// rowCount is how many rows rowBytes describes in an h-high image.
+fn rowCount(PixelFormat f, int h) : int { isCompressed(f) ? (h + 3) / 4 : h }
+
+// imageBytes is a w x h image's size in bytes, tightly packed.
+fn imageBytes(PixelFormat f, int w, int h) : int { rowBytes(f, w) * rowCount(f, h) }
 
 fn validSamples(int n) : bool { n == 1 || n == 2 || n == 4 || n == 8 }
+
+// canGenerateMips reports whether mip levels of a format can be made from
+// level 0 (generateMipmaps): not for compressed or integer formats, whose
+// levels are uploaded instead.
+fn canGenerateMips(PixelFormat f) : bool { !isCompressed(f) && !isInteger(f) && !isDepth(f) }
 
 // fullMips is the number of levels in a full mip chain of a w x h image.
 fn fullMips(int w, int h) : int {
@@ -838,7 +1244,7 @@ impl Device {
         let storage = d.usage == BufferUsage.Storage || d.storage;
         if !d.dynamic && d.data.len() == 0 && !storage { return GfxError.Invalid("an immutable buffer needs its data"); }
         if storage && size % 4 != 0 { return GfxError.Invalid("a storage buffer's size is a multiple of 4 bytes, not {size}"); }
-        var o = BufferObj { usage: d.usage, size: size, dynamic: d.dynamic, storage: d.storage, frameUpdated: -1, be: mem.null<u8>() };
+        var o = BufferObj { usage: d.usage, size: size, dynamic: d.dynamic, storage: d.storage, indirect: d.indirect, frameUpdated: -1, be: mem.null<u8>() };
         sysBuffer(s, ref o, d.data)?;
         Buffer { id: ref s[0].buffers.add(o) }
     }
@@ -848,8 +1254,27 @@ impl Device {
         if d.width <= 0 || d.height <= 0 { return GfxError.Invalid("an image needs a size, got {d.width}x{d.height}"); }
         let ps = formatSize(d.format);
         if ps == 0 { return GfxError.Invalid("{d.format} is not an image format"); }
-        if d.data.len() != 0 && d.data.len() != d.width * d.height * ps {
-            return GfxError.Invalid("image data is {d.data.len()} bytes; {d.width}x{d.height} {d.format} needs {d.width * d.height * ps}");
+        var layers = 1;
+        if d.kind == ImageKind.Cube {
+            if d.width != d.height { return GfxError.Invalid("a cube image's faces are square, not {d.width}x{d.height}"); }
+            if d.layers != 1 && d.layers != 6 { return GfxError.Invalid("a cube image has 6 faces, not {d.layers} layers"); }
+            layers = 6;
+        } else if d.kind == ImageKind.D2Array {
+            if d.layers < 1 || d.layers > MAX_LAYERS { return GfxError.Invalid("a D2Array image has 1 to {MAX_LAYERS} layers, not {d.layers}"); }
+            layers = d.layers;
+        } else if d.layers != 1 {
+            return GfxError.Invalid("a D2 image has one layer, not {d.layers}: layers are for ImageKind.D2Array");
+        }
+        let size = imageBytes(d.format, d.width, d.height) * layers;
+        if d.data.len() != 0 && d.data.len() != size {
+            let each = layers > 1 ? " ({layers} layers)" : "";
+            return GfxError.Invalid("image data is {d.data.len()} bytes; {d.width}x{d.height} {d.format}{each} needs {size}");
+        }
+        if layers > 1 && d.samples > 1 { return GfxError.Invalid("a {d.kind} image is not multisampled"); }
+        if isCompressed(d.format) && (d.renderTarget || d.samples > 1) { return GfxError.Invalid("a {d.format} image is sampled only: no render target"); }
+        if isCompressed(d.format) && (d.width % 4 != 0 || d.height % 4 != 0) { return GfxError.Invalid("a {d.format} image's size is whole 4x4 blocks, not {d.width}x{d.height}"); }
+        if !sysSupports(s, d.format, d.renderTarget) {
+            return GfxError.Invalid("this {s[0].backend} device has no {d.format} images{d.renderTarget ? " to draw into" : ""} (dev.supports)");
         }
         let full = fullMips(d.width, d.height);
         let mips = d.mipLevels == 0 ? full : d.mipLevels;
@@ -862,10 +1287,11 @@ impl Device {
             if d.data.len() != 0 { return GfxError.Invalid("a multisampled image takes no data"); }
         }
         var o = ImageObj {
-            width: d.width, height: d.height, format: d.format, renderTarget: d.renderTarget, mipLevels: mips, samples: d.samples, be: mem.null<u8>(),
+            width: d.width, height: d.height, format: d.format, renderTarget: d.renderTarget, mipLevels: mips, samples: d.samples,
+            kind: d.kind, layers: layers, be: mem.null<u8>(),
         };
         sysImage(s, ref o, d.data)?;
-        if mips > 1 && d.data.len() != 0 { sysGenerateMipmaps(s, mem.addr(o)); }
+        if mips > 1 && d.data.len() != 0 && canGenerateMips(d.format) { sysGenerateMipmaps(s, mem.addr(o)); }
         Image { id: ref s[0].images.add(o) }
     }
 
@@ -930,13 +1356,26 @@ impl Device {
         var desc = d;
         desc.vertex = vo[0].code;
         desc.fragment = fo[0].code;
+        if d.vertexLayout != null { applyLayout(ref desc.vertex, d.vertexLayout)?; }
+        if desc.colorTargets.len() > MAX_COLOR_TARGETS { return GfxError.Invalid("a pipeline has at most {MAX_COLOR_TARGETS} color targets, not {desc.colorTargets.len()}"); }
+        for k in 0..desc.colorTargets.len() {
+            let f = desc.colorTargets[k].format;
+            if f == PixelFormat.None || f == PixelFormat.Default || isDepth(f) || formatSize(f) == 0 { return GfxError.Invalid("color target {k}: {f} is not a color format"); }
+        }
+        if desc.colorTargets.len() > 0 { desc.colorFormat = desc.colorTargets[0].format; }
         if desc.colorFormat == PixelFormat.Default { desc.colorFormat = s[0].swapFormat; }
         if desc.depthFormat == PixelFormat.Default { desc.depthFormat = s[0].depth ? PixelFormat.Depth32F : PixelFormat.None; }
-        if isDepth(desc.colorFormat) || formatSize(desc.colorFormat) == 0 { return GfxError.Invalid("{desc.colorFormat} is not a color format"); }
+        if desc.colorFormat != PixelFormat.None && (isDepth(desc.colorFormat) || formatSize(desc.colorFormat) == 0) {
+            return GfxError.Invalid("{desc.colorFormat} is not a color format");
+        }
         if desc.depthFormat != PixelFormat.None && !isDepth(desc.depthFormat) { return GfxError.Invalid("{desc.depthFormat} is not a depth format"); }
+        if desc.colorFormat == PixelFormat.None && desc.depthFormat == PixelFormat.None { return GfxError.Invalid("a pipeline draws into a color or a depth target"); }
         if desc.samples == 0 { desc.samples = s[0].samples; }
         if !validSamples(desc.samples) { return GfxError.Invalid("a pipeline has 1, 2, 4 or 8 samples, not {desc.samples}"); }
         var o = newPipelineObj(desc, vs, fs, false);
+        for t in 0..o.ntargets {
+            if o.targets[t].blend && isInteger(o.targets[t].format) { return GfxError.Invalid("color target {t} is {o.targets[t].format}, which is not blended"); }
+        }
         bindingUses(ref o)?;
         sysPipeline(s, ref o)?;
         vo[0].refs += 1;
@@ -1030,18 +1469,18 @@ impl Device {
         sysUpdate(s, o, data);
     }
 
-    // updateImage replaces an image's pixels (the same size and format).
+    // updateImage replaces an image's pixels (the same size and format,
+    // every layer).
     fn updateImage(view self, Image img, Slice<u8> data) unsafe {
         let s = self.p;
         let o = s[0].images.get(img.id);
         if mem.isNull(o) { panic("gfx: updateImage of a destroyed image"); }
-        if data.len() != o[0].width * o[0].height * formatSize(o[0].format) {
-            panic("gfx: updateImage needs {o[0].width * o[0].height * formatSize(o[0].format)} bytes, got {data.len()}");
-        }
+        let size = imageBytes(o[0].format, o[0].width, o[0].height) * o[0].layers;
+        if data.len() != size { panic("gfx: updateImage needs {size} bytes, got {data.len()}"); }
         if s[0].inPass { panic("gfx: updateImage inside a pass"); }
         if o[0].samples > 1 { panic("gfx: updateImage of a multisampled image"); }
         sysUpdateImage(s, o, data);
-        if o[0].mipLevels > 1 { sysGenerateMipmaps(s, o); }
+        if o[0].mipLevels > 1 && canGenerateMips(o[0].format) { sysGenerateMipmaps(s, o); }
     }
 
     // generateMipmaps remakes an image's mip levels below 0 from level 0,
@@ -1053,17 +1492,27 @@ impl Device {
         let o = s[0].images.get(img.id);
         if mem.isNull(o) { panic("gfx: generateMipmaps of a destroyed image"); }
         if s[0].inPass { panic("gfx: generateMipmaps inside a pass"); }
-        if o[0].mipLevels > 1 { sysGenerateMipmaps(s, o); }
+        if o[0].mipLevels > 1 && canGenerateMips(o[0].format) { sysGenerateMipmaps(s, o); }
     }
 
-    // readImage reads a render target's pixels back, rows top to bottom.
-    // It waits for the GPU to finish everything committed so far.
+    // supports reports whether this device makes images of a format,
+    // and render targets of it when renderTarget is set (bgfx's
+    // isTextureValid). Block-compressed formats are never render targets.
+    fn supports(view self, PixelFormat f, bool renderTarget = false) : bool unsafe {
+        if formatSize(f) == 0 || (renderTarget && isCompressed(f)) { return false; }
+        sysSupports(self.p, f, renderTarget)
+    }
+
+    // readImage reads an image's pixels back (level 0), rows top to
+    // bottom, each layer's in turn. It waits for the GPU to finish
+    // everything committed so far.
     fn readImage(view self, Image img) : List<u8> ! GfxError unsafe {
         let s = self.p;
         let o = s[0].images.get(img.id);
         if mem.isNull(o) { return GfxError.Invalid("readImage: a destroyed image"); }
         if s[0].inPass { return GfxError.Invalid("readImage inside a pass"); }
         if o[0].samples > 1 { return GfxError.Invalid("readImage of a multisampled image: read the image a pass resolves it into"); }
+        if isCompressed(o[0].format) { return GfxError.Invalid("readImage of a compressed image"); }
         sysReadImage(s, o)
     }
 
@@ -1077,6 +1526,146 @@ impl Device {
         if mem.isNull(o) { return GfxError.Invalid("readBuffer: a destroyed buffer"); }
         if s[0].inPass { return GfxError.Invalid("readBuffer inside a pass"); }
         sysReadBuffer(s, o)
+    }
+
+    // updateImageRegion replaces the texels of a region of an image: data
+    // is its rows top to bottom, stride bytes apart (0: tightly packed,
+    // rowBytes(format, width)), as bgfx's pitch. It is recorded ahead of the next pass, like
+    // updateImage, but leaves the levels below alone: generateMipmaps
+    // remakes them from level 0.
+    fn updateImageRegion(view self, Image img, ImageRegion region, Slice<u8> data, int stride = 0) unsafe {
+        let s = self.p;
+        let o = s[0].images.get(img.id);
+        if mem.isNull(o) { panic("gfx: updateImageRegion of a destroyed image"); }
+        if s[0].inPass { panic("gfx: updateImageRegion inside a pass"); }
+        if o[0].samples > 1 || isDepth(o[0].format) { panic("gfx: updateImageRegion of a {o[0].samples > 1 ? "multisampled" : "depth"} image"); }
+        let r = match regionOf(o, region) {
+            Ok(r) => r,
+            Err(e) => panic("gfx: updateImageRegion: {e}"),
+        };
+        let row = rowBytes(o[0].format, r.width);
+        let rows = rowCount(o[0].format, r.height);
+        let pitch = stride == 0 ? row : stride;
+        if pitch < row { panic("gfx: updateImageRegion: rows of {pitch} bytes; a {r.width}-wide {o[0].format} row is {row}"); }
+        if data.len() < pitch * (rows - 1) + row { panic("gfx: updateImageRegion needs {pitch * (rows - 1) + row} bytes for {r.width}x{r.height}, got {data.len()}"); }
+        if pitch == row {
+            sysUpdateRegion(s, o, r, data.sub(0, row * rows));
+            return;
+        }
+        // the backends take tightly packed rows
+        var packed = List<u8>.withCapacity(row * rows);
+        for y in 0..rows {
+            for i in 0..row { ref packed.push(data[y * pitch + i]); }
+        }
+        sysUpdateRegion(s, o, r, packed.asSlice());
+    }
+
+    // copyImage copies a region of src into dst at to's x, y, level and
+    // layer (its width and height are from's), on the GPU, ahead of the
+    // next pass. The images have the same format and are neither
+    // multisampled nor depth images; src and dst may be one image, with
+    // different levels or layers.
+    fn copyImage(view self, Image src, ImageRegion from, Image dst, ImageRegion to) unsafe {
+        let s = self.p;
+        let a = s[0].images.get(src.id);
+        let b = s[0].images.get(dst.id);
+        if mem.isNull(a) || mem.isNull(b) { panic("gfx: copyImage of a destroyed image"); }
+        if s[0].inPass { panic("gfx: copyImage inside a pass"); }
+        if a[0].format != b[0].format { panic("gfx: copyImage from {a[0].format} to {b[0].format}: the formats differ"); }
+        if a[0].samples > 1 || b[0].samples > 1 || isDepth(a[0].format) { panic("gfx: copyImage copies single-sample color images"); }
+        let r = match regionOf(a, from) {
+            Ok(r) => r,
+            Err(e) => panic("gfx: copyImage from: {e}"),
+        };
+        let t = match regionOf(b, ImageRegion { x: to.x, y: to.y, width: r.width, height: r.height, level: to.level, layer: to.layer }) {
+            Ok(t) => t,
+            Err(e) => panic("gfx: copyImage to: {e}"),
+        };
+        if src.id == dst.id && r.level == t.level && r.layer == t.layer { panic("gfx: copyImage within one level of one layer"); }
+        sysCopyImage(s, a, r, b, t);
+    }
+
+    // readImageRegion reads a region of an image back, rows top to bottom
+    // and tightly packed. It waits for the GPU to finish everything
+    // committed so far.
+    fn readImageRegion(view self, Image img, ImageRegion region) : List<u8> ! GfxError unsafe {
+        let s = self.p;
+        let rb = self.readImageAsync(img, region)?;
+        let o = s[0].readbacks.get(rb.id);
+        match sysFinish(s) {
+            Ok => {},
+            Err(e) => {
+                self.destroyReadback(rb);
+                return e;
+            },
+        }
+        let out = sysReadbackTake(s, o);
+        self.destroyReadback(rb);
+        out
+    }
+
+    // readImageAsync records a copy of a region of an image (level 0 of
+    // layer 0, whole, by default) into memory the CPU reads, in this frame,
+    // and returns at once: the bytes are there once the GPU has finished
+    // the frame (readbackReady), a frame or two after commit(), and
+    // takeReadback gives them, rows top to bottom and tightly packed.
+    fn readImageAsync(view self, Image img, ImageRegion region = ImageRegion {}) : Readback ! GfxError unsafe {
+        let s = self.p;
+        let o = s[0].images.get(img.id);
+        if mem.isNull(o) { return GfxError.Invalid("readImageAsync: a destroyed image"); }
+        if s[0].inPass { return GfxError.Invalid("readImageAsync inside a pass"); }
+        if o[0].samples > 1 { return GfxError.Invalid("readImageAsync of a multisampled image: read the image a pass resolves it into"); }
+        if isDepth(o[0].format) { return GfxError.Invalid("readImageAsync of a depth image"); }
+        let r = regionOf(o, region)?;
+        var rb = ReadbackObj { size: imageBytes(o[0].format, r.width, r.height), image: true, be: mem.null<u8>() };
+        sysReadImageAsync(s, ref rb, o, r)?;
+        Readback { id: ref s[0].readbacks.add(rb) }
+    }
+
+    // readBufferAsync records a copy of size bytes of a buffer from offset
+    // (0: the rest), as readImageAsync does an image's.
+    fn readBufferAsync(view self, Buffer buf, int offset = 0, int size = 0) : Readback ! GfxError unsafe {
+        let s = self.p;
+        let o = s[0].buffers.get(buf.id);
+        if mem.isNull(o) { return GfxError.Invalid("readBufferAsync: a destroyed buffer"); }
+        if s[0].inPass { return GfxError.Invalid("readBufferAsync inside a pass"); }
+        let n = size == 0 ? o[0].size - offset : size;
+        if offset < 0 || n <= 0 || offset + n > o[0].size || offset % 4 != 0 || n % 4 != 0 {
+            return GfxError.Invalid("readBufferAsync of bytes {offset}..{offset + n} of a {o[0].size}-byte buffer: a range inside it, at a multiple of 4 bytes");
+        }
+        var rb = ReadbackObj { size: n, image: false, be: mem.null<u8>() };
+        sysReadBufferAsync(s, ref rb, o, offset, n)?;
+        Readback { id: ref s[0].readbacks.add(rb) }
+    }
+
+    // readbackReady reports whether a readback's bytes have arrived (its
+    // frame was committed and the GPU has finished it). It never waits.
+    fn readbackReady(view self, Readback rb) : bool unsafe {
+        let s = self.p;
+        let o = s[0].readbacks.get(rb.id);
+        if mem.isNull(o) { return false; }
+        sysReadbackReady(s, o)
+    }
+
+    // takeReadback returns a readback's bytes and lets it go, waiting for
+    // the GPU when they have not arrived yet. Its frame must have been
+    // committed.
+    fn takeReadback(view self, Readback rb) : List<u8> ! GfxError unsafe {
+        let s = self.p;
+        let o = s[0].readbacks.get(rb.id);
+        if mem.isNull(o) { return GfxError.Invalid("takeReadback: a readback already taken or destroyed"); }
+        let out = sysReadbackTake(s, o);
+        self.destroyReadback(rb);
+        out
+    }
+
+    // destroyReadback lets a readback go without reading it.
+    fn destroyReadback(view self, Readback rb) unsafe {
+        let s = self.p;
+        let o = s[0].readbacks.get(rb.id);
+        if mem.isNull(o) { return; }
+        sysDropReadback(s, o);
+        ref s[0].readbacks.remove(rb.id);
     }
 
     // destroy* free an object once the frames in flight are done with it.
@@ -1137,41 +1726,75 @@ impl Device {
 
     // ------------------------------------------------------------ passes
 
-    // beginPass starts a pass: into the window, or into d.color. For the
-    // window it returns false when there is nothing to draw into this
-    // frame (a minimized window): skip to commit().
+    // beginPass starts a pass: into the window, or into d.color (or
+    // d.colors), or into d.depth alone. For the window it returns false
+    // when there is nothing to draw into this frame (a minimized window):
+    // skip to commit().
     fn beginPass(view self, PassDesc d = PassDesc {}) : bool unsafe {
         let s = self.p;
         if s[0].inPass { panic("gfx: beginPass while a pass is open"); }
+        var [8]Image colors;
+        var [8]PixelFormat formats;
+        formats[0] = s[0].swapFormat;
         var rec = PassRec {
             desc: d, compute: false, firstEnc: s[0].usedEncs, encCount: 0, width: s[0].width, height: s[0].height,
             colorFormat: s[0].swapFormat, depthFormat: s[0].depth ? PixelFormat.Depth32F : PixelFormat.None,
-            samples: s[0].samples, sorted: 0, sortedCount: 0,
+            ncolors: 1, colors: colors, colorFormats: formats, samples: s[0].samples, sorted: 0, sortedCount: 0,
         };
-        if d.color.id != 0 {
-            let c = s[0].images.get(d.color.id);
-            if mem.isNull(c) { panic("gfx: beginPass into a destroyed image"); }
-            if !c[0].renderTarget || isDepth(c[0].format) { panic("gfx: a pass's color image must be a color render target"); }
-            rec.width = c[0].width;
-            rec.height = c[0].height;
-            rec.colorFormat = c[0].format;
+        if d.colors.len() > 0 && d.color.id != 0 { panic("gfx: a pass sets PassDesc.color or colors, not both"); }
+        if d.colors.len() > MAX_COLOR_TARGETS { panic("gfx: a pass has at most {MAX_COLOR_TARGETS} color targets, not {d.colors.len()}"); }
+        let ntargets = d.colors.len() > 0 ? d.colors.len() : d.color.id != 0 ? 1 : 0;
+        if ntargets > 0 {
+            for k in 0..ntargets {
+                let img = d.colors.len() > 0 ? d.colors[k] : d.color;
+                let c = s[0].images.get(img.id);
+                if mem.isNull(c) { panic("gfx: beginPass into a destroyed image"); }
+                if !c[0].renderTarget || isDepth(c[0].format) { panic("gfx: a pass's color image must be a color render target"); }
+                if k == 0 {
+                    rec.width = c[0].width;
+                    rec.height = c[0].height;
+                    rec.samples = c[0].samples;
+                } else {
+                    if c[0].width != rec.width || c[0].height != rec.height { panic("gfx: color target {k} is {c[0].width}x{c[0].height}, target 0 {rec.width}x{rec.height}"); }
+                    if c[0].samples != rec.samples { panic("gfx: color target {k} has {c[0].samples} samples, target 0 {rec.samples}"); }
+                }
+                checkLayer(c, d, "color target {k}");
+                rec.colors[k] = img;
+                rec.colorFormats[k] = c[0].format;
+            }
+            rec.ncolors = ntargets;
+            rec.colorFormat = rec.colorFormats[0];
             rec.depthFormat = PixelFormat.None;
-            rec.samples = c[0].samples;
+            if ntargets > 1 && d.resolve.id != 0 { panic("gfx: a pass with several color targets resolves none (PassDesc.resolve is for one)"); }
+        } else if d.depth.id != 0 {
+            // depth-only: the depth image is the whole target
+            let z = s[0].images.get(d.depth.id);
+            if mem.isNull(z) { panic("gfx: beginPass into a destroyed image"); }
+            rec.width = z[0].width;
+            rec.height = z[0].height;
+            rec.colorFormat = PixelFormat.None;
+            rec.depthFormat = PixelFormat.None;
+            rec.ncolors = 0;
+            rec.samples = z[0].samples;
+            if d.resolve.id != 0 { panic("gfx: a depth-only pass resolves nothing; PassDesc.resolve needs a color target"); }
         } else {
-            if s[0].headless { panic("gfx: a headless device draws into images: set PassDesc.color"); }
+            if d.layer != 0 { panic("gfx: a pass into the window has no layers; PassDesc.layer is {d.layer}"); }
+            if s[0].headless { panic("gfx: a headless device draws into images: set PassDesc.color or depth"); }
             if s[0].width <= 0 || s[0].height <= 0 { return false; }
             if d.resolve.id != 0 { panic("gfx: a pass into the window resolves into the window; PassDesc.resolve is for image targets"); }
         }
         if d.depth.id != 0 {
             let z = s[0].images.get(d.depth.id);
-            if mem.isNull(z) || !z[0].renderTarget || !isDepth(z[0].format) { panic("gfx: a pass's depth image must be a Depth32F render target"); }
+            if mem.isNull(z) || !z[0].renderTarget || !isDepth(z[0].format) { panic("gfx: a pass's depth image must be a depth render target"); }
             if z[0].width != rec.width || z[0].height != rec.height { panic("gfx: the depth image's size differs from the color target's"); }
             if z[0].samples != rec.samples { panic("gfx: the depth image has {z[0].samples} samples, the color target {rec.samples}"); }
+            checkLayer(z, d, "the depth image");
             rec.depthFormat = z[0].format;
         }
         if d.resolve.id != 0 {
             let r = s[0].images.get(d.resolve.id);
             if mem.isNull(r) || !r[0].renderTarget || r[0].samples != 1 { panic("gfx: a pass resolves into a single-sample color render target"); }
+            if r[0].kind != ImageKind.D2 { panic("gfx: a pass resolves into a D2 image, not a {r[0].kind} one"); }
             if rec.samples == 1 { panic("gfx: PassDesc.resolve needs a multisampled color target"); }
             if r[0].width != rec.width || r[0].height != rec.height || r[0].format != rec.colorFormat {
                 panic("gfx: the resolve image ({r[0].width}x{r[0].height} {r[0].format}) differs from the color target ({rec.width}x{rec.height} {rec.colorFormat})");
@@ -1190,9 +1813,12 @@ impl Device {
     fn beginCompute(view self) unsafe {
         let s = self.p;
         if s[0].inPass { panic("gfx: beginCompute while a pass is open"); }
+        var [8]Image colors;
+        var [8]PixelFormat formats;
         var rec = PassRec {
             desc: PassDesc {}, compute: true, firstEnc: s[0].usedEncs, encCount: 0, width: 0, height: 0,
-            colorFormat: PixelFormat.None, depthFormat: PixelFormat.None, samples: 1, sorted: 0, sortedCount: 0,
+            colorFormat: PixelFormat.None, depthFormat: PixelFormat.None, ncolors: 0, colors: colors, colorFormats: formats,
+            samples: 1, sorted: 0, sortedCount: 0,
         };
         if !sysBegin(s, ref rec) { panic("gfx: beginCompute failed"); }
         ref s[0].passes.push(rec);
@@ -1266,9 +1892,131 @@ impl Device {
     // close waits for the GPU and frees everything the device made.
     fn close(view self) unsafe {
         let s = self.p;
+        for i in 0..s[0].readbacks.used {
+            let id = s[0].readbacks.idAt(i);
+            if id != 0 { sysDropReadback(s, s[0].readbacks.get(id)); }
+        }
         sysClose(s);
         freeState(s);
     }
+}
+
+// targetLayer is the layer of image o a pass draws into: PassDesc.layer
+// for a Cube or D2Array image, 0 for a D2 one.
+fn targetLayer(*ImageObj o, view PassDesc d) : int unsafe { o[0].kind == ImageKind.D2 ? 0 : d.layer }
+
+// checkLayer panics unless the pass's layer is one of o's.
+fn checkLayer(*ImageObj o, view PassDesc d, str what) unsafe {
+    if o[0].kind != ImageKind.D2 && (d.layer < 0 || d.layer >= o[0].layers) {
+        panic("gfx: {what} has layers 0 to {o[0].layers - 1}; PassDesc.layer is {d.layer}");
+    }
+}
+
+// boundImage returns the image a stage's texture binding x reads from
+// the bindings, or panics when there is none or it is not the kind the
+// stage reads (a TextureCube reads a Cube image, a Texture2DArray a
+// D2Array one, the others a D2 one).
+fn boundImage(*DevState s, *BindingsObj bo, view ShaderCode code, ShaderBinding x) : *ImageObj unsafe {
+    let k = int(x.slot);
+    if mem.isNull(bo) || k >= bo[0].nimages { panic("gfx: {code.name} reads texture {k}, and the bindings have no image {k}"); }
+    let io = s[0].images.get(bo[0].images[k].id);
+    if mem.isNull(io) { panic("gfx: bindings use a destroyed image"); }
+    let want = match x.textureKind() {
+        Cube => ImageKind.Cube,
+        Array => ImageKind.D2Array,
+        _ => ImageKind.D2,
+    };
+    if io[0].kind != want { panic("gfx: {code.name} reads texture {k} as a {x.textureKind()} texture, and image {k} is a {io[0].kind} image"); }
+    io
+}
+
+// regionOf is region of image o with its width and height filled in, or
+// why it is not one of o's.
+fn regionOf(*ImageObj o, ImageRegion region) : ImageRegion ! GfxError unsafe {
+    var r = region;
+    if r.level < 0 || r.level >= o[0].mipLevels { return GfxError.Invalid("level {r.level} of an image with {o[0].mipLevels}"); }
+    if r.layer < 0 || r.layer >= o[0].layers { return GfxError.Invalid("layer {r.layer} of an image with {o[0].layers}"); }
+    let w = mipSize(o[0].width, r.level);
+    let h = mipSize(o[0].height, r.level);
+    if r.width == 0 { r.width = w - r.x; }
+    if r.height == 0 { r.height = h - r.y; }
+    if r.x < 0 || r.y < 0 || r.width <= 0 || r.height <= 0 || r.x + r.width > w || r.y + r.height > h {
+        return GfxError.Invalid("{r.width}x{r.height} at ({r.x}, {r.y}) is not inside level {r.level} ({w}x{h})");
+    }
+    if isCompressed(o[0].format) {
+        let edges = (r.x + r.width == w || r.width % 4 == 0) && (r.y + r.height == h || r.height % 4 == 0);
+        if r.x % 4 != 0 || r.y % 4 != 0 || !edges { return GfxError.Invalid("a {o[0].format} region is whole 4x4 blocks, not {r.width}x{r.height} at ({r.x}, {r.y})"); }
+    }
+    r
+}
+
+// applyLayout lays a vertex stage's attributes and buffers out as l
+// says, or says why it cannot.
+fn applyLayout(ref ShaderCode vs, view VertexLayout l) : void ! GfxError {
+    let nb = l.buffers.len();
+    if nb > 8 { return GfxError.Invalid("a vertex layout has at most 8 buffers, not {nb}"); }
+    for i in 0..nb {
+        let st = l.buffers[i].stride;
+        if st < 0 || st % 4 != 0 { return GfxError.Invalid("vertex buffer {i}'s stride is {st}; strides are multiples of 4 bytes"); }
+    }
+    for k in 0..int(vs.attrCount) {
+        let want = vs.attrs[k];
+        var found = false;
+        for a in l.attrs {
+            if a.location != int(want.location) { continue; }
+            found = true;
+            let size = a.format.size();
+            if size == 0 { return GfxError.Invalid("vertex attribute {a.location} has no format"); }
+            if a.buffer < 0 || a.buffer >= nb { return GfxError.Invalid("vertex attribute {a.location} reads buffer {a.buffer}; the layout has {nb}"); }
+            let st = l.buffers[a.buffer].stride;
+            let align = size < 4 ? size : 4;
+            if a.offset < 0 || a.offset % align != 0 || (st != 0 && a.offset + size > st) {
+                return GfxError.Invalid("vertex attribute {a.location} ({a.format}, {size} bytes) at offset {a.offset} does not fit buffer {a.buffer}'s {st}-byte elements at a multiple of {align}");
+            }
+            if a.format.kind() != want.format.kind() {
+                return GfxError.Invalid("vertex attribute {a.location}: {vs.name} reads it as {want.format}, which {a.format} cannot give (floats, signed or unsigned integers)");
+            }
+            vs.attrs[k].buffer = i32(a.buffer);
+            vs.attrs[k].offset = i32(a.offset);
+            vs.attrs[k].format = a.format;
+        }
+        if !found { return GfxError.Invalid("the vertex layout has no attribute {want.location}, which {vs.name} reads"); }
+    }
+    var [8]ShaderVertexBuffer bufs;
+    for i in 0..nb { bufs[i] = ShaderVertexBuffer { stride: i32(l.buffers[i].stride), instance: l.buffers[i].instance }; }
+    vs.buffers = bufs;
+    vs.bufferCount = i32(nb);
+}
+
+// depthLoad is what a pass does with its depth target first.
+fn depthLoad(view PassDesc d) : LoadAction { d.depthAction ?? d.action }
+
+// depthOnly reports whether a pass draws into a depth image alone.
+fn depthOnly(view PassDesc d) : bool { d.color.id == 0 && d.colors.len() == 0 && d.depth.id != 0 }
+
+// hasDepthBias reports whether a pipeline biases its depth.
+fn hasDepthBias(view PipelineDesc d) : bool { d.depthBias != 0.0 || d.depthBiasSlope != 0.0 }
+
+// passClear is the clear color of a pass's color target k.
+fn passClear(view PassDesc d, int k) : Color { k < d.clears.len() ? d.clears[k] : d.clear }
+
+// pipelineFits returns why a render pipeline cannot draw in a pass, or "".
+fn pipelineFits(*PipelineObj po, *PassRec rec) : str unsafe {
+    var same = po[0].ntargets == rec[0].ncolors && po[0].desc.depthFormat == rec[0].depthFormat;
+    if same {
+        for k in 0..rec[0].ncolors {
+            if po[0].targets[k].format != rec[0].colorFormats[k] { same = false; }
+        }
+    }
+    if !same {
+        var pf = StrBuf.new();
+        for k in 0..po[0].ntargets { ref pf.write("{po[0].targets[k].format} "); }
+        var rf = StrBuf.new();
+        for k in 0..rec[0].ncolors { ref rf.write("{rec[0].colorFormats[k]} "); }
+        return "the pipeline draws {pf.str()}/{po[0].desc.depthFormat}; the pass has {rf.str()}/{rec[0].depthFormat}";
+    }
+    if po[0].desc.samples != rec[0].samples { return "the pipeline draws with {po[0].desc.samples} samples; the pass has {rec[0].samples}"; }
+    ""
 }
 
 // passEncoder returns encoder i of the frame (for the backends).
@@ -1302,8 +2050,21 @@ fn passDraws(*DevState s, *PassRec rec) : int unsafe {
 fn newPipelineObj(PipelineDesc desc, Shader vs, Shader fs, bool compute) : PipelineObj {
     var [16]UniformUse noUniforms;
     var [16]StorageUse noStorage;
+    var [8]TargetState targets;
+    var ntargets = 0;
+    if !compute && desc.colorTargets.len() > 0 {
+        for t in desc.colorTargets {
+            let st = t.blendState ?? t.blend.state();
+            targets[ntargets] = TargetState { format: t.format, blend: !st.replaces(), state: st, writeMask: t.writeMask & WRITE_ALL };
+            ntargets += 1;
+        }
+    } else if !compute && desc.colorFormat != PixelFormat.None {
+        let st = desc.blendState ?? desc.blend.state();
+        targets[0] = TargetState { format: desc.colorFormat, blend: !st.replaces(), state: st, writeMask: desc.writeMask & WRITE_ALL };
+        ntargets = 1;
+    }
     PipelineObj {
-        desc: desc, vs: vs, fs: fs, compute: compute, ownShaders: false, nuniforms: 0, uniforms: noUniforms,
+        desc: desc, vs: vs, fs: fs, compute: compute, ownShaders: false, ntargets: ntargets, targets: targets, nuniforms: 0, uniforms: noUniforms,
         nimages: 0, nsamplers: 0, nbuffers: compute ? 0 : int(desc.vertex.bufferCount),
         nstorage: 0, storage: noStorage, nstorageSlots: 0, be: mem.null<u8>(),
     }
@@ -1358,6 +2119,79 @@ fn storageBuffer(*DevState s, *BindingsObj bo, int index, bool write, str who) :
     if mem.isNull(b) { panic("gfx: bindings use a destroyed storage buffer"); }
     if write && b[0].dynamic { panic("gfx: {who} writes storage buffer {index}, which is dynamic (read-only to shaders)"); }
     b
+}
+
+// noBindings is the bindings a replay starts from: none, until
+// setBindings (or setVertexBuffer) gives some.
+fn noBindings() : BindingsObj unsafe {
+    var [8]Buffer vbs;
+    var [8]int vofs;
+    var [16]Image imgs;
+    var [16]Sampler smps;
+    var [16]Buffer sbs;
+    BindingsObj {
+        nvertex: 0, vertex: vbs, vertexOffsets: vofs, index: Buffer {}, indexOffset: 0, nimages: 0, images: imgs, nsamplers: 0, samplers: smps,
+        nstorage: 0, storage: sbs, be: mem.null<u8>(),
+    }
+}
+
+// overrideVertex applies the OP_VERTEX_BUFFER at w to bx, a replay's copy
+// of its bindings.
+fn overrideVertex(*DevState s, ref BindingsObj bx, *u32 w) unsafe {
+    let slot = int(w[0] >> 8);
+    let b = s[0].buffers.get(w[1]);
+    if mem.isNull(b) { panic("gfx: setVertexBuffer of a destroyed buffer"); }
+    if b[0].usage != BufferUsage.Vertex { panic("gfx: setVertexBuffer of a {b[0].usage} buffer"); }
+    if slot > bx.nvertex { panic("gfx: setVertexBuffer slot {slot} with no buffer in slot {bx.nvertex}"); }
+    bx.vertex[slot] = Buffer { id: w[1] };
+    bx.vertexOffsets[slot] = int(w[2]);
+    if slot == bx.nvertex { bx.nvertex = slot + 1; }
+}
+
+// overrideIndex applies the OP_INDEX_BUFFER at w to bx.
+fn overrideIndex(*DevState s, ref BindingsObj bx, *u32 w) unsafe {
+    let b = s[0].buffers.get(w[1]);
+    if mem.isNull(b) { panic("gfx: setIndexBuffer of a destroyed buffer"); }
+    if b[0].usage != BufferUsage.Index { panic("gfx: setIndexBuffer of a {b[0].usage} buffer"); }
+    bx.index = Buffer { id: w[1] };
+    bx.indexOffset = int(w[2]);
+}
+
+// argsBuffer is the buffer an OP_DRAW_INDIRECT or OP_DISPATCH_INDIRECT at
+// w reads, checked: made with BufferDesc.indirect, and holding the
+// arguments.
+fn argsBuffer(*DevState s, *u32 w) : *BufferObj unsafe {
+    let op = int(w[0] & 255);
+    let b = s[0].buffers.get(w[1]);
+    if mem.isNull(b) { panic("gfx: an indirect draw or dispatch reads a destroyed buffer"); }
+    if !b[0].indirect { panic("gfx: an indirect draw or dispatch reads a buffer not made with BufferDesc.indirect"); }
+    let offset = int(w[2]);
+    var end = offset + 12;
+    if op == OP_DRAW_INDIRECT {
+        let count = int(w[3]);
+        let size = (w[0] & 256) != 0 ? 20 : 16;
+        end = count == 0 ? offset : offset + (count - 1) * int(w[4]) + size;
+    }
+    if end > b[0].size { panic("gfx: indirect arguments up to byte {end} of a {b[0].size}-byte buffer"); }
+    b
+}
+
+// checkUniforms panics when a uniform block a pipeline reads was given so
+// few bytes (sizes, by slot; 0 when not set) that the GPU would read past
+// the room they take in the ring (their size rounded up to 256).
+fn checkUniforms(*PipelineObj po, *int sizes) unsafe {
+    for k in 0..po[0].nuniforms {
+        let u = po[0].uniforms[k];
+        let got = sizes[u.slot];
+        if got > 0 && ((got + 255) & -256) < u.size {
+            panic("gfx: uniform block {u.slot} was set with {got} bytes; {po[0].stageCode(u.stage).name} reads {u.size}");
+        }
+    }
+}
+
+// wordColor reads the color an OP_BLEND_CONSTANT at words[i] records.
+fn wordColor(*u32 words, int i) : [4]f32 unsafe {
+    [core.bitcast<f32>(words[i + 1]), core.bitcast<f32>(words[i + 2]), core.bitcast<f32>(words[i + 3]), core.bitcast<f32>(words[i + 4])]
 }
 
 // clampRect clamps r to a w x h target.
