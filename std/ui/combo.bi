@@ -97,6 +97,12 @@ impl State {
     // that spans them, or null outside one.
     fn spanRow(view self) : Rect? {
         let r = self.region();
+        let k = self.curTable();
+        if r.cols == 0 && k >= 0 && self.tableStack[k].rowOpen {
+            let rh = self.tableStack[k].rowH;
+            let h = rh > 0.0 ? rh : self.lineH() + 2.0 * self.theme.cellPadY;
+            return Rect.new(self.tableStack[k].outer.x, self.tableStack[k].rowY, self.tableStack[k].innerW, h);
+        }
         if r.cols == 0 { return null; }
         let h = r.rowH > 0.0 ? r.rowH : self.lineH() + 2.0 * r.cellY;
         Rect.new(r.left + r.indent, r.rowY, r.colW * f32(r.cols), h)
@@ -112,6 +118,8 @@ impl State {
         let r = w > 0.0 ? ref self.place(w, height) : ref self.placeSpan(tw, height);
         var hit = self.rowHighlight(r);
         if span != null { hit = Rect.new(span.x, r.y - (t.spacingY * 0.5).floor(), span.w, r.h + 2.0 * (t.spacingY * 0.5).floor()); }
+        // in a beginTableWith cell, spanning the row reaches past the cell's clip
+        let cellClip = span != null ? ref self.widenCellClip() : null;
         let i = opts.disabled ? Interaction {} : ref self.behave(id, hit);
         self.lastItem = r;
         let navOn = opts.disabled ? false : ref self.navItem(id, false, i.hovered);
@@ -135,6 +143,7 @@ impl State {
             if navOn { ref self.strokeRect(hit, t.navHighlight, t.frameRounding, 1.0); }
             ref self.drawTextIn(r, r.x, r.y + ((r.h - self.lineH()) * 0.5).floor(), text, opts.disabled ? t.textDim : t.text);
         }
+        if cellClip != null { ref self.restoreCellClip(cellClip); }
         if picked && k >= 0 && !opts.dontClosePopups { ref self.closeCurrentPopup(); }
         picked
     }

@@ -696,6 +696,11 @@ impl State {
     }
 
     fn endTable(ref self) {
+        // a beginTableWith table (table.bi), unless columns are open in its cell
+        if self.region().cols == 0 && self.curTable() >= 0 {
+            ref self.endTableWith();
+            return;
+        }
         let r = ref self.endCells();
         if !r.table { panic("ui: endTable closing columns: use endColumns"); }
         let t = self.theme;

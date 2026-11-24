@@ -233,7 +233,63 @@ impl Ui {
     // beginTable starts a table with these column headers; the next items
     // fill its cells row by row until endTable.
     fn beginTable(view self, str label, view List<str> headers) { ref self.s.beginTable(label, headers); }
+
+    // endTable ends a table begun by beginTable or beginTableWith.
     fn endTable(view self) { ref self.s.endTable(); }
+
+    // ---------------------------------------------------------------- tables (table.bi)
+
+    // beginTableWith starts a table of columns columns, Dear ImGui's: set
+    // its columns up with tableSetupColumn, then fill rows a cell at a
+    // time with tableNextColumn, up to endTable. opts make it resizable,
+    // sortable, striped, bordered, or scrolled under a header row that
+    // stays put. It reports whether it shows (a scrolled table out of view
+    // doesn't; then skip it, endTable too).
+    fn beginTableWith(view self, str label, int columns, TableOptions opts = TableOptions {}) : bool {
+        ref self.s.beginTableWith(label, columns, opts)
+    }
+
+    // tableSetupColumn names the next column and sizes it: a fixed width
+    // in pixels, or stretched to share (by weight) what fixed ones leave.
+    // Call it for each column before the first row.
+    fn tableSetupColumn(view self, str label, ColumnOptions opts = ColumnOptions {}) { ref self.s.tableSetupColumn(label, opts); }
+
+    // tableHeadersRow is a row of the columns' headers: a click on one
+    // sorts a sortable table by its column.
+    fn tableHeadersRow(view self) { ref self.s.tableHeadersRow(); }
+
+    // tableHeader is one header in the current cell, for a header row of
+    // your own (tableNextRow, then tableNextColumn and tableHeader for each).
+    fn tableHeader(view self, str label) { ref self.s.tableHeader(label); }
+
+    // tableNextRow starts a row at least minH pixels tall.
+    fn tableNextRow(view self, f32 minH = 0.0) { ref self.s.tableNextRow(minH); }
+
+    // tableNextColumn moves to the next cell (the first of a new row when
+    // the row is full, or none is begun): the items until the next are
+    // laid out in it, clipped to its column. tableSetColumnIndex moves to
+    // cell c of the row. Both report whether the column shows.
+    fn tableNextColumn(view self) : bool { ref self.s.tableNextColumn() }
+    fn tableSetColumnIndex(view self, int c) : bool { ref self.s.tableSetColumnIndex(c) }
+
+    // tableSetBgColor colours the current row's background.
+    fn tableSetBgColor(view self, Rgba8 c) { ref self.s.tableSetBgColor(c); }
+
+    // tableSortSpecs is how a sortable table is sorted (null for one that
+    // isn't): its columns, the first sorting first. dirty is whether it
+    // changed since the last call (and on the first): sort your rows then.
+    // Call it after tableSetupColumn.
+    fn tableSortSpecs(view self) : TableSortSpecs? { ref self.s.tableSortSpecs() }
+
+    // beginClipper says which of count items, each itemH pixels tall (0:
+    // as tall as those shown last frame measured), are in view in the
+    // current window, region or table: lay out first to last (exclusive),
+    // then endClipper stands in for the rest. In a table each item is a row.
+    //     let (first, last) = gui.beginClipper(lines.len());
+    //     for i in first..last { gui.label(lines[i]); }
+    //     gui.endClipper();
+    fn beginClipper(view self, int count, f32 itemH = 0.0) : (int, int) { ref self.s.beginClipper(count, itemH) }
+    fn endClipper(view self) { ref self.s.endClipper(); }
 
     // pushId makes the ids of the items until popId unique to s, for
     // widgets made in a loop with the same labels.

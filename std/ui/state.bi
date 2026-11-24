@@ -195,6 +195,13 @@ struct State {
     Map<u32, vec3> hues = Map<u32, vec3>();   // colour pickers' hue, saturation and value, kept between frames
     List<SavedItem> savedItems = List<SavedItem>();
     vec2 menuBarAt = vec2(0.0, 0.0);      // a menu bar's next item
+    // tables (table.bi): those being laid out, inner last; each one's
+    // column widths, sorting and scroll, kept between frames; the list
+    // clippers open, and the item heights they measured
+    List<TableFrame> tableStack = List<TableFrame>();
+    Map<u32, TableState> tables = Map<u32, TableState>();
+    List<ClipperFrame> clippers = List<ClipperFrame>();
+    Map<u32, f32> clipPitch = Map<u32, f32>();
 
     // accessibility (access.bi): this frame's nodes, the containers open
     // (indices into anodes) with how many unnamed nodes each has, the ids

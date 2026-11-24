@@ -84,6 +84,8 @@ struct Theme {
     Rgba8 tableBorderLight = rgba(59, 59, 64, 255);
     Rgba8 tableRowBg = rgba(0, 0, 0, 0);
     Rgba8 tableHeaderHover = rgba(66, 150, 250, 204);
+    f32 cellPadX = 4.0;         // inside a beginTableWith table's cells
+    f32 cellPadY = 2.0;
 }
 
 impl Theme {
@@ -145,6 +147,8 @@ impl Theme {
         t.popupRounding = self.popupRounding * s;
         t.childRounding = self.childRounding * s;
         t.dragThreshold = self.dragThreshold * s;
+        t.cellPadX = (self.cellPadX * s).round();
+        t.cellPadY = (self.cellPadY * s).round();
         t
     }
 }
