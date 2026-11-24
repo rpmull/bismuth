@@ -89,7 +89,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four); constant-time in the values of the bytes, for PEM private keys |
 | `std.uuid` | `v4()`, `v7()`, `parse(text) : Uuid ! ParseError`, `nil()`, `max()`; `Uuid` (`str` `bytes` `fromBytes` `version` `unixMillis` `isNil`, `==`, `<`, hashable, `{id}` and `{id:X}`) |
 | `std.io.compression.lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
-| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`, `decompressMax(slice, limit, format, sizeHint) : List<u8>? ! DecodeError` (null past limit bytes); streams with `Inflater` (`new(format, keepRest = false)`, `write(chunk) : List<u8> ! DecodeError`, `finish`, `done`, `rest`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
+| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`, `decompressMax(slice, limit, format, sizeHint) : List<u8>? ! DecodeError` (null past limit bytes); streams with `Inflater` (`new(format, keepRest = false)`, `write(chunk) : List<u8> ! DecodeError`, `finish`, `done`, `rest`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `crc32Raw` `adler32` `adler32Update` `useCrcFold`; see [below](#deflate-zlib-and-gzip) |
 | `std.io.compression.zlib` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (RFC 1950) |
 | `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `decompressMax(bytes, limit) : List<u8>? ! DecodeError`, `isGzip(bytes)` (RFC 1952) |
 | `std.io.archive.zip` | zip archives: `Reader.open(bytes) : Reader ! ZipError` (`entries`, `len`, `find(name)`, `read(i, maxBytes)`, `readName`), `Entry` (`name` `kind` `method` `size` `compressedSize` `crc` `mode` `mtime`), `Writer` (`add(name, bytes, method, mode)`, `addDir`, `addSymlink`, `finish`), `isZip`; stored and deflate, CRC-32 checked, zip64; see [below](#zip-and-tar-archives) |
@@ -782,7 +782,11 @@ let crc = deflate.crc32(data);
   lengths, 8 for distances, with subtables for longer codes) and a fast
   loop that refills 64 bits at once and copies matches 8 bytes at a time;
   it runs at or above zlib's speed. Matching runs 1.1 to 1.6 times zlib's
-  time at levels 6-9. CRC-32 is slicing-by-8; Adler-32 sums in 64 bits.
+  time at levels 6-9. CRC-32 folds runs of 64 bytes or more by carry-less
+  multiplication where the CPU has it (PCLMULQDQ on x86-64, PMULL on
+  arm64: about 30 GB/s on long data here, against slicing-by-8's 1.8),
+  the rest by slicing-by-8 (`useCrcFold(false)` keeps it to the tables,
+  for tests and benchmarks); Adler-32 sums in 64 bits.
 
 ## zip and tar archives
 

@@ -189,6 +189,9 @@ const SHA256MSG1 = 33554636;
 const SHA256MSG2 = 33554637;
 const SSE_0F3A = 67108864;
 const PALIGNR = 67108879;
+// pclmulqdq (66 0F3A 44 ib, PCLMULQDQ): imm bit 0 picks dst's 64-bit
+// half, bit 4 src's
+const PCLMULQDQ = 67108932;
 
 // isSseShift reports whether op is a shift by an imm8 (sseShift).
 fn isSseShift(int op) : bool { op & (SSE_0F38 | SSE_NP38 | SSE_0F3A) == 0 && op >> 16 != 0 }
@@ -486,6 +489,7 @@ fn sseName(int op) : str {
         33554636 => "sha256msg1",
         33554637 => "sha256msg2",
         67108879 => "palignr",
+        67108932 => "pclmulqdq",
         26364 => "paddb",
         26365 => "paddw",
         26360 => "psubb",

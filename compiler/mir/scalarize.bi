@@ -371,6 +371,12 @@ fn vopWords(ref ir.Func f, ref Lanes ls, ref Bld b, int v) : List<int> {
         }
         return out;
     }
+    if k == ir.VOP_CLMULLO || k == ir.VOP_CLMULHI {
+        var bw2 = List<int>();
+        for q in 0..4 { ref bw2.push(laneOf(ref f, ref ls, f.vArgs[v][1], q)); }
+        let off = if k == ir.VOP_CLMULHI { 2 } else { 0 };
+        return clmul64(ref f, ref b, aw[off], aw[off + 1], bw2[off], bw2[off + 1]);
+    }
     if k == ir.VOP_ALIGNR || ir.vopSha(k) {
         var ops = List<List<int>>();
         ref ops.push(aw);
@@ -430,6 +436,36 @@ fn vopWords(ref ir.Func f, ref Lanes ls, ref Bld b, int v) : List<int> {
         }
         for w in vopBlock(ref f, ref b, k, a, c, amt) { ref out.push(w); }
         h += 1;
+    }
+    out
+}
+
+// clmul64 computes the four words of the carry-less product of the i64s
+// (alo, ahi) and (blo, bhi): for each bit i of b set, a << i xored in,
+// as 128 bits in two i64s.
+fn clmul64(ref ir.Func f, ref Bld b, int alo, int ahi, int blo, int bhi) : List<int> {
+    let k32w = ref f.constIntValue(ir.I64, 32);
+    let x = word64(ref f, ref b, alo, ahi, k32w);
+    let y = word64(ref f, ref b, blo, bhi, k32w);
+    let one = ref f.constIntValue(ir.I64, 1);
+    let zero = ref f.constIntValue(ir.I64, 0);
+    var lo = zero;
+    var hi = zero;
+    for i in 0..64 {
+        // mask: all ones where y's bit i is set
+        let bit = put(ref f, ref b, ref f.newValue2(ir.OP_AND, ir.I64, put(ref f, ref b, ref f.newValue2(ir.OP_LSHR, ir.I64, y, ref f.constIntValue(ir.I64, i))), one));
+        let mask = put(ref f, ref b, ref f.newValue2(ir.OP_SUB, ir.I64, zero, bit));
+        let l = put(ref f, ref b, ref f.newValue2(ir.OP_SHL, ir.I64, x, ref f.constIntValue(ir.I64, i)));
+        lo = put(ref f, ref b, ref f.newValue2(ir.OP_XOR, ir.I64, lo, put(ref f, ref b, ref f.newValue2(ir.OP_AND, ir.I64, l, mask))));
+        if i > 0 {
+            let h = put(ref f, ref b, ref f.newValue2(ir.OP_LSHR, ir.I64, x, ref f.constIntValue(ir.I64, 64 - i)));
+            hi = put(ref f, ref b, ref f.newValue2(ir.OP_XOR, ir.I64, hi, put(ref f, ref b, ref f.newValue2(ir.OP_AND, ir.I64, h, mask))));
+        }
+    }
+    var out = List<int>();
+    for w in [lo, hi] {
+        ref out.push(put(ref f, ref b, ref f.newValue1(ir.OP_TRUNC, ir.I32, w)));
+        ref out.push(put(ref f, ref b, ref f.newValue1(ir.OP_TRUNC, ir.I32, put(ref f, ref b, ref f.newValue2(ir.OP_LSHR, ir.I64, w, k32w)))));
     }
     out
 }

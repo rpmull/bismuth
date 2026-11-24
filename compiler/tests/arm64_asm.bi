@@ -316,7 +316,7 @@ fn llvmMC(ref t.T tt, view List<str> lines, ref bool ok) : List<int> {
     var sb = StrBuf.new();
     for l in lines { ref sb.write("{l}\n"); }
     h.writeFile(src, sb.str());
-    let r = h.runArgv(["sh", "-c", "exec llvm-mc -triple=aarch64 -mattr=+lse,+sha2 -show-encoding < \"$0\"", src]);
+    let r = h.runArgv(["sh", "-c", "exec llvm-mc -triple=aarch64 -mattr=+lse,+sha2,+aes -show-encoding < \"$0\"", src]);
     h.cleanup(dir);
     if !r.ok || r.code != 0 || r.err != "" {
         ref tt.errorf("llvm-mc: exit {r.code}\n{r.err}");
@@ -423,7 +423,7 @@ fn TestEncodings(ref t.T tt) {
         keys = cs.asm.clone();
         if (os.env("BIC_UPDATE_GOLDEN") ?? "") != "" {
             var b = StrBuf.new();
-            ref b.write("# llvm-mc -triple=aarch64 -mattr=+lse,+sha2 encodings of arm64_asm.bi's cases (BIC_UPDATE_GOLDEN=1 bic run unittest.bi -run Encodings)\n");
+            ref b.write("# llvm-mc -triple=aarch64 -mattr=+lse,+sha2,+aes encodings of arm64_asm.bi's cases (BIC_UPDATE_GOLDEN=1 bic run unittest.bi -run Encodings)\n");
             let sorted = sortStrs(keys);
             var i = 0;
             while i < sorted.len() {
@@ -523,6 +523,8 @@ fn neonCases(ref EncCases cs) {
         ref cs.add("sha256h2 q{d}, q{n}, v{m}.4s", neon.enc(neon.V_SHA256H2, neon.ARR_4S, d, n, m, 0));
         ref cs.add("sha256su0 v{d}.4s, v{n}.4s", neon.enc(neon.V_SHA256SU0, neon.ARR_4S, d, n, 0, 0));
         ref cs.add("sha256su1 v{d}.4s, v{n}.4s, v{m}.4s", neon.enc(neon.V_SHA256SU1, neon.ARR_4S, d, n, m, 0));
+        ref cs.add("pmull v{d}.1q, v{n}.1d, v{m}.1d", neon.enc(neon.V_PMULL, neon.ARR_2D, d, n, m, 0));
+        ref cs.add("pmull2 v{d}.1q, v{n}.2d, v{m}.2d", neon.enc(neon.V_PMULL2, neon.ARR_2D, d, n, m, 0));
         // 64-bit lanes (u64x2)
         ref cs.add("add v{d}.2d, v{n}.2d, v{m}.2d", neon.enc(neon.V_ADD, neon.ARR_2D, d, n, m, 0));
         ref cs.add("sub v{d}.2d, v{n}.2d, v{m}.2d", neon.enc(neon.V_SUB, neon.ARR_2D, d, n, m, 0));

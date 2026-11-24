@@ -286,7 +286,10 @@ fn shuffleMaskOf(int t, int m) : bool { shuffleMask(m) || (t == I32X8 && (m == S
 // they write. Each is computed exactly as its instruction defines it
 // (scalarize's shaBlock), so a backend without them can scalarize; the
 // x86-64 ones are never selected on arm64 and the arm64 ones are refused
-// for x86-64 (ccall.simdIntrinsic).
+// for x86-64 (ccall.simdIntrinsic). CLMULLO and CLMULHI (a, b) are the
+// 128-bit carry-less products of a's and b's low 64-bit lanes, or of their
+// high ones (pclmulqdq with imm 0x00 or 0x11; pmull and pmull2 of 1d
+// lanes), I32X4 only.
 const VOP_ADD8 = 1;
 const VOP_ADD16 = 2;
 const VOP_SUB8 = 3;
@@ -353,10 +356,12 @@ const VOP_SHA256H = 63;
 const VOP_SHA256H2 = 64;
 const VOP_SHA256SU0 = 65;
 const VOP_SHA256SU1 = 66;
-const VOP_COUNT = 67;
+const VOP_CLMULLO = 67;
+const VOP_CLMULHI = 68;
+const VOP_COUNT = 69;
 
 fn vopName(int k) : str {
-    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join", "shuf8", "signs16", "signs32", "hadd16", "hadd32", "shrbytes", "shlbytes", "from64", "to64", "add64", "sub64", "mulu32", "shl64", "shr64", "alignr", "sha256rnds2", "sha256msg1", "sha256msg2", "sha256h", "sha256h2", "sha256su0", "sha256su1"];
+    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join", "shuf8", "signs16", "signs32", "hadd16", "hadd32", "shrbytes", "shlbytes", "from64", "to64", "add64", "sub64", "mulu32", "shl64", "shr64", "alignr", "sha256rnds2", "sha256msg1", "sha256msg2", "sha256h", "sha256h2", "sha256su0", "sha256su1", "clmullo", "clmulhi"];
     if k <= 0 || k >= VOP_COUNT { return "vop({k})"; }
     names[k]
 }
@@ -412,7 +417,7 @@ fn vopTypes(int k, int t, int i) : int {
         if t != I32X4 { return VOID; }
         return if i == 2 { I64 } else { t };
     }
-    if vopSha(k) && t != I32X4 { return VOID; }
+    if (vopSha(k) || k == VOP_CLMULLO || k == VOP_CLMULHI) && t != I32X4 { return VOID; }
     t
 }
 
