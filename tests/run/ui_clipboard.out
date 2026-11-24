@@ -1,0 +1,5 @@
+copied: "world", a "hello world"
+cut: "world", a "hello "
+pasted: b "worldworld"
+pasted lines: b "worldworldtwo lines and tab"
+copy with nothing selected: "two\r\nlines\tand tab"

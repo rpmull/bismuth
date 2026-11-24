@@ -1,0 +1,6 @@
+before: <none>
+own: true
+read by another client: true
+std.ui: through std.ui, through std.ui
+read from another client: from the other process
+after its owner left: <none>
