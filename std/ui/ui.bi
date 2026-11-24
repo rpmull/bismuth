@@ -351,6 +351,37 @@ impl Ui {
         ref self.s.textArea(label, ref value, height, lineNumbers)
     }
 
+    // codeArea is a text area for source code (textArea's keys): opts
+    // gives its colours (spans), squiggles under a compiler's diagnostics
+    // with their messages in a tooltip (marks, and hoverInfo for the place
+    // the mouse rests on), line numbers, its own undo (ctrl+Z, ctrl+Y),
+    // read-only, and the keys it leaves to the program (passKeys).
+    // ctrl+Space types nothing. It keeps its caret and selection while not
+    // focused, takes value when the program changes it while it is edited
+    // (the caret kept in place, an undo step), and a right click puts the
+    // caret there unless it was on the selection. After it, areaInfo(id)
+    // says where its caret is and what the mouse is on; areaCommand(id,
+    // cmd) drives it. It reports whether value changed.
+    fn codeArea(view self, str label, ref str value, f32 height = 0.0, CodeOptions opts = CodeOptions {}) : bool {
+        ref self.s.codeArea(label, ref value, height, opts, false, noSpans)
+    }
+
+    // codeAreaWith is codeArea coloured by highlight, called with the text
+    // shown whenever it changes; its spans are byte ranges of that text.
+    fn codeAreaWith(view self, str label, ref str value, f32 height, CodeOptions opts, fn(view str) : List<TextSpan> highlight) : bool {
+        ref self.s.codeArea(label, ref value, height, opts, true, highlight)
+    }
+
+    // areaInfo is what the code area with id (see id(label)) reported when
+    // it was last laid out: its caret, selection and their line and column,
+    // where its caret is drawn, the character under the mouse.
+    fn areaInfo(view self, u32 id) : AreaInfo? { self.s.areaInfos.get(id) }
+
+    // areaCommand has the code area with id do cmd (cut, copy, paste,
+    // select all, undo, redo, go to a line, select, replace) when it is
+    // next laid out, within 30 frames; it then has the keyboard.
+    fn areaCommand(view self, u32 id, AreaCommand cmd) { ref self.s.areaCommand(id, cmd); }
+
     // setKeyboardFocusHere gives the keyboard to the next text field or
     // area laid out (this frame or the next), with its text selected: a
     // command palette opening, a rename on F2.
@@ -495,6 +526,12 @@ impl Ui {
     // openPopup opens the popup with this id (shown by beginPopup with the
     // same id, here or in a later frame), at the mouse.
     fn openPopup(view self, str id) { ref self.s.openPopup(id); }
+
+    // openPopupAt opens popup id under anchor, or above it when there is
+    // no room below, rather than at the mouse: a completion list at a code
+    // area's caret (areaInfo(id).caretRect). Called again while it is open,
+    // it follows anchor. keyboard starts the arrow keys on its first item.
+    fn openPopupAt(view self, str id, Rect anchor, bool keyboard = true) { ref self.s.openPopupAt(id, anchor, keyboard); }
 
     // beginPopup lays out the popup id while it is open: it reports
     // whether it is, and then its items follow, up to endPopup. It sizes

@@ -464,6 +464,8 @@ impl State {
             k += 1;
             match e {
                 Text(s) => {
+                    // a read-only code area takes no typing
+                    if self.areaReadOnly { continue; }
                     // printable text only: control characters arrive as keys
                     self.edit.wantX = -1.0;
                     self.edit.moved = true;
@@ -487,8 +489,14 @@ impl State {
                     let sel = self.hasSelection();
                     let lo = min(c, self.edit.anchor);
                     let hi = max(c, self.edit.anchor);
+                    let anchorBefore = self.edit.anchor;
                     var move = -1;
                     var vertical = false;
+                    // a code area's undo: ctrl+Z, and ctrl+Y or ctrl+shift+Z
+                    if self.areaUndo && short && (key == window.Key.Z || key == window.Key.Y) {
+                        ref self.areaUndoStep(key == window.Key.Y || shift);
+                        continue;
+                    }
                     match key {
                         Left => { move = sel && !shift ? lo : (ctrl ? self.wordLeft(c) : utf8Prev(s, c)); },
                         Right => { move = sel && !shift ? hi : (ctrl ? self.wordRight(c) : utf8Next(s, c)); },
@@ -574,6 +582,12 @@ impl State {
                             return 1;
                         },
                         _ => {},
+                    }
+                    // a read-only code area keeps its text (a cut copies)
+                    if self.areaReadOnly && self.edit.text != s {
+                        self.edit.text = s;
+                        self.edit.caret = c;
+                        self.edit.anchor = anchorBefore;
                     }
                     if move >= 0 {
                         self.edit.caret = move;

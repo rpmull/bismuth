@@ -1,0 +1,23 @@
+lineColumn: 1:1, lineOffset: 4 6 8 9
+laid out: focused false, highlighted 1 time(s)
+focus command: focused true, highlighted 1 time(s)
+typed: "fn main() {}", highlighted 2 time(s), caret 12, can undo true
+ctrl+Z: "", can redo true
+ctrl+Y: "fn main() {}", caret 12
+typed xy then ctrl+Z: "fn main() {}"
+select 3..7 and copy: "main", selection 3..7
+go to the line's end and paste: "fn main() {}main"
+undo command: "fn main() {}"
+replace 3..7: "fn start() {}", caret 8, line 0, column 8
+select all and cut: "", clipboard "fn start() {}"
+insert: "fn main() {\n}", line 1, lines 2
+completion list under the caret: true
+picked "beta", text "fn main() {\n}", caret kept true, focused true
+ctrl+Space: "fn main() {\n}"
+hover: byte 4, mark 0, resting true
+right click: menu true, caret on line 0 near byte 4 true
+text changed by the program: caret 8 (line 1, column 3)
+ctrl+Z takes it back: "fn main() {\n}"
+Escape: focused false, caret kept 3
+focus again: focused true, caret 3
+read-only: "fn main() {\n}", ctrl+X copied true
