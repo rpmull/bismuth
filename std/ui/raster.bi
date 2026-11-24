@@ -43,8 +43,17 @@ impl Raster {
             let dy = min(f32(y + 1), by) - max(f32(y), ay);
             let xnext = x + dxdy * dy;
             let d = dy * dir;
-            let lo = min(x, xnext);
-            let hi = max(x, xnext);
+            // the row's ends, kept inside the raster: x steps from row to row
+            // and can round a hair past an edge the segment ends on (to -1e-8,
+            // or w + 1e-6), and a piece dropped or written a cell too far
+            // would leave the row's contributions not summing to zero, and
+            // the running sum would carry the difference into the pixels
+            // and rows after it
+            let fw = f32(self.w);
+            let xa = x.clampTo(0.0, fw);
+            let xb = xnext.clampTo(0.0, fw);
+            let lo = min(xa, xb);
+            let hi = max(xa, xb);
             let lof = lo.floor();
             let loi = int(lof);
             let hic = hi.ceil();
@@ -52,7 +61,7 @@ impl Raster {
             if loi >= 0 {
                 if hii <= loi + 1 {
                     // within one cell: split by where the segment's middle is
-                    let xm = 0.5 * (x + xnext) - lof;
+                    let xm = 0.5 * (xa + xb) - lof;
                     self.acc[row + loi] += d - d * xm;
                     self.acc[row + loi + 1] += d * xm;
                 } else {
@@ -122,6 +131,58 @@ impl Raster {
             ref out.push(u8.clamp(a * 255.0 + 0.5));
         }
         out
+    }
+
+    // cover is each pixel's coverage from 0 to 1, by the nonzero rule (as
+    // coverage) or, evenOdd, the even-odd rule: a pixel inside two
+    // overlapping contours is outside again.
+    fn cover(view self, bool evenOdd) : List<f32> {
+        var out = List<f32>.withCapacity(self.w * self.h);
+        var f32 sum = 0.0;
+        for i in 0..self.w * self.h {
+            sum += self.acc[i];
+            var a = sum.abs();
+            if evenOdd {
+                a = a - 2.0 * (a * 0.5).floor();
+                if a > 1.0 { a = 2.0 - a; }
+            } else if a > 1.0 {
+                a = 1.0;
+            }
+            ref out.push(a);
+        }
+        out
+    }
+
+    // clippedLine is line for a segment that may cross the left or right
+    // edge: what lies left of the raster counts at its left edge (it
+    // covers the whole row to its right) and what lies right of it at its
+    // right edge (it covers none of the row), so a shape larger than the
+    // raster fills it as it should.
+    fn clippedLine(ref self, f32 x0, f32 y0, f32 x1, f32 y1) {
+        let fw = f32(self.w);
+        if x0 >= 0.0 && x1 >= 0.0 && x0 <= fw && x1 <= fw {
+            ref self.line(x0, y0, x1, y1);
+            return;
+        }
+        // split where the segment crosses x = 0 and x = w, in order along it
+        var List<f32> ts = [0.0];
+        let dx = x1 - x0;
+        if dx != 0.0 {
+            let ta = (0.0 - x0) / dx;
+            let tb = (fw - x0) / dx;
+            let lo = min(ta, tb);
+            let hi = max(ta, tb);
+            if lo > 0.0 && lo < 1.0 { ref ts.push(lo); }
+            if hi > 0.0 && hi < 1.0 { ref ts.push(hi); }
+        }
+        ref ts.push(1.0);
+        for k in 0..ts.len() - 1 {
+            let t0 = ts[k];
+            let t1 = ts[k + 1];
+            let ax = (x0 + dx * t0).clampTo(0.0, fw);
+            let bx = (x0 + dx * t1).clampTo(0.0, fw);
+            ref self.line(ax, y0 + (y1 - y0) * t0, bx, y0 + (y1 - y0) * t1);
+        }
     }
 }
 

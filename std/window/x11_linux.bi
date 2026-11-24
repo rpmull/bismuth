@@ -290,6 +290,7 @@ fn handleXEvent(*State s, *u8 e) unsafe {
         },
         6 => {
             x11BarMotion(s, e);
+            x11BarHover(s, i16At(e, 24), i16At(e, 26));
             x11Motion(s, i16At(e, 24), i16At(e, 26));
         },
         9 => {

@@ -906,6 +906,7 @@ fn wlPointerAt(*State s, i32 x, i32 y) unsafe {
     let px = wlFixed(x) * k;
     let py = wlFixed(y) * k;
     wlBarMotion(s, px, py);
+    wlBarHover(s);
     pushMove(s, px, py);
 }
 

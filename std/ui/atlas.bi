@@ -10,6 +10,9 @@ struct Atlas {
     int height;
     List<u8> pixels;     // width x height bytes, row by row: 0 transparent, 255 opaque
     int version;
+    // colours, 3 bytes (RGB) a texel, for coloured icons (svg.bi); empty,
+    // meaning all white, until one is baked
+    List<u8> colors = List<u8>();
     priv int shelfX;
     priv int shelfY;
     priv int shelfH;
@@ -57,6 +60,9 @@ impl Atlas {
     priv fn grow(ref self) {
         let more = self.width * self.height;
         for i in 0..more { ref self.pixels.push(0); }
+        if !self.colors.isEmpty() {
+            for i in 0..more * 3 { ref self.colors.push(255); }
+        }
         self.height *= 2;
         self.version += 1;
     }
@@ -71,6 +77,13 @@ impl Atlas {
             for x in 0..nw { ref px.push(x < self.width ? self.pixels[y * self.width + x] : 0); }
         }
         self.pixels = px;
+        if !self.colors.isEmpty() {
+            var cs = List<u8>.withCapacity(nw * self.height * 3);
+            for y in 0..self.height {
+                for x in 0..nw * 3 { ref cs.push(x < self.width * 3 ? self.colors[y * self.width * 3 + x] : 255); }
+            }
+            self.colors = cs;
+        }
         self.width = nw;
         self.version += 1;
     }
@@ -83,14 +96,55 @@ impl Atlas {
         self.version += 1;
     }
 
-    // rgba is the atlas as RGBA8 texels, white with the coverage as alpha:
-    // what a GPU texture holds, since uiFs multiplies the vertex color by it.
+    // blitRgba copies a w x h RGBA8 image (straight alpha, row by row) to
+    // (x, y): its alpha as the coverage, its colours into the colour plane
+    // (made, all white, the first time one isn't white).
+    fn blitRgba(ref self, int x, int y, int w, int h, view List<u8> rgba) {
+        if self.colors.isEmpty() {
+            var white = true;
+            for i in 0..w * h {
+                if rgba[i * 4 + 3] != 0 && (rgba[i * 4] != 255 || rgba[i * 4 + 1] != 255 || rgba[i * 4 + 2] != 255) { white = false; }
+            }
+            if !white {
+                var cs = List<u8>.withCapacity(self.pixels.len() * 3);
+                for i in 0..self.pixels.len() * 3 { ref cs.push(255); }
+                self.colors = cs;
+            }
+        }
+        let coloured = !self.colors.isEmpty();
+        for row in 0..h {
+            for col in 0..w {
+                let t = (y + row) * self.width + x + col;
+                let s = (row * w + col) * 4;
+                self.pixels[t] = rgba[s + 3];
+                if coloured {
+                    self.colors[t * 3] = rgba[s];
+                    self.colors[t * 3 + 1] = rgba[s + 1];
+                    self.colors[t * 3 + 2] = rgba[s + 2];
+                }
+            }
+        }
+        self.version += 1;
+    }
+
+    // texel is texel i (y * width + x) as a GPU samples it: its colour
+    // (white but for coloured icons) with the coverage as alpha.
+    fn texel(view self, int i) : vec4 {
+        let a = f32(self.pixels[i]) / 255.0;
+        if self.colors.isEmpty() { return vec4(1.0, 1.0, 1.0, a); }
+        vec4(f32(self.colors[i * 3]) / 255.0, f32(self.colors[i * 3 + 1]) / 255.0, f32(self.colors[i * 3 + 2]) / 255.0, a)
+    }
+
+    // rgba is the atlas as RGBA8 texels, white (or an icon's colours) with
+    // the coverage as alpha: what a GPU texture holds, since uiFs
+    // multiplies the vertex color by it.
     fn rgba(view self) : List<u8> {
         var out = List<u8>.withCapacity(self.pixels.len() * 4);
-        for p in self.pixels {
-            ref out.push(255);
-            ref out.push(255);
-            ref out.push(255);
+        let coloured = !self.colors.isEmpty();
+        for i, p in self.pixels {
+            ref out.push(coloured ? self.colors[i * 3] : 255);
+            ref out.push(coloured ? self.colors[i * 3 + 1] : 255);
+            ref out.push(coloured ? self.colors[i * 3 + 2] : 255);
             ref out.push(p);
         }
         out
@@ -102,6 +156,7 @@ impl Atlas {
         h = (h ^ u64(self.width)) * 1099511628211;
         h = (h ^ u64(self.height)) * 1099511628211;
         for p in self.pixels { h = (h ^ u64(p)) * 1099511628211; }
+        for c in self.colors { h = (h ^ u64(c)) * 1099511628211; }
         h
     }
 }

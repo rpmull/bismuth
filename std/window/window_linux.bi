@@ -51,6 +51,10 @@ fn sysSetTitle(*State s, str title) unsafe {
     if s[0].sys.wayland { wlSetTitle(s, title); } else { x11SetTitle(s, title); }
 }
 
+// sysSetBorderColor: X11 and Wayland windows have no border of the OS's
+// to colour.
+fn sysSetBorderColor(*State s, BorderColor c) : bool { false }
+
 fn sysSetCursor(*State s, Cursor c) unsafe {
     if s[0].sys.wayland { wlSetCursor(s, c); } else { x11SetCursor(s, c); }
 }

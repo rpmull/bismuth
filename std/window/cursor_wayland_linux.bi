@@ -3,13 +3,21 @@
 // to the window's cursor surface and shown with wl_pointer.set_cursor and
 // the serial of the pointer's last enter. Hidden, and a locked pointer,
 // set no surface. Without
-// libwayland-cursor the compositor's cursor stays.
+// libwayland-cursor the compositor's cursor stays. While the pointer is
+// over a resize edge of a client-drawn title bar window, that edge's
+// resize cursor shows instead of the program's (wlBarHover).
 
 // wlCursorAttach puts a shape's first image on the cursor surface; false
 // when the theme has neither of its names.
 fn wlCursorAttach(*Wl w, Cursor c) : bool unsafe {
-    if mem.isNull(w[0].cursorTheme) || mem.isNull(w[0].cursorSurface) { return false; }
     let (name, legacy) = cursorNames(c);
+    wlCursorAttachNamed(w, name, legacy)
+}
+
+// wlCursorAttachNamed is wlCursorAttach for the theme's cursor called
+// name, else legacy.
+fn wlCursorAttachNamed(*Wl w, str name, str legacy) : bool unsafe {
+    if mem.isNull(w[0].cursorTheme) || mem.isNull(w[0].cursorSurface) { return false; }
     if name == "" { return false; }
     var cursor = w[0].cursorGet(w[0].cursorTheme, name.cstr());
     if mem.isNull(cursor) { cursor = w[0].cursorGet(w[0].cursorTheme, legacy.cstr()); }
@@ -38,7 +46,8 @@ fn wlCursorShow(*State s) unsafe {
     let w = wlOf(s);
     let p = w[0].pointer;
     if mem.isNull(p) || !w[0].pointerIn { return; }
-    if s[0].cursor == Cursor.Hidden || s[0].pointerLock {
+    let hidden = s[0].cursor == Cursor.Hidden && w[0].bar.edgeShown == 0;
+    if hidden || s[0].pointerLock {
         w[0].marshal(p, 0, wlNone(), wlV(w, p), 0, w[0].pointerSerial, mem.null<u8>(), i32(0), i32(0));
     } else if !mem.isNull(w[0].cursorSurface) {
         // set_cursor(serial, surface, hotspot)
@@ -49,7 +58,24 @@ fn wlCursorShow(*State s) unsafe {
 
 fn wlSetCursor(*State s, Cursor c) unsafe {
     let w = wlOf(s);
+    // over a resize edge the edge's cursor stays until the pointer leaves it
+    if w[0].bar.edgeShown != 0 { return; }
     if c != Cursor.Hidden && !wlCursorAttach(w, c) { wlCursorAttach(w, Cursor.Arrow); }
+    wlCursorShow(s);
+    w[0].flush(w[0].display);
+}
+
+// wlCursorUpdate attaches and shows the cursor the window should have: a
+// resize edge's while the pointer is over one, else the program's.
+fn wlCursorUpdate(*State s) unsafe {
+    let w = wlOf(s);
+    let edge = w[0].bar.edgeShown - 1;
+    if edge >= 0 {
+        let (name, legacy) = edgeCursorNames(edge);
+        if !wlCursorAttachNamed(w, name, legacy) && !wlCursorAttach(w, edgeCursor(edge)) { wlCursorAttach(w, Cursor.Arrow); }
+    } else if s[0].cursor != Cursor.Hidden && !wlCursorAttach(w, s[0].cursor) {
+        wlCursorAttach(w, Cursor.Arrow);
+    }
     wlCursorShow(s);
     w[0].flush(w[0].display);
 }

@@ -281,19 +281,30 @@ has the system's title bar and the program draws no window buttons.
   caption press that moves more than a few pixels lets go of its grab and
   sends `_NET_WM_MOVERESIZE` (move); two caption presses within 400 ms
   maximize or restore; a band 6 logical pixels deep along each edge sends
-  `_NET_WM_MOVERESIZE` with the edge. Without a window manager the bar
-  cannot move the window; the double click still works.
+  `_NET_WM_MOVERESIZE` with the edge. Over a band the pointer shows that
+  edge's resize cursor from the cursor theme (`n-resize` ... `se-resize`,
+  else `top_side` ... `bottom_right_corner`, else the core cursor font's),
+  as a window manager's frame does, whatever `setCursor` asked for, and
+  the program's cursor again once it leaves. Without a window manager the
+  bar cannot move the window; the double click still works.
 - Wayland: no libdecor frame and no server-side decoration mode are
   asked for. The caption is `xdg_toplevel.move` once a press moves (with
   the press's serial), two presses within 400 ms maximize or restore, a
   right click is `show_window_menu`, and the edge bands are
-  `xdg_toplevel.resize`.
+  `xdg_toplevel.resize`, showing the edges' resize cursors as on X11.
 - Cocoa: not taken (`hasClientTitleBar()` is false): the window keeps its
   own title bar and traffic-light buttons.
 
+`w.setBorderColor(BorderColor)` (`Default`, `None`, `Rgb(r, g, b)`)
+colours the one-pixel border Windows 11 draws around a window
+(`DwmSetWindowAttribute(DWMWA_BORDER_COLOR)`), to match a client-drawn
+bar; it returns false and does nothing before Windows 11 and on Linux and
+macOS, which have no such border.
+
 `tests/run/window_titlebar.bi` checks the hit test, `tests/gui/titlebar_windows.bi`
-the Win32 half through `WM_NCHITTEST` and `tests/gui/titlebar_x11.bi`
-the X11 one under Xvfb; `samples/titlebar.bi` draws such a bar with
+the Win32 half through `WM_NCHITTEST` (and the border colour),
+`tests/gui/titlebar_x11.bi` the X11 one under Xvfb and
+`tests/gui/titlebar_cursor_x11.bi` its edge cursors; `samples/titlebar.bi` draws such a bar with
 std.ui (`--window` opens it as a real window's title bar).
 
 **Pointer lock and warping.** `w.setPointerLock(true)` hides the pointer

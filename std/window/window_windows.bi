@@ -195,6 +195,24 @@ fn sysSetTitle(*State s, str title) unsafe {
     free(mem.cast<u8>(t));
 }
 
+// sysSetBorderColor is DwmSetWindowAttribute(DWMWA_BORDER_COLOR, a
+// COLORREF), dwmapi loaded at run time; Windows 10 refuses the attribute.
+fn sysSetBorderColor(*State s, BorderColor c) : bool unsafe {
+    let hwnd = s[0].sys.hwnd;
+    if mem.isNull(hwnd) { return false; }
+    let lib = dl.open("dwmapi.dll");
+    if lib == null { return false; }
+    let f = lib.sym("DwmSetWindowAttribute");
+    if mem.isNull(f) { return false; }
+    var u32 v = match c {
+        Default => 0xFFFFFFFF,          // DWMWA_COLOR_DEFAULT
+        None => 0xFFFFFFFE,             // DWMWA_COLOR_NONE
+        Rgb(r, g, b) => u32(r) | (u32(g) << 8) | (u32(b) << 16),
+    };
+    let hr = core.bitcast<extern c fn(*u8, u32, *u8, u32) : i32>(f)(hwnd, 34, mem.cast<u8>(mem.addr(v)), 4);
+    hr >= 0
+}
+
 fn sysNative(*State s) : Native unsafe {
     Native { kind: NATIVE_WIN32, display: s[0].sys.instance, window: s[0].sys.hwnd }
 }

@@ -3,7 +3,9 @@
 // server's core cursor font, whose glyphs every server has; Hidden is a
 // cursor made from an empty 1x1 bitmap. Arrow is the window's parent's
 // cursor (None), as before any setCursor. Cursors are made on first use
-// and kept until the window closes.
+// and kept until the window closes. While the pointer is over a resize
+// edge of a client-drawn title bar window, that edge's resize cursor
+// shows instead of the program's (x11BarHover).
 
 import std.interop.dl;
 
@@ -26,6 +28,7 @@ struct XCur {
     XcbCursorContextFree ctxFree;
     u32 font;                  // the core "cursor" font, opened on first use
     [12]u32 ids;               // made cursors, by cursorIndex (0: not yet)
+    [8]u32 edges;              // made edge cursors, by edgeIndex (0: not yet)
     XcbOpenFont openFont;
     XcbMakeCursor glyphCursor;
     XcbMakeCursor createCursor;
@@ -49,7 +52,7 @@ fn xcurZero() : XCur unsafe {
         ready: false, ctx: n,
         load: core.bitcast<XcbCursorLoad>(n),
         ctxFree: core.bitcast<XcbCursorContextFree>(n),
-        font: 0, ids: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        font: 0, ids: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], edges: [0, 0, 0, 0, 0, 0, 0, 0],
         openFont: core.bitcast<XcbOpenFont>(n),
         glyphCursor: core.bitcast<XcbMakeCursor>(n),
         createCursor: core.bitcast<XcbMakeCursor>(n),
@@ -114,6 +117,29 @@ fn coreGlyph(Cursor c) : int {
     }
 }
 
+// x11LoadCursor makes a cursor from the theme by its names, else from the
+// core cursor font's glyph.
+fn x11LoadCursor(*State s, str name, str legacy, int glyph) : u32 unsafe {
+    let k = xcur(s);
+    let x = s[0].sys.x;
+    var u32 id = 0;
+    if !mem.isNull(k[0].ctx) {
+        id = k[0].load(k[0].ctx, name.cstr());
+        if id == 0 { id = k[0].load(k[0].ctx, legacy.cstr()); }
+    }
+    if id == 0 {
+        if k[0].font == 0 {
+            k[0].font = k[0].genId(x.conn);
+            k[0].openFont(x.conn, k[0].font, 6, "cursor".cstr());
+        }
+        let g = u16.wrap(glyph);
+        id = k[0].genId(x.conn);
+        // black on white, the mask is the next glyph
+        k[0].glyphCursor(x.conn, id, k[0].font, k[0].font, g, g + 1, 0, 0, 0, 65535, 65535, 65535);
+    }
+    id
+}
+
 fn x11CursorId(*State s, Cursor c) : u32 unsafe {
     let k = xcur(s);
     let i = cursorIndex(c);
@@ -134,34 +160,52 @@ fn x11CursorId(*State s, Cursor c) : u32 unsafe {
         k[0].freeGc(x.conn, gc);
         k[0].freePixmap(x.conn, pix);
     } else {
-        if !mem.isNull(k[0].ctx) {
-            let (name, legacy) = cursorNames(c);
-            id = k[0].load(k[0].ctx, name.cstr());
-            if id == 0 { id = k[0].load(k[0].ctx, legacy.cstr()); }
-        }
-        if id == 0 {
-            if k[0].font == 0 {
-                k[0].font = k[0].genId(x.conn);
-                k[0].openFont(x.conn, k[0].font, 6, "cursor".cstr());
-            }
-            let g = u16.wrap(coreGlyph(c));
-            id = k[0].genId(x.conn);
-            // black on white, the mask is the next glyph
-            k[0].glyphCursor(x.conn, id, k[0].font, k[0].font, g, g + 1, 0, 0, 0, 65535, 65535, 65535);
-        }
+        let (name, legacy) = cursorNames(c);
+        id = x11LoadCursor(s, name, legacy, coreGlyph(c));
     }
     k[0].ids[i] = id;
     id
 }
 
-fn x11SetCursor(*State s, Cursor c) unsafe {
+// edgeGlyph is an edge's glyph in the core cursor font (XC_top_side and
+// the rest).
+fn edgeGlyph(int edge) : int {
+    match edge {
+        0 => 138, 1 => 16, 2 => 70, 3 => 96, 4 => 134, 5 => 136, 6 => 12, _ => 14,
+    }
+}
+
+fn x11EdgeCursorId(*State s, int edge) : u32 unsafe {
+    let k = xcur(s);
+    if k[0].edges[edge] != 0 { return k[0].edges[edge]; }
+    let (name, legacy) = edgeCursorNames(edge);
+    let id = x11LoadCursor(s, name, legacy, edgeGlyph(edge));
+    k[0].edges[edge] = id;
+    id
+}
+
+// x11ApplyCursor shows the cursor the window should have: a resize edge's
+// under the pointer, else the program's.
+fn x11ApplyCursor(*State s) unsafe {
     let k = xcur(s);
     let x = s[0].sys.x;
-    // Arrow is the parent's cursor (None), unless a theme has one
+    let edge = x.bar.edge;
     var u32 id = 0;
-    if c != Cursor.Arrow || !mem.isNull(k[0].ctx) { id = x11CursorId(s, c); }
+    if edge >= 0 {
+        id = x11EdgeCursorId(s, edge);
+    } else {
+        // Arrow is the parent's cursor (None), unless a theme has one
+        let c = s[0].cursor;
+        if c != Cursor.Arrow || !mem.isNull(k[0].ctx) { id = x11CursorId(s, c); }
+    }
     k[0].changeAttrs(x.conn, x.win, u32(XCB_CW_CURSOR), mem.addr(id));
     x.flush(x.conn);
+}
+
+fn x11SetCursor(*State s, Cursor c) unsafe {
+    // over a resize edge the edge's cursor stays until the pointer leaves it
+    if s[0].sys.x.bar.edge >= 0 { return; }
+    x11ApplyCursor(s);
 }
 
 fn x11CursorClose(*State s) unsafe {
@@ -170,6 +214,9 @@ fn x11CursorClose(*State s) unsafe {
     let conn = s[0].sys.x.conn;
     for i in 0..CURSOR_SHAPES {
         if k[0].ids[i] != 0 { k[0].freeCursor(conn, k[0].ids[i]); }
+    }
+    for i in 0..EDGE_CURSORS {
+        if k[0].edges[i] != 0 { k[0].freeCursor(conn, k[0].edges[i]); }
     }
     if k[0].font != 0 { k[0].closeFont(conn, k[0].font); }
     if !mem.isNull(k[0].ctx) { k[0].ctxFree(k[0].ctx); }

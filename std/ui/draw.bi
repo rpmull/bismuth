@@ -126,6 +126,19 @@ impl DrawList {
         ref self.indices.push(b + 3);
     }
 
+    // sprite draws the w x h texels of the atlas at (ax, ay) with their
+    // top-left corner at (x, y), texel for texel, colour c multiplying them
+    // (an icon baked into the atlas: icons.bi).
+    fn sprite(ref self, f32 x, f32 y, int ax, int ay, int w, int h, Rgba8 c) {
+        if w <= 0 || h <= 0 || c.a == 0 { return; }
+        let fw = f32(w);
+        let fh = f32(h);
+        if !Rect.new(x, y, fw, fh).overlaps(self.clip()) { return; }
+        let u = f32(ax);
+        let v = f32(ay);
+        ref self.quad(x, y, x + fw, y + fh, u, v, u + fw, v + fh, c);
+    }
+
     // image draws texture (a program's image, not 0) over r: uv0 is the
     // texture coordinate at r's top-left corner and uv1 at its
     // bottom-right, 0 to 1 across the image; tint multiplies its colors.

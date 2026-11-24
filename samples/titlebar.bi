@@ -159,6 +159,8 @@ fn windowed() {
     };
     let gui = ui.new(scale: w.scale());
     gui.bindWindow(w);
+    // Windows 11's window border in the bar's colour (nothing elsewhere)
+    w.setBorderColor(window.BorderColor.Rgb(0x1d, 0x21, 0x33));
     var g = ui.gpu(dev).expect("ui.gpu");
     var status = w.hasClientTitleBar() ? "drag the bar, double-click it, try the buttons" : "this OS keeps its own title bar";
     var running = true;
