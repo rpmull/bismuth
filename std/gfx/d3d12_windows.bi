@@ -32,6 +32,8 @@
 // stream, and the frame's lists are executed in order.
 
 const D12_FRAMES = 2;
+// DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+const u32 D12_SWAP_ALLOW_TEARING = 2048;
 const D12_BACKBUFFERS = 3;
 const D12_VIEWS = 65536;         // shader-visible view descriptors
 const D12_SAMPLERS = 2048;       // shader-visible sampler descriptors (the API's limit)
@@ -353,6 +355,7 @@ struct D12 {
     *u8 device;
     *u8 queue;
     *u8 swap;              // IDXGISwapChain3
+    u32 swapFlags;         // its flags (ResizeBuffers passes them again)
     [2]*u8 allocators;
     *u8 list;
     bool open;
@@ -718,11 +721,20 @@ fn d12OpenIn(*DevState s, *D12 d, window.Native n) : void ! GfxError unsafe {
     var sd = dxgi.SwapChainDesc1 {
         width: u32.wrap(s[0].width), height: u32.wrap(s[0].height), format: u32(dxgi.FORMAT_B8G8R8A8_UNORM), stereo: 0,
         sampleDesc: dxgi.SampleDesc { count: 1, quality: 0 }, bufferUsage: u32(dxgi.USAGE_RENDER_TARGET_OUTPUT), bufferCount: D12_BACKBUFFERS,
-        scaling: u32(dxgi.SCALING_STRETCH), swapEffect: u32(dxgi.SWAP_EFFECT_FLIP_DISCARD), alphaMode: u32(dxgi.ALPHA_MODE_UNSPECIFIED), flags: 0,
+        scaling: u32(dxgi.SCALING_STRETCH), swapEffect: u32(dxgi.SWAP_EFFECT_FLIP_DISCARD), alphaMode: u32(dxgi.ALPHA_MODE_UNSPECIFIED),
+        // DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING: without it a windowed flip-model
+        // swap chain presents at the display's rate even with sync interval 0
+        flags: D12_SWAP_ALLOW_TEARING,
     };
     var sc1 = none;
     let dxgi.CreateSwapChainForHwndFn cs = com(d[0].factory, dxgi.IDXGIFACTORY2_CREATESWAPCHAINFORHWND);
-    let h4 = cs(d[0].factory, d[0].queue, n.window, mem.addr(sd), none, none, mem.addr(sc1));
+    var h4 = cs(d[0].factory, d[0].queue, n.window, mem.addr(sd), none, none, mem.addr(sc1));
+    if h4 < 0 && h4 != dxgi.ERROR_NOT_CURRENTLY_AVAILABLE {
+        // a system without tearing support refuses the flag: without it
+        sd.flags = 0;
+        h4 = cs(d[0].factory, d[0].queue, n.window, mem.addr(sd), none, none, mem.addr(sc1));
+    }
+    d[0].swapFlags = sd.flags;
     if h4 == dxgi.ERROR_NOT_CURRENTLY_AVAILABLE {
         return GfxError.Unavailable("D3D12 cannot present here (HRESULT 0x887a0022): a service or ssh session has no desktop");
     }
@@ -1868,7 +1880,9 @@ fn d12Supports(*DevState s, PixelFormat f, bool target) : bool unsafe {
     var [3]u32 q;
     q[0] = dxgiFormat(f);
     let DevFeature cf = com(d[0].device, 13);
-    if cf(d[0].device, 2, mem.cast<u8>(mem.addr(q)), 12) < 0 { return false; }
+    // D3D12_FEATURE_FORMAT_SUPPORT is 3 (2 is FEATURE_LEVELS, whose data is
+    // 24 bytes: the call failed for every format)
+    if cf(d[0].device, 3, mem.cast<u8>(mem.addr(q)), 12) < 0 { return false; }
     let want = d3dFormatWant(f, target);
     (q[1] & want) == want
 }
@@ -2098,7 +2112,7 @@ fn d12Begin(*DevState s, ref PassRec rec) : bool unsafe {
         let dxgi.ResizeBuffersFn rs = com(d[0].swap, dxgi.IDXGISWAPCHAIN_RESIZEBUFFERS);
         // a failed resize (or its targets) is tried again next frame: the
         // back buffers are gone, so nothing may draw to them until then
-        if rs(d[0].swap, 0, u32.wrap(s[0].width), u32.wrap(s[0].height), 0, 0) < 0 { return false; }
+        if rs(d[0].swap, 0, u32.wrap(s[0].width), u32.wrap(s[0].height), 0, d[0].swapFlags) < 0 { return false; }
         match d12Targets(s, d) {
             Ok => {},
             Err(e) => {
@@ -2678,7 +2692,9 @@ fn d12Commit(*DevState s) unsafe {
     d12Submit(d);
     if acquired {
         let dxgi.PresentFn present = com(d[0].swap, dxgi.IDXGISWAPCHAIN_PRESENT);
-        present(d[0].swap, s[0].vsync ? 1 : 0, 0);
+        let tear = !s[0].vsync && (d[0].swapFlags & D12_SWAP_ALLOW_TEARING) != 0;
+        // DXGI_PRESENT_ALLOW_TEARING
+        present(d[0].swap, s[0].vsync ? 1 : 0, tear ? 512 : 0);
         d[0].acquired = false;
         d[0].swapUsed = false;
     }
