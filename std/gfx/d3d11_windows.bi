@@ -28,8 +28,15 @@
 // modules' function types and slot constants with com(), not their
 // wrappers.
 
+// DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING and DXGI_PRESENT_ALLOW_TEARING: a
+// windowed flip-model swap chain presents at the display's rate even with
+// sync interval 0 unless it may tear (Windows 10 1607 and later)
+const u32 D11_SWAP_ALLOW_TEARING = 2048;
+const u32 D11_PRESENT_ALLOW_TEARING = 512;
+
 struct D3D11 {
     *u8 device;
+    u32 swapFlags;      // the swap chain's flags (ResizeBuffers passes them again)
     *u8 ctx;
     *u8 ctx1;           // ID3D11DeviceContext1
     *u8 swap;
@@ -104,6 +111,7 @@ fn d3dOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     var ctx = none;
     var i32 got = 0;
     var warp = false;
+    var u32 swapFlags = 0;
     // BGRA support, and the debug layer when asked for (it needs the SDK
     // layers). SINGLETHREADED drops the device's own locking: std.gfx
     // calls D3D11 from one thread at a time (objects, passes and commit;
@@ -140,11 +148,17 @@ fn d3dOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
             bufferUsage: u32(dxgi.USAGE_RENDER_TARGET_OUTPUT),
             bufferCount: 2, outputWindow: n.window, windowed: 1,
             swapEffect: u32(dxgi.SWAP_EFFECT_FLIP_DISCARD),
-            flags: 0,
+            flags: D11_SWAP_ALLOW_TEARING,
         };
         // D3D_DRIVER_TYPE_HARDWARE, then WARP
         res = int(create(none, i32(d3d11.DRIVER_TYPE_HARDWARE), none, flags, mem.cast<i32>(mem.addr(levels)), 2, u32(d3d11.SDK_VERSION), mem.addr(desc),
             mem.addr(swap), mem.addr(dev), mem.addr(got), mem.addr(ctx)));
+        if res < 0 {
+            // a system without tearing support refuses the flag: without it
+            desc.flags = 0;
+            res = int(create(none, i32(d3d11.DRIVER_TYPE_HARDWARE), none, flags, mem.cast<i32>(mem.addr(levels)), 2, u32(d3d11.SDK_VERSION), mem.addr(desc),
+                mem.addr(swap), mem.addr(dev), mem.addr(got), mem.addr(ctx)));
+        }
         if res < 0 && (flags & u32(d3d11.CREATE_DEVICE_DEBUG)) != 0 {
             flags = flags & ~u32(d3d11.CREATE_DEVICE_DEBUG);
             res = int(create(none, i32(d3d11.DRIVER_TYPE_HARDWARE), none, flags, mem.cast<i32>(mem.addr(levels)), 2, u32(d3d11.SDK_VERSION), mem.addr(desc),
@@ -155,6 +169,7 @@ fn d3dOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
             res = int(create(none, i32(d3d11.DRIVER_TYPE_WARP), none, flags, mem.cast<i32>(mem.addr(levels)), 2, u32(d3d11.SDK_VERSION), mem.addr(desc),
                 mem.addr(swap), mem.addr(dev), mem.addr(got), mem.addr(ctx)));
         }
+        swapFlags = desc.flags;
     }
     if res == dxgi.ERROR_NOT_CURRENTLY_AVAILABLE {
         return GfxError.Unavailable("D3D11 cannot present here (HRESULT 0x887a0022): a service or ssh session has no desktop");
@@ -165,6 +180,7 @@ fn d3dOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     d[0].ctx = ctx;
     d[0].swap = swap;
     d[0].warp = warp;
+    d[0].swapFlags = swapFlags;
     s[0].be = mem.cast<u8>(d);
     s[0].swapFormat = s[0].headless ? PixelFormat.Rgba8 : PixelFormat.Bgra8;
     s[0].adapter = d3dAdapterName(dev, warp);
@@ -1068,7 +1084,7 @@ fn d3dBegin(*DevState s, ref PassRec rec) : bool unsafe {
         d3dDropTarget(d);
         let dxgi.ResizeBuffersFn rs = com(d[0].swap, dxgi.IDXGISWAPCHAIN_RESIZEBUFFERS);
         // a failed resize (or its target) is tried again next frame
-        if rs(d[0].swap, 0, u32.wrap(s[0].width), u32.wrap(s[0].height), 0, 0) < 0 { return false; }
+        if rs(d[0].swap, 0, u32.wrap(s[0].width), u32.wrap(s[0].height), 0, d[0].swapFlags) < 0 { return false; }
         match d3dTarget(s, d) {
             Ok => {},
             Err(e) => {
@@ -1501,7 +1517,8 @@ fn d3dCommit(*DevState s) unsafe {
     d[0].slot = 1 - f;
     if !mem.isNull(d[0].swap) {
         let dxgi.PresentFn p = com(d[0].swap, dxgi.IDXGISWAPCHAIN_PRESENT);
-        p(d[0].swap, s[0].vsync ? 1 : 0, 0);
+        let tear = !s[0].vsync && (d[0].swapFlags & D11_SWAP_ALLOW_TEARING) != 0;
+        p(d[0].swap, s[0].vsync ? 1 : 0, tear ? D11_PRESENT_ALLOW_TEARING : 0);
     }
     d3dThrottle(d);
     // the slot's frame is done: its query begins are numbered anew
