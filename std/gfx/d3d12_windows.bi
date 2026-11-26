@@ -415,6 +415,7 @@ struct D12 {
     D12Mem occBuf;         // where each slot's are resolved, mapped
     [2]QueryUses occ;      // each frame slot's begins, numbered from slot * MAX_QUERY_BEGINS
     *DevState ds;          // the device, for harvesting query results
+    u64 adapterKey;        // stable adapter id for the PSO disk cache
 }
 
 struct D12Buf {
@@ -536,6 +537,7 @@ type ListResolve = extern c fn(*u8, *u8, u32, *u8, u32, u32);
 type ListQuery = extern c fn(*u8, *u8, u32, u32);
 type ListResolveQuery = extern c fn(*u8, *u8, u32, u32, u32, *u8, u64);
 type DevCreateComputePso = extern c fn(*u8, *D12ComputePsoDesc, *Guid, **u8) : i32;
+type PsoGetCachedBlob = extern c fn(*u8, **u8) : i32;
 type DevCreateQueryHeap = extern c fn(*u8, *u32, *Guid, **u8) : i32;
 type DevFeature = extern c fn(*u8, u32, *u8, u32) : i32;
 type DevCreateViewDesc12 = extern c fn(*u8, *u8, *u8, u64);
@@ -630,6 +632,7 @@ fn d12OpenIn(*DevState s, *D12 d, window.Native n) : void ! GfxError unsafe {
         let flags = desc[0].flags;
         if (flags & u32(dxgi.ADAPTER_FLAG_SOFTWARE)) == 0 && create(ad, u32(d3d11.FEATURE_LEVEL_11_0), mem.addr(diid), mem.addr(d[0].device)) >= 0 {
             d[0].adapter = ad;
+            d[0].adapterKey = d12AdapterKey(desc[0].vendorId, desc[0].deviceId, desc[0].subSysId, desc[0].revision);
             s[0].adapter = wideStr(mem.cast<u16>(desc), "Direct3D 12 device");
             break;
         }
@@ -647,6 +650,7 @@ fn d12OpenIn(*DevState s, *D12 d, window.Native n) : void ! GfxError unsafe {
             return GfxError.Unavailable("D3D12CreateDevice failed on every adapter and WARP ({hr(h)})");
         }
         d[0].adapter = ad;
+        d[0].adapterKey = d12AdapterKey(0x1414, 0x8c, 0, 0);
         s[0].adapter = "Microsoft Basic Render Driver (WARP)";
     }
     let dev = d[0].device;
@@ -1596,7 +1600,9 @@ fn d12MipPipeline(*DevState s, *D12 d, PixelFormat f, bool layered) : *u8 ! GfxE
             register: 0, space: 0, visibility: 5,
         };
         var rdesc = D12RootDesc { count: 1, params: mem.addr(param), staticCount: 1, statics: mem.cast<u8>(mem.addr(smp)), flags: 0 };
-        d[0].mipRoot = d12MakeRoot(d, mem.addr(rdesc))?;
+        var u64 ma = 0;
+        var u64 mb = 0;
+        d[0].mipRoot = d12MakeRoot(d, mem.addr(rdesc), ref ma, ref mb)?;
     }
     let vs = d3dCode(s, core.shader(mipVs))?;
     defer d3dFreeCode(vs);
@@ -1640,8 +1646,8 @@ fn d12MipPipeline(*DevState s, *D12 d, PixelFormat f, bool layered) : *u8 ! GfxE
     pso
 }
 
-// d12MakeRoot serializes a root signature and makes it.
-fn d12MakeRoot(*D12 d, *D12RootDesc rdesc) : *u8 ! GfxError unsafe {
+// d12MakeRoot serializes a root signature, mixes its bytes into (hashA, hashB), and makes it.
+fn d12MakeRoot(*D12 d, *D12RootDesc rdesc, ref u64 hashA, ref u64 hashB) : *u8 ! GfxError unsafe {
     var blob = mem.null<u8>();
     var errs = mem.null<u8>();
     let h0 = d[0].serializeRoot(rdesc, 1, mem.addr(blob), mem.addr(errs));
@@ -1658,10 +1664,14 @@ fn d12MakeRoot(*D12 d, *D12RootDesc rdesc) : *u8 ! GfxError unsafe {
     release(errs);
     let BlobPointer bp = com(blob, 3);
     let BlobSize bs = com(blob, 4);
+    let p = bp(blob);
+    let n = bs(blob);
+    d12HashU64(ref hashA, ref hashB, n);
+    d12HashBytes(ref hashA, ref hashB, p, int(n));
     var riid = iidD12Root();
     var root = mem.null<u8>();
     let DevCreateRoot cr = com(d[0].device, 16);
-    let h1 = cr(d[0].device, 0, bp(blob), bs(blob), mem.addr(riid), mem.addr(root));
+    let h1 = cr(d[0].device, 0, p, n, mem.addr(riid), mem.addr(root));
     release(blob);
     if h1 < 0 { return GfxError.Failed("CreateRootSignature failed ({hr(h1)})"); }
     root
@@ -1982,16 +1992,34 @@ fn d12Pipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     var rdesc = D12RootDesc {
         count: u32.wrap(np), params: mem.cast<D12RootParam>(mem.addr(params)), staticCount: 0, statics: mem.null<u8>(), flags: o.compute ? 0 : 1,
     };
-    p[0].root = d12MakeRoot(d, mem.addr(rdesc))?;
+    var u64 hashA = 14695981039346656037;
+    var u64 hashB = 11400714819323198485;
+    d12HashU64(ref hashA, ref hashB, o.compute ? 1 : 2);
+    d12HashU64(ref hashA, ref hashB, d[0].adapterKey);
+    p[0].root = d12MakeRoot(d, mem.addr(rdesc), ref hashA, ref hashB)?;
 
     if o.compute {
         let cs = mem.cast<D3DCode>(s[0].shaders.get(o.vs.id)[0].be);
+        d12HashU64(ref hashA, ref hashB, cs[0].size);
+        d12HashBytes(ref hashA, ref hashB, cs[0].code, int(cs[0].size));
         let noCode = D12Bytecode { code: mem.null<u8>(), size: 0 };
         var cd = D12ComputePsoDesc { rootSig: p[0].root, cs: D12Bytecode { code: cs[0].code, size: cs[0].size }, nodeMask: 0, cached: noCode, flags: 0 };
         var piid = iidD12Pso();
         let DevCreateComputePso ccp = com(dev, 11);
-        let h = ccp(dev, mem.addr(cd), mem.addr(piid), mem.addr(p[0].pso));
+        let cachePath = d12PsoCachePath(hashA, hashB);
+        let cachedBytes = cachePath != "" ? d12PsoCacheRead(cachePath) : List<u8>();
+        var fromCache = cachedBytes.len() > 0;
+        if fromCache {
+            cd.cached = D12Bytecode { code: cachedBytes.asSlice().data(), size: u64(cachedBytes.len()) };
+        }
+        var h = ccp(dev, mem.addr(cd), mem.addr(piid), mem.addr(p[0].pso));
+        if h < 0 && fromCache {
+            fromCache = false;
+            cd.cached = noCode;
+            h = ccp(dev, mem.addr(cd), mem.addr(piid), mem.addr(p[0].pso));
+        }
         if h < 0 { return GfxError.Failed("CreateComputePipelineState ({desc.vertex.name}) failed ({hr(h)})"); }
+        if !fromCache && cachePath != "" { d12PsoCacheWrite(cachePath, p[0].pso); }
         o.be = mem.cast<u8>(p);
         return;
     }
@@ -2036,15 +2064,188 @@ fn d12Pipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
         dsvFormat: desc.depthFormat == PixelFormat.None ? 0 : dxgiFormat(desc.depthFormat),
         sampleCount: u32.wrap(desc.samples), sampleQuality: 0, nodeMask: 0, cached: noCode, flags: 0,
     };
+    d12HashGraphicsPso(ref hashA, ref hashB, mem.addr(pd));
+    let cachePath = d12PsoCachePath(hashA, hashB);
+    let cachedBytes = cachePath != "" ? d12PsoCacheRead(cachePath) : List<u8>();
+    var fromCache = cachedBytes.len() > 0;
+    if fromCache {
+        pd.cached = D12Bytecode { code: cachedBytes.asSlice().data(), size: u64(cachedBytes.len()) };
+    }
     var piid = iidD12Pso();
     let DevCreatePso cp = com(dev, 10);
-    let h2 = cp(dev, mem.addr(pd), mem.addr(piid), mem.addr(p[0].pso));
+    var h2 = cp(dev, mem.addr(pd), mem.addr(piid), mem.addr(p[0].pso));
+    if h2 < 0 && fromCache {
+        fromCache = false;
+        pd.cached = noCode;
+        h2 = cp(dev, mem.addr(pd), mem.addr(piid), mem.addr(p[0].pso));
+    }
     if h2 < 0 { return GfxError.Failed("CreateGraphicsPipelineState ({desc.vertex.name}, {desc.fragment.name}) failed ({hr(h2)})"); }
+    if !fromCache && cachePath != "" { d12PsoCacheWrite(cachePath, p[0].pso); }
     p[0].topology = d3dTopology(desc.primitive);
     p[0].indexFormat = desc.indexType == IndexType.U16 ? 57 : 42;
     p[0].nbuffers = int(desc.vertex.bufferCount);
     for i in 0..p[0].nbuffers { p[0].strides[i] = u32.wrap(desc.vertex.buffers[i].stride); }
     o.be = mem.cast<u8>(p);
+}
+
+// ---------------------------------------------------------------- PSO cache
+
+fn d12AdapterKey(u32 vendor, u32 devId, u32 subSys, u32 rev) : u64 {
+    var u64 k = 14695981039346656037;
+    k = (k ^ u64(vendor)) * 1099511628211;
+    k = (k ^ u64(devId)) * 1099511628211;
+    k = (k ^ u64(subSys)) * 1099511628211;
+    k = (k ^ u64(rev)) * 1099511628211;
+    k
+}
+
+fn d12HashBytes(ref u64 a, ref u64 b, *u8 p, int n) unsafe {
+    for i in 0..n {
+        let x = u64(p[i]);
+        a = (a ^ x) * 1099511628211;
+        b = (b ^ (x + 1)) * 1099511628211;
+        b ^= b >> 33;
+    }
+}
+
+fn d12HashU64(ref u64 a, ref u64 b, u64 v) unsafe {
+    var x = v;
+    d12HashBytes(ref a, ref b, mem.cast<u8>(mem.addr(x)), 8);
+}
+
+fn d12HashU32(ref u64 a, ref u64 b, u32 v) unsafe {
+    var x = v;
+    d12HashBytes(ref a, ref b, mem.cast<u8>(mem.addr(x)), 4);
+}
+
+fn d12HashGraphicsPso(ref u64 a, ref u64 b, *D12PsoDesc pd) unsafe {
+    d12HashU64(ref a, ref b, pd[0].vs.size);
+    d12HashBytes(ref a, ref b, pd[0].vs.code, int(pd[0].vs.size));
+    d12HashU64(ref a, ref b, pd[0].ps.size);
+    d12HashBytes(ref a, ref b, pd[0].ps.code, int(pd[0].ps.size));
+    d12HashU32(ref a, ref b, u32.wrap(pd[0].blend.alphaToCoverage));
+    d12HashU32(ref a, ref b, u32.wrap(pd[0].blend.independent));
+    d12HashU32(ref a, ref b, pd[0].numTargets);
+    for t in 0..int(pd[0].numTargets) {
+        let rt = pd[0].blend.rt[t];
+        d12HashU32(ref a, ref b, u32.wrap(rt.enable));
+        d12HashU32(ref a, ref b, rt.src);
+        d12HashU32(ref a, ref b, rt.dst);
+        d12HashU32(ref a, ref b, rt.op);
+        d12HashU32(ref a, ref b, rt.srcAlpha);
+        d12HashU32(ref a, ref b, rt.dstAlpha);
+        d12HashU32(ref a, ref b, rt.opAlpha);
+        d12HashU32(ref a, ref b, u32(rt.writeMask));
+        d12HashU32(ref a, ref b, pd[0].rtvFormats[t]);
+    }
+    d12HashU32(ref a, ref b, pd[0].sampleMask);
+    let r = pd[0].raster;
+    d12HashU32(ref a, ref b, r.fill);
+    d12HashU32(ref a, ref b, r.cull);
+    d12HashU32(ref a, ref b, u32.wrap(r.frontCcw));
+    d12HashU32(ref a, ref b, u32.wrap(r.depthBias));
+    d12HashU32(ref a, ref b, core.bitcast<u32>(r.depthBiasClamp));
+    d12HashU32(ref a, ref b, core.bitcast<u32>(r.slopeBias));
+    d12HashU32(ref a, ref b, u32.wrap(r.depthClip));
+    d12HashU32(ref a, ref b, u32.wrap(r.multisample));
+    d12HashU32(ref a, ref b, u32.wrap(r.aaLines));
+    d12HashU32(ref a, ref b, r.forcedSamples);
+    d12HashU32(ref a, ref b, r.conservative);
+    let ds = pd[0].depth;
+    d12HashU32(ref a, ref b, u32.wrap(ds.depthEnable));
+    d12HashU32(ref a, ref b, ds.depthWriteMask);
+    d12HashU32(ref a, ref b, ds.depthFunc);
+    d12HashU32(ref a, ref b, u32.wrap(ds.stencilEnable));
+    d12HashU32(ref a, ref b, u32(ds.stencilReadMask));
+    d12HashU32(ref a, ref b, u32(ds.stencilWriteMask));
+    d12HashU32(ref a, ref b, pd[0].input.count);
+    for i in 0..int(pd[0].input.count) {
+        let e = pd[0].input.elems[i];
+        d12HashU32(ref a, ref b, e.semanticIndex);
+        d12HashU32(ref a, ref b, e.format);
+        d12HashU32(ref a, ref b, e.inputSlot);
+        d12HashU32(ref a, ref b, e.alignedByteOffset);
+        d12HashU32(ref a, ref b, e.inputSlotClass);
+        d12HashU32(ref a, ref b, e.instanceDataStepRate);
+    }
+    d12HashU32(ref a, ref b, pd[0].stripCut);
+    d12HashU32(ref a, ref b, pd[0].topologyType);
+    d12HashU32(ref a, ref b, pd[0].dsvFormat);
+    d12HashU32(ref a, ref b, pd[0].sampleCount);
+    d12HashU32(ref a, ref b, pd[0].sampleQuality);
+    d12HashU32(ref a, ref b, pd[0].nodeMask);
+    d12HashU32(ref a, ref b, pd[0].flags);
+}
+
+fn d12PsoCachePath(u64 a, u64 b) : str {
+    let dir = d3dCacheDir();
+    if dir == "" { return ""; }
+    "{dir}\\d12-{hex64(a)}-{hex64(b)}.pso"
+}
+
+fn d12PsoCacheRead(str path) : List<u8> unsafe {
+    let raw = match fs.read(path) { Ok(data) => data, Err(_) => { return List<u8>(); } };
+    if raw.len() <= 12 { return List<u8>(); }
+    let s = raw.asSlice();
+    let p = s.data();
+    // "BIPS" + u32 length + u32 FNV-1a checksum + driver blob
+    if p[0] != 66 || p[1] != 73 || p[2] != 80 || p[3] != 83 { return List<u8>(); }
+    let n = int(u32(p[4]) | (u32(p[5]) << 8) | (u32(p[6]) << 16) | (u32(p[7]) << 24));
+    if n <= 0 || n + 12 != raw.len() { return List<u8>(); }
+    let want = u32(p[8]) | (u32(p[9]) << 8) | (u32(p[10]) << 16) | (u32(p[11]) << 24);
+    let body = mem.offset(p, 12);
+    if d12Fnv32(body, n) != want { return List<u8>(); }
+    let buf = mem.alloc<u8>(n);
+    mem.copy(buf, body, n);
+    List<u8>.fromRaw(buf, n, n)
+}
+
+fn d12Fnv32(*u8 p, int n) : u32 unsafe {
+    var u32 h = 2166136261;
+    for i in 0..n {
+        h = (h ^ u32(p[i])) * 16777619;
+    }
+    h
+}
+
+// d12PsoCacheWrite extracts a PSO's cached driver blob and writes it
+// atomically to disk. Failing is only a miss on the next run.
+fn d12PsoCacheWrite(str path, *u8 pso) unsafe {
+    var blob = mem.null<u8>();
+    let PsoGetCachedBlob gcb = com(pso, 8);
+    if gcb(pso, mem.addr(blob)) < 0 || mem.isNull(blob) { return; }
+    defer release(blob);
+    let BlobPointer bp = com(blob, 3);
+    let BlobSize bs = com(blob, 4);
+    let p = bp(blob);
+    let n = int(bs(blob));
+    if n <= 0 { return; }
+    let sum = d12Fnv32(p, n);
+    let un = u32.wrap(n);
+    var [12]u8 hdr;
+    hdr[0] = 66;
+    hdr[1] = 73;
+    hdr[2] = 80;
+    hdr[3] = 83;
+    hdr[4] = u8(un & 255);
+    hdr[5] = u8((un >> 8) & 255);
+    hdr[6] = u8((un >> 16) & 255);
+    hdr[7] = u8((un >> 24) & 255);
+    hdr[8] = u8(sum & 255);
+    hdr[9] = u8((sum >> 8) & 255);
+    hdr[10] = u8((sum >> 16) & 255);
+    hdr[11] = u8((sum >> 24) & 255);
+    let tmp = "{path}.{GetCurrentProcessId()}.tmp";
+    var f = match fs.open(tmp, .write) { Ok(f) => f, Err(_) => { return; } };
+    let werr = (ref f.writeRaw(mem.cast<u8>(mem.addr(hdr)), 12)).isErr() || (ref f.writeRaw(p, n)).isErr();
+    ref f.close();
+    if werr {
+        match fs.remove(tmp) { Ok(_) => {}, Err(_) => {} }
+        return;
+    }
+    if fs.rename(tmp, path).isErr() {
+        match fs.remove(tmp) { Ok(_) => {}, Err(_) => {} }
+    }
 }
 
 // d12Visibility is the root parameter visibility of a stage's bindings:

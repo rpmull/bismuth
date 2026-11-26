@@ -21,6 +21,7 @@
 // The window surface comes from vkSurface (sys_<os>.bi).
 
 import std.interop.dl;
+import std.io.fs;
 
 const VK_SUCCESS = 0;
 const VK_SUBOPTIMAL = 1000001003;
@@ -360,6 +361,16 @@ struct VkShaderModuleCreateInfo {
     u64 codeSize;
     *u32 code;
 }
+
+struct VkPipelineCacheCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u64 initialDataSize;
+    *u8 initialData;
+}
+
+comptime assert sizeof(VkPipelineCacheCreateInfo) == 40;
 
 struct VkDescriptorSetLayoutBinding {
     u32 binding;
@@ -908,6 +919,9 @@ struct Vk {
     extern c fn(*u8, u32, *VkWriteDescriptorSet, u32, *u8) updateDescriptorSets;
     extern c fn(*u8, u64, u32, *VkGraphicsPipelineCreateInfo, *u8, *u64) : i32 createGraphicsPipelines;
     extern c fn(*u8, u64, *u8) destroyPipeline;
+    extern c fn(*u8, *VkPipelineCacheCreateInfo, *u8, *u64) : i32 createPipelineCache;
+    extern c fn(*u8, u64, *u8) destroyPipelineCache;
+    extern c fn(*u8, u64, *u64, *u8) : i32 getPipelineCacheData;
     extern c fn(*u8, u32, u32, u32, u32, *VkMemoryBarrier, u32, *u8, u32, *VkImageMemoryBarrier) cmdPipelineBarrier;
     extern c fn(*u8, *VkRenderingInfo) cmdBeginRendering;
     extern c fn(*u8) cmdEndRendering;
@@ -998,6 +1012,9 @@ struct Vk {
     List<*VkLayout> layouts;
     u32 nextLayout;
     List<*VkBlock> blocks;
+    u64 pipelineCache;
+    str pipelineCachePath;
+    bool pipelineCacheDirty;
 }
 
 fn vkNull<T>() : T unsafe { core.bitcast<T>(mem.null<u8>()) }
@@ -1145,6 +1162,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     mem.write(mem.addr(v[0].setPools), 0, List<u64>());
     mem.write(mem.addr(v[0].layouts), 0, List<*VkLayout>());
     mem.write(mem.addr(v[0].blocks), 0, List<*VkBlock>());
+    mem.write(mem.addr(v[0].pipelineCachePath), 0, "");
     s[0].be = mem.cast<u8>(v);
     v[0].ds = s;
     var missing = "";
@@ -1299,6 +1317,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     var q = none;
     v[0].getDeviceQueue(dev, bestFamily, 0, mem.addr(q));
     v[0].queue = q;
+    vkOpenPipelineCache(v, props);
 
     if headless {
         s[0].swapFormat = PixelFormat.Rgba8;
@@ -1400,6 +1419,9 @@ fn vkLoadDevice(*Vk v, bool headless, ref str missing) unsafe {
     v[0].updateDescriptorSets = vkDev(v, "vkUpdateDescriptorSets", ref missing);
     v[0].createGraphicsPipelines = vkDev(v, "vkCreateGraphicsPipelines", ref missing);
     v[0].destroyPipeline = vkDev(v, "vkDestroyPipeline", ref missing);
+    v[0].createPipelineCache = vkDev(v, "vkCreatePipelineCache", ref missing);
+    v[0].destroyPipelineCache = vkDev(v, "vkDestroyPipelineCache", ref missing);
+    v[0].getPipelineCacheData = vkDev(v, "vkGetPipelineCacheData", ref missing);
     v[0].cmdPipelineBarrier = vkDev(v, "vkCmdPipelineBarrier", ref missing);
     v[0].cmdBeginRendering = vkDev2(v, "vkCmdBeginRendering", "vkCmdBeginRenderingKHR", ref missing);
     v[0].cmdEndRendering = vkDev2(v, "vkCmdEndRendering", "vkCmdEndRenderingKHR", ref missing);
@@ -2695,8 +2717,9 @@ fn vkPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
         multisample: mem.addr(ms), depthStencil: mem.addr(ds), blend: mem.addr(cb), dynamic: mem.addr(dy),
         layout: p[0].lay[0].layout, renderPass: 0, subpass: 0, basePipeline: 0, basePipelineIndex: -1,
     };
-    let r = v[0].createGraphicsPipelines(dev, 0, 1, mem.addr(gci), none, mem.addr(p[0].pipeline));
+    let r = v[0].createGraphicsPipelines(dev, v[0].pipelineCache, 1, mem.addr(gci), none, mem.addr(p[0].pipeline));
     if r != 0 { return GfxError.Failed("vkCreateGraphicsPipelines ({d.vertex.name}, {d.fragment.name}) failed (VkResult {r})"); }
+    v[0].pipelineCacheDirty = true;
     o.be = mem.cast<u8>(p);
 }
 
@@ -2716,8 +2739,9 @@ fn vkComputePipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
         },
         layout: p[0].lay[0].layout, basePipeline: 0, basePipelineIndex: -1,
     };
-    let r = v[0].createComputePipelines(v[0].device, 0, 1, mem.addr(ci), none, mem.addr(p[0].pipeline));
+    let r = v[0].createComputePipelines(v[0].device, v[0].pipelineCache, 1, mem.addr(ci), none, mem.addr(p[0].pipeline));
     if r != 0 { return GfxError.Failed("vkCreateComputePipelines ({o.desc.vertex.name}) failed (VkResult {r})"); }
+    v[0].pipelineCacheDirty = true;
     o.be = mem.cast<u8>(p);
 }
 
@@ -3648,6 +3672,11 @@ fn vkDestroy(*Vk v) unsafe {
         }
         if v[0].queryPool != 0 { v[0].destroyQueryPool(dev, v[0].queryPool, none); }
         if v[0].occPool != 0 { v[0].destroyQueryPool(dev, v[0].occPool, none); }
+        if v[0].pipelineCache != 0 {
+            vkSavePipelineCache(v);
+            v[0].destroyPipelineCache(dev, v[0].pipelineCache, none);
+            v[0].pipelineCache = 0;
+        }
         if v[0].swapchain != 0 { v[0].destroySwapchain(dev, v[0].swapchain, none); }
         v[0].destroyDevice(dev, none);
     }
@@ -3667,8 +3696,111 @@ fn vkDestroy(*Vk v) unsafe {
     mem.drop(mem.addr(v[0].setPools), 0);
     mem.drop(mem.addr(v[0].layouts), 0);
     mem.drop(mem.addr(v[0].blocks), 0);
+    mem.drop(mem.addr(v[0].pipelineCachePath), 0);
     for f in 0..VK_FRAMES { queryFree(vkOcc(v, f)); }
     free(mem.cast<u8>(v));
+}
+
+// ---------------------------------------------------------------- pipeline cache
+
+// vkPipelineCacheDir is where compiled Vulkan pipelines are kept between runs:
+// BISMUTH_SHADER_CACHE, else %LOCALAPPDATA%\bismuth\shader-cache on Windows
+// or $XDG_CACHE_HOME/bismuth/shader-cache ($HOME/.cache/bismuth/shader-cache)
+// on Unix; "" when disabled (BISMUTH_SHADER_CACHE=off) or unavailable.
+fn vkPipelineCacheDir() : str {
+    let env = os.env("BISMUTH_SHADER_CACHE") ?? "";
+    if env == "off" { return ""; }
+    var dir = env;
+    if dir == "" {
+        if os.IS_WINDOWS {
+            let base = os.env("LOCALAPPDATA") ?? "";
+            if base == "" { return ""; }
+            dir = "{base}\\bismuth\\shader-cache";
+        } else {
+            let xdg = os.env("XDG_CACHE_HOME") ?? "";
+            if xdg != "" {
+                dir = "{xdg}/bismuth/shader-cache";
+            } else {
+                let home = os.env("HOME") ?? "";
+                if home == "" { return ""; }
+                dir = "{home}/.cache/bismuth/shader-cache";
+            }
+        }
+    }
+    if !fs.exists(dir) { match fs.makeDirAll(dir) { Ok(_) => {}, Err(_) => {} } }
+    fs.exists(dir) ? dir : ""
+}
+
+fn vkHexBytes(*u8 p, int n) : str unsafe {
+    let digits = "0123456789abcdef";
+    var b = StrBuf.new();
+    for i in 0..n {
+        let x = int(p[i]);
+        ref b.writeByte(digits.byteAt((x >> 4) & 15));
+        ref b.writeByte(digits.byteAt(x & 15));
+    }
+    ref b.take()
+}
+
+// vkPipelineCachePath keys the cache file on vendorID, deviceID, driverVersion
+// and pipelineCacheUUID from VkPhysicalDeviceProperties.
+fn vkPipelineCachePath(*u8 props) : str unsafe {
+    let dir = vkPipelineCacheDir();
+    if dir == "" { return ""; }
+    let driver = mem.cast<u32>(props)[1];
+    let vendor = mem.cast<u32>(props)[2];
+    let devId = mem.cast<u32>(props)[3];
+    let uuid = vkHexBytes(mem.offset(props, 276), 16);
+    let sep = os.IS_WINDOWS ? "\\" : "/";
+    "{dir}{sep}vk-{vendor:hex}-{devId:hex}-{driver:hex}-{uuid}.vkcache"
+}
+
+fn vkOpenPipelineCache(*Vk v, *u8 props) unsafe {
+    let none = mem.null<u8>();
+    let path = vkPipelineCachePath(props);
+    v[0].pipelineCachePath = path;
+    if path != "" {
+        match fs.read(path) {
+            Ok(data) => {
+                if data.len() > 0 {
+                    var ci = VkPipelineCacheCreateInfo {
+                        sType: 17, next: none, flags: 0, initialDataSize: u64(data.len()), initialData: data.asSlice().data(),
+                    };
+                    var u64 pc = 0;
+                    if v[0].createPipelineCache(v[0].device, mem.addr(ci), none, mem.addr(pc)) == 0 {
+                        v[0].pipelineCache = pc;
+                        return;
+                    }
+                }
+            },
+            Err(_) => {},
+        }
+    }
+    var ci = VkPipelineCacheCreateInfo { sType: 17, next: none, flags: 0, initialDataSize: 0, initialData: none };
+    var u64 pc = 0;
+    if v[0].createPipelineCache(v[0].device, mem.addr(ci), none, mem.addr(pc)) == 0 {
+        v[0].pipelineCache = pc;
+    }
+}
+
+// vkSavePipelineCache writes the driver's pipeline cache atomically to disk.
+// Failing is only a miss on the next run.
+fn vkSavePipelineCache(*Vk v) unsafe {
+    if !v[0].pipelineCacheDirty || v[0].pipelineCachePath == "" || v[0].pipelineCache == 0 { return; }
+    var u64 n = 0;
+    if v[0].getPipelineCacheData(v[0].device, v[0].pipelineCache, mem.addr(n), mem.null<u8>()) != 0 || n == 0 { return; }
+    let buf = mem.alloc<u8>(int(n));
+    let r = v[0].getPipelineCacheData(v[0].device, v[0].pipelineCache, mem.addr(n), buf);
+    if r != 0 || n == 0 {
+        mem.free(buf);
+        return;
+    }
+    let data = List<u8>.fromRaw(buf, int(n), int(n));
+    let tmp = "{v[0].pipelineCachePath}.{os.pid()}.tmp";
+    if fs.writeBytes(tmp, data).isErr() { return; }
+    if fs.rename(tmp, v[0].pipelineCachePath).isErr() {
+        match fs.remove(tmp) { Ok(_) => {}, Err(_) => {} }
+    }
 }
 
 fn vkFilter(Filter f) : i32 { f == Filter.Linear ? 1 : 0 }
