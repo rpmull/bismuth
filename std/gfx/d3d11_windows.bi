@@ -1,7 +1,7 @@
 // The Direct3D 11 backend: d3d11.dll loaded at run time, COM methods
 // called through their vtable slots as `extern c fn` values (the object
 // pointer first, as COM's x64 convention is the C one). A flip-model
-// swapchain (FLIP_DISCARD, two BGRA8 buffers); the hardware driver first,
+// swapchain (FLIP_DISCARD, three BGRA8 buffers); the hardware driver first,
 // then WARP, the software rasterizer every Windows has.
 //
 // D3D11 renames dynamic resources itself, so there is no frame
@@ -146,7 +146,7 @@ fn d3dOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
             },
             sampleDesc: dxgi.SampleDesc { count: 1, quality: 0 },
             bufferUsage: u32(dxgi.USAGE_RENDER_TARGET_OUTPUT),
-            bufferCount: 2, outputWindow: n.window, windowed: 1,
+            bufferCount: 3, outputWindow: n.window, windowed: 1,
             swapEffect: u32(dxgi.SWAP_EFFECT_FLIP_DISCARD),
             flags: D11_SWAP_ALLOW_TEARING,
         };
