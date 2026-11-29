@@ -1655,7 +1655,14 @@ fn vkDoomAlloc(*Vk v, VkAlloc a) unsafe {
 
 // vkMakeBuffer makes a buffer with its own memory: host-visible and mapped
 // when host is set, else device-local.
-fn vkMakeBuffer(*Vk v, int size, u32 usage, bool host) : VkMem ! GfxError unsafe {
+// vkMakeReadback is a host buffer the GPU copies into for the CPU to read:
+// HOST_CACHED where the device has such memory, so reading it back is a
+// cached memcpy rather than uncached loads.
+fn vkMakeReadback(*Vk v, int size) : VkMem ! GfxError unsafe { vkMakeBufferFlags(v, size, 2, true, 14) }   // TRANSFER_DST
+
+fn vkMakeBuffer(*Vk v, int size, u32 usage, bool host) : VkMem ! GfxError unsafe { vkMakeBufferFlags(v, size, usage, host, 6) }
+
+fn vkMakeBufferFlags(*Vk v, int size, u32 usage, bool host, u32 hostFlags) : VkMem ! GfxError unsafe {
     let dev = v[0].device;
     var ci = VkBufferCreateInfo {
         sType: 12, next: mem.null<u8>(), flags: 0, size: u64(size), usage: usage, sharingMode: 0, familyCount: 0, families: mem.null<u32>(),
@@ -1675,7 +1682,7 @@ fn vkMakeBuffer(*Vk v, int size, u32 usage, bool host) : VkMem ! GfxError unsafe
         v[0].bindBufferMemory(dev, b, a.mem, a.offset);
         return VkMem { buf: b, mem: 0, map: mem.null<u8>(), size: size, alloc: a };
     }
-    let m = match vkAllocate(v, req, 6, 2) {
+    let m = match vkAllocate(v, req, hostFlags, hostFlags == 6 ? 2 : 6) {
         Ok(m) => m,
         Err(e) => {
             v[0].destroyBuffer(dev, b, mem.null<u8>());
@@ -2320,7 +2327,7 @@ fn vkReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     if v[0].acquired { return GfxError.Invalid("readImage after a pass into the window: commit() first"); }
     if isDepth(o[0].format) { return GfxError.Invalid("readImage of a depth image"); }
     let n = imageBytes(o[0].format, o[0].width, o[0].height) * o[0].layers;
-    let rb = vkMakeBuffer(v, n, 2, true)?;        // TRANSFER_DST
+    let rb = vkMakeReadback(v, n)?;
     vkFrame(v);
     let cb = v[0].cmd[v[0].slot];
     let i = mem.cast<VkImgObj>(o[0].be);
@@ -2340,6 +2347,13 @@ fn vkReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
 // vkReadBack submits the frame so far, waits for it and returns the n
 // bytes it copied into rb, which it frees. Recording goes on in the
 // same slot.
+// vkCopyOut copies n mapped bytes into a new list with one memcpy.
+fn vkCopyOut(*u8 src, int n) : List<u8> unsafe {
+    let p = mem.cast<u8>(malloc(max(n, 1)));
+    mem.copy(p, src, n);
+    List<u8>.fromRaw(p, n, max(n, 1))
+}
+
 fn vkReadBack(*Vk v, VkMem rb, int n) : List<u8> ! GfxError unsafe {
     match vkSubmitWait(v) {
         Ok => {},
@@ -2348,8 +2362,7 @@ fn vkReadBack(*Vk v, VkMem rb, int n) : List<u8> ! GfxError unsafe {
             return e;
         },
     }
-    var out = List<u8>.withCapacity(n);
-    for k in 0..n { ref out.push(rb.map[k]); }
+    let out = vkCopyOut(rb.map, n);
     v[0].destroyBuffer(v[0].device, rb.buf, mem.null<u8>());
     v[0].freeMemory(v[0].device, rb.mem, mem.null<u8>());
     out
@@ -2455,7 +2468,7 @@ fn vkCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion
 // host-visible buffer, filled by the frame's next submission.
 fn vkReadImageAsync(*DevState s, ref ReadbackObj rb, *ImageObj o, ImageRegion r) : void ! GfxError unsafe {
     let v = vkState(s);
-    let buf = vkMakeBuffer(v, rb.size, 2, true)?;        // TRANSFER_DST
+    let buf = vkMakeReadback(v, rb.size)?;
     vkFrame(v);
     let cb = v[0].cmd[v[0].slot];
     let i = mem.cast<VkImgObj>(o[0].be);
@@ -2478,7 +2491,7 @@ fn vkNewReadback(*Vk v, ref ReadbackObj rb, VkMem buf) unsafe {
 // vkReadImageAsync does.
 fn vkReadBufferAsync(*DevState s, ref ReadbackObj rb, *BufferObj o, int offset, int n) : void ! GfxError unsafe {
     let v = vkState(s);
-    let buf = vkMakeBuffer(v, n, 2, true)?;
+    let buf = vkMakeReadback(v, n)?;
     vkFrame(v);
     let cb = v[0].cmd[v[0].slot];
     let b = mem.cast<VkBufObj>(o[0].be);
@@ -2519,9 +2532,7 @@ fn vkReadbackTake(*DevState s, *ReadbackObj o) : List<u8> ! GfxError unsafe {
             }
         }
     }
-    var out = List<u8>.withCapacity(o[0].size);
-    for k in 0..o[0].size { ref out.push(x[0].buf.map[k]); }
-    out
+    vkCopyOut(x[0].buf.map, o[0].size)
 }
 
 fn vkDropReadback(*DevState s, *ReadbackObj o) unsafe {
@@ -2539,11 +2550,9 @@ fn vkReadBuffer(*DevState s, *BufferObj o) : List<u8> ! GfxError unsafe {
     if o[0].dynamic {
         // the GPU only reads dynamic buffers: their bytes are the last update's
         let m = b[0].copies[b[0].active];
-        var out = List<u8>.withCapacity(n);
-        for k in 0..n { ref out.push(m.map[k]); }
-        return out;
+        return vkCopyOut(m.map, n);
     }
-    let rb = vkMakeBuffer(v, n, 2, true)?;        // TRANSFER_DST
+    let rb = vkMakeReadback(v, n)?;
     vkFrame(v);
     let cb = v[0].cmd[v[0].slot];
     vkMemoryBarrier(v, cb, ACCESS_SHADER_WRITE | ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_READ, STAGE_SHADERS | STAGE_TRANSFER, STAGE_TRANSFER);
