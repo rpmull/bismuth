@@ -1,0 +1,40 @@
+-- semaphore
+holder has the permit
+careless unwound
+careless cancelled true, permits 0
+holder done, permits 1
+careful has the permit
+careful done, permits 1
+-- defers
+defer 0
+drop frame 0
+defer 1
+drop frame 1
+defer 2
+drop frame 2
+-- parents
+drop child
+drop parent
+parent cancelled true
+spawned child unwound
+-- waits
+poller got 1
+poller unwound
+poller cancelled true
+notify wait unwound
+watch wait unwound
+wait group wait unwound
+token wait unwound
+full send unwound
+oneshot wait unwound
+broadcast wait unwound
+recv unwound
+-- rest
+lock free again true, value 1
+served 1
+server unwound
+runServe unwound
+drop first half
+cleanup sleep returned false at once
+cleanup quick true
+race winner 0

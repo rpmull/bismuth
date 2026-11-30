@@ -120,6 +120,30 @@ dispatch:
 Bounds checks are emitted in one canonical shape (`ICmp uge i, n` → a
 no-return `panicIndex` block) so the optimizer can prove them away.
 
+### Unwinding a cancelled task (`lunwind.bi`)
+
+A cancelled task unwinds at its next wait (#382) without any unwind
+tables: std's waits call `taskUnwind` (marked `@unwinds`), which marks
+the task unwinding, and return; lowering follows each call of a Bismuth
+function or function value with a check, and when it fires the caller
+runs the cleanup of every scope it is in (the code `?` runs) and returns
+a zeroed result, so its caller checks in turn, up to the task's entry
+(`taskRun` then records that the task unwound). The check is a load of
+`rt.unwinding`, the number of tasks unwinding now, and only when that is
+not zero a call of `taskUnwindEnter`, which says whether this task is the
+one and marks it as running cleanup, so checks in its defers and drops
+(and what they call) don't fire and its waits there return at once;
+`taskUnwindLeave` ends the cleanup before the return. Functions whose
+body is `unsafe`, `unsafe` blocks, defers and glue get no checks: they run
+to their end and their caller checks. After lowering, `lunwind.prune`
+removes the checks after calls that can't leave a task unwinding: a
+function can when it calls `taskUnwind`, calls a function value or a
+virtual method, or calls a function that can, unless it is marked
+`@nounwind` (std's `taskPanicExit`, which keeps the panics no-return).
+Building bic, about 3.5% of the checks remain (about 3,000, mostly after
+closure calls); a `never` function that can unwind loses its no-return
+mark, since it returns out of its checks.
+
 ## IR (`compiler/mir`)
 
 SSA over `i1 i8 i16 i32 i64 f32 f64 ptr` and the SIMD vector types
@@ -802,7 +826,8 @@ Not implemented yet:
   runs on a pool of its own (`Pool` in `std/core/task.bi`, as many threads
   as the scheduler has workers), not on the scheduler's workers, with the
   thread that reached it taking jobs too. Cancellation is cooperative: blocking std
-  operations (sleep, channels, locks, sockets) check it and wake for it.
+  operations (sleep, channels, std.sync, sockets) check it and wake for it,
+  and all but sockets then unwind the task (see Lowering).
   The IR interpreter (`--interp`) does not run tasks.
 
 Design decisions taken where the spec was open:

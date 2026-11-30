@@ -561,6 +561,13 @@ fn main() : void ! str {
   tasks whose values aren't results; `select(tasks)` gives the index of the
   first done; `blocking(() => ...)` around blocking C
   calls; `yieldNow()`.
+- A cancelled task unwinds at its next wait (`sleep`, `await`, a `Chan`'s
+  `send`/`recv`, `std.sync` waits such as `Semaphore.acquire`), as a
+  dropped Rust future: the code after the wait never runs, defers and drops
+  do, and the task it awaits is cancelled too. So release with `defer`
+  (`sem.acquire(); defer sem.release();`), not by a call after the work;
+  a `loop { sleep(1.s); poll(); }` ends by itself. `task.cancelled()` says it ended so (awaiting it then panics). Socket
+  waits return `Cancelled` errors instead, for `?` to carry out.
 - An async method that changes its receiver: `await ref conn.read()`.
   `for await msg in server.messages<T>()` consumes a stream.
 - The compiler rejects writes to shared data from a `parallel for` body or

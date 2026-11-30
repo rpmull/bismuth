@@ -244,7 +244,7 @@ unchanged, so UTF-8 stays UTF-8. Read from one thread at a time.
 | `time.now() : Instant` | a monotonic clock reading |
 | `instant.elapsed() : Duration`, `a - b`, `a.since(b)`, `instant + d` | intervals |
 | `time.unixMillis() : int` | wall-clock time |
-| `time.sleep(d)` (also `sleep(d)` in the prelude) | wait; returns `false` early if the task is cancelled |
+| `time.sleep(d)` (also `sleep(d)` in the prelude) | wait; a cancelled task unwinds here instead (see [Concurrency](Concurrency.md)) |
 
 `Duration` is a prelude type: write durations as `16.ms`, `2.s`, `5.us`,
 `100.ns` or `3.minutes`; compare them with `<`; convert with `.secs()`

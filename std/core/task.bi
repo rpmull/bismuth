@@ -14,16 +14,26 @@ struct Sync {
     *u8 cv;
 }
 
-// sleep pauses the current task. Returns false if the task was cancelled.
+// sleep pauses the current task. In a cancelled task it unwinds the task
+// instead (see taskUnwind); false then, where the unwinding does not
+// reach (cleanup code, a thread).
 fn sleep(Duration d) : bool unsafe {
     let end = nowNanos() + d.nanos;
     if inTask() {
-        if d.nanos <= 0 { return !taskCancelled(); }
+        if taskCancelled() {
+            taskUnwind();
+            return false;
+        }
+        if d.nanos <= 0 { return true; }
         var Parker p;
         parkerInit(mem.addr(p));
         let r = parkerWait(mem.addr(p), mem.null<int>(), end, true);
         parkerDone(mem.addr(p));
-        return r != WAKE_CANCEL;
+        if r == WAKE_CANCEL {
+            taskUnwind();
+            return false;
+        }
+        return true;
     }
     loop {
         if taskCancelled() { return false; }
@@ -225,6 +235,8 @@ struct TaskBlock {
     int refs;        // handles + the running fiber
     int state;       // 0 running, 1 finished (atomic; set under lock)
     int cancelled;   // atomic
+    int unwind;      // UNWIND_*: the task's own state, read and written only by it
+    int unwound;     // it ended by unwinding (set before state is 1): no result
     int detached;    // atomic: runs on when its handles are gone
     int recover;     // catchPanics: a panic ends the task, not the program
     fn(*u8, str) panicHook; // panicHookSet: runs on the task's stack before a panic ends it
@@ -251,11 +263,73 @@ fn taskCancelled() : bool unsafe {
     !mem.isNull(t) && core.atomicLoad(mem.addr(t[0].cancelled)) != 0
 }
 
+// ---------------------------------------------------------------- unwinding
+//
+// A cancelled task unwinds at its next wait: the wait (sleep, await, a
+// channel's send or recv, std.sync's waits) calls taskUnwind and returns
+// its cancelled result, and bic follows every call that may leave the task
+// unwinding with a check (lstmt.unwindCheck): when it finds the task
+// unwinding, the calling function runs the defers and drops of every scope
+// it is in, as `?` would, and returns a zeroed result to its own caller,
+// which checks in turn, up to the task's entry. The check is a load of
+// rt.unwinding, the number of tasks unwinding now, and only when that is
+// not zero a call of taskUnwindEnter. A function whose body is unsafe gets
+// no checks: it runs to its end, and its caller checks after it.
+//
+// While a function's cleanup runs, the task is UNWIND_CLEANUP: checks do
+// not fire, so the defers, drops and whatever they call run to their ends,
+// and waits there return their cancelled results at once without
+// unwinding. taskUnwindLeave makes it UNWIND_ACTIVE again for the return.
+
+const UNWIND_NO = 0;
+const UNWIND_ACTIVE = 1;
+const UNWIND_CLEANUP = 2;
+
+fn unwindCount() : *int unsafe { core.static<int>("rt.unwinding") }
+
+// taskUnwind starts unwinding the current task if it was cancelled and is
+// not unwinding already. bic treats every function that may call it as
+// one that may return with its task unwinding (@unwinds).
+@unwinds
+fn taskUnwind() unsafe {
+    let t = currentTask();
+    if mem.isNull(t) || t[0].unwind != UNWIND_NO || core.atomicLoad(mem.addr(t[0].cancelled)) == 0 { return; }
+    t[0].unwind = UNWIND_ACTIVE;
+    core.atomicAdd(unwindCount(), 1);
+}
+
+// taskUnwindEnter is the slow half of the check bic places after a call:
+// true when the current task is unwinding, which it then marks as running
+// the caller's cleanup.
+fn taskUnwindEnter() : bool unsafe {
+    let t = currentTask();
+    if mem.isNull(t) || t[0].unwind != UNWIND_ACTIVE { return false; }
+    t[0].unwind = UNWIND_CLEANUP;
+    core.atomicAdd(unwindCount(), -1);
+    true
+}
+
+// taskUnwindLeave ends a function's cleanup: the task unwinds on into the
+// caller.
+fn taskUnwindLeave() unsafe {
+    let t = currentTask();
+    if mem.isNull(t) || t[0].unwind != UNWIND_CLEANUP { return; }
+    t[0].unwind = UNWIND_ACTIVE;
+    core.atomicAdd(unwindCount(), 1);
+}
+
+// taskUnwinding reports whether the current task is unwinding (or running
+// cleanup on the way).
+fn taskUnwinding() : bool unsafe {
+    let t = currentTask();
+    !mem.isNull(t) && t[0].unwind != UNWIND_NO
+}
+
 fn taskSpawn(fn(*u8) run, int resultSize, fn(*u8) dropResult) : *u8 unsafe {
     schedStart();
     let t = mem.alloc<TaskBlock>(1);
     mem.write(t, 0, TaskBlock {
-        handles: 1, refs: 2, state: 0, cancelled: 0, detached: 0, recover: 0, panicHook: noPanicHook, panicArg: mem.null<u8>(), panicMsg: "", lock: 0,
+        handles: 1, refs: 2, state: 0, cancelled: 0, unwind: UNWIND_NO, unwound: 0, detached: 0, recover: 0, panicHook: noPanicHook, panicArg: mem.null<u8>(), panicMsg: "", lock: 0,
         waiters: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() },
         fiber: mem.null<Fiber>(), run: run, dropResult: dropResult,
         result: malloc(resultSize > 0 ? resultSize : 1), resultSize: resultSize,
@@ -271,10 +345,14 @@ fn taskSpawn(fn(*u8) run, int resultSize, fn(*u8) dropResult) : *u8 unsafe {
 // taskRun runs t on the current fiber, then wakes whoever awaits it.
 fn taskRun(*TaskBlock t) unsafe {
     t[0].run(t[0].result);
+    // unwound: the result is the zeroed one its entry returned
+    if t[0].unwind != UNWIND_NO { t[0].unwound = 1; }
     taskFinish(t);
 }
 
 fn taskFinish(*TaskBlock t) unsafe {
+    if t[0].unwind == UNWIND_ACTIVE { core.atomicAdd(unwindCount(), -1); }
+    t[0].unwind = UNWIND_NO;
     spinLock(mem.addr(t[0].lock));
     core.atomicStore(mem.addr(t[0].state), 1);
     t[0].fiber = mem.null<Fiber>();
@@ -322,7 +400,9 @@ fn panicHookClear(bool recover) unsafe {
 
 // taskPanicExit ends the current task for a panic if it catches panics,
 // after its panic hook if it has one; otherwise it returns (and the
-// program aborts).
+// program aborts). It never returns into code that could unwind, so the
+// panic functions stay ones that never return (@nounwind).
+@nounwind
 fn taskPanicExit(str msg) unsafe {
     let w = curWorker();
     if mem.isNull(w) || mem.isNull(w[0].cur) { return; }
@@ -355,33 +435,52 @@ fn taskUnref(*TaskBlock t) unsafe {
     }
 }
 
+// taskJoin waits for the task h to finish (await, Task.wait). When the
+// awaiting task is cancelled meanwhile, the awaited one is cancelled too
+// (unless detached) and waited for, as dropping a future drops what it
+// awaits, and then the awaiting task unwinds.
 fn taskJoin(*u8 h) unsafe {
+    if taskJoinUntil(h, true) { return; }
+    let t = mem.cast<TaskBlock>(h);
+    if core.atomicLoad(mem.addr(t[0].detached)) == 0 {
+        taskCancel(t);
+        taskJoinUntil(h, false);
+    }
+    taskUnwind();
+}
+
+// taskJoinUntil waits for h to finish; false when cancellable and the
+// waiting task was cancelled first.
+fn taskJoinUntil(*u8 h, bool cancellable) : bool unsafe {
     let t = mem.cast<TaskBlock>(h);
     loop {
-        if core.atomicLoad(mem.addr(t[0].state)) == 1 { return; }
+        if core.atomicLoad(mem.addr(t[0].state)) == 1 { return true; }
         spinLock(mem.addr(t[0].lock));
         if t[0].state == 1 {
             spinUnlock(mem.addr(t[0].lock));
-            return;
+            return true;
         }
         var Parker p;
         var Waiter w;
         w.p = mem.addr(p);
         parkerInit(mem.addr(p));
         waitqPush(mem.addr(t[0].waiters), mem.addr(w));
-        // awaiting is not interrupted by cancelling the awaiting task
-        parkerWait(mem.addr(p), mem.addr(t[0].lock), 0, false);
+        let r = parkerWait(mem.addr(p), mem.addr(t[0].lock), 0, cancellable);
         if core.atomicLoad(mem.addr(w.linked)) != 0 {
             spinLock(mem.addr(t[0].lock));
             waitqRemove(mem.addr(t[0].waiters), mem.addr(w));
             spinUnlock(mem.addr(t[0].lock));
         }
         parkerDone(mem.addr(p));
+        if r == WAKE_CANCEL && cancellable && taskCancelled() {
+            return core.atomicLoad(mem.addr(t[0].state)) == 1;
+        }
     }
 }
 
 // taskWaitAny waits until one of the n tasks in hs has finished and
-// returns its index.
+// returns its index; when the waiting task is cancelled first, it unwinds
+// (-1).
 fn taskWaitAny(*int hs, int n) : int unsafe {
     var ws = mem.cast<Waiter>(calloc(n > 0 ? n : 1, mem.size<Waiter>()));
     var Parker p;
@@ -410,7 +509,8 @@ fn taskWaitAny(*int hs, int n) : int unsafe {
             spinUnlock(mem.addr(t[0].lock));
             i += 1;
         }
-        if found < 0 { parkerWait(mem.addr(p), mem.null<int>(), 0, false); }
+        var r = WAKE_OK;
+        if found < 0 { r = parkerWait(mem.addr(p), mem.null<int>(), 0, true); }
         var j = 0;
         while j < n {
             if core.atomicLoad(mem.addr(ws[j].linked)) != 0 {
@@ -426,6 +526,10 @@ fn taskWaitAny(*int hs, int n) : int unsafe {
             break;
         }
         parkerDone(mem.addr(p));
+        if r == WAKE_CANCEL && taskCancelled() {
+            taskUnwind();
+            break;
+        }
     }
     free(mem.cast<u8>(ws));
     found
@@ -434,6 +538,9 @@ fn taskWaitAny(*int hs, int n) : int unsafe {
 fn taskResult(*u8 h) : *u8 unsafe {
     let t = mem.cast<TaskBlock>(h);
     if t[0].resultSize < 0 { panic("awaited task panicked: {t[0].panicMsg}"); }
+    // a task that unwound has no result; one awaiting it that is cancelled
+    // itself (unwinding) gets the zeroed one, which it never uses
+    if t[0].unwound != 0 && !taskCancelled() { panic("awaited task was cancelled: it unwound without a result (Task.cancelled tells)"); }
     t[0].result
 }
 
@@ -459,7 +566,8 @@ impl<T> Task<T> {
     fn done(view self) : bool { taskDone(self.h) }
 
     // wait waits for the task to finish, without taking its result (so a
-    // panicked task can be told apart before awaiting it).
+    // panicked or cancelled task can be told apart before awaiting it). A
+    // cancelled task waiting here cancels this one and unwinds, as await.
     fn wait(view self) { taskJoin(self.h); }
 
     // panicked is the message of the panic that ended the task (one that
@@ -470,8 +578,17 @@ impl<T> Task<T> {
         null
     }
 
-    // cancel asks the task to stop: its waits (sleep, sockets, channels)
-    // return at once, reporting cancellation.
+    // cancelled reports whether the task ended by unwinding after it was
+    // cancelled: it has no result then, and awaiting it panics.
+    fn cancelled(view self) : bool unsafe {
+        let t = mem.cast<TaskBlock>(self.h);
+        core.atomicLoad(mem.addr(t[0].state)) == 1 && t[0].unwound != 0
+    }
+
+    // cancel asks the task to stop: it unwinds at its next wait (sleep,
+    // await, channels, std.sync), running its defers and drops and
+    // cancelling the task it awaits; socket waits return a Cancelled
+    // error.
     fn cancel(view self) unsafe { taskCancel(mem.cast<TaskBlock>(self.h)); }
 
     // detach lets the task run to its end with nobody awaiting it: it is
@@ -490,7 +607,7 @@ impl<T> Task<T> {
         if core.atomicAdd(mem.addr(t[0].handles), -1) == 1 {
             if core.atomicLoad(mem.addr(t[0].state)) == 0 && core.atomicLoad(mem.addr(t[0].detached)) == 0 {
                 taskCancel(t);
-                taskJoin(self.h);
+                taskJoinUntil(self.h, false);
             }
         }
         taskUnref(t);
@@ -907,7 +1024,8 @@ fn chanWait(*int lock, *WaitQ q, int deadline) : int unsafe {
 }
 
 // chanSend puts v in c, waiting for room until deadline (0: no limit);
-// 0 sent, 1 closed, 2 timed out or cancelled (v is dropped then).
+// 0 sent, 1 closed, 2 timed out or cancelled (v is dropped then; a
+// cancelled task unwinds).
 fn chanSend<T>(*ChanBox<T> c, T v, int deadline, bool wait) : int unsafe {
     let lock = mem.addr(c[0].lock);
     spinLock(lock);
@@ -926,16 +1044,19 @@ fn chanSend<T>(*ChanBox<T> c, T v, int deadline, bool wait) : int unsafe {
         }
         if !wait || taskCancelled() {
             spinUnlock(lock);
+            if wait { taskUnwind(); }
             return 2;
         }
         let r = chanWait(lock, mem.addr(c[0].sendq), deadline);
+        if r == WAKE_CANCEL { taskUnwind(); }
         if r == WAKE_TIMEOUT || r == WAKE_CANCEL { return 2; }
         spinLock(lock);
     }
 }
 
 // chanRecv takes the next value, waiting until deadline (0: no limit);
-// null when closed and empty, timed out or cancelled.
+// null when closed and empty, timed out or cancelled (a cancelled task
+// unwinds).
 fn chanRecv<T>(*ChanBox<T> c, int deadline, bool wait) : T? unsafe {
     let lock = mem.addr(c[0].lock);
     spinLock(lock);
@@ -951,10 +1072,13 @@ fn chanRecv<T>(*ChanBox<T> c, int deadline, bool wait) : T? unsafe {
             return v;
         }
         if c[0].closed || !wait || taskCancelled() {
+            let cancelled = wait && !c[0].closed;
             spinUnlock(lock);
+            if cancelled { taskUnwind(); }
             return null;
         }
         let r = chanWait(lock, mem.addr(c[0].recvq), deadline);
+        if r == WAKE_CANCEL { taskUnwind(); }
         if r == WAKE_TIMEOUT || r == WAKE_CANCEL { return null; }
         spinLock(lock);
     }
@@ -996,8 +1120,8 @@ impl<T> Chan<T> {
     // unbounded makes a channel whose sends never wait.
     fn unbounded() : Chan<T> unsafe { Chan<T> { p: chanNew<T>(0) } }
 
-    // send waits while the channel is full; false if it is closed (or the
-    // task was cancelled while waiting).
+    // send waits while the channel is full; false if it is closed. A
+    // cancelled task that would wait unwinds instead.
     fn send(view self, T v) : bool unsafe { chanSend(self.p, mem.take(v), 0, true) == 0 }
 
     // sendTimeout is send giving up after d; false then.
@@ -1006,7 +1130,8 @@ impl<T> Chan<T> {
     // trySend sends only if there is room now.
     fn trySend(view self, T v) : bool unsafe { chanSend(self.p, mem.take(v), 0, false) == 0 }
 
-    // recv waits until a value arrives; null once closed and drained.
+    // recv waits until a value arrives; null once closed and drained. A
+    // cancelled task that would wait unwinds instead.
     fn recv(view self) : T? unsafe { chanRecv(self.p, 0, true) }
 
     // recvTimeout is recv giving up after d.

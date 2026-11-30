@@ -14,6 +14,7 @@ import lower;
 import lexpr;
 import lcall;
 import lstmt;
+import lunwind;
 
 const VT_PARENT = 0;
 const VT_DROP = 8;
@@ -63,6 +64,7 @@ fn methodCallV(ref lower.Lower L, int fi, int recv, int call, view List<int> via
     for v in vals { ref args.push(v); }
     let v = ref L.emit(ir.OP_CALLIND, sh.ret, args);
     ref L.setSig(v, lcall.irSigOf(sh));
+    lunwind.after(ref L, v, sret, ret);
     if ret == types.K_NEVER {
         ref L.unreachable();
         return lcall.none();
@@ -197,6 +199,7 @@ fn guardedCallOne(ref lower.Lower L, int fi, view lower.SigShape sh, int sret, i
     ref L.setSym(v, name);
     ref L.setSig(v, lcall.irSigOf(sh));
     if res >= 0 { ref L.store(res, v); }
+    lunwind.after(ref L, v, -1, -1);
 }
 
 // implInst is the function instance of a vtable entry.

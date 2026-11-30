@@ -17,6 +17,7 @@ import lstmt;
 import lvirt;
 import lserde;
 import ldebug;
+import lunwind;
 import mshader.sir;
 
 fn none() : lower.Lval { lower.lv(-1, false, false) }
@@ -62,6 +63,8 @@ fn callFiVals(ref lower.Lower L, int fi, view List<int> vals) : lower.Lval {
     let name = ref L.fnName(fi);
     ref L.setSym(v, name);
     ref L.setSig(v, irSigOf(sh));
+    // a never-returning function that waits returns when it unwinds
+    lunwind.after(ref L, v, sret, ret);
     if ret == types.K_NEVER {
         ref L.unreachable();
         return none();
@@ -346,6 +349,7 @@ fn callClosure(ref lower.Lower L, int clo, int ft, view List<int> vals) : lower.
     for v in vals { ref args.push(v); }
     let v = ref L.emit(ir.OP_CALLIND, sh.ret, args);
     ref L.setSig(v, irSigOf(sh));
+    lunwind.after(ref L, v, sret, ret);
     if sret >= 0 { return owned(sret); }
     if sh.ret == ir.VOID { return none(); }
     scal(v)
@@ -597,6 +601,8 @@ fn lambdaExpr(ref lower.Lower L, int l) : lower.Lval {
         var fs = lower.newLfn(f, L.m.funcs[f].entry(), L.m.funcs[f].paramValues.len());
         fs.ctx = ctx;
         fs.ret = fret;
+        // as safe as the code it is written in
+        fs.unwind = L.fs.unwind && L.fs.noUnwind == 0;
         ref L.enterFn(fs);
         L.m.funcs[f].pos = ldebug.irPos(ref L, l);
         L.fs.pos = L.m.funcs[f].pos;
@@ -1107,8 +1113,14 @@ fn spawnExpr(ref lower.Lower L, int call, int taskT) : lower.Lval {
         if st >= 0 { ref vals.push(ref L.load(st, p)); } else { ref vals.push(p); }
         i += 1;
     }
-    let r = callFiVals(ref L, fi, vals);
-    if el != types.K_VOID && L.fs.b >= 0 { lexpr.moveInto(ref L, res, r, el); }
+    var r = none();
+    if L.c.fiRet[fi] == types.K_NEVER {
+        // it returns after all when its task unwinds: go on to free env
+        callFi(ref L, fi, -1, vals);
+    } else {
+        r = callFiVals(ref L, fi, vals);
+    }
+    if el != types.K_VOID && L.c.fiRet[fi] != types.K_NEVER && L.fs.b >= 0 { lexpr.moveInto(ref L, res, r, el); }
     let free = heapFn(ref L, "free");
     var fargs = List<int>();
     ref fargs.push(env);

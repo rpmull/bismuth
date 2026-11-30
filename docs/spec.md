@@ -570,7 +570,21 @@ An async method that changes its receiver is awaited with the receiver marked: `
 
 `spawn` returns a `Task<T>`. A task that is never awaited is cancelled when its owning scope exits, so no task can outlive the scope that created it.
 
-Cancelling a task does not unwind it: its waits return early instead. `sleep(d)` returns `false` at once in a cancelled task (`true` when the time passed), so a loop that waits only by sleeping must check it, or `core.taskCancelled()`, to end: `loop { if !sleep(1.s) { break; } poll(); }`. bic warns when a `loop` or `while true` drops `sleep`'s result.
+A cancelled task unwinds at its next wait, as dropping a future does in Rust: `sleep`, `await` (and `Task.wait`, `race`, `select`), a `Chan`'s `send` and `recv` that would block (with or without a timeout), and the waits of `std.sync` (`Semaphore.acquire`, `Notify`, `Oneshot`, `Watcher.changed`, `Subscriber.recv`, `CancelToken.cancelled`, `WaitGroup.wait`) do not return to the code that called them. Instead every function on the task's stack runs the defers and drops of the scopes it is in, as `?` would, and returns, up to the task's entry, so the task ends there. A wait that does not block (a permit or value already there) completes as usual. The task it is awaiting is cancelled too, and waited for while it unwinds in turn, so a cancelled parent takes its children with it. What a wait returns when cancelled (`false`, `null`) is seen only where the unwinding does not reach: code that runs during cleanup (a defer, a drop), where waits return at once, and the bodies of `unsafe` functions, which run to their end and leave the unwinding to their caller. Socket waits report `Cancelled` errors instead, which `?` carries out the same way; `Mutex`, `RwLock` and `Barrier` waits are not interrupted.
+
+```bismuth
+fn worker(sync.Semaphore sem, Chan<Job> jobs) {
+    loop {
+        let job = jobs.recv();          // a cancel unwinds here...
+        if job == null { return; }      // (null: closed and drained)
+        sem.acquire();                  // ...or here, holding no permit
+        defer sem.release();
+        process(job);
+    }
+}
+```
+
+A task that unwound has no result: `task.cancelled()` tells, and awaiting it panics, except in a task that is itself cancelled. `core.taskCancelled()` reports a pending cancel to a loop that never waits.
 
 ### parallel for
 

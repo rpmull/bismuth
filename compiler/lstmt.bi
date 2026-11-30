@@ -90,7 +90,10 @@ fn runActions(ref lower.Lower L, view lower.Lframe f) {
     var j = f.aPtr.len() - 1;
     while j >= 0 {
         if f.aDefer[j] >= 0 {
+            // cleanup runs to its end: no unwind checks in it
+            L.fs.noUnwind += 1;
             stmt(ref L, f.aDefer[j]);
+            L.fs.noUnwind -= 1;
         } else if !movedBefore(ref L, f.aPtr[j]) {
             lexpr.dropAt(ref L, f.aPtr[j], f.aType[j]);
         }
@@ -306,6 +309,8 @@ fn genFunc(ref lower.Lower L, int fi) {
     fs.ctx = L.c.fiCtx[fi];
     fs.ret = fret;
     fs.inst = fi;
+    // an unsafe body keeps its invariants by hand: it gets no unwind checks
+    fs.unwind = fl & ast.FN_UNSAFE == 0 && L.c.tr.kind[L.c.fiBody[fi]] != ast.N_UNSAFE;
     ref L.enterFn(fs);
     L.m.funcs[f].pos = ldebug.irPos(ref L, fd);
     L.fs.pos = L.m.funcs[f].pos;
@@ -341,6 +346,8 @@ fn genFunc(ref lower.Lower L, int fi) {
         let at = L.c.tr.kid2(fd, a);
         if L.c.tr.s[at] == "inline" { L.m.funcs[f].inlineHint = true; }
         if L.c.tr.s[at] == "noinline" { L.m.funcs[f].noInline = true; }
+        if L.c.tr.s[at] == "unwinds" { ref L.unwindRoots.put(name, 1); }
+        if L.c.tr.s[at] == "nounwind" { ref L.unwindOpaque.put(name, 1); }
         a += 1;
     }
 }
@@ -662,7 +669,9 @@ fn exprStmt(ref lower.Lower L, int e) {
         return;
     }
     if k == ast.N_UNSAFE {
+        L.fs.noUnwind += 1;
         blockInto(ref L, L.c.tr.a[e], -1);
+        L.fs.noUnwind -= 1;
         return;
     }
     if k == ast.N_SPAWN {

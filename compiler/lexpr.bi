@@ -712,7 +712,9 @@ fn raw(ref lower.Lower L, int e) : lower.Lval {
         let dst = valueBegin(ref L, t);
         // the function's result: its block may move a local out
         if L.fs.tail == e { L.fs.tail = L.c.tr.a[e]; }
+        L.fs.noUnwind += 1;
         lstmt.blockInto(ref L, L.c.tr.a[e], dst);
+        L.fs.noUnwind -= 1;
         return valueEnd(ref L, t, dst);
     }
     if k == ast.N_AWAIT { return lcall.awaitExpr(ref L, e); }
