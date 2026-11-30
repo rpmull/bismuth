@@ -89,6 +89,21 @@ impl File {
         ref b.take()
     }
 
+    // seek moves the file's position to offset bytes from its start (reads
+    // and writes go on from there) and returns it.
+    fn seek(ref self, int offset) : int ! IoError unsafe {
+        let r = c_lseek(self.fd, offset, 0);
+        if r < 0 { return ioError(self.path); }
+        r
+    }
+
+    // position is the file's position, in bytes from its start.
+    fn position(ref self) : int ! IoError unsafe {
+        let r = c_lseek(self.fd, 0, 1);
+        if r < 0 { return ioError(self.path); }
+        r
+    }
+
     // sync writes the file's data and metadata through to the disk
     // (fsync; _commit on Windows).
     fn sync(ref self) : void ! IoError unsafe {
