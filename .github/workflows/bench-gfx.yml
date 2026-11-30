@@ -92,6 +92,9 @@ jobs:
         shell: cmd
         run: call bench\gfx\build-bgfxbench.bat "${{ inputs.bgfx }}"
       - name: benchmarks
+        # Git's bash by full path: the runner service resolves a bare `bash`
+        # to System32's WSL launcher, which refuses LocalSystem (run 981)
+        shell: powershell
         env:
           SECS: ${{ inputs.secs }}
           WARMUP: ${{ inputs.warmup }}
@@ -99,19 +102,8 @@ jobs:
           ONLY: ${{ inputs.only }}
           BACKENDS: ${{ inputs.backends }}
         run: |
-          args=(--secs "$SECS" --warmup "$WARMUP" --runs "$RUNS" $ONLY)
-          : > out/windows.tsv
-          for be in $BACKENDS; do
-            echo "::group::std.gfx, $be"
-            out/gfxbench.exe --backend $be "${args[@]}" | tr -d '\r' | tee -a out/windows.tsv || echo "std.gfx on $be failed"
-            echo "::endgroup::"
-            if [ -x bench/gfx/bgfxbench.exe ]; then
-              echo "::group::bgfx, $be"
-              bench/gfx/bgfxbench.exe --backend $be "${args[@]}" | tr -d '\r' | tee -a out/windows.tsv || echo "bgfx on $be failed"
-              echo "::endgroup::"
-            fi
-          done
-          python bench/gfx/results.py out/windows.tsv || true
+          & (Join-Path $env:ProgramFiles 'Git\bin\bash.exe') bench/gfx/run-windows.sh
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5
         with:
           name: bench-gfx
