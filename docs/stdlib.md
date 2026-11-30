@@ -3116,7 +3116,13 @@ own small `Url` for requests.
 
 `std.os.process` runs other programs. Arguments are a `List<str>` and
 reach the program unchanged: there is no shell, so nothing in them is
-expanded or split. A name without a path separator is looked up in `PATH`.
+expanded or split. A name without a path separator is looked up in `PATH`,
+the child's when `opts.env` sets it. On Windows that search comes first, as
+Go's `exec.LookPath` does it (`name.com`, then `name.exe`): `CreateProcess`
+on its own would try this program's folder, the current folder and
+System32 before `PATH`, so `bash` would start System32's WSL launcher even
+with Git's `bin` first in `PATH`. A name no `PATH` entry holds is still
+left to `CreateProcess`.
 
 ```bismuth
 let r = process.run(["git", "status", "--short"])?;

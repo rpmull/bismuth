@@ -134,11 +134,14 @@ fn startChild(*Term t, view List<str> argv, view Options opts, view process.Opti
     defer mem.free(cwd);
     let env = process.envBlock(po);
     defer mem.free(env);
+    let found = process.lookPath(argv[0], po);
+    let app = found != null ? process.wide(found) : mem.null<u16>();
+    defer mem.free(app);
 
     // PROCESS_INFORMATION: hProcess, hThread, dwProcessId, dwThreadId
     var [3]int pi;
     let flags = u32(process.EXTENDED_STARTUPINFO_PRESENT | process.CREATE_UNICODE_ENVIRONMENT);
-    let ok = process.CreateProcessW(mem.null<u16>(), cmd, mem.null<u8>(), mem.null<u8>(), 0, flags, mem.cast<u8>(env), cwd, sip,
+    let ok = process.CreateProcessW(app, cmd, mem.null<u8>(), mem.null<u8>(), 0, flags, mem.cast<u8>(env), cwd, sip,
         mem.cast<u8>(mem.addr(pi)));
     if ok == 0 {
         let e = process.GetLastError();

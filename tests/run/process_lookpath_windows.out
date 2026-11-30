@@ -1,0 +1,4 @@
+whoami: hello from the copy
+bilookpath: hello from the copy
+missing: ProcessError.NotFound("bi_no_such_program_xyz")
+pty: true
