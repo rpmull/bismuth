@@ -124,6 +124,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.encoding.csv` | CSV (RFC 4180): `parse(text, Options { delimiter, quote, header, mode, crlf }) : Reader`, `fromFile(file, opts)`, `readAll(text, opts) : List<List<str>> ! CsvError`; `Reader` (`read` `next` `err` `header` `column` `line`), `Row` (`row[i]` `get` `field(name)` `len` `line` `toList`), `Field` views (`str` `eq` `parseInt` `parseFloat` `len`); `writer(opts) : Writer` (`field` `value` `endRow` `writeRow` `str` `take` `flush`); see [below](#csv) |
 | `std.encoding.toml` | TOML 1.0: `parse(text) : Table ! TomlError`, `encode(table) : str`; `Table` (`get` `at(path)` `set` `has` `getStr` `getInt` `getFloat` `getBool` `getDateTime` `getArray` `getTable` `keys`, `for k, v in t`, `equals` `deepCopy`), `Array`, `Value` (`String` `Integer` `Float` `Boolean` `DateTime` `Array` `Table`; `asStr` ... `typeName` `str`), `DateTime` on `std.time`'s `Date` and `Time`; see [below](#toml) |
 | `std.encoding.yaml` | YAML 1.2: `parse(text, Options) : Value ! YamlError` (the first document), `parseAll`, `stringify(v)`, `stringifyAll`, `stringifyFlow`; `encode(value)`, `decode<T>(text)`, `decodeAll<T>`, `decodeValue<T>` (typed, with `@serde` attributes, as json's); `Value` (`Null` `Bool` `Int` `Float` `Str` `Seq` `Map` `Tagged`) with `v["key"]`, `v[i]`, `bool` `int` `float` `str` `tag` `untagged` `kind` `keys` `items` `entries` `set` `push` `equals`; events: `Parser` (`next() : Event`), `parseEvents`, `Event` (`kind` `anchor` `tag` `value` `style` `flow` `implicit` `line` `col`), `eventText`; `Emitter` (`emit(event)`, `value(v)`, `doc(d)`, `take`); `load(text) : List<Doc>` (documents as node graphs); `Options { maxAliasNodes, maxDepth }`; see [below](#yaml) |
+| `std.encoding.shape` | a type's serialized shape with no value of it: `of<T>() : Shape` (`root()`, `child(node, i)`, `complete`), `Node` (`kind` `names` `children` `lo` `hi` `len` `typeName` `nullable`), `Kind`; see [below](#shape) |
 | `std.linq` | lazy queries: `xs.query().where(...).orderBy(...).select(...).toList()` over List, Slice, Map and every collection; see [below](#linq) |
 
 ## actions
@@ -1963,6 +1964,45 @@ with `load`: their scalar styles, flow collections, anchors, tags and
 directives are kept, so what it writes parses back to the same events
 (checked against every valid case of the test suite). Comments are not
 kept.
+
+## shape
+
+`import std.encoding.shape;` describes a type as its serialized form sees
+it, without a value of it: what an inspector, an editor or a schema writer
+needs to list what a type holds.
+
+```bismuth
+import std.encoding.shape;
+
+enum Mode { Idle, Run }
+struct Wave { Mode mode = .Idle; int count = 0; }
+struct Level { str name = ""; List<Wave> waves = List<Wave>(); vec2 size = vec2(0.0, 0.0); }
+
+fn main() {
+    let s = shape.of<Level>();
+    let root = s.root();                              // Kind.Struct
+    for i, name in root.names { print("{name}: {s.child(root, i).kind}"); }   // name: Str, waves: List, size: Array
+    let wave = s.child(s.child(root, 1), 0);          // the list's element
+    print("{s.child(wave, 0).names}");                // ["Idle", "Run"]
+}
+```
+
+| Type | What |
+|---|---|
+| `Shape` | `nodes` (`List<Node>`), `root()`, `child(node, i)`, `complete` (false only for a type the reader could not walk to its end: an internally tagged or untagged enum with data) |
+| `Node` | `kind` (`Kind`), `names` (a struct's member keys in declaration order, an enum's variants without data), `children` (a struct's members; a list's, array's or map's element), `lo`/`hi` (an integer's range: `i32` is `-2147483648..=2147483647`), `len` (a fixed array's length: a `vec3` is an `Array` of 3 `Float`s), `typeName` (an enum's), `nullable` (the place is a `T?`) |
+| `Kind` | `Unknown` `Bool` `Int` `Uint` `Float` `Str` `Char` `Struct` `Map` `List` `Array` `Enum` |
+
+`of<T>()` drives the code the compiler generates to decode `T`
+(`core.deserialize`) with a reader that answers from what it has learned,
+so the shape is exactly what `json.decode` reads: non-`priv` fields under
+their `@serde` names, skipped fields left out, a `Map`'s keys `str`. Each
+enum and fixed-length array costs one more pass over the type, since the
+generated code names an enum's variants and an array's length only when a
+read fails. What decoding doesn't say is not in the shape: `f32` and `f64`
+are both `Float`, a struct's type name is unknown (an enum's is not),
+aliases are listed as more members, and a fixed array of one element looks
+like a list.
 
 ## regex
 

@@ -625,7 +625,7 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 | `std.time` | `now()` (`.elapsed()`), `unixMillis()`, `Date` `DateTime` `Zone`, RFC 3339, `strftime` |
 | `std.cli` | flag parsing: `Command.new(name, about)`, `boolFlag` `strFlag` `intFlag` `arg`, `parseOs()` |
 | `std.encoding.json` | `json.encode(value)`, `json.decode<T>(text) : T ! JsonError`, `parse(text) : Value` (`v["k"][0].int() ?? 0`; binding a `Value` copies the tree), `parseDocument(text) : Document` to read big or hot documents flat, no allocation per node (`doc.root().get("k").at(0).int() ?? 0`, `for x in n.items()`, `toValue()`) |
-| `std.encoding.*` | `csv` `toml` `yaml` `hex` `base64` `pem` `der` |
+| `std.encoding.*` | `csv` `toml` `yaml` `hex` `base64` `pem` `der`; `shape.of<T>()` lists a type's fields, enum variants and element types as its JSON form sees them, with no value needed |
 | `std.net` | messages (`listen`, `connect`, `send`, `messages<T>()`), TCP/UDP streams; `std.net.http` (client `http.get(url)` and `Server`), `std.net.tls`, `std.net.ws`, `std.net.url`, `std.net.ssh`, `std.net.quic`, `std.net.http3` |
 | `std.db.sqlite` | `open(path) : Db ! SqlError`, `db.exec(sql, args...)`, `db.query<T>(sql, args...) : List<T>` (rows into a struct by column name) |
 | `std.crypto`, `std.crypto.x509`, `std.uuid`, `std.rand` | hashes, HMAC, AEADs, keys, certificates, UUIDs, random numbers |
