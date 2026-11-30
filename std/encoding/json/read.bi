@@ -1159,8 +1159,11 @@ fn debugStr(view str s) : str unsafe {
     ref b.take()
 }
 
-// slowFloat reads a number's text with strtod, which rounds correctly.
+// slowFloat reads a number's text with Eisel-Lemire (parseF64), or with
+// strtod for the rare value that needs it; both round correctly.
 fn slowFloat(*u8 p, int n) : f64 unsafe {
+    var f64 fast = 0.0;
+    if parseF64(p, n, ref fast) { return fast; }
     var [64]u8 buf;
     if n < 64 {
         let b = mem.cast<u8>(mem.addr(buf));

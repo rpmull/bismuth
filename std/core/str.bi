@@ -480,6 +480,10 @@ impl str {
     fn parseFloat(view self) : f64 ! ParseError unsafe {
         let t = self.trim();
         if t.isEmpty() { return ParseError.Empty; }
+        // plain decimals without strtod (fmt.bi's parseF64); the rest
+        // (hex floats, inf, nan) and the rare undecided value with it
+        var f64 fast = 0.0;
+        if parseF64(core.strData(t), core.strLen(t), ref fast) { return fast; }
         var end = mem.null<u8>();
         let v = strtod(core.strData(t), mem.cast<u8>(mem.addr(end)));
         if core.bitcast<int>(end) != core.bitcast<int>(core.strData(t)) + core.strLen(t) {

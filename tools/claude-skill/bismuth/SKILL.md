@@ -40,6 +40,7 @@ specific and usually say what to write instead.
 | `if let Some(x) = ...` | Narrow with `if x != null { ... }` (x is a plain `T` inside) |
 | `impl Trait for T`, interfaces | No traits/interfaces: generic bounds (`T: Ord`), single struct inheritance with `virtual fn`, and duck-typed generics |
 | `use`, `#include`, `from x import` | `import std.io.fs;` then `fs.readText(...)`; your own `game/world.bi` is `import game.world;` |
+| `var loop = -1;`, `var self = false;`, a variable named `ref`, `view`, `match`, `type`, `in` or `new` | These are keywords and can't name a variable or parameter: pick another name (`lb`, `isSelf`, `kind`) |
 
 ## Commands
 

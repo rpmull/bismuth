@@ -1011,6 +1011,8 @@ impl Parser {
             k += 1;
         }
         let text = ref b.take();
+        var f64 fast = 0.0;
+        if parseF64(core.strData(text), core.strLen(text), ref fast) { return fast; }
         strtod(text.cstr(), mem.null<u8>())
     }
 

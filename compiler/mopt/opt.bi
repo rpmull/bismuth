@@ -250,7 +250,8 @@ const P_INDVARS = 25;
 const P_RECINLINE = 26;
 const P_SLP = 27;
 const P_LOOPVEC = 28;
-const P_COUNT = 29;
+const P_HOISTADDR = 29;
+const P_COUNT = 30;
 
 fn passName(int p) : str {
     match p {
@@ -282,7 +283,8 @@ fn passName(int p) : str {
         25 => "indvars",
         26 => "recinline",
         27 => "slp",
-        _ => "loopvec",
+        28 => "loopvec",
+        _ => "hoistaddr",
     }
 }
 
@@ -329,7 +331,8 @@ fn dispatch(view Ctx c, ref ir.Func f, int p) : bool {
         25 => indvars.indVarExits(c, ref f),
         26 => inline.recursiveInline(c, ref f),
         27 => slp.slpPass(c, ref f),
-        _ => loopvec.loopVectorize(c, ref f),
+        28 => loopvec.loopVectorize(c, ref f),
+        _ => loops.hoistAddresses(c, ref f),
     }
 }
 
@@ -458,6 +461,7 @@ fn stageOnly(view Ctx c, ref ir.Func f, int st) {
         if !c.size { run(c, ref f, P_RECINLINE); }
         mainPipeline(c, ref f);
         vectorizeStage(c, ref f);
+        addressStage(c, ref f);
         finish(c, ref f);
     }
 }
@@ -477,6 +481,18 @@ fn vectorizeStage(view Ctx c, ref ir.Func f) {
         // whole-vector ones: promote those slots and fold what that exposes
         if run(c, ref f, P_MEM2REG) { run(c, ref f, P_INSTCOMBINE); }
         run(c, ref f, P_LICM);
+        run(c, ref f, P_GVN);
+        run(c, ref f, P_DCE);
+    }
+}
+
+// addressStage splits loop addresses into a base hoisted to the preheader
+// and a scaled index (loops.hoistAddresses). It runs after the vectorizers,
+// so it reaches the vector loops they made, then folds the duplicates it
+// made and deletes what it left unused.
+fn addressStage(view Ctx c, ref ir.Func f) {
+    if c.level < 2 { return; }
+    if run(c, ref f, P_HOISTADDR) {
         run(c, ref f, P_GVN);
         run(c, ref f, P_DCE);
     }
@@ -549,6 +565,7 @@ fn eachFunc(ref Ctx c, int st) {
                 if st == ST_FINAL {
                     mainPipeline(c, ref f);
                     vectorizeStage(c, ref f);
+                    addressStage(c, ref f);
                     finish(c, ref f);
                 } else {
                     mainPipeline(c, ref f);

@@ -274,6 +274,15 @@ Passes that matter most for library-heavy code:
   otherwise the preheader tests it at run time and takes the scalar loop
   when lists overlap that way. Lanes compute what the scalar code did,
   so results are bit-identical (matmul: 270 → 154 ms).
+- **Loop addresses** (`loops.hoistAddresses`, after the vectorizers, at
+  `-O2`, `-O3` and `-Os`). An address `p + ((a + j) << k)` (or
+  `* k`, or unscaled) in a loop, with `p` and `a` invariant and `j` not,
+  becomes `(p + (a << k)) + (j << k)` with the first sum computed once in
+  the preheader, so `c[i * n + j]` in a loop over `j` is one register
+  plus a scaled index in the addressing mode instead of an `lea` per
+  access. A constant `a` is left to the displacement. Integers wrap, so
+  this is exact. matmul's inner loop became gcc's instruction for
+  instruction (about 22% fewer cycles on an x86-64 laptop).
 - **Virtual calls** with at most six structs behind the receiver compare
   the vtable pointer with theirs and call each method directly (see
   [Inheritance](#inheritance-and-virtual-methods-cvirtbi-lvirtbi)):

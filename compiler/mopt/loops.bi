@@ -861,3 +861,94 @@ fn strengthReduce(view opt.Ctx c, ref ir.Func f) : bool {
     }
     changed
 }
+
+// ---------------------------------------------------------------- address reassociation
+
+// hoistAddresses rewrites an address p + ((a + b) << k) inside a loop,
+// where p and a are loop-invariant and b is not, as (p + (a << k)) + (b << k)
+// with the first sum computed once in the preheader. The access is then
+// one register plus a scaled index, which the selector folds into the
+// addressing mode, instead of an lea of a + b every iteration: c[i * n + j]
+// in a loop over j. The scale may also be a multiply by a constant or
+// absent. Integers wrap, so the scale distributes over the add exactly.
+// A constant a is left alone: the selector already folds it into the
+// displacement, and hoisting it would give every constant offset of one
+// base its own register.
+fn hoistAddresses(view opt.Ctx c, ref ir.Func f) : bool {
+    if !hasLoopAddress(f) { return false; }
+    let lc = newLoopCtx(ref f);
+    if lc.lf.count() == 0 { return false; }
+    var changed = false;
+    let bs = f.blocks;
+    for b in bs {
+        let l = lc.lf.loopOf(b);
+        if l < 0 { continue; }
+        let ph = lc.lf.preheader(f, l);
+        if ph == -1 { continue; }
+        var i = 0;
+        while i < f.bValues[b].len() {
+            let v = f.bValues[b][i];
+            i += 1;
+            if f.vOp[v] != ir.OP_PTRADD { continue; }
+            let p = f.vArgs[v][0];
+            if definedIn(f, lc.lf, l, p) { continue; }
+            // off = scale(sum): sum = a + b, scale a shift or multiply by a constant
+            let off = f.vArgs[v][1];
+            if f.vType[off] != ir.I64 { continue; }
+            var sum = off;
+            var sop = -1;
+            var k = -1;
+            let oop = f.vOp[off];
+            if (oop == ir.OP_SHL || oop == ir.OP_MUL) && f.vOp[f.vArgs[off][1]] == ir.OP_CONST {
+                sum = f.vArgs[off][0];
+                sop = oop;
+                k = f.vArgs[off][1];
+            }
+            if f.vOp[sum] != ir.OP_ADD || f.vType[sum] != ir.I64 { continue; }
+            let x = f.vArgs[sum][0];
+            let y = f.vArgs[sum][1];
+            let xin = definedIn(f, lc.lf, l, x);
+            let yin = definedIn(f, lc.lf, l, y);
+            if xin == yin { continue; }
+            let inv = if xin { y } else { x };
+            let vv = if xin { x } else { y };
+            if f.vOp[inv] == ir.OP_CONST { continue; }
+            // the invariant part, once, at the end of the preheader
+            var hinv = inv;
+            if sop >= 0 {
+                // the scale may be a constant placed in the loop
+                var hk = k;
+                if definedIn(f, lc.lf, l, k) { hk = eval.constOfBits(ref f, ir.I64, eval.constBits(f, k)); }
+                hinv = ref f.append2(ph, sop, ir.I64, inv, hk);
+                f.vPos[hinv] = f.vPos[v];
+            }
+            let base = ref f.append2(ph, ir.OP_PTRADD, ir.PTR, p, hinv);
+            f.vPos[base] = f.vPos[v];
+            // the varying part, right before v
+            var voff = vv;
+            if sop >= 0 {
+                voff = opt.insertBefore2(ref f, v, sop, ir.I64, vv, k);
+                i += 1;
+            }
+            ref f.setArg(v, 0, base);
+            ref f.setArg(v, 1, voff);
+            changed = true;
+        }
+    }
+    changed
+}
+
+// hasLoopAddress reports whether f has a PtrAdd whose offset is a sum
+// (possibly scaled), before loop analysis is paid for.
+fn hasLoopAddress(view ir.Func f) : bool {
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            if f.vOp[v] != ir.OP_PTRADD { continue; }
+            var o = f.vArgs[v][1];
+            let op = f.vOp[o];
+            if op == ir.OP_SHL || op == ir.OP_MUL { o = f.vArgs[o][0]; }
+            if f.vOp[o] == ir.OP_ADD { return true; }
+        }
+    }
+    false
+}
