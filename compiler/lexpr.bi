@@ -685,6 +685,7 @@ fn raw(ref lower.Lower L, int e) : lower.Lval {
         return lower.lv(tmp, true, true);
     }
     if k == ast.N_LISTLIT { return lcall.arrayLitExpr(ref L, e); }
+    if k == ast.N_REPEATLIT { return lcall.repeatLitExpr(ref L, e); }
     if k == ast.N_BLOCK {
         let dst = valueBegin(ref L, t);
         lstmt.blockInto(ref L, e, dst);

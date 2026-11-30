@@ -30,6 +30,7 @@ specific and usually say what to write instead.
 | `let x = 1.5;` used as f64 | Untyped float literals are `f32` (`float`); write `let f64 x = 1.5;` or `f64(...)` when you need f64. Untyped integers are `int` (= `i64`) |
 | `7.0 / 2`, `i32 + i64`, `f32 = int` | No implicit conversions, even between literals: `7.0 / 2.0`, `f32(n)`, `i64(x)`, `int(f)` (truncates) |
 | `print(x)`, `print("a", b)` | `print` takes one `str`: `print("{x}")`; `eprint` for stderr |
+| `[256]u8 mem;` field left to zero itself, `[4]u8{}` | A field with no default must be given in every literal; write `[256]u8 mem = [0; 256];` (`[value; count]`; the element type comes from the field) |
 | `xs.len` on a `List` then `.len()` on an array | `List`/`Map`/`str` have `len()` (and `.len` works on them too); fixed arrays `[3]int` only have `.len`, and no list methods |
 | `let p = new P {}; p.hp = 5;` | `let` bindings are fully immutable, handles too: `var p = new P {};` |
 | `null` in a plain `T` | Only `T?` can be null; check it (`if x != null`, `x?.f`, `x ?? d`) before use |
@@ -104,7 +105,7 @@ fn main() {
 | Other | `bool`, `char` (`'x'`, `'\n'`), `str` (UTF-8, immutable), `void` |
 | Math | `vec2 vec3 vec4 ivec2 ivec3 mat3 mat4 quat`, `Angle` (`90.deg`, `1.57.rad`), `Duration` (`2.s`, `16.ms`, `5.us`), `4.kb`/`4.mb`/`1.gb` (int) |
 | Literals | `42`, `0xFF`, `0b1010`, `1_000_000`, `3.14`, `1e-6`, `2.0f32`, `r"raw \{no interpolation}"`, ranges `0..10` and `0..=10` |
-| Arrays and lists | `[1, 2, 3]` alone is a fixed array `[3]int`; where a `List<T>` is expected (annotated `let`, parameter, field) the same literal builds a `List` |
+| Arrays and lists | `[1, 2, 3]` alone is a fixed array `[3]int`; where a `List<T>` is expected (annotated `let`, parameter, field) the same literal builds a `List`. `[0; 256]` is a fixed array of 256 copies (constant count, value evaluated once; never a `List`) |
 | Tuples | `(int, str)`, `(1, "one")`, `.0` `.1`, `let (a, b) = t;` |
 | Nullable | `T?`; `null` |
 | Result | `T ! E` (= `Result<T, E>`) |

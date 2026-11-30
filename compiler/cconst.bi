@@ -140,6 +140,14 @@ fn constEval(ref checker.Checker c, int e) : int {
         c.cvX[v] = e;
         return v;
     }
+    if k == ast.N_REPEATLIT {
+        // [value; count] of a constant value is a constant fixed array
+        if e >= c.nT.len() || c.nT[e] < 0 || c.ty.kind[c.nT[e]] != types.T_ARRAY { return -1; }
+        if constEval(ref c, c.tr.a[e]) < 0 { return -1; }
+        let v = ref c.newConst(checker.CV_AGG);
+        c.cvX[v] = e;
+        return v;
+    }
     if k == ast.N_SIZEOF || k == ast.N_OFFSETOF || k == ast.N_ALIGNOF {
         if c.nT[e] < 0 { cexpr.check(ref c, e, -1); }
         let val = c.nRef[e];

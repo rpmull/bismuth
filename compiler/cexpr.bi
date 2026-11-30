@@ -281,6 +281,7 @@ fn check1(ref checker.Checker c, int e, int want) : int {
         return ref c.ty.mkTuple(ts);
     }
     if k == ast.N_LISTLIT { return checkArrayLit(ref c, e, want); }
+    if k == ast.N_REPEATLIT { return checkRepeatLit(ref c, e, want); }
     if k == ast.N_BLOCK { return cstmt.checkBlock(ref c, e, want, false); }
     if k == ast.N_IF { return cstmt.checkIf(ref c, e, want); }
     if k == ast.N_MATCH { return cstmt.checkMatch(ref c, e, want); }
@@ -391,7 +392,7 @@ fn rangeDesc(view checker.Checker c, int t) : str {
 // expected type (so it should be checked after other arguments).
 fn isContextual(view checker.Checker c, int e) : bool {
     let k = c.tr.kind[e];
-    if k == ast.N_INT || k == ast.N_FLOAT || k == ast.N_NULL || k == ast.N_LAMBDA || k == ast.N_ENUMSHORT || k == ast.N_LISTLIT || k == ast.N_SIZEOF || k == ast.N_OFFSETOF {
+    if k == ast.N_INT || k == ast.N_FLOAT || k == ast.N_NULL || k == ast.N_LAMBDA || k == ast.N_ENUMSHORT || k == ast.N_LISTLIT || k == ast.N_REPEATLIT || k == ast.N_SIZEOF || k == ast.N_OFFSETOF {
         return true;
     }
     if k == ast.N_STRUCTLIT { return c.tr.a[e] < 0; }
@@ -747,6 +748,10 @@ fn escapeCheckIn(ref checker.Checker c, int e, int at, int mode) {
         escapeCheckIn(ref c, c.tr.c[x], at, mode);
         return;
     }
+    if k == ast.N_REPEATLIT {
+        escapeCheckIn(ref c, c.tr.a[x], at, mode);
+        return;
+    }
     if k == ast.N_MATCH || k == ast.N_LISTLIT || k == ast.N_STRUCTLIT || k == ast.N_TUPLE {
         var i = 0;
         while i < c.tr.count(x) {
@@ -975,6 +980,10 @@ fn storeCheck(ref checker.Checker c, int e, int root, int at, int into) {
     if k == ast.N_TERNARY {
         storeCheck(ref c, c.tr.b[x], root, at, into);
         storeCheck(ref c, c.tr.c[x], root, at, into);
+        return;
+    }
+    if k == ast.N_REPEATLIT {
+        storeCheck(ref c, c.tr.a[x], root, at, into);
         return;
     }
     if k == ast.N_MATCH || k == ast.N_LISTLIT || k == ast.N_STRUCTLIT || k == ast.N_TUPLE {
@@ -2702,6 +2711,43 @@ fn checkArrayLit(ref checker.Checker c, int a, int want) : int {
             ref c.errf(a, "List literal needs List.new() and push");
         }
         return w;
+    }
+    ref c.ty.mkArray(n, et)
+}
+
+// checkRepeatLit checks [value; count]: a fixed array [count]T of count
+// copies of value, which is evaluated once. count is a constant integer.
+fn checkRepeatLit(ref checker.Checker c, int a, int want) : int {
+    let w = unwrapWant(c, want);
+    var et = -1;
+    if w >= 0 && c.ty.kind[w] == types.T_ARRAY {
+        et = c.ty.elem[w];
+    } else if w >= 0 && c.ty.kind[w] == types.T_STRUCT && c.ty.sDecl[c.ty.info[w]] == c.listDecl {
+        ref c.errf(a, "[value; count] makes a fixed array [count]T, not a {c.typeStr(w)}");
+        check(ref c, c.tr.a[a], -1);
+        check(ref c, c.tr.b[a], -1);
+        return w;
+    }
+    let cnt = c.tr.b[a];
+    cstmt.defaultType(ref c, cnt, check(ref c, cnt, -1));
+    let cv = cconst.constEval(ref c, cnt);
+    var n = 0;
+    if cv < 0 || c.cvKind[cv] != checker.CV_INT {
+        ref c.errf(cnt, "the count in [value; count] must be a constant integer");
+    } else if c.cvI[cv] < 0 {
+        ref c.errf(cnt, "the count in [value; count] is {c.cvI[cv]}; it must not be negative");
+    } else {
+        n = c.cvI[cv];
+    }
+    if et >= 0 && c.ty.kind[w] == types.T_ARRAY && n != c.ty.n[w] {
+        ref c.errf(a, "array literal has {n} elements, {c.typeStr(w)} needs {c.ty.n[w]}");
+    }
+    let x = c.tr.a[a];
+    let t = check(ref c, x, et);
+    if et < 0 {
+        et = cstmt.defaultType(ref c, x, t);
+    } else {
+        coerce(ref c, x, et, false);
     }
     ref c.ty.mkArray(n, et)
 }
