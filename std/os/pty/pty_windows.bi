@@ -118,12 +118,7 @@ fn startChild(*Term t, view List<str> argv, view Options opts, view process.Opti
     // 96, the attribute list at 104. The std handles are set invalid, or a
     // child of a process whose own are redirected would write to those
     // rather than to the pseudoconsole.
-    var [14]int si;
-    var k = 0;
-    while k < 14 {
-        si[k] = 0;
-        k += 1;
-    }
+    var si = [0; 14];
     let sip = mem.cast<u8>(mem.addr(si));
     mem.cast<u32>(sip)[0] = 112;
     mem.cast<u32>(mem.offset(sip, 60))[0] = process.STARTF_USESTDHANDLES;

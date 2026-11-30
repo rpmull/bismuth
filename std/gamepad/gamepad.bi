@@ -101,7 +101,7 @@ struct Frame {
     fn set(ref self, Axis a, f32 v) { self.axes[a.index()] = v; }
 }
 
-fn emptyFrame() : Frame { Frame { buttons: 0, axes: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] } }
+fn emptyFrame() : Frame { Frame { buttons: 0, axes: [0.0; 6] } }
 
 enum Event {
     Connected(int pad),

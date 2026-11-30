@@ -619,9 +619,8 @@ fn ryuTables() : *u64 unsafe {
         while core.atomicLoad(ready) != 2 { sysYield(); }
         return t;
     }
-    var [34]u64 limbs;
+    var [34]u64 limbs = [0; 34];
     let big = mem.cast<u64>(mem.addr(limbs));
-    for k in 0..34 { big[k] = 0; }
     // 5^i, by repeated multiplication
     big[0] = 1;
     var nl = 1;

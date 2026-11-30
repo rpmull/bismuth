@@ -271,12 +271,7 @@ fn spawnWith(view List<str> argv, view Options opts, ref Proc c, ref [3]int hs) 
 
     // STARTUPINFOEXW: STARTUPINFOW (104 bytes; dwFlags at 60, the std
     // handles at 80, 88, 96) then the attribute list
-    var [14]int si;
-    var k = 0;
-    while k < 14 {
-        si[k] = 0;
-        k += 1;
-    }
+    var si = [0; 14];
     let sip = mem.cast<u8>(mem.addr(si));
     mem.cast<u32>(mem.offset(sip, 60))[0] = STARTF_USESTDHANDLES;
     si[10] = hs[0];

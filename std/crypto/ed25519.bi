@@ -165,9 +165,8 @@ fn geBaseTable() : *GeCached unsafe {
     let t = mem.cast<GeCached>(core.static<[256]GeCached>("crypto.ed25519.base"));
     let ready = mem.cast<int>(core.static<[1]int>("crypto.ed25519.baseReady"));
     if core.atomicLoad(ready) != 0 { return t; }
-    var [32]u8 by;
+    var [32]u8 by = [0x66; 32];
     let bp = mem.cast<u8>(mem.addr(by));
-    for i in 0..32 { by[i] = 0x66; }
     by[0] = 0x58;
     let base = geFromBytes(bp);    // y = 4/5, x positive
     if base == null { panic("ed25519: the base point does not decode"); }

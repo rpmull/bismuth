@@ -1609,10 +1609,7 @@ fn d12MipPipeline(*DevState s, *D12 d, PixelFormat f, bool layered) : *u8 ! GfxE
     let fs = d3dCode(s, layered ? core.shader(mipArrayFs) : core.shader(mipFs))?;
     defer d3dFreeCode(fs);
     let noCode = D12Bytecode { code: mem.null<u8>(), size: 0 };
-    var [8]D12RtBlend rts;
-    for i in 0..8 {
-        rts[i] = D12RtBlend { enable: 0, logicEnable: 0, src: 2, dst: 1, op: 1, srcAlpha: 2, dstAlpha: 1, opAlpha: 1, logicOp: 4, writeMask: 15 };
-    }
+    var rts = [D12RtBlend { enable: 0, logicEnable: 0, src: 2, dst: 1, op: 1, srcAlpha: 2, dstAlpha: 1, opAlpha: 1, logicOp: 4, writeMask: 15 }; 8];
     var [8]u32 rtvFormats;
     rtvFormats[0] = dxgiFormat(f);
     let keep = d3dKeepStencil();
@@ -2028,11 +2025,8 @@ fn d12Pipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     let fs = mem.cast<D3DCode>(s[0].shaders.get(o.fs.id)[0].be);
     var [16]d3d11.InputElementDesc elems;
     let ne = d3dInputLayout(desc.vertex, mem.cast<d3d11.InputElementDesc>(mem.addr(elems)));
-    var [8]D12RtBlend rts;
+    var rts = [D12RtBlend { enable: 0, logicEnable: 0, src: 2, dst: 1, op: 1, srcAlpha: 2, dstAlpha: 1, opAlpha: 1, logicOp: 4, writeMask: 15 }; 8];
     var [8]u32 rtvFormats;
-    for i in 0..8 {
-        rts[i] = D12RtBlend { enable: 0, logicEnable: 0, src: 2, dst: 1, op: 1, srcAlpha: 2, dstAlpha: 1, opAlpha: 1, logicOp: 4, writeMask: 15 };
-    }
     for t in 0..o.ntargets {
         let rb = d3dBlendDesc(o.targets[t]);
         rts[t] = D12RtBlend {

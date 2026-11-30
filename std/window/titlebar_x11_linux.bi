@@ -67,7 +67,7 @@ fn x11MoveDirection(TitleBarHit t) : int {
 fn x11MoveResize(*State s, int rx, int ry, int direction) unsafe {
     let x = s[0].sys.x;
     x11Fn<XcbUngrab>(s, "xcb_ungrab_pointer")(x.conn, 0);     // XCB_CURRENT_TIME
-    var [8]u32 ev = [0, 0, 0, 0, 0, 0, 0, 0];
+    var [8]u32 ev = [0; 8];
     ev[0] = 33 | (32 << 8);
     ev[1] = x.win;
     ev[2] = x11Atom(s, "_NET_WM_MOVERESIZE");

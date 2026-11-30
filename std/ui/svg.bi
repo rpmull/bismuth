@@ -463,7 +463,7 @@ fn parsePath(view str d) : List<PathOp> {
     var i = 0;
     let n = d.len();
     var cmd = 0;
-    var [7]f32 a = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    var [7]f32 a = [0.0; 7];
     loop {
         skipSep(d, ref i);
         if i >= n { break; }
@@ -513,7 +513,7 @@ fn parsePath(view str d) : List<PathOp> {
             let sweep = scanFlag(d, ref i);
             if sweep == null { break; }
             skipSep(d, ref i);
-            var [7]f32 e = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            var [7]f32 e = [0.0; 7];
             if !scanArgs(d, ref i, 2, ref e) { break; }
             ref b.arcTo(a[0], a[1], a[2], large, sweep, o + vec2(e[0], e[1]));
         } else {
@@ -1162,7 +1162,7 @@ impl Svg {
         var hasVb = false;
         let v = t.attr("viewBox");
         if v != null {
-            var [7]f32 a = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            var [7]f32 a = [0.0; 7];
             var i = 0;
             skipSep(v, ref i);
             if scanArgs(v, ref i, 4, ref a) && a[2] > 0.0 && a[3] > 0.0 {

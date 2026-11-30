@@ -72,8 +72,7 @@ fn compressRaw(*u8 src, int n) : List<u8> unsafe {
         putLastLiterals(ref out, src, 0, n);
         return out;
     }
-    var [4096]int table;
-    for k in 0..4096 { table[k] = -1; }
+    var table = [-1; 4096];
     let matchLimit = n - LAST_LITERALS;   // matches end before this
     let lastStart = n - MF_LIMIT;         // and start before this
     var anchor = 0;

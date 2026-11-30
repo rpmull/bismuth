@@ -56,7 +56,7 @@ fn xdispZero() : XDisp {
         fixed: false, placed: false, selfMin: false, selfMax: false, selfFull: false,
         saved: false, geom: [0, 0, 0, 0],
         randrTried: false, randr: mem.null<u8>(), modeCrtc: 0, oldMode: 0,
-        crtcOutputs: [0, 0, 0, 0, 0, 0, 0, 0], crtcOutputCount: 0,
+        crtcOutputs: [0; 8], crtcOutputCount: 0,
     }
 }
 
@@ -87,7 +87,7 @@ fn x11HasWm(*State s) : bool unsafe {
 
 fn x11Configure(*State s, u16 mask, List<u32> values) unsafe {
     let x = s[0].sys.x;
-    var [7]u32 v = [0, 0, 0, 0, 0, 0, 0];
+    var [7]u32 v = [0; 7];
     for i, n in values { v[i] = n; }
     x11Fn<XcbConfigure>(s, "xcb_configure_window")(x.conn, x.win, mask, mem.addr(v[0]));
     x.flush(x.conn);
@@ -120,7 +120,7 @@ fn x11PutBack(*State s) unsafe {
 fn x11WmMessage(*State s, u32 kind, u32 a, u32 b, u32 c) unsafe {
     let x = s[0].sys.x;
     // xcb_client_message_event_t: type 33, format 32, sequence, window, type, data
-    var [8]u32 ev = [0, 0, 0, 0, 0, 0, 0, 0];
+    var [8]u32 ev = [0; 8];
     ev[0] = 33 | (32 << 8);
     ev[1] = x.win;
     ev[2] = kind;
@@ -536,7 +536,7 @@ fn x11SetMode(*State s, VideoMode want) : bool unsafe {
 
 fn x11SetCrtc(*State s, u32 crtc, u32 cfg, int x, int y, u32 mode, u16 rotation, List<u32> outputs) : bool unsafe {
     let conn = s[0].sys.x.conn;
-    var [8]u32 outs = [0, 0, 0, 0, 0, 0, 0, 0];
+    var [8]u32 outs = [0; 8];
     let n = min(outputs.len(), 8);
     for i in 0..n { outs[i] = outputs[i]; }
     let c = rrFn<XcbRandrSetCrtc>(s, "xcb_randr_set_crtc_config")(conn, crtc, 0, cfg, i16.wrap(x), i16.wrap(y), mode, rotation, u32.wrap(n), mem.addr(outs[0]));

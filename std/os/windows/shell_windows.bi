@@ -121,8 +121,7 @@ fn recycle(view List<str> paths) : void ! WinError unsafe {
     // SHFILEOPSTRUCTW on x64: hwnd, wFunc (8), pFrom (16), pTo (24), fFlags
     // (32), fAnyOperationsAborted (36), hNameMappings (40),
     // lpszProgressTitle (48); 56 bytes
-    var [7]u64 op;
-    for i in 0..7 { op[i] = 0; }
+    var [7]u64 op = [0; 7];
     let o = mem.cast<u8>(mem.addr(op));
     // FO_DELETE
     mem.cast<u32>(mem.offset(o, 8))[0] = 3;

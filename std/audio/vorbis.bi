@@ -244,8 +244,7 @@ impl VBook {
 // vbookCodes assigns the codewords of lengths, as the spec does; false
 // for an over-full code. Codes are returned bit-reversed (as read).
 fn vbookCodes(view List<u8> lengths, ref List<u32> codes) : bool {
-    var [32]u32 avail;
-    for i in 0..32 { avail[i] = 0; }
+    var [32]u32 avail = [0; 32];
     let n = lengths.len();
     var k = 0;
     while k < n && lengths[k] == VORBIS_NO_CODE { k += 1; }

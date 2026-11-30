@@ -187,9 +187,7 @@ fn atom(*u8 conn, XcbInternAtom intern, XcbInternAtomReply reply, str name) : u3
 // the drawable area itself, not its frame, at the position.
 fn x11Hints(*State s, int w, int h) unsafe {
     let d = s[0].sys.x.disp;
-    var [18]u32 hints;
-    var i = 0;
-    while i < 18 { hints[i] = 0; i += 1; }
+    var [18]u32 hints = [0; 18];
     if d.fixed {
         hints[0] = hints[0] | 48;
         hints[5] = u32.wrap(w);

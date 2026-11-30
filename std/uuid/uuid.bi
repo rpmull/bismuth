@@ -82,9 +82,7 @@ fn nil() : Uuid {
 
 // max is the all-ones UUID.
 fn max() : Uuid {
-    var [16]u8 b;
-    for i in 0..16 { b[i] = 255; }
-    Uuid { b: b }
+    Uuid { b: [255; 16] }
 }
 
 fn randomInto(ref [16]u8 b) unsafe {

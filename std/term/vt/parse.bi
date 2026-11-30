@@ -65,7 +65,7 @@ struct Machine {
     priv bool redo = false;
     priv u32 ch = 0;
     // parameters: vals[0..nparams), bit i of subs when value i followed a ':'
-    priv [32]i32 vals = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    priv [32]i32 vals = [0; 32];
     priv u32 subs = 0;
     priv int nparams = 0;
     priv int cur = 0;

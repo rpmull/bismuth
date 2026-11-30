@@ -756,33 +756,43 @@ fn arrayLitExpr(ref lower.Lower L, int a) : lower.Lval {
 // repeatLitExpr lowers [value; count]. value is evaluated once and filled
 // in as cheaply as its bytes allow: one memset when every byte of it is
 // the same (a constant such as 0, -1, 0xAB or false, or any one-byte
-// value), plain stores for a few scalars, and otherwise the first element
+// value), plain stores for a few scalars, an indexed store loop for more
+// (which the loop vectorizer widens), and for other elements the first
 // put in place and then doubled with memcpy (log2(count) copies). An
 // element that needs drop is copied into all but the last slot, which the
 // value moves into (a borrowed value is copied into every slot).
 fn repeatLitExpr(ref lower.Lower L, int a) : lower.Lval {
+    let tmp = ref L.allocaT(L.c.tyOf(a));
+    repeatLitInto(ref L, tmp, a);
+    owned(tmp)
+}
+
+// repeatLitInto fills the fresh (uninitialized) memory at tmp with the
+// value of [value; count] a, so a let, a field or an element it initializes
+// is filled in place rather than built in a temporary and copied.
+fn repeatLitInto(ref lower.Lower L, int tmp, int a) {
     let at = L.c.tyOf(a);
-    let tmp = ref L.allocaT(at);
     let et = L.c.ty.elem[at];
     let n = L.c.ty.n[at];
     let es = ref L.sizeOf(et);
     let x = L.c.tr.a[a];
     let r = lexpr.consumed(ref L, x);
     if !r.agg {
-        if n == 0 || r.v < 0 || es <= 0 { return owned(tmp); }
-        let fb = fillByte(L, r.v, es);
+        if n == 0 || r.v < 0 || es <= 0 { return; }
+        var fb = fillByte(L, r.v, es);
+        if fb < 0 { fb = constFillByte(ref L, x, ref L.scalarOf(et), es); }
         if fb >= 0 {
             let b = ref L.iconst(ir.I8, fb);
             let nv = ref L.i64(n * es);
             ref L.emit3(ir.OP_MEMSET, ir.VOID, tmp, b, nv);
-            return owned(tmp);
+            return;
         }
         if es == 1 {
             var b = r.v;
             if L.vtype(b) != ir.I8 { b = ref L.emit1(ir.OP_ZEXT, ir.I8, b); }
             let nv = ref L.i64(n);
             ref L.emit3(ir.OP_MEMSET, ir.VOID, tmp, b, nv);
-            return owned(tmp);
+            return;
         }
         if n <= REPEAT_STORES {
             var i = 0;
@@ -790,18 +800,25 @@ fn repeatLitExpr(ref lower.Lower L, int a) : lower.Lval {
                 ref L.store(ref L.ptrAdd(tmp, i * es), r.v);
                 i += 1;
             }
-            return owned(tmp);
+            return;
         }
-        ref L.store(tmp, r.v);
-        repeatDouble(ref L, tmp, es, n);
-        return owned(tmp);
+        // the indexed loop a person would write, which the loop
+        // vectorizer turns into wide stores
+        let iv = lserde.countStart(ref L, ref L.i64(n));
+        let head = L.out1;
+        let i = ref L.load(ir.I64, iv);
+        let esv = ref L.i64(es);
+        let off = ref L.emit2(ir.OP_MUL, ir.I64, i, esv);
+        ref L.store(ref L.emit2(ir.OP_PTRADD, ir.PTR, tmp, off), r.v);
+        lserde.countEnd(ref L, iv, i, head);
+        return;
     }
     let xt = L.c.finalType(x);
     if !ref L.c.needsDrop(et) {
-        if n == 0 { return owned(tmp); }
+        if n == 0 { return; }
         lexpr.copyInto(ref L, tmp, r.v, et);
         repeatDouble(ref L, tmp, es, n);
-        return owned(tmp);
+        return;
     }
     // an owned value moves into the last slot; a borrowed one is copied
     let copies = if r.owned { n - 1 } else { n };
@@ -828,7 +845,6 @@ fn repeatLitExpr(ref lower.Lower L, int a) : lower.Lval {
             lexpr.moveInto(ref L, ref L.ptrAdd(tmp, (n - 1) * es), r, et);
         }
     }
-    owned(tmp)
 }
 
 // REPEAT_STORES is how many elements [value; count] writes one by one
@@ -846,6 +862,46 @@ fn repeatDouble(ref lower.Lower L, int p, int es, int n) {
     }
 }
 
+// constFillByte is fillByte for a value the checker folds to a constant
+// but lowering leaves as an expression until the optimizer runs (-1 is
+// a negation of 1, NAMED a load of a const): the byte all es bytes of
+// the element (IR scalar st) hold, or -1.
+fn constFillByte(ref lower.Lower L, int x, int st, int es) : int {
+    let cv = cconst.constEval(ref L.c, x);
+    if cv < 0 { return -1; }
+    let k = L.c.cvKind[cv];
+    var bits = 0;
+    if k == checker.CV_FLOAT || (k == checker.CV_INT && (st == ir.F32 || st == ir.F64)) {
+        let f = if k == checker.CV_FLOAT { L.c.cvF[cv] } else { f64(L.c.cvI[cv]) };
+        if st == ir.F32 {
+            bits = int(core.bitcast<u32>(f32(f)));
+        } else if st == ir.F64 {
+            bits = core.bitcast<i64>(f);
+        } else {
+            return -1;
+        }
+    } else if k == checker.CV_INT || k == checker.CV_CHAR {
+        bits = L.c.cvI[cv];
+    } else if k == checker.CV_BOOL {
+        bits = if L.c.cvB[cv] { 1 } else { 0 };
+    } else {
+        return -1;
+    }
+    uniformByte(bits, es)
+}
+
+// uniformByte is the byte every one of the low es bytes of bits holds,
+// or -1 when they differ.
+fn uniformByte(int bits, int es) : int {
+    let b0 = bits & 255;
+    var i = 1;
+    while i < es && i < 8 {
+        if ((bits >> (8 * i)) & 255) != b0 { return -1; }
+        i += 1;
+    }
+    b0
+}
+
 // fillByte is the byte that every one of a constant scalar's es bytes
 // holds (0..255), or -1 when v is not a constant or its bytes differ.
 fn fillByte(view lower.Lower L, int v, int es) : int {
@@ -859,13 +915,7 @@ fn fillByte(view lower.Lower L, int v, int es) : int {
     } else {
         bits = L.m.funcs[L.fs.fi].vAuxInt[v];
     }
-    let b0 = bits & 255;
-    var i = 1;
-    while i < es && i < 8 {
-        if ((bits >> (8 * i)) & 255) != b0 { return -1; }
-        i += 1;
-    }
-    b0
+    uniformByte(bits, es)
 }
 
 // ---------------------------------------------------------------- try / unwrap / await / spawn

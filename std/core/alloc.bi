@@ -739,12 +739,7 @@ priv fn heapPageHoles(*HeapPage pg) unsafe {
     let start = pg[0].start;
     let nos = (pg[0].pages << HEAP_PAGE_SHIFT) / osp;
     // free blocks, one bit each (capacity is at most 4096, 16-byte blocks)
-    var [64]int fb;
-    var i = 0;
-    while i < 64 {
-        fb[i] = 0;
-        i += 1;
-    }
+    var fb = [0; 64];
     var b = pg[0].free;
     while !mem.isNull(b) {
         let j = (core.bitcast<int>(b) - core.bitcast<int>(start)) / bs;

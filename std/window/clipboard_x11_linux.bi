@@ -207,7 +207,7 @@ fn x11ClipRequest(*State s, *u8 e) unsafe {
         prop = 0;                         // a target this doesn't convert to
     }
     // xcb_selection_notify_event_t, sent to the requestor
-    var [8]u32 ev = [0, 0, 0, 0, 0, 0, 0, 0];
+    var [8]u32 ev = [0; 8];
     let p = mem.cast<u8>(mem.addr(ev));
     p[0] = 31;
     let w = mem.cast<u32>(p);

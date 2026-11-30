@@ -58,8 +58,7 @@ fn symbolEntry(*Codes t, int mode, int s) : u32 unsafe {
 // code of length 1 (allowed, as zlib allows it) or no code at all.
 fn buildTable(ref List<u32> table, *u8 lens, int n, int bits, int mode) : bool unsafe {
     let t = codes();
-    var [16]int count;
-    for l in 0..16 { count[l] = 0; }
+    var count = [0; 16];
     for s in 0..n { count[int(lens[s])] += 1; }
     count[0] = 0;
     var left = 1;
@@ -209,8 +208,7 @@ impl Inflate {
         let hdist = ref r.take(5) + 1;
         let hclen = ref r.take(4) + 4;
         if hlit > 286 || hdist > 30 { return false; }
-        var [19]u8 cl;
-        for i in 0..19 { cl[i] = 0; }
+        var [19]u8 cl = [0; 19];
         for i in 0..hclen {
             let k = i == 0 ? 16 : i == 1 ? 17 : i == 2 ? 18 : i == 3 ? 0 : i % 2 == 0 ? 8 + (i - 4) / 2 : 7 - (i - 5) / 2;
             cl[k] = u8(ref r.take(3));
