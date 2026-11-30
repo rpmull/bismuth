@@ -83,6 +83,16 @@ The CPU struct is the layout: field offsets, sizes and strides are the ones
   what to change when they are not: a `vec3`/`vec4`/`mat4` must start on 16
   bytes (`@align(16)`), arrays hold 16-byte elements (`vec4`, `mat4`), and
   `bool` (1 byte on the CPU, 4 on GPUs) is refused in favor of `u32`.
+- **Uniform blocks and storage buffers are read where they are bound**,
+  never copied: a stage that reads `u.words[i]` loads that element from the
+  block (Vulkan's Uniform buffer, D3D's cbuffer, Metal's `constant`
+  struct), and a helper the stage passes the block or a `Slice<T>` to (as
+  it is, `helper(u)`) is compiled for that call to read it in place too, so
+  `view` and by-value parameters cost the same. A stage that assigns to its
+  block (`u.x = 1.0;`, its own copy by Bismuth's rules) gets a copy, as
+  before. bic used to copy every block into a local in each invocation,
+  and again into each helper; indexing a large array in one at run time was
+  then two orders of magnitude slower on Vulkan.
 - **Storage buffers** are std430 on Vulkan (structured buffers on D3D,
   device pointers on Metal); the element stride is `sizeof(T)` and bic
   rejects elements whose GPU stride would differ (`Slice<vec3>` is 12 bytes

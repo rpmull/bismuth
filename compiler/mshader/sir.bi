@@ -675,6 +675,7 @@ struct Module {
     List<int> pSlot;
     List<bool> pInstance;
     List<int> pBuiltin;
+    List<bool> pAlias;      // a @uniform block read where it is bound (never copied into a local)
     // their bindings
     List<int> bKind;
     List<int> bSlot;
@@ -693,6 +694,7 @@ struct Module {
         ref self.pSlot.push(0);
         ref self.pInstance.push(false);
         ref self.pBuiltin.push(0);
+        ref self.pAlias.push(false);
         ref self.bKind.push(0);
         ref self.bSlot.push(0);
         ref self.bSize.push(0);
@@ -721,7 +723,7 @@ struct Module {
 fn newModule(int stage, str name, int w0, int w1, int w2) : Module {
     Module {
         stage: stage, name: name, wg0: w0, wg1: w1, wg2: w2, funcs: List<int>(), main: -1,
-        pKind: List<int>(), pVar: List<int>(), pSlot: List<int>(), pInstance: List<bool>(), pBuiltin: List<int>(),
+        pKind: List<int>(), pVar: List<int>(), pSlot: List<int>(), pInstance: List<bool>(), pBuiltin: List<int>(), pAlias: List<bool>(),
         bKind: List<int>(), bSlot: List<int>(), bSize: List<int>(), bSet: List<int>(), bBinding: List<int>(),
         bMetal: List<int>(), bHLSL: List<int>(), out: TVOID,
     }

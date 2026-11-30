@@ -32,6 +32,13 @@ struct B {
     str why;                // the first problem found while quiet
     bool bad;
     util.StrMap lines;      // lines with an error already
+    // The stage's @uniform blocks and storage buffers are read where they are bound, never
+    // copied: a helper called with one gets a copy of its own (spec) that names the stage's
+    // block instead of taking it by value. A block the shader assigns to keeps the copy.
+    util.IntMap stageVar;   // shader variable of a uniform block or storage buffer -> its symbol
+    util.IntMap mutated;    // symbols of uniform blocks assigned to (found while building)
+    util.IntMap noAlias;    // symbols that keep the copy (the second build)
+    util.StrMap specs;      // "fi:binds" -> its specialized shader function
 }
 
 // stageOf reads a function's stage attribute: the stage (-1 for none);
@@ -109,11 +116,7 @@ fn checkShaders(ref checker.Checker c) {
 fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a) : int {
     let fd = c.fiDecl[fi];
     let name = c.tr.s[fd];
-    var b = B {
-        m: sir.newModule(st, name, wg[0], wg[1], wg[2]), entry: fi, funcs: util.IntMap.new(), building: util.IntMap.new(),
-        structs: util.IntMap.new(), vars: util.IntMap.new(), nvar: 0, curFn: -1, fi: -1, out: List<int>(), quiet: 0, why: "",
-        bad: false, lines: util.StrMap.new(),
-    };
+    var b = newB(st, name, wg, fi, util.IntMap.new());
     let errs = c.errors;
     let f = c.tr.f[fd];
     let sn = sir.stageName(st);
@@ -137,6 +140,12 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
     if c.errors > errs { return -1; }
     entryFunc(ref c, ref b, fi);
     if c.errors > errs { return -1; }
+    if b.mutated.count > 0 {
+        // a uniform block it assigns to: build again with those copied, as Bismuth's by-value parameters say
+        b = newB(st, name, wg, fi, b.mutated);
+        entryFunc(ref c, ref b, fi);
+        if c.errors > errs { return -1; }
+    }
     slayout.assignBindings(c.sh, ref b.m);
     var err = "";
     let spv = spirv.emitSPIRV(ref c.sh, b.m, ref err);
@@ -166,6 +175,15 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
     let idx = c.shOuts.len();
     ref c.shOuts.push(o);
     idx
+}
+
+fn newB(int st, str name, view List<int> wg, int fi, util.IntMap noAlias) : B {
+    B {
+        m: sir.newModule(st, name, wg[0], wg[1], wg[2]), entry: fi, funcs: util.IntMap.new(), building: util.IntMap.new(),
+        structs: util.IntMap.new(), vars: util.IntMap.new(), nvar: 0, curFn: -1, fi: -1, out: List<int>(), quiet: 0, why: "",
+        bad: false, lines: util.StrMap.new(), stageVar: util.IntMap.new(), mutated: util.IntMap.new(), noAlias: noAlias,
+        specs: util.StrMap.new(),
+    }
 }
 
 fn errf(ref checker.Checker c, ref B b, int p, str msg) {
@@ -291,7 +309,7 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         if cn == "Rgba8" { return ref c.sh.vec(sir.FLOAT, 4); }
         if cn == "StorageImage2D" { return storageImageType(ref c, ref b, t, p); }
         if ccall.sliceElem(c, t) >= 0 {
-            errf(ref c, ref b, p, "a Slice<T> is a storage buffer, which only a shader stage's own parameters can be");
+            errf(ref c, ref b, p, "a Slice<T> is a storage buffer: a helper takes the stage's own Slice parameter (pass it as it is), nothing else");
             return sir.TINT;
         }
         return structType(ref c, ref b, t, p);
@@ -550,6 +568,10 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
         let v = symVar(ref c, ref b, sym, prm);
         ref c.sh.fnParams[main].push(v);
         let pi = ref b.m.addParam(kind, v);
+        if (kind == sir.P_UNIFORM || kind == sir.P_STORAGE) && b.noAlias.get(sym) < 0 {
+            ref b.stageVar.put(v, sym);
+            b.m.pAlias[pi] = kind == sir.P_UNIFORM;
+        }
         b.m.pInstance[pi] = inst;
         b.m.pBuiltin[pi] = bv;
         b.m.pSlot[pi] = slot;
@@ -685,7 +707,22 @@ fn funcBody(ref checker.Checker c, ref B b, int fi, int f) {
 // helper returns the shader function for a call of fi, building it on
 // first use (-1 when it can't be).
 fn helper(ref checker.Checker c, ref B b, int fi, int p) : int {
-    let have = b.funcs.get(fi);
+    var none = List<int>();
+    ref helperBound(ref c, ref b, fi, p, none)
+}
+
+// helperBound builds fi with the parameters binds names (binds[i] >= 0: the stage variable
+// parameter i stands for, read in place; those parameters are left out of the function).
+fn helperBound(ref checker.Checker c, ref B b, int fi, int p, view List<int> binds) : int {
+    var key = "";
+    for i in 0..binds.len() { if binds[i] >= 0 { key = "{key},{i}={binds[i]}"; } }
+    let spec = key != "";
+    if spec {
+        key = "{fi}{key}";
+        let had = b.specs.get(key);
+        if had >= 0 { return had; }
+    }
+    let have = if spec { -1 } else { b.funcs.get(fi) };
     if have >= 0 { return have; }
     if b.building.get(fi) == 1 || fi == b.entry {
         errf(ref c, ref b, p, "{displayName(c, fi)} calls itself: recursion is not available in shader code");
@@ -715,12 +752,24 @@ fn helper(ref checker.Checker c, ref B b, int fi, int p) : int {
     b.bad = false;
     b.why = "";
     let f = ref c.sh.newFunc(displayName(c, fi));
+    // bound parameters name the stage's variable while this body is built
+    var List<int> boundSyms = List<int>();
+    var List<int> boundPrev = List<int>();
+    var pos = 0;
     if c.hasSelf(fd) {
         if c.tr.c[fd] == ast.M_REF {
             errf(ref c, ref b, fd, "{displayName(c, fi)} takes ref self: mutating methods are not available in shader code yet");
         }
-        let sv = symVar(ref c, ref b, c.fiSelfSym[fi], fd);
-        ref c.sh.fnParams[f].push(sv);
+        let ss = c.fiSelfSym[fi];
+        if pos < binds.len() && binds[pos] >= 0 {
+            ref boundSyms.push(ss);
+            ref boundPrev.push(b.vars.get(ss));
+            ref b.vars.put(ss, binds[pos]);
+        } else {
+            let sv = symVar(ref c, ref b, ss, fd);
+            ref c.sh.fnParams[f].push(sv);
+        }
+        pos += 1;
     }
     var i = 0;
     while i < c.tr.count(fd) {
@@ -728,8 +777,16 @@ fn helper(ref checker.Checker c, ref B b, int fi, int p) : int {
         if c.tr.b[prm] == ast.M_REF {
             errf(ref c, ref b, prm, "{displayName(c, fi)}: ref parameters are not available in shader code yet; return the new value");
         }
-        let pv = symVar(ref c, ref b, c.fiParams[fi][i], prm);
-        ref c.sh.fnParams[f].push(pv);
+        let ps = c.fiParams[fi][i];
+        if pos < binds.len() && binds[pos] >= 0 {
+            ref boundSyms.push(ps);
+            ref boundPrev.push(b.vars.get(ps));
+            ref b.vars.put(ps, binds[pos]);
+        } else {
+            let pv = symVar(ref c, ref b, ps, prm);
+            ref c.sh.fnParams[f].push(pv);
+        }
+        pos += 1;
         i += 1;
     }
     let rt = typ(ref c, ref b, c.fiRet[fi], fd);
@@ -738,6 +795,7 @@ fn helper(ref checker.Checker c, ref B b, int fi, int p) : int {
         errf(ref c, ref b, fd, "{displayName(c, fi)} returns a {c.typeStr(c.fiRet[fi])}: textures and samplers can only be passed as parameters");
     }
     funcBody(ref c, ref b, fi, f);
+    for k in 0..boundSyms.len() { ref b.vars.put(boundSyms[k], boundPrev[k]); }
     let bad = b.bad;
     var why = b.why;
     if std { b.quiet -= 1; }
@@ -750,7 +808,7 @@ fn helper(ref checker.Checker c, ref B b, int fi, int p) : int {
         }
         return -1;
     }
-    ref b.funcs.put(fi, f);
+    if spec { ref b.specs.put(key, f); } else { ref b.funcs.put(fi, f); }
     ref b.m.funcs.push(f);
     f
 }
@@ -790,7 +848,8 @@ fn stmt(ref checker.Checker c, ref B b, int s) {
             errf(ref c, ref b, s, "tuple destructuring is not available in shader code");
             return;
         }
-        let x = expr(ref c, ref b, c.tr.b[s]);
+        // `var T x;` has no initializer: the local starts zeroed, as on the CPU
+        let x = c.tr.b[s] >= 0 ? expr(ref c, ref b, c.tr.b[s]) : -1;
         let v = symVar(ref c, ref b, sym, s);
         emit(ref b, ref c.sh.local(v, x));
     } else if k == ast.N_ASSIGN {
@@ -1029,6 +1088,19 @@ fn branch(ref checker.Checker c, ref B b, int e, int dst) : List<int> {
 // ---------------------------------------------------------------- places
 
 fn place(ref checker.Checker c, ref B b, int e) : int {
+    let x = place0(ref c, ref b, e);
+    if x >= 0 {
+        var r = x;
+        while c.sh.eKind[r] == sir.E_MEMBER || c.sh.eKind[r] == sir.E_INDEX { r = c.sh.eX[r]; }
+        if c.sh.eKind[r] == sir.E_REF {
+            let sym = b.stageVar.get(c.sh.eVar[r]);
+            if sym >= 0 && c.sh.tKind[c.sh.vT[c.sh.eVar[r]]] == sir.TK_STRUCT { ref b.mutated.put(sym, 1); }
+        }
+    }
+    x
+}
+
+fn place0(ref checker.Checker c, ref B b, int e) : int {
     let k = c.tr.kind[e];
     if k == ast.N_NAME {
         let s = c.nSym[e];
@@ -1043,7 +1115,7 @@ fn place(ref checker.Checker c, ref B b, int e) : int {
         let v = symVar(ref c, ref b, c.nSym[e], e);
         return ref c.sh.ref_(v);
     }
-    if k == ast.N_PAREN { return place(ref c, ref b, c.tr.a[e]); }
+    if k == ast.N_PAREN { return place0(ref c, ref b, c.tr.a[e]); }
     if k == ast.N_FIELD || k == ast.N_INDEX {
         let x = expr(ref c, ref b, e);
         let xk = c.sh.eKind[x];
@@ -1698,8 +1770,22 @@ fn callInst(ref checker.Checker c, ref B b, int fi, int recv, view List<int> arg
             return ref c.sh.builtin(op, xs, sir.TFLOAT);
         }
     }
-    let f = helper(ref c, ref b, fi, p);
+    // a stage's uniform block or storage buffer passed as it is: the helper reads it in place
+    var List<int> binds = List<int>();
+    var anyBind = false;
+    for xi in xs {
+        var bv = -1;
+        if c.sh.eKind[xi] == sir.E_REF && b.stageVar.get(c.sh.eVar[xi]) >= 0 { bv = c.sh.eVar[xi]; }
+        if bv >= 0 { anyBind = true; }
+        ref binds.push(bv);
+    }
+    let f = anyBind ? helperBound(ref c, ref b, fi, p, binds) : helper(ref c, ref b, fi, p);
     if f < 0 { return bad0(ref c); }
+    if anyBind {
+        var List<int> kept = List<int>();
+        for k in 0..xs.len() { if binds[k] < 0 { ref kept.push(xs[k]); } }
+        xs = kept;
+    }
     let ps = c.sh.fnParams[f];
     if ps.len() != xs.len() {
         errf(ref c, ref b, p, "internal: {displayName(c, fi)} takes {ps.len()} arguments, got {xs.len()}");

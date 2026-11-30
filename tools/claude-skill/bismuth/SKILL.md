@@ -639,7 +639,10 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
   `@align(16)` and `@pad(4)` per field.
 - `@vertex`, `@fragment` and `@compute(x, y, z)` functions are GPU shader
   stages in a subset of the language; `core.shader(f)` gives their
-  compiled code.
+  compiled code. Uniform blocks (`@uniform U u`) and storage buffers
+  (`Slice<T>`) are read in place, also in helpers the stage passes them to
+  as they are (`walk(u, k)`, `sum(words, k)`): no copy per pixel. A local
+  `var [16]vec4 r;` starts zeroed.
 - `core.includeStr("file.txt")` is a file's text, read at compile time
   (path relative to the source file); it can initialise a `const`.
 - Attributes: `@ts` (TypeScript declarations), `@serde(...)` (JSON/YAML

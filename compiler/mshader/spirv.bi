@@ -286,6 +286,10 @@ struct Spv {
     List<int> loopCont;
     util.IntMap varPtr;     // var -> index into ptrs
     List<SpvPtr> ptrs;
+    // the stage's uniform blocks (read in place) and storage buffers: module globals every
+    // function names directly (stageGlobals), never a copy
+    util.IntMap stageIdx;   // var -> index into stagePtr
+    List<SpvPtr> stagePtr;
     // entry interface
     List<int> outVars;
     int posOut;
@@ -301,7 +305,8 @@ fn emitSPIRV(ref sir.Sh h, view sir.Module m, ref str errOut) : List<u8> {
         annot: List<int>(), types: List<int>(), funcs: List<int>(), glsl: 0, typeIDs: util.StrMap.new(), consts: util.StrMap.new(),
         funcIDs: util.IntMap.new(), ifaces: List<int>(), capSet: util.IntMap.new(), blocks: util.IntMap.new(),
         code: List<int>(), vars: List<int>(), cur: 0, dead: false, ret: sir.TVOID, main: false, loopMerge: List<int>(),
-        loopCont: List<int>(), varPtr: util.IntMap.new(), ptrs: List<SpvPtr>(), outVars: List<int>(), posOut: 0,
+        loopCont: List<int>(), varPtr: util.IntMap.new(), ptrs: List<SpvPtr>(), stageIdx: util.IntMap.new(), stagePtr: List<SpvPtr>(),
+        outVars: List<int>(), posOut: 0,
         depthReplacing: false, err: "",
     };
     capability(ref s, 1);
@@ -310,6 +315,7 @@ fn emitSPIRV(ref sir.Sh h, view sir.Module m, ref str errOut) : List<u8> {
     wop(ref s.header, OP_MEMORYMODEL, l2(0, 1));
     for f in m.funcs { ref s.funcIDs.put(f, id(ref s)); }
     ref s.funcIDs.put(m.main, id(ref s));
+    stageGlobals(ref s);
     for f in m.funcs { function(ref s, f, false); }
     function(ref s, m.main, true);
     let model = if m.stage == sir.VERTEX { 0 } else if m.stage == sir.FRAGMENT { 4 } else { 5 };
@@ -670,6 +676,7 @@ fn function(ref Spv s, int f, bool main) {
     if main {
         entryInputs(ref s);
     } else {
+        for k in 0..s.stagePtr.len() { setPtr(ref s, stageVarOf(s, k), s.stagePtr[k]); }
         var i = 0;
         while i < params.len() {
             let p = params[i];
@@ -744,6 +751,8 @@ fn entryInputs(ref Spv s) {
                 ref parts.push(value(ref s, OP_LOAD, s.h.fdType[f], l1(g)));
             }
             initParam(ref s, v, value(ref s, OP_COMPOSITECONSTRUCT, vt, parts));
+        } else if (k == sir.P_UNIFORM || k == sir.P_STORAGE) && s.stageIdx.get(v) >= 0 {
+            setPtr(ref s, v, s.stagePtr[s.stageIdx.get(v)]);
         } else if k == sir.P_UNIFORM {
             let lt = layoutTyp(ref s, vt);
             if s.blocks.get(lt) < 0 {
@@ -829,6 +838,60 @@ fn entryInputs(ref Spv s) {
     } else if ok == sir.TK_VECTOR {
         ref s.outVars.push(locVar(ref s, out, SC_OUTPUT, 0, false, "out_color"));
     }
+}
+
+// stageGlobals makes the module variables of the stage's aliased uniform blocks and of its
+// storage buffers, before any function is emitted, so the entry and every helper share them.
+fn stageGlobals(ref Spv s) {
+    var pi = 0;
+    while pi < s.m.pKind.len() {
+        let v = s.m.pVar[pi];
+        let vt = s.h.vT[v];
+        let k = s.m.pKind[pi];
+        if k == sir.P_UNIFORM && s.m.pAlias[pi] {
+            let lt = layoutTyp(ref s, vt);
+            if s.blocks.get(lt) < 0 {
+                ref s.blocks.put(lt, 1);
+                decorate(ref s, lt, DEC_BLOCK, List<int>());
+            }
+            let g = global(ref s, lt, SC_UNIFORM, "u_{sir.sanitize(s.h.vName[v])}");
+            bind(ref s, g, pi);
+            ref s.stageIdx.put(v, s.stagePtr.len());
+            ref s.stagePtr.push(sp(g, SC_UNIFORM, vt, true));
+        } else if k == sir.P_STORAGE {
+            let el = layoutTyp(ref s, s.h.tElem[vt]);
+            let key = "rt{el}/{s.h.tStride[vt]}";
+            var arr = s.typeIDs.get(key);
+            if arr < 0 {
+                arr = id(ref s);
+                ref s.typeIDs.put(key, arr);
+                wop(ref s.types, OP_TYPERUNTIMEARRAY, l2(arr, el));
+                decorate(ref s, arr, DEC_ARRAYSTRIDE, l1(s.h.tStride[vt]));
+            }
+            let blk = id(ref s);
+            wop(ref s.types, OP_TYPESTRUCT, l2(blk, arr));
+            name(ref s, blk, "{sir.sanitize(s.h.vName[v])}_block");
+            decorate(ref s, blk, DEC_BLOCK, List<int>());
+            memberDecorate(ref s, blk, 0, DEC_OFFSET, l1(0));
+            if s.h.tRO[vt] { memberDecorate(ref s, blk, 0, DEC_NONWRITABLE, List<int>()); }
+            let g = global(ref s, blk, SC_STORAGEBUFFER, sir.sanitize(s.h.vName[v]));
+            bind(ref s, g, pi);
+            ref s.stageIdx.put(v, s.stagePtr.len());
+            ref s.stagePtr.push(sp(g, SC_STORAGEBUFFER, vt, false));
+        }
+        pi += 1;
+    }
+}
+
+// the stage variable of s.stagePtr[k]
+fn stageVarOf(view Spv s, int k) : int {
+    var pi = 0;
+    while pi < s.m.pKind.len() {
+        let v = s.m.pVar[pi];
+        if s.stageIdx.get(v) == k { return v; }
+        pi += 1;
+    }
+    -1
 }
 
 fn bind(ref Spv s, int g, int p) {
