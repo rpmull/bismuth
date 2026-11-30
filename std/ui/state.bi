@@ -604,6 +604,11 @@ impl State {
         if l < 0 { ref self.root.image(texture, r, uv0, uv1, tint); } else { ref self.windows[l].list.image(texture, r, uv0, uv1, tint); }
     }
 
+    fn drawImageQuad(ref self, int texture, [4]vec2 p, [4]vec2 uv, Rgba8 tint) {
+        let l = self.layer();
+        if l < 0 { ref self.root.imageQuad(texture, p, uv, tint); } else { ref self.windows[l].list.imageQuad(texture, p, uv, tint); }
+    }
+
     fn pushClip(ref self, Rect r) {
         let l = self.layer();
         if l < 0 { ref self.root.pushClip(r); } else { ref self.windows[l].list.pushClip(r); }

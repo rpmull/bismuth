@@ -144,12 +144,21 @@ impl DrawList {
     // bottom-right, 0 to 1 across the image; tint multiplies its colors.
     fn image(ref self, int texture, Rect r, vec2 uv0, vec2 uv1, Rgba8 tint) {
         if r.w <= 0.0 || r.h <= 0.0 || tint.a == 0 || !r.overlaps(self.clip()) { return; }
+        ref self.imageQuad(texture, [vec2(r.x, r.y), vec2(r.right(), r.y), vec2(r.right(), r.bottom()), vec2(r.x, r.bottom())],
+            [uv0, vec2(uv1.x, uv0.y), uv1, vec2(uv0.x, uv1.y)], tint);
+    }
+
+    // imageQuad draws texture over any four corners p (in order around the
+    // quad), corner k showing uv[k] (ImGui's AddImageQuad): a turned,
+    // mirrored or sheared picture.
+    fn imageQuad(ref self, int texture, [4]vec2 p, [4]vec2 uv, Rgba8 tint) {
+        if tint.a == 0 { return; }
+        let lo = vec2(min(min(p[0].x, p[1].x), min(p[2].x, p[3].x)), min(min(p[0].y, p[1].y), min(p[2].y, p[3].y)));
+        let hi = vec2(max(max(p[0].x, p[1].x), max(p[2].x, p[3].x)), max(max(p[0].y, p[1].y), max(p[2].y, p[3].y)));
+        if !Rect.new(lo.x, lo.y, hi.x - lo.x, hi.y - lo.y).overlaps(self.clip()) { return; }
         let b = ref self.reserve(6, texture);
         let at = self.vertices.len();
-        ref self.vertices.push(vtx(r.x, r.y, uv0.x, uv0.y, tint));
-        ref self.vertices.push(vtx(r.right(), r.y, uv1.x, uv0.y, tint));
-        ref self.vertices.push(vtx(r.right(), r.bottom(), uv1.x, uv1.y, tint));
-        ref self.vertices.push(vtx(r.x, r.bottom(), uv0.x, uv1.y, tint));
+        for k in 0..4 { ref self.vertices.push(vtx(p[k].x, p[k].y, uv[k].x, uv[k].y, tint)); }
         ref self.indices.push(b);
         ref self.indices.push(b + 1);
         ref self.indices.push(b + 2);

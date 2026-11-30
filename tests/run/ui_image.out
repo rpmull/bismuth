@@ -6,3 +6,4 @@ right half, tinted: 62,66,0 128,128,128
 missing texture 9 left the background: 0,0,0
 image button clicks: 1
 render without the map: image area 0,0,0
+mirrored quad corners: 0,255,0 255,0,0 255,255,255 0,0,255

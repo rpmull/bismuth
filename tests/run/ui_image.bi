@@ -68,4 +68,12 @@ fn main() {
     var plain = image.Image.new(200, 120);
     gui.render(d, ref plain);
     print("render without the map: image area {px(plain, x0 + 20, y0 + 20)}");
+    // drawImageQuad: corner k shows uv[k], here the checker mirrored left to right
+    gui.beginFrame(200, 120);
+    gui.drawImageQuad(7, [vec2(10.0, 10.0), vec2(50.0, 10.0), vec2(50.0, 50.0), vec2(10.0, 50.0)],
+        [vec2(1.0, 0.0), vec2(0.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 1.0)]);
+    let dq = gui.endFrame();
+    var quad = image.Image.new(200, 120);
+    gui.renderWith(dq, m, ref quad);
+    print("mirrored quad corners: {px(quad, 10, 10)} {px(quad, 49, 10)} {px(quad, 10, 49)} {px(quad, 49, 49)}");
 }

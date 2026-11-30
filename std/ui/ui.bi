@@ -939,6 +939,12 @@ impl Ui {
         ref self.s.drawImage(texture, r, uv0, uv1, tint);
     }
 
+    // drawImageQuad draws texture over the four corners p (in order around
+    // the quad), corner k showing uv[k]: a turned or mirrored picture.
+    fn drawImageQuad(view self, int texture, [4]vec2 p, [4]vec2 uv, Rgba8 tint = rgba(255, 255, 255, 255)) {
+        ref self.s.drawImageQuad(texture, p, uv, tint);
+    }
+
     // drawText draws a line of text with its top-left corner at (x, y).
     fn drawText(view self, f32 x, f32 y, str text, Rgba8 c) { ref self.s.drawText(x, y, text, c); }
 
