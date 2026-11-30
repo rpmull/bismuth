@@ -1,5 +1,6 @@
 // std.ui radio buttons: radioButton reports a click and draws the active
-// choice filled; radioInt moves an int to the clicked choice.
+// choice filled; radioInt moves an int to the clicked choice. Also
+// tabItem's select, which picks a tab as a click does.
 import std.ui;
 import std.window;
 
@@ -38,4 +39,15 @@ fn main() {
     click(gui, at[0]);
     frame(gui, ref mode, ref at);
     print("clicked Setup again: mode {mode}");
+    // tabItem(select: true) shows that tab from the next frame
+    var List<str> shownTabs = List<str>();
+    for k in 0..3 {
+        gui.beginFrame(300, 120);
+        gui.beginTabBar("tabs");
+        if gui.tabItem("TileSet") { ref shownTabs.push("TileSet"); }
+        if gui.tabItem("TileMap", k == 0) { ref shownTabs.push("TileMap"); }
+        gui.endTabBar();
+        gui.endFrame();
+    }
+    print("tabs shown: {shownTabs}");
 }

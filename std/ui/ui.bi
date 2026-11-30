@@ -203,7 +203,7 @@ impl Ui {
     //     if gui.tabItem("World") { gui.label("..."); }
     //     gui.endTabBar();
     fn beginTabBar(view self, str label) { ref self.s.beginTabBar(label); }
-    fn tabItem(view self, str label) : bool { ref self.s.tabItem(label) }
+    fn tabItem(view self, str label, bool select = false) : bool { ref self.s.tabItem(label, select) }
     fn endTabBar(view self) { ref self.s.endTabBar(); }
 
     fn endWindow(view self) { ref self.s.endWindow(); }
