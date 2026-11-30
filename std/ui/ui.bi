@@ -324,6 +324,15 @@ impl Ui {
     // checkbox flips value when clicked, and reports whether it did.
     fn checkbox(view self, str label, ref bool value) : bool { ref self.s.checkbox(label, ref value) }
 
+    // radioButton shows one choice of several, filled while active, and
+    // reports a click; radioInt sets value to choice when clicked.
+    fn radioButton(view self, str label, bool active) : bool { ref self.s.radioButton(label, active) }
+    fn radioInt(view self, str label, ref int value, int choice) : bool {
+        let clicked = ref self.s.radioButton(label, value == choice);
+        if clicked { value = choice; }
+        clicked
+    }
+
     // sliderInt sets value from lo to hi while dragged, and reports
     // whether it changed this frame.
     fn sliderInt(view self, str label, ref int value, int lo, int hi) : bool { ref self.s.sliderInt(label, ref value, lo, hi) }
