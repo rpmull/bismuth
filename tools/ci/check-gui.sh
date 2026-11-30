@@ -238,6 +238,17 @@ case "$(uname -s)" in
     else
       bad "tests/gui/cursor_windows.bi does not build"
     fi
+    if "$bic" build --no-lint -o "$out/wait.exe" tests/gui/wait_windows.bi; then
+      got=$("$out/wait.exe" | tr -d '\r')
+      if [ "$got" = "$(tr -d '\r' < tests/gui/wait_windows.out)" ]; then
+        ok "tests/gui/wait_windows.bi"
+      else
+        bad "tests/gui/wait_windows.bi: output differs"
+        diff <(tr -d '\r' < tests/gui/wait_windows.out) <(echo "$got")
+      fi
+    else
+      bad "tests/gui/wait_windows.bi does not build"
+    fi
     if "$bic" build --no-lint -o "$out/scale.exe" tests/gui/scale_windows.bi; then
       got=$("$out/scale.exe" 2>&1 | tr -d '\r')
       if [ "$got" = "$(tr -d '\r' < tests/gui/scale_windows.out)" ]; then
