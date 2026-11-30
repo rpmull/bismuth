@@ -1046,7 +1046,7 @@ impl Interpreter {
                 return false;
             }
             if op == ir.OP_STORE { return true; }
-        } else if op == ir.OP_COPY {
+        } else if op == ir.OP_COPY || op == ir.OP_BITCAST {
             let x = f.vArgs[v][0];
             lo = fr.vals[x];
             hi = hiOf(fr, x);

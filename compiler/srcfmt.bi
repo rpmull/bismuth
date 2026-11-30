@@ -244,7 +244,7 @@ fn isHeader(view str text) : bool {
 fn continues(view LineInfo prev, view LineInfo ln) : bool {
     // `.other` or `.Ok(v)` after a line that ended a statement or opened a
     // block is an enum variant starting the next one, not a method chain
-    if ln.first == "." && (prev.last == ";" || prev.last == "\{" || prev.last == "\}") { return false; }
+    if ln.first == "." && (prev.last == ";" || prev.last == "\{" || prev.last == "\}" || prev.last == ",") { return false; }
     if contStart(ln.first) { return true; }
     if contEnd(prev.last) {
         // `x?` at the end of a statement-less line is a try, not a ternary;

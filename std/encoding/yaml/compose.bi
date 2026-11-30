@@ -289,7 +289,9 @@ impl Doc {
     // entries lists a mapping's key and value nodes with merge keys
     // applied: the merged mappings' entries first, then the mapping's own,
     // which win over merged ones with the same key (kept where it was).
-    fn entries(view self, int ix) : List<int> {
+    fn entries(view self, int ix) : List<int> { self.entriesDepth(ix, 0) }
+
+    priv fn entriesDepth(view self, int ix, int depth) : List<int> {
         let n = self.nodes[ix];
         var out = List<int>();
         var hasMerge = false;
@@ -313,12 +315,12 @@ impl Doc {
                 let v = self.kid(ix, i + 1);
                 let vn = self.nodes[v];
                 if vn.kind == NK_MAP {
-                    self.mergeInto(ref out, v, 0);
+                    self.mergeInto(ref out, v, depth + 1);
                 } else if vn.kind == NK_SEQ {
                     var j = 0;
                     while j < vn.count {
                         let m = self.kid(v, j);
-                        if self.nodes[m].kind == NK_MAP { self.mergeInto(ref out, m, 0); }
+                        if self.nodes[m].kind == NK_MAP { self.mergeInto(ref out, m, depth + 1); }
                         j += 1;
                     }
                 }
@@ -345,7 +347,7 @@ impl Doc {
 
     priv fn mergeInto(view self, ref List<int> out, int m, int depth) {
         if depth > 64 { return; }
-        let es = self.entries(m);
+        let es = self.entriesDepth(m, depth);
         var i = 0;
         while i + 1 < es.len {
             if self.findKey(out, es[i]) < 0 {

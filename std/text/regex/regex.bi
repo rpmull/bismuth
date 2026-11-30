@@ -2030,6 +2030,7 @@ fn expandInto(view Captures c, view str t, ref StrBuf b) {
             i += 1;
             continue;
         }
+        if name.isEmpty() { continue; }
         let num = name.parseInt();
         let isNum = name.byteAt(0) >= 48 && name.byteAt(0) <= 57;
         let m = isNum ? c.get(num.or(-1)) : c.name(name);

@@ -84,7 +84,7 @@ fn arm64Command(view str exe, ref bool ok) : List<str> {
 
 // tempDir makes a new empty directory for a test (t.TempDir).
 fn tempDir(view t.T tt) : str {
-    let base0 = os.env("TMPDIR") ?? "";
+    let base0 = os.env("TMPDIR") ?? os.env("TEMP") ?? os.env("TMP") ?? "";
     var base = base0;
     if base == "" { base = "/tmp"; }
     let root = "{base}/bitest-{os.pid()}";

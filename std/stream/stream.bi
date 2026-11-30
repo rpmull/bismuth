@@ -33,8 +33,9 @@ async fn forwardTask<I, T>(I it, Sender<T> to) : int { forward(mem.take(it), to)
 // come, on a channel that closes when every source has ended.
 fn merge<I, T>(List<I> sources, int capacity = 64) : Chan<T> {
     let out = Chan<T>.new(capacity);
+    let tx = out.sender();
     for s in sources {
-        let t = spawn forwardTask(s, out.sender());
+        let t = spawn forwardTask(s, tx.clone());
         t.detach();
     }
     out
@@ -70,9 +71,8 @@ async fn reorder<U>(Chan<Indexed<U>> from, Sender<U> to) {
     for x in from {
         ref pending.set(x.i, x.v);
         loop {
-            let v = pending.get(want);
+            let v = ref pending.remove(want);
             if v == null { break; }
-            ref pending.remove(want);
             if !to.send(v) { return; }
             want += 1;
         }
@@ -159,6 +159,15 @@ impl LengthCodec {
 
     // write writes data as one frame.
     async fn write(view self, view net.Stream s, view List<u8> data) : void ! net.NetError {
+        if self.prefixBytes != 1 && self.prefixBytes != 2 && self.prefixBytes != 4 && self.prefixBytes != 8 {
+            return net.NetError.Io("invalid prefix length {self.prefixBytes}");
+        }
+        if self.prefixBytes < 8 {
+            let maxPrefix = (1 << (8 * self.prefixBytes)) - 1;
+            if data.len() > maxPrefix {
+                return net.NetError.Io("frame of {data.len()} bytes does not fit in {self.prefixBytes} prefix bytes");
+            }
+        }
         if data.len() > self.maxFrame { return net.NetError.Io("frame of {data.len()} bytes is over the limit of {self.maxFrame}"); }
         var out = List<u8>();
         ref out.reserve(self.prefixBytes + data.len());
@@ -287,21 +296,26 @@ impl<I> ChunkReader<I> {
 
     // read returns up to max bytes, waiting for some; empty at the end.
     fn read(ref self, int max = 65536) : List<u8> {
-        var out = List<u8>();
-        if !ref self.fill() { return out; }
+        if max <= 0 || !ref self.fill() { return List<u8>(); }
         let n = min(max, self.buf.len() - self.pos);
-        ref out.append(self.buf.sub(self.pos, self.pos + n).toList());
+        let start = self.pos;
         self.pos += n;
-        out
+        self.buf.sub(start, start + n).toList()
     }
 
     // readExact returns exactly n bytes, or null if the stream ends first.
     fn readExact(ref self, int n) : List<u8>? {
-        var out = List<u8>();
+        if n <= 0 { return List<u8>(); }
+        var out = List<u8>.withCapacity(n);
         while out.len() < n {
             if !ref self.fill() { return null; }
             let k = min(n - out.len(), self.buf.len() - self.pos);
-            ref out.append(self.buf.sub(self.pos, self.pos + k).toList());
+            unsafe {
+                let dst = mem.offset(out.asSlice().data(), out.len());
+                let src = mem.offset(self.buf.asSlice().data(), self.pos);
+                core.memcpy(dst, src, k);
+                mem.write(mem.addr(out), 0, List<u8>.fromRaw(out.asSlice().data(), out.len() + k, out.capacity()));
+            }
             self.pos += k;
         }
         out
@@ -312,16 +326,27 @@ impl<I> ChunkReader<I> {
         var b = StrBuf.new();
         var any = false;
         loop {
-            if !ref self.fill() { return any ? b.str() : null; }
+            if !ref self.fill() { return any ? ref b.take() : null; }
             any = true;
-            let c = self.buf[self.pos];
-            self.pos += 1;
-            if c == u8(10) {
-                var s = b.str();
-                if s.endsWith("\r") { s = s.sub(0, s.len() - 1); }
-                return s;
+            let n = self.buf.len();
+            let p = self.buf.asSlice().data();
+            var i = self.pos;
+            while i < n && self.buf[i] != u8(10) {
+                i += 1;
             }
-            ref b.writeByte(c);
+            if i > self.pos {
+                unsafe {
+                    ref b.writeBytes(mem.offset(p, self.pos), i - self.pos);
+                }
+            }
+            if i < n {
+                self.pos = i + 1;
+                if b.len() > 0 && b.byteAt(b.len() - 1) == u8(13) {
+                    ref b.truncate(b.len() - 1);
+                }
+                return ref b.take();
+            }
+            self.pos = n;
         }
     }
 

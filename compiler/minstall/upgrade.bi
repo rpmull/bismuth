@@ -580,7 +580,7 @@ fn quote(view str s) : str {
 // would land outside it.
 fn safeJoin(view str dir, view str name0, ref str err) : str {
     let name = fpath.fromSlash(name0);
-    if fpath.isAbs(name) || fpath.volumeName(name) != "" {
+    if fpath.isAbs(name) || fpath.volumeName(name) != "" || name0.startsWith("/") || name0.startsWith("\\") {
         err = "archive member {quote(name)} is an absolute path";
         return "";
     }

@@ -294,19 +294,21 @@ fn rqPut(*Worker w, *Fiber f) unsafe {
 // rqSpill moves the older half of a full queue and f to the global queue.
 fn rqSpill(*Worker w, int h, int t, *Fiber f) : bool unsafe {
     let n = (t - h) / 2;
-    var first = mem.null<Fiber>();
-    var last = mem.null<Fiber>();
+    var [128]*Fiber batch;
     var i = 0;
     while i < n {
-        let g = bitsFiber(core.atomicLoad(mem.offset(w[0].rq, (h + i) % RT_RQ)));
-        if mem.isNull(first) { first = g; } else { last[0].link = g; }
-        last = g;
+        batch[i] = bitsFiber(core.atomicLoad(mem.offset(w[0].rq, (h + i) % RT_RQ)));
         i += 1;
     }
     if !core.atomicCas(mem.addr(w[0].rqHead), h, h + n) { return false; }
-    last[0].link = f;
+    i = 0;
+    while i + 1 < n {
+        batch[i][0].link = batch[i + 1];
+        i += 1;
+    }
+    batch[n - 1][0].link = f;
     f[0].link = mem.null<Fiber>();
-    gPutList(first, f, n + 1);
+    gPutList(batch[0], f, n + 1);
     true
 }
 
@@ -1176,11 +1178,15 @@ fn waitqPush(*WaitQ q, *Waiter w) unsafe {
     w[0].linked = 1;
 }
 
-fn waitqRemove(*WaitQ q, *Waiter w) unsafe {
-    if w[0].linked == 0 { return; }
+fn waitqUnlink(*WaitQ q, *Waiter w) unsafe {
     if mem.isNull(w[0].prev) { q[0].head = w[0].next; } else { w[0].prev[0].next = w[0].next; }
     if mem.isNull(w[0].next) { q[0].tail = w[0].prev; } else { w[0].next[0].prev = w[0].prev; }
-    w[0].linked = 0;
+}
+
+fn waitqRemove(*WaitQ q, *Waiter w) unsafe {
+    if core.atomicLoad(mem.addr(w[0].linked)) == 0 { return; }
+    waitqUnlink(q, w);
+    core.atomicStore(mem.addr(w[0].linked), 0);
 }
 
 // waitqWakeOne wakes the first waiter that is still waiting; false if
@@ -1188,8 +1194,10 @@ fn waitqRemove(*WaitQ q, *Waiter w) unsafe {
 fn waitqWakeOne(*WaitQ q, int reason) : bool unsafe {
     while !mem.isNull(q[0].head) {
         let w = q[0].head;
-        waitqRemove(q, w);
-        if parkerWake(w[0].p, reason) { return true; }
+        waitqUnlink(q, w);
+        let woke = parkerWake(w[0].p, reason);
+        core.atomicStore(mem.addr(w[0].linked), 0);
+        if woke { return true; }
     }
     false
 }
@@ -1197,8 +1205,9 @@ fn waitqWakeOne(*WaitQ q, int reason) : bool unsafe {
 fn waitqWakeAll(*WaitQ q, int reason) unsafe {
     while !mem.isNull(q[0].head) {
         let w = q[0].head;
-        waitqRemove(q, w);
+        waitqUnlink(q, w);
         parkerWake(w[0].p, reason);
+        core.atomicStore(mem.addr(w[0].linked), 0);
     }
 }
 
@@ -1209,8 +1218,9 @@ fn waitqWakeAll(*WaitQ q, int reason) unsafe {
 fn waitqWakeAllAway(*WaitQ q, int reason) unsafe {
     while !mem.isNull(q[0].head) {
         let w = q[0].head;
-        waitqRemove(q, w);
+        waitqUnlink(q, w);
         parkerWakeAs(w[0].p, reason, false);
+        core.atomicStore(mem.addr(w[0].linked), 0);
     }
 }
 
@@ -1862,7 +1872,7 @@ fn waitIoUnless(int fd, bool write, int deadline, *int closing) : int unsafe {
     core.atomicAdd(iw, 1);
     let r = parkerWait(mem.addr(p), mem.addr(pd[0].lock), deadline, true);
     core.atomicAdd(iw, -1);
-    if wt.linked != 0 {
+    if core.atomicLoad(mem.addr(wt.linked)) != 0 {
         spinLock(mem.addr(pd[0].lock));
         waitqRemove(q, mem.addr(wt));
         spinUnlock(mem.addr(pd[0].lock));
@@ -1912,14 +1922,19 @@ fn waitIoSeq(int d, bool write, int seq, int deadline, *int closing) : int unsaf
         return WAKE_OK;
     }
     if write { pd[0].wready = 0; } else { pd[0].rready = 0; }
+    let fd = pd[0].fd;
     // the poller may hold an event it has not reported yet (no worker is
     // in it): one look at the descriptor saves parking for it. A worker
     // blocked in the poller reports every event as it comes, so then the
     // look (a system call) is skipped.
     spinUnlock(mem.addr(pd[0].lock));
-    if core.atomicLoad(mem.addr(sched()[0].pollBlocked)) == 0 && pollNow(pd[0].fd, write) { return WAKE_OK; }
+    if core.atomicLoad(mem.addr(sched()[0].pollBlocked)) == 0 && pollNow(fd, write) { return WAKE_OK; }
     spinLock(mem.addr(pd[0].lock));
-    if (write ? pd[0].wseq : pd[0].rseq) != seq || pd[0].registered == 0 {
+    if pd[0].registered == 0 || (!mem.isNull(closing) && (core.atomicLoad(closing) & 1) != 0) {
+        spinUnlock(mem.addr(pd[0].lock));
+        return WAKE_CLOSED;
+    }
+    if (write ? pd[0].wseq : pd[0].rseq) != seq {
         spinUnlock(mem.addr(pd[0].lock));
         return WAKE_OK;
     }
@@ -1934,7 +1949,7 @@ fn waitIoSeq(int d, bool write, int seq, int deadline, *int closing) : int unsaf
     core.atomicAdd(iw, 1);
     let r = parkerWait(mem.addr(p), mem.addr(pd[0].lock), deadline, true);
     core.atomicAdd(iw, -1);
-    if wt.linked != 0 {
+    if core.atomicLoad(mem.addr(wt.linked)) != 0 {
         spinLock(mem.addr(pd[0].lock));
         waitqRemove(q, mem.addr(wt));
         spinUnlock(mem.addr(pd[0].lock));

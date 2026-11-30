@@ -563,8 +563,15 @@ fn checkAssign(ref checker.Checker c, int v) {
     let lt = cexpr.check(ref c, l, -1);
     let id = cnarrow.unparen(c, l);
     if id >= 0 && c.tr.kind[id] == ast.N_NAME && op == lexer.P_ASSIGN && c.nSym[id] >= 0 && c.syNarrowOf[c.nSym[id]] >= 0 {
+        let root = c.syNarrowOf[c.nSym[id]];
         cnarrow.assignNarrowed(ref c, v, id);
-        addLamLink(ref c, c.syNarrowOf[c.nSym[id]], r);
+        checkIterChange(ref c, l, v, true);
+        cexpr.storeCheck(ref c, r, root, v, c.syType[root]);
+        addLamLink(ref c, root, r);
+        if ls >= 0 {
+            c.sySlice[ls] = slicedList(c, r, 0);
+            noMoveRoot(ref c, c.sySlice[ls]);
+        }
         return;
     }
     requireMutable(ref c, l, v);

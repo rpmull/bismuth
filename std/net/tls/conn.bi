@@ -250,8 +250,9 @@ impl Conn {
         self.inUsed = need;
         let outer = int(p[0]);
         // TLS 1.3 never protects change_cipher_spec, and a peer that fails
-        // early may send a plaintext alert
-        let protect = self.rd.active() && !(self.rd.mode == MODE_TLS13 && (outer == CT_CHANGE_CIPHER_SPEC || outer == CT_ALERT));
+        // during the handshake may send a plaintext alert; once the handshake
+        // is done, every alert must be protected.
+        let protect = self.rd.active() && !(self.rd.mode == MODE_TLS13 && !self.done && (outer == CT_CHANGE_CIPHER_SPEC || outer == CT_ALERT));
         if !protect {
             if self.rd.mode == MODE_TLS13 && outer != CT_APPLICATION_DATA && outer != CT_CHANGE_CIPHER_SPEC && outer != CT_ALERT {
                 return ref self.fail(ALERT_UNEXPECTED_MESSAGE, "an unprotected record of type {outer}");

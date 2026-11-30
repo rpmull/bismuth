@@ -581,8 +581,11 @@ fn assignStmt(ref lower.Lower L, int v) {
     let mk = stmtBegin(ref L);
     if op == 32 {
         if ref L.isAgg(lt) {
+            argsBegin(ref L);
             let src = lexpr.ownedPtr(ref L, rhs);
+            pendingArg(ref L, src, lt);
             let dst = lexpr.addrOf(ref L, lhs);
+            argsEnd(ref L);
             replaceAt(ref L, dst, src, lt);
         } else {
             let val = lexpr.scalar(ref L, rhs);
@@ -596,11 +599,16 @@ fn assignStmt(ref lower.Lower L, int v) {
     if fi >= 0 {
         // an operator method for op=
         let dst = lexpr.addrOf(ref L, lhs);
+        argsBegin(ref L);
         var recv = dst;
-        if L.c.tr.c[L.c.fiDecl[fi]] == ast.M_VALUE { recv = lexpr.copyValue(ref L, dst, lt); }
+        if L.c.tr.c[L.c.fiDecl[fi]] == ast.M_VALUE {
+            recv = lexpr.copyValue(ref L, dst, lt);
+            pendingArg(ref L, recv, lt);
+        }
         var args = List<int>();
         ref args.push(recv);
         ref args.push(lexpr.argVal(ref L, rhs, L.c.fiPTypes[fi][0], L.c.fiPTypes[fi][1]));
+        argsEnd(ref L);
         let res = lcall.callFiVals(ref L, fi, args);
         if ref L.isAgg(lt) { replaceAt(ref L, dst, res.v, lt); } else { ref L.store(dst, res.v); }
         stmtEnd(ref L, mk, false);
@@ -622,9 +630,16 @@ fn replaceAt(ref lower.Lower L, int dst, int src, int t) {
     let s = ref L.sizeOf(t);
     if L.c.ty.kind[t] == types.T_STRUCT && L.c.ty.sPoly[L.c.ty.info[t]] {
         if ref L.c.needsDrop(t) { lcall.callGlue(ref L, "dropx", t, dst); }
+        let curVt = ref L.load(ir.PTR, dst);
+        let z = ref L.iconst(ir.PTR, 0);
+        let isNull = icmp(ref L, ir.PRED_EQ, curVt, z);
+        let srcVt = ref L.load(ir.PTR, src);
+        let nextVt = ref L.emit3(ir.OP_SELECT, ir.PTR, isNull, srcVt, curVt);
+        ref L.store(dst, nextVt);
         let d8 = ref L.ptrAdd(dst, 8);
         let s8 = ref L.ptrAdd(src, 8);
         ref L.memcpy(d8, s8, s - 8);
+        forgetMoved(ref L, dst);
         return;
     }
     lexpr.dropAt(ref L, dst, t);
@@ -1278,6 +1293,7 @@ fn parFor(ref lower.Lower L, int v) {
         let slot = localSlot(ref L, rs);
         addDrop(ref L, slot, L.c.syType[rs]);
     }
+    pushFrame(ref L, lower.FR_SCOPE);
     let envP = ref L.alloca(envSize, 8);
     i = 0;
     while i < caps.len() {
@@ -1317,9 +1333,7 @@ fn parFor(ref lower.Lower L, int v) {
             stmtEnd(ref L, mk, false);
         } else if how == cstmt.HOW_ARRAY {
             let x = if i == 0 { L.c.tr.a[v] } else { L.c.tr.a[it] };
-            let mk = stmtBegin(ref L);
-            let coll = lexpr.placePtr(ref L, x);
-            stmtEnd(ref L, mk, false);
+            let coll = forColl(ref L, x);
             let cp = envAt(ref L, envP, collOff);
             ref L.store(cp, coll);
             n = ref L.i64(L.c.ty.n[L.c.tyOf(x)]);
@@ -1428,6 +1442,7 @@ fn parFor(ref lower.Lower L, int v) {
         lcall.heapCall(ref L, free, fargs);
         i += 1;
     }
+    runActions(ref L, popFrame(ref L));
 }
 
 fn toI64(ref lower.Lower L, int v, int t) : int {

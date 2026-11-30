@@ -80,7 +80,6 @@ impl<T> Set<T> {
     // add inserts x; it reports whether x was new (false: already present,
     // and x is dropped).
     fn add(ref self, T x) : bool unsafe {
-        if self.findSlot(x) >= 0 { return false; }
         if (self.count + self.tombs + 1) * 4 > self.cap * 3 {
             // mostly tombstones: rehash in place; else grow
             var nc = self.cap;
@@ -88,7 +87,26 @@ impl<T> Set<T> {
             if nc < 8 { nc = 8; }
             ref self.rehash(nc);
         }
-        ref self.insertRaw(mem.take(x));
+        let mask = self.cap - 1;
+        var i = int(u64.wrap(core.hash(x)) & u64(mask));
+        var spare = -1;
+        loop {
+            let u = self.used[i];
+            if u == 0 { break; }
+            if u == 1 {
+                if self.ks[i] == x { return false; }
+            } else if spare < 0 {
+                spare = i;
+            }
+            i = (i + 1) & mask;
+        }
+        if spare >= 0 {
+            i = spare;
+            self.tombs -= 1;
+        }
+        mem.write(self.ks, i, mem.take(x));
+        self.used[i] = 1;
+        self.count += 1;
         true
     }
 
@@ -121,7 +139,11 @@ impl<T> Set<T> {
     // intersect is a new set of the elements in both.
     fn intersect(view self, view Set<T> other) : Set<T> {
         var r = Set<T>.new();
-        for x in self { if other.has(x) { ref r.add(x); } }
+        if self.count <= other.count {
+            for x in self { if other.has(x) { ref r.add(x); } }
+        } else {
+            for x in other { if self.has(x) { ref r.add(x); } }
+        }
         r
     }
 
@@ -149,7 +171,11 @@ impl<T> Set<T> {
     fn isSuperset(view self, view Set<T> other) : bool { other.isSubset(self) }
 
     fn isDisjoint(view self, view Set<T> other) : bool {
-        for x in self { if other.has(x) { return false; } }
+        if self.count <= other.count {
+            for x in self { if other.has(x) { return false; } }
+        } else {
+            for x in other { if self.has(x) { return false; } }
+        }
         true
     }
 
@@ -169,6 +195,13 @@ impl<T> Set<T> {
     fn iter(view self) : SetIter<T> { SetIter<T> { ks: self.ks, used: self.used, cap: self.cap, i: 0 } }
 
     fn clear(ref self) unsafe {
+        if self.cap == 0 { return; }
+        if !mem.needsDrop<T>() {
+            core.memset(self.used, 0, self.cap);
+            self.count = 0;
+            self.tombs = 0;
+            return;
+        }
         var i = 0;
         while i < self.cap {
             if self.used[i] == 1 { mem.drop(self.ks, i); }
@@ -180,10 +213,12 @@ impl<T> Set<T> {
     }
 
     fn drop(ref self) unsafe {
-        var i = 0;
-        while i < self.cap {
-            if self.used[i] == 1 { mem.drop(self.ks, i); }
-            i += 1;
+        if mem.needsDrop<T>() {
+            var i = 0;
+            while i < self.cap {
+                if self.used[i] == 1 { mem.drop(self.ks, i); }
+                i += 1;
+            }
         }
         mem.free(self.ks);
         mem.free(self.used);

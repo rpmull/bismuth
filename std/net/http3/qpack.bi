@@ -150,7 +150,9 @@ fn getInt(ref tls.Rd r, int n) : int ! QpackError {
         if r.isEmpty() { return QpackError.Malformed("a truncated integer"); }
         let b = ref r.get8();
         if shift > 56 { return QpackError.Malformed("an integer too large"); }
-        v += (b & 127) << shift;
+        let add = u64(b & 127) << u64(shift);
+        if u64(v) > u64(int.max) - add { return QpackError.Malformed("an integer too large"); }
+        v = int(u64(v) + add);
         shift += 7;
         if (b & 128) == 0 { return v; }
     }
@@ -306,7 +308,10 @@ struct Decoder {
         if (b & 0x80) != 0 {
             // Insert With Name Reference: 1Txxxxxx, then the value
             let isStatic = (b & 0x40) != 0;
-            let idx = match getInt(ref probe, 6) { Ok(v) => v, Err(e) => { return false; } };
+            let idx = match getInt(ref probe, 6) {
+                Ok(v) => v,
+                Err(e) => { return probe.bad || isTruncated(e) ? false : e; },
+            };
             if probe.bad { return false; }
             let value = match getString(ref probe, 7, self.maxFieldSection) {
                 Ok(v) => v,
@@ -331,14 +336,20 @@ struct Decoder {
             ref self.insert(Entry { name: name, value: value })?;
         } else if (b & 0x20) != 0 {
             // Set Dynamic Table Capacity: 001xxxxx
-            let cap = match getInt(ref probe, 5) { Ok(v) => v, Err(e) => { return false; } };
+            let cap = match getInt(ref probe, 5) {
+                Ok(v) => v,
+                Err(e) => { return probe.bad || isTruncated(e) ? false : e; },
+            };
             if probe.bad { return false; }
             if cap > self.maxCapacity { return QpackError.Malformed("table capacity {cap} over {self.maxCapacity}"); }
             self.capacity = cap;
             ref self.evictTo(cap)?;
         } else {
             // Duplicate: 000xxxxx
-            let idx = match getInt(ref probe, 5) { Ok(v) => v, Err(e) => { return false; } };
+            let idx = match getInt(ref probe, 5) {
+                Ok(v) => v,
+                Err(e) => { return probe.bad || isTruncated(e) ? false : e; },
+            };
             if probe.bad { return false; }
             let e = self.entry(self.inserts - 1 - idx)?;
             ref self.insert(e)?;

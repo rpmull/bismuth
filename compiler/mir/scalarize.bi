@@ -161,6 +161,8 @@ fn scalarize(ref ir.Func f) {
                     l = f.vArgs[v][0];
                 } else if op == ir.OP_COPY {
                     l = laneOf(ref f, ref ls, f.vArgs[v][0], k);
+                } else if op == ir.OP_BITCAST {
+                    l = ref f.newValue1(ir.OP_BITCAST, et, laneOf(ref f, ref ls, f.vArgs[v][0], k));
                 } else if op == ir.OP_UNDEF {
                     l = ref f.newValue0(ir.OP_UNDEF, et);
                 } else if op == ir.OP_LOAD {

@@ -723,6 +723,8 @@ fn arrayLitExpr(ref lower.Lower L, int a) : lower.Lval {
         }
         let lst = callFiVals(ref L, listNew, newArgs).v;
         let push = L.c.nInst2.get(a);
+        lstmt.argsBegin(ref L);
+        lstmt.pendingArg(ref L, lst, L.c.tyOf(a));
         var i = 0;
         while i < L.c.tr.count(a) {
             let el = L.c.tr.kid(a, i);
@@ -732,17 +734,22 @@ fn arrayLitExpr(ref lower.Lower L, int a) : lower.Lval {
             callFiVals(ref L, push, args);
             i += 1;
         }
+        lstmt.argsEnd(ref L);
         return owned(lst);
     }
     let at = L.c.tyOf(a);
     let tmp = ref L.allocaT(at);
-    let es = ref L.sizeOf(L.c.ty.elem[at]);
+    let et = L.c.ty.elem[at];
+    let es = ref L.sizeOf(et);
+    lstmt.argsBegin(ref L);
     var i = 0;
     while i < L.c.tr.count(a) {
         let p = ref L.ptrAdd(tmp, i * es);
         lexpr.storeMove(ref L, p, L.c.tr.kid(a, i));
+        lstmt.pendingArg(ref L, p, et);
         i += 1;
     }
+    lstmt.argsEnd(ref L);
     owned(tmp)
 }
 
@@ -1181,23 +1188,25 @@ fn conversionExpr(ref lower.Lower L, int call) : lower.Lval {
     }
     if ref L.isAgg(from) || ref L.isAgg(to) { return lexpr.expr(ref L, x); }
     let v = lexpr.scalar(ref L, x);
-    if L.c.ty.kind[to] == types.T_RANGED {
-        let base = L.c.ty.numBase(L.c.ty.elem[to]);
-        let cv = lexpr.numCast(ref L, v, from, base);
-        return scal(lexpr.rangedCheck(ref L, to, cv, base));
-    }
+    let isRanged = L.c.ty.kind[to] == types.T_RANGED;
     var tb = L.c.ty.numBase(to);
     var fb = L.c.ty.numBase(from);
     if L.checks && L.c.ty.isInt(tb) && (L.c.ty.isNumeric(fb) || fb == types.K_CHAR || fb == types.K_BOOL) && !widens(fb, tb) {
-        convCheck(ref L, v, fb, tb, to);
+        convCheck(ref L, v, fb, tb, isRanged ? tb : to);
     }
+    var res = -1;
     if fb == types.K_BOOL {
         let st = ref L.scalarOf(tb);
-        return scal(ref L.emit1(ir.OP_ZEXT, st, v));
+        res = ref L.emit1(ir.OP_ZEXT, st, v);
+    } else {
+        var fb2 = fb;
+        var tb2 = tb;
+        if fb2 == types.K_CHAR { fb2 = types.K_U32; }
+        if tb2 == types.K_CHAR { tb2 = types.K_U32; }
+        res = lexpr.numCast(ref L, v, fb2, tb2);
     }
-    if fb == types.K_CHAR { fb = types.K_U32; }
-    if tb == types.K_CHAR { tb = types.K_U32; }
-    scal(lexpr.numCast(ref L, v, fb, tb))
+    if isRanged { return scal(lexpr.rangedCheck(ref L, to, res, tb)); }
+    scal(res)
 }
 
 // widens reports whether every value of integer type from fits in to.
@@ -1527,20 +1536,32 @@ fn wrapClampCheck(ref lower.Lower L, int call) : lower.Lval {
             inner = conv;
         }
     } else {
+        let toIsU64 = L.c.ty.kind[to] != types.T_RANGED && L.c.ty.kindOf(L.c.ty.numBase(to)) == types.K_U64;
         let w = lstmt.toI64(ref L, v, from);
         if L.c.ty.isSigned(from) || !L.c.ty.isInt(from) {
             let lv = ref L.i64(ilo);
             below = lstmt.icmp(ref L, ir.PRED_SLT, w, lv);
-            let hv = ref L.i64(ihi);
-            above = lstmt.icmp(ref L, ir.PRED_SGT, w, hv);
+            if toIsU64 {
+                above = ref L.iconst(ir.I1, 0);
+            } else {
+                let hv = ref L.i64(ihi);
+                above = lstmt.icmp(ref L, ir.PRED_SGT, w, hv);
+            }
         } else {
             below = ref L.iconst(ir.I1, 0);
             if ilo > 0 {
                 let lv = ref L.i64(ilo);
                 below = lstmt.icmp(ref L, ir.PRED_ULT, w, lv);
             }
-            let hv = ref L.i64(ihi);
-            above = lstmt.icmp(ref L, ir.PRED_UGT, w, hv);
+            if toIsU64 {
+                above = ref L.iconst(ir.I1, 0);
+                ihi = -1;
+            } else if ihi < 0 {
+                above = ref L.iconst(ir.I1, 1);
+            } else {
+                let hv = ref L.i64(ihi);
+                above = lstmt.icmp(ref L, ir.PRED_UGT, w, hv);
+            }
         }
         if b == "clamp" {
             let lv = ref L.i64(ilo);
@@ -2456,17 +2477,21 @@ fn genDrop(ref lower.Lower L, int t, int p) {
         lvirt.genDropExact(ref L, t, p);
     } else if k == types.T_ENUM {
         let tag = ref L.load(ir.I32, p);
-        for vr in L.c.ty.enumVariants(t) {
+        let ei = L.c.ty.info[t];
+        var vi = 0;
+        while vi < L.c.ty.eVariants[ei].len() {
+            let vr = L.c.ty.eVariants[ei][vi];
             let j = variantIf(ref L, tag, vr);
             var i = 0;
-            let fList5 = L.c.ty.vFields[vr];
-            for f in fList5 {
+            while i < L.c.ty.vFields[vr].len() {
+                let f = L.c.ty.vFields[vr][i];
                 let off = ref L.variantFieldOffset(vr, i);
                 let q = ref L.ptrAdd(p, off);
                 lexpr.dropAt(ref L, q, L.c.ty.fType[f]);
                 i += 1;
             }
             ifEnd(ref L, j);
+            vi += 1;
         }
     } else if k == types.T_NULLABLE {
         let has = lstmt.nullHas(ref L, p, t);
@@ -2537,13 +2562,15 @@ fn genCopy(ref lower.Lower L, int t, int dst, int src) {
             return;
         }
         ref L.memcpy(dst, src, s);
-        let fList6 = L.c.ty.sFields[si];
-        for f in fList6 {
+        var fi = 0;
+        while fi < L.c.ty.sFields[si].len() {
+            let f = L.c.ty.sFields[si][fi];
             let ft = L.c.ty.fType[f];
             if ref L.c.needsDrop(ft) {
                 let off = ref L.fieldOffset(t, f);
                 copyAt(ref L, dst, src, off, ft);
             }
+            fi += 1;
         }
     } else if k == types.T_ENUM {
         ref L.memcpy(dst, src, s);

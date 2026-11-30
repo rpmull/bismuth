@@ -544,3 +544,157 @@ fn TestHalve(ref t.T tt) {
     let got = interp.interp(s, "main", [0, 0]);
     if got.err != "" || got.out != want.out { ref tt.errorf("got {h.quote(got.out)} {got.err}, want {h.quote(want.out)}"); }
 }
+
+const VEC_BITCAST_IR = "func @trip(ptr, ptr) void \{
+b0:
+  v0:ptr = Param [0]
+  v1:ptr = Param [1]
+  v2:f32x4 = Load v0
+  v3:ptr = Alloca [16, 16]
+  v4:void = Store v3 v2
+  v5:i32x4 = Load v3
+  v6:i32 = Const [8388608]
+  v7:i32x4 = VSplat v6
+  v8:i32x4 = Add v5 v7
+  v9:void = Store v3 v8
+  v10:f32x4 = Load v3
+  v11:void = Store v1 v10
+  Ret
+\}
+func @main(i64, i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Param [1]
+  v2:f32 = SIToFP v0
+  v3:f32 = SIToFP v1
+  v4:f32 = Const [1.5]
+  v5:f32 = Const [-2.25]
+  v6:f32x4 = VBuild v2 v3 v4 v5
+  v22:ptr = Alloca [16, 16]
+  v23:ptr = Alloca [16, 16]
+  v24:void = Store v22 v6
+  v7:void = Call @trip (ptr, ptr) void v22 v23
+  v25:f32x4 = Load v23
+  v8:i32x4 = Bitcast v25
+  v9:i32 = VExtract [0] v8
+  v10:i32 = VExtract [1] v8
+  v11:i32 = VExtract [2] v8
+  v12:i32 = VExtract [3] v8
+  v13:i64 = ZExt v9
+  v14:i64 = ZExt v10
+  v15:i64 = ZExt v11
+  v16:i64 = ZExt v12
+  v17:i64 = Const [16]
+  v18:i64 = Shl v14 v17
+  v19:i64 = Xor v13 v18
+  v20:i64 = Add v15 v16
+  v21:i64 = Xor v19 v20
+  Ret v21
+\}
+";
+
+// TestSIMDVecBitcast: F32X4 <-> I32X4 stack round-trips forward to OP_BITCAST
+// in GVN, verify/optimize cleanly, scalarize/interp match, and lower in backends.
+fn TestSIMDVecBitcast(ref t.T tt) {
+    let m0 = parse.parseModule(VEC_BITCAST_IR);
+    let e0 = verify.verifyModule(m0);
+    if e0 != "" {
+        ref tt.errorf("invalid IR: {e0}");
+        return;
+    }
+    let want = interp.interp(m0, "main", [3, -5]);
+    if want.err != "" {
+        ref tt.errorf("interp before opt: {want.err}");
+        return;
+    }
+
+    // 1) Run GVN + DSE + DCE and verify @trip eliminates stack round-trip via OP_BITCAST.
+    var cg = opt.newCtx(parse.parseModule(VEC_BITCAST_IR), 2, false);
+    for pname in ["gvn", "dse", "dce"] {
+        let pid = opt.passByName(pname);
+        var i = 0;
+        while i < cg.m.funcs.len() {
+            if opt.defined(cg.m.funcs[i]) {
+                var f = opt.takeFunc(ref cg, i);
+                opt.dispatch(cg, ref f, pid);
+                opt.putFunc(ref cg, i, ref f);
+            }
+            i += 1;
+        }
+    }
+    let eg = verify.verifyModule(cg.m);
+    if eg != "" {
+        ref tt.errorf("invalid IR after gvn+dse+dce: {eg}\n{print.moduleString(cg.m)}");
+        return;
+    }
+    let trip = cg.m.funcs[0];
+    if opt.countOps(trip, [ir.OP_ALLOCA]) != 0 || opt.countOps(trip, [ir.OP_LOAD]) != 1 || opt.countOps(trip, [ir.OP_STORE]) != 1 || opt.countOps(trip, [ir.OP_BITCAST]) < 2 {
+        ref tt.errorf("expected temp alloca eliminated and >=2 bitcasts in @trip:\n{print.funcString(cg.m, trip)}");
+        return;
+    }
+    let gotGvn = interp.interp(cg.m, "main", [3, -5]);
+    if gotGvn.err != "" || gotGvn.r != want.r {
+        ref tt.errorf("gvn interp r={gotGvn.r} err={gotGvn.err}, want r={want.r}");
+        return;
+    }
+
+    // 2) Full -O2 optimization and scalarization equivalence.
+    var mOpt = parse.parseModule(VEC_BITCAST_IR);
+    mOpt.funcs[1].linkage = ir.LINK_EXPORT;
+    var co = opt.newCtx(mem.take(mOpt), 2, false);
+    co.verify = true;
+    let eo = opt.optimizeWith(ref co, 2);
+    if eo != "" {
+        ref tt.errorf("O2 error: {eo}");
+        return;
+    }
+    let gotOpt = interp.interp(co.m, "main", [3, -5]);
+    if gotOpt.err != "" || gotOpt.r != want.r {
+        ref tt.errorf("O2 interp r={gotOpt.r} err={gotOpt.err}, want r={want.r}");
+        return;
+    }
+    var sc = mem.take(co.m);
+    scalarize.scalarizeModule(ref sc);
+    let esc = verify.verifyModule(sc);
+    if esc != "" {
+        ref tt.errorf("invalid IR after scalarize: {esc}");
+        return;
+    }
+    let gotSc = interp.interp(sc, "main", [3, -5]);
+    if gotSc.err != "" || gotSc.r != want.r {
+        ref tt.errorf("scalarized interp r={gotSc.r} err={gotSc.err}, want r={want.r}");
+        return;
+    }
+
+    // 3) Backend compilation / execution check for F32X4 <-> I32X4 OP_BITCAST.
+    for arch in [h.testArch(), "arm64"] {
+        var bm = h.newMod();
+        let bb = ref bm.cmain();
+        let slot = ref bm.alloca(bb, 16, 16);
+        let fv = ref bm.op(bb, ir.OP_VBUILD, ir.F32X4, [
+            ref bm.cf(bb, ir.F32, 1.5),
+            ref bm.cf(bb, ir.F32, -2.25),
+            ref bm.cf(bb, ir.F32, 3.0),
+            ref bm.cf(bb, ir.F32, 0.5)
+        ]);
+        let iv = ref bm.op1(bb, ir.OP_BITCAST, ir.I32X4, fv);
+        let iv2 = ref bm.op2(bb, ir.OP_ADD, ir.I32X4, iv, ref bm.op1(bb, ir.OP_VSPLAT, ir.I32X4, ref bm.ci(bb, ir.I32, 8388608)));
+        let fv2 = ref bm.op1(bb, ir.OP_BITCAST, ir.F32X4, iv2);
+        show(ref bm, bb, slot, iv);
+        show(ref bm, bb, slot, fv2);
+        ref bm.ret(bb, ref bm.ci(bb, ir.I32, 0));
+        let bwant = interp.interp(bm.m, "main", [0, 0]);
+        if bwant.err != "" {
+            ref tt.errorf("{arch} interp: {bwant.err}");
+            continue;
+        }
+        if h.nativeHost(arch) {
+            var bo = h.opts();
+            bo.arch = arch;
+            let bgot = h.run(ref tt, ref bm.m, bo);
+            if bgot.ok && bgot.out != bwant.out {
+                ref tt.errorf("{arch}: got {h.quote(bgot.out)}, want {h.quote(bwant.out)}");
+            }
+        }
+    }
+}

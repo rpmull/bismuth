@@ -252,8 +252,9 @@ fn parseDecimal(view str s) : int? {
     while i < s.len {
         let c = s.byteAt(i);
         if c < 48 || c > 57 { return null; }
-        m = m * 10 + u64(c - 48);
-        if m > 9223372036854775808 { return null; }
+        let d = u64(c - 48);
+        if m > (9223372036854775808 - d) / 10 { return null; }
+        m = m * 10 + d;
         i += 1;
     }
     if !neg && m > 9223372036854775807 { return null; }

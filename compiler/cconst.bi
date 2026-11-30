@@ -197,7 +197,9 @@ fn constEval(ref checker.Checker c, int e) : int {
             if c.cvKind[x] == checker.CV_BOOL { return ref c.constBool(!c.cvB[x]); }
         } else if op == lexer.P_TILDE {
             if c.cvKind[x] == checker.CV_INT {
-                let v = ref c.constInt(c.cvI[x] ^ -1, false);
+                let uns = c.cvU[x] || isU64(c, c.nT[c.tr.a[e]]);
+                let r = c.cvI[x] ^ -1;
+                let v = ref c.constInt(r, uns && r < 0);
                 return wrapTo(ref c, v, e);
             }
         }
@@ -253,6 +255,7 @@ fn constEval(ref checker.Checker c, int e) : int {
             if c.ty.isInt(to) {
                 // a float that does not fit is reported by ccall.conversion
                 if c.cvKind[x] == checker.CV_FLOAT { return ref floatToInt(ref c, c.cvF[x], to); }
+                if c.cvKind[x] == checker.CV_BOOL { return ref c.constInt(c.cvB[x] ? 1 : 0, false); }
                 return ref c.constInt(c.cvI[x], c.cvU[x]);
             }
         }

@@ -99,7 +99,7 @@ fn checkTypes(view ir.Func f, int v) : str {
     let vop = op >= ir.OP_VBUILD && op <= ir.OP_VSHUFFLE;
     if ir.isVec(t) || anyVecArg(f, v) || vop {
         let e = checkVec(f, v);
-        if e != "" || vop || ir.isIntVec(t) || op == ir.OP_VOP { return e; }
+        if e != "" || vop || ir.isIntVec(t) || op == ir.OP_VOP || op == ir.OP_BITCAST { return e; }
     }
     if op == ir.OP_CPUID {
         let e = nArgs(f, v, 2);
@@ -327,6 +327,13 @@ fn checkVec(view ir.Func f, int v) : str {
         if e != "" { return e; }
         if !ir.isInt(f.vType[f.vArgs[v][1]]) { return "{name} of {ir.typeName(t)} by {ir.typeName(f.vType[f.vArgs[v][1]])}"; }
         return "";
+    }
+    if op == ir.OP_BITCAST {
+        let e = nArgs(f, v, 1);
+        if e != "" { return e; }
+        let at = f.vType[f.vArgs[v][0]];
+        if (at == ir.F32X4 && t == ir.I32X4) || (at == ir.I32X4 && t == ir.F32X4) { return ""; }
+        return "bitcast from {ir.typeName(at)} to {ir.typeName(t)}";
     }
     if ir.isIntVec(t) && op >= ir.OP_FADD && op <= ir.OP_FMAX { return "{name} on {ir.typeName(t)}"; }
     if (op >= ir.OP_FADD && op <= ir.OP_FMAX) || op == ir.OP_LOAD || op == ir.OP_PHI || op == ir.OP_COPY || op == ir.OP_UNDEF || op == ir.OP_SELECT {

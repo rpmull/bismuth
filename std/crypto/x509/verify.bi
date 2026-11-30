@@ -470,7 +470,8 @@ fn checkNameConstraints(view List<Certificate> path) : void ! X509Error {
         for j in 0..i {
             let c = path[j];
             for d in c.dnsNames {
-                let name = d.toLower();
+                var name = d.toLower();
+                if name.endsWith(".") { name = name.sub(0, name.len() - 1); }
                 let bare = name.startsWith("*.") ? name.sub(2, name.len()) : name;
                 if !dnsAllowed(bare, ca) { return X509Error.NameConstraints("{d} is outside the constraints of {ca.subject.str()}"); }
             }
@@ -481,7 +482,9 @@ fn checkNameConstraints(view List<Certificate> path) : void ! X509Error {
     }
 }
 
-fn dnsInSubtree(view str name, view str base) : bool {
+fn dnsInSubtree(view str name, view str base0) : bool {
+    var base = base0;
+    if base.endsWith(".") { base = base.sub(0, base.len() - 1); }
     if base.len() == 0 { return true; }
     if base.startsWith(".") { return name.endsWith(base); }
     name == base || name.endsWith(".{base}")

@@ -253,11 +253,23 @@ impl Inflater {
 
     // write feeds the next chunk and returns the bytes it decodes to.
     fn write(ref self, view List<u8> chunk) : List<u8> ! DecodeError unsafe {
+        let out = ref self.writeLimited(chunk, -1)?;
+        out ?? List<u8>()
+    }
+
+    // writeMax feeds the next chunk and returns the bytes it decodes to, or
+    // null as soon as the output from this chunk would exceed limit.
+    fn writeMax(ref self, view List<u8> chunk, int limit) : List<u8>? ! DecodeError unsafe {
+        ref self.writeLimited(chunk, limit)
+    }
+
+    priv fn writeLimited(ref self, view List<u8> chunk, int limit) : List<u8>? ! DecodeError unsafe {
         ref self.pending.writeList(chunk);
         let src = self.pending.data();
         let n = self.pending.len();
         var pos = 0;
         let start = self.win.len();
+        let most = limit >= 0 ? (limit > int.max - 2 * OUT_MARGIN - start ? int.max - OUT_MARGIN : start + limit + 1 + OUT_MARGIN) : -1;
         loop {
             if self.stage == 0 {
                 if self.format != Format.Raw {
@@ -275,12 +287,15 @@ impl Inflater {
                 loop {
                     let mark = self.win.len();
                     var o = mark;
-                    st = ref self.core.run(src, ref pos, n, false, self.win.data(), ref o, self.win.len() + self.win.room())?;
+                    var cap = self.win.len() + self.win.room();
+                    if most >= 0 && cap > most { cap = most; }
+                    st = ref self.core.run(src, ref pos, n, false, self.win.data(), ref o, cap)?;
                     ref self.win.setLen(o);
                     let p = mem.offset(self.win.data(), mark);
                     if self.format == Format.Zlib { self.check = adler32Raw(self.check, p, o - mark); }
                     if self.format == Format.Gzip { self.check = crc32Raw(self.check, p, o - mark); }
                     self.size += o - mark;
+                    if limit >= 0 && o - start > limit { return null; }
                     if st != ST_OUTPUT { break; }
                     ref self.win.reserve(self.win.len() + OUT_MARGIN);
                 }

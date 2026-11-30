@@ -745,7 +745,7 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
         } else if !body.isDone() {
             if cont && !body.started() {
                 closeAfter = true;
-            } else if mode == MODE_LENGTH && length - bst.total > 262144 {
+            } else if mode == MODE_LENGTH && length - unsafe { body.st[0].total } > 262144 {
                 closeAfter = true;
             } else {
                 drain = true;

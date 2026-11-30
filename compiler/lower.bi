@@ -340,10 +340,9 @@ impl Lower {
             off = 8;
             maxA = 8;
         }
-        let fields = self.c.ty.sFields[si];
         var i = first;
-        while i < fields.len() {
-            let f = fields[i];
+        while i < self.c.ty.sFields[si].len() {
+            let f = self.c.ty.sFields[si][i];
             i += 1;
             let sz = ref self.sizeOf(self.c.ty.fType[f]);
             var al = self.out1;
@@ -382,8 +381,10 @@ impl Lower {
         var off = 0;
         var maxA = 1;
         var maxS = 0;
-        let fList1 = self.c.ty.rFields[ri];
-        for f in fList1 {
+        var fi = 0;
+        while fi < self.c.ty.rFields[ri].len() {
+            let f = self.c.ty.rFields[ri][fi];
+            fi += 1;
             let sz = ref self.sizeOf(self.c.ty.fType[f]);
             let al = self.out1;
             if kind == "union" {
@@ -416,12 +417,17 @@ impl Lower {
     // enumPayloadBase: the tag is an i32 at 0, the payload starts here.
     fn enumPayloadBase(ref self, int e) : int {
         var maxA = 4;
-        for v in self.c.ty.enumVariants(e) {
-            let fList2 = self.c.ty.vFields[v];
-            for f in fList2 {
-                let a = ref self.alignOf(self.c.ty.fType[f]);
+        let ei = self.c.ty.info[e];
+        var vi = 0;
+        while vi < self.c.ty.eVariants[ei].len() {
+            let v = self.c.ty.eVariants[ei][vi];
+            var fi = 0;
+            while fi < self.c.ty.vFields[v].len() {
+                let a = ref self.alignOf(self.c.ty.fType[self.c.ty.vFields[v][fi]]);
                 if a > maxA { maxA = a; }
+                fi += 1;
             }
+            vi += 1;
         }
         types.alignUp(4, maxA)
     }
@@ -429,8 +435,8 @@ impl Lower {
     fn variantFieldOffset(ref self, int v, int idx) : int {
         var off = ref self.enumPayloadBase(self.c.ty.vEnum[v]);
         var i = 0;
-        let fList3 = self.c.ty.vFields[v];
-        for f in fList3 {
+        while i < self.c.ty.vFields[v].len() {
+            let f = self.c.ty.vFields[v][i];
             let s = ref self.sizeOf(self.c.ty.fType[f]);
             off = types.alignUp(off, self.out1);
             if i == idx { return off; }
@@ -1287,11 +1293,19 @@ impl Lower {
             let errRet = ref self.iconst(ir.I32, 1);
             ref self.endRet(errRet);
             ref self.setBlock(okB);
-            if self.c.ty.isInt(self.c.ty.resultOk(ret)) {
+            let okT = self.c.ty.resultOk(ret);
+            if self.c.ty.isInt(okT) {
                 let ooff = ref self.variantFieldOffset(self.c.ty.variant(ret, "Ok"), 0);
                 let op = ref self.ptrAdd(tmp, ooff);
-                let okv = ref self.load(ir.I64, op);
-                code = ref self.emit1(ir.OP_TRUNC, ir.I32, okv);
+                let sc = ref self.scalarOf(okT);
+                let okv = ref self.load(sc, op);
+                if ir.size(sc) > 4 {
+                    code = ref self.emit1(ir.OP_TRUNC, ir.I32, okv);
+                } else if ir.size(sc) < 4 {
+                    code = ref self.emit1(self.c.ty.isSigned(okT) ? ir.OP_SEXT : ir.OP_ZEXT, ir.I32, okv);
+                } else {
+                    code = okv;
+                }
             } else {
                 code = ref self.iconst(ir.I32, 0);
             }

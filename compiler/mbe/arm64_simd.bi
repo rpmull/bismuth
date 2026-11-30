@@ -97,7 +97,7 @@ fn handles(view isel.FB fb, view ir.Func f, int v) : bool {
         let x = f.vArgs[v][1];
         return ir.isVec(f.vType[x]) || to64Absorbed(fb, f, x);
     }
-    ir.isVec(f.vType[v]) && op != ir.OP_PHI && op != ir.OP_UNDEF && op != ir.OP_CONST && op != ir.OP_PARAM
+    ir.isVec(f.vType[v]) && op != ir.OP_PHI && op != ir.OP_UNDEF && op != ir.OP_CONST && op != ir.OP_PARAM && op != ir.OP_BITCAST
 }
 
 // to64Absorbed reports whether x is a to64 VOp its store writes itself

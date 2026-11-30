@@ -76,16 +76,16 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v, view List<bool> toFloat) : bool
     if op == ir.OP_STORE && combineStoreLanes(ref f, v) { return true; }
     // full constant folding
     if eval.isPure(op) && na > 0 && op != ir.OP_COPY && op != ir.OP_PHI {
-        var args = List<int>();
         var all = true;
         for a in f.vArgs[v] {
             if f.vOp[a] != ir.OP_CONST {
                 all = false;
                 break;
             }
-            ref args.push(eval.constBits(f, a));
         }
         if all {
+            var args = List<int>.withCapacity(na);
+            for a in f.vArgs[v] { ref args.push(eval.constBits(f, a)); }
             var r = 0;
             if eval.fold(op, t, f.vType[f.vArgs[v][0]], f.vAuxInt[v], args, ref r) {
                 eval.becomeConstBits(ref f, v, r);
@@ -102,7 +102,7 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v, view List<bool> toFloat) : bool
     let x = if na > 0 { f.vArgs[v][0] } else { -1 };
     let y = if na > 1 { f.vArgs[v][1] } else { -1 };
     // integer vector ops (core.simd*) have no scalar rules
-    if ir.isIntVec(t) && op != ir.OP_VBUILD { return false; }
+    if ir.isIntVec(t) && op != ir.OP_VBUILD && op != ir.OP_BITCAST { return false; }
     if op == ir.OP_VBUILD && ir.isVec(t) && (combineBuild(ref f, v) || combineBuildLoads(ref f, v)) { return true; }
     if op == ir.OP_ADD {
         if isC(f, y, 0) {

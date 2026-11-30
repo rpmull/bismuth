@@ -490,25 +490,33 @@ impl Types {
     fn isBuiltin(view self, int t, view str kind) : bool { self.kind[t] == T_BUILTIN && self.name[t] == kind }
 
     fn hasPayload(view self, int e) : bool {
-        let vList1 = self.eVariants[self.info[e]];
-        for v in vList1 {
-            if self.vFields[v].len() > 0 { return true; }
+        let ei = self.info[e];
+        var i = 0;
+        while i < self.eVariants[ei].len() {
+            if self.vFields[self.eVariants[ei][i]].len() > 0 { return true; }
+            i += 1;
         }
         false
     }
 
     fn variant(view self, int e, view str name) : int {
-        let vList2 = self.eVariants[self.info[e]];
-        for v in vList2 {
+        let ei = self.info[e];
+        var i = 0;
+        while i < self.eVariants[ei].len() {
+            let v = self.eVariants[ei][i];
             if self.vName[v] == name { return v; }
+            i += 1;
         }
         -1
     }
 
     fn field(view self, int s, view str name) : int {
-        let fList3 = self.sFields[self.info[s]];
-        for f in fList3 {
+        let si = self.info[s];
+        var i = 0;
+        while i < self.sFields[si].len() {
+            let f = self.sFields[si][i];
             if self.fName[f] == name { return f; }
+            i += 1;
         }
         -1
     }
@@ -558,9 +566,12 @@ impl Types {
     }
 
     fn slot(view self, int s, view str name) : int {
-        let slList4 = self.sSlots[self.info[s]];
-        for sl in slList4 {
+        let si = self.info[s];
+        var i = 0;
+        while i < self.sSlots[si].len() {
+            let sl = self.sSlots[si][i];
             if self.slName[sl] == name { return sl; }
+            i += 1;
         }
         -1
     }

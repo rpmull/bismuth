@@ -105,41 +105,79 @@ struct Tokens {
     List<int> at;
 }
 
-fn keywords() : util.StrMap {
-    var m = util.StrMap.new();
-    ref m.put("let", K_LET);
-    ref m.put("var", K_VAR);
-    ref m.put("const", K_CONST);
-    ref m.put("fn", K_FN);
-    ref m.put("struct", K_STRUCT);
-    ref m.put("enum", K_ENUM);
-    ref m.put("impl", K_IMPL);
-    ref m.put("type", K_TYPE);
-    ref m.put("match", K_MATCH);
-    ref m.put("if", K_IF);
-    ref m.put("else", K_ELSE);
-    ref m.put("for", K_FOR);
-    ref m.put("while", K_WHILE);
-    ref m.put("in", K_IN);
-    ref m.put("return", K_RETURN);
-    ref m.put("break", K_BREAK);
-    ref m.put("continue", K_CONTINUE);
-    ref m.put("import", K_IMPORT);
-    ref m.put("true", K_TRUE);
-    ref m.put("false", K_FALSE);
-    ref m.put("self", K_SELF);
-    ref m.put("ref", K_REF);
-    ref m.put("view", K_VIEW);
-    ref m.put("new", K_NEW);
-    ref m.put("null", K_NULL);
-    ref m.put("defer", K_DEFER);
-    ref m.put("unsafe", K_UNSAFE);
-    ref m.put("loop", K_LOOP);
-    ref m.put("async", K_ASYNC);
-    ref m.put("await", K_AWAIT);
-    ref m.put("spawn", K_SPAWN);
-    ref m.put("comptime", K_COMPTIME);
-    m
+fn kwMatch(view str src, int s, view str kw) : bool unsafe {
+    let n = kw.len();
+    var i = 0;
+    let p = core.strData(src);
+    let q = core.strData(kw);
+    while i < n {
+        if p[s + i] != q[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+fn keywordKind(view str src, int s, int e) : int {
+    let n = e - s;
+    if n < 2 || n > 8 || n == 7 { return -1; }
+    let c0 = int(src.byteAt(s));
+    if n == 2 {
+        if c0 == 102 && src.byteAt(s + 1) == 110 { return K_FN; }
+        if c0 == 105 {
+            let c1 = int(src.byteAt(s + 1));
+            if c1 == 102 { return K_IF; }
+            if c1 == 110 { return K_IN; }
+        }
+        return -1;
+    }
+    if n == 3 {
+        if c0 == 108 && kwMatch(src, s, "let") { return K_LET; }
+        if c0 == 118 && kwMatch(src, s, "var") { return K_VAR; }
+        if c0 == 102 && kwMatch(src, s, "for") { return K_FOR; }
+        if c0 == 114 && kwMatch(src, s, "ref") { return K_REF; }
+        if c0 == 110 && kwMatch(src, s, "new") { return K_NEW; }
+        return -1;
+    }
+    if n == 4 {
+        if c0 == 101 {
+            if kwMatch(src, s, "else") { return K_ELSE; }
+            if kwMatch(src, s, "enum") { return K_ENUM; }
+        } else if c0 == 105 && kwMatch(src, s, "impl") { return K_IMPL; }
+        else if c0 == 116 {
+            if kwMatch(src, s, "true") { return K_TRUE; }
+            if kwMatch(src, s, "type") { return K_TYPE; }
+        } else if c0 == 115 && kwMatch(src, s, "self") { return K_SELF; }
+        else if c0 == 118 && kwMatch(src, s, "view") { return K_VIEW; }
+        else if c0 == 110 && kwMatch(src, s, "null") { return K_NULL; }
+        else if c0 == 108 && kwMatch(src, s, "loop") { return K_LOOP; }
+        return -1;
+    }
+    if n == 5 {
+        if c0 == 99 && kwMatch(src, s, "const") { return K_CONST; }
+        if c0 == 109 && kwMatch(src, s, "match") { return K_MATCH; }
+        if c0 == 119 && kwMatch(src, s, "while") { return K_WHILE; }
+        if c0 == 98 && kwMatch(src, s, "break") { return K_BREAK; }
+        if c0 == 102 && kwMatch(src, s, "false") { return K_FALSE; }
+        if c0 == 100 && kwMatch(src, s, "defer") { return K_DEFER; }
+        if c0 == 97 {
+            if kwMatch(src, s, "async") { return K_ASYNC; }
+            if kwMatch(src, s, "await") { return K_AWAIT; }
+        }
+        if c0 == 115 && kwMatch(src, s, "spawn") { return K_SPAWN; }
+        return -1;
+    }
+    if n == 6 {
+        if c0 == 115 && kwMatch(src, s, "struct") { return K_STRUCT; }
+        if c0 == 114 && kwMatch(src, s, "return") { return K_RETURN; }
+        if c0 == 105 && kwMatch(src, s, "import") { return K_IMPORT; }
+        if c0 == 117 && kwMatch(src, s, "unsafe") { return K_UNSAFE; }
+        return -1;
+    }
+    if c0 == 99 {
+        if kwMatch(src, s, "continue") { return K_CONTINUE; }
+        if kwMatch(src, s, "comptime") { return K_COMPTIME; }
+    }
+    -1
 }
 
 // Bytes from 128 up belong to UTF-8 encoded letters: identifiers may use them.
@@ -159,7 +197,6 @@ struct Lexer {
     str name;
     int i;
     Tokens toks;
-    util.StrMap kw;
     // soft: errors are recorded (the first in errOff, errMsg) instead of
     // ending the program
     bool soft;
@@ -594,7 +631,7 @@ impl Lexer {
                 if !isLetterRune(r2) && !isDigitRune(r2) { break; }
                 self.i += w2;
             }
-            let k = self.kw.get(self.src.sub(s, self.i));
+            let k = keywordKind(self.src, s, self.i);
             if k >= 0 { ref self.add(k, s, self.i, 0); } else { ref self.add(T_IDENT, s, self.i, 0); }
         } else if isIdentStart(c) {
             let s = self.i;
@@ -616,7 +653,7 @@ impl Lexer {
             } else {
                 while isIdentChar(self.at(0)) { self.i += 1; }
             }
-            let k = self.kw.get(self.src.sub(s, self.i));
+            let k = keywordKind(self.src, s, self.i);
             if k >= 0 { ref self.add(k, s, self.i, 0); } else { ref self.add(T_IDENT, s, self.i, 0); }
         } else if isDigit(c) {
             ref self.number();
@@ -644,7 +681,6 @@ fn newLexer(str name, str src, bool soft) : Lexer {
         name: name,
         i: 0,
         toks: Tokens { kind: List<int>(), start: List<int>(), end: List<int>(), ival: List<int>(), at: List<int>() },
-        kw: keywords(),
         soft: soft, bad: false, errOff: 0, errMsg: "", errOffs: List<int>(), errMsgs: List<str>(), ticks: false,
     }
 }

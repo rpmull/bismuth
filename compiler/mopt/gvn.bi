@@ -305,14 +305,25 @@ fn availableVec(view opt.Ctx c, ref ir.Func f, ref Fwd lf, int ld) : int {
         if f.vBlock[w] != b { continue; }
         let op = f.vOp[w];
         if op == ir.OP_LOAD {
-            if got == 0 && f.vType[w] == t && alias.mustEqual(f, alias.typedLoc(f, f.vArgs[w][0], t), l) { return w; }
+            let lt = f.vType[w];
+            if got == 0 && alias.mustEqual(f, alias.typedLoc(f, f.vArgs[w][0], lt), l) {
+                if lt == t { return w; }
+                if (lt == ir.F32X4 && t == ir.I32X4) || (lt == ir.I32X4 && t == ir.F32X4) {
+                    return opt.insertBefore1(ref f, ld, ir.OP_BITCAST, t, w);
+                }
+            }
             continue;
         }
         if op == ir.OP_STORE {
             let x = f.vArgs[w][1];
             let xt = f.vType[x];
             let sl = alias.typedLoc(f, f.vArgs[w][0], xt);
-            if got == 0 && xt == t && alias.mustEqual(f, sl, l) { return x; }
+            if got == 0 && alias.mustEqual(f, sl, l) {
+                if xt == t { return x; }
+                if (xt == ir.F32X4 && t == ir.I32X4) || (xt == ir.I32X4 && t == ir.F32X4) {
+                    return opt.insertBefore1(ref f, ld, ir.OP_BITCAST, t, x);
+                }
+            }
             if l.known && sl.known && alias.mustCover(f, l, sl) && ir.size(xt) == esz && !ir.isVec(xt) && xt != ir.PTR && (sl.off - l.off) % esz == 0 {
                 // one lane; a lane stored again later is already set
                 let k = (sl.off - l.off) / esz;

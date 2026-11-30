@@ -67,9 +67,7 @@ impl Pull {
         }
     }
 
-    // feed adds the next piece of the input.
-    fn feed(ref self, view List<u8> chunk) unsafe {
-        // drop what has been read once it is most of the buffer
+    priv fn compact(ref self) unsafe {
         if self.pos > 0 && self.pos * 2 >= self.buf.len {
             let rest = self.buf.len - self.pos;
             let p = self.buf.asSlice().data();
@@ -77,11 +75,25 @@ impl Pull {
             ref self.buf.truncate(rest);
             self.pos = 0;
         }
+    }
+
+    // feed adds the next piece of the input.
+    fn feed(ref self, view List<u8> chunk) unsafe {
+        ref self.compact();
         ref self.buf.append(chunk);
     }
 
     // feedStr adds text.
-    fn feedStr(ref self, view str text) { ref self.feed(text.bytes()); }
+    fn feedStr(ref self, view str text) unsafe {
+        ref self.compact();
+        let n = core.strLen(text);
+        if n == 0 { return; }
+        let cur = self.buf.len;
+        ref self.buf.reserve(n);
+        let p = self.buf.asSlice().data();
+        core.memcpy(mem.offset(p, cur), core.strData(text), n);
+        mem.write(mem.addr(self.buf), 0, List<u8>.fromRaw(p, cur + n, self.buf.capacity()));
+    }
 
     // finish says no more input is coming: what is left must complete the document.
     fn finish(ref self) { self.finished = true; }

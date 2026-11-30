@@ -56,7 +56,7 @@ const ERROR_ALREADY_EXISTS = 183;
 // the directory bit), and the volume and file index os.SameFile compares.
 struct FileInfo {
     int mode;
-    int ino;
+    u64 ino;
     int dev;
     int size;
 }
@@ -147,7 +147,7 @@ fn statRaw(view str p, bool follow, ref FileInfo fi) : bool unsafe {
     }
     let size = (le32(d, 28) << 32) | le32(d, 32);
     var dev = -1;
-    var ino = 0;
+    var u64 ino = 0;
     var flags = FILE_FLAG_BACKUP_SEMANTICS;
     if !follow { flags = flags | FILE_FLAG_OPEN_REPARSE_POINT; }
     let h = CreateFileW(w, u32(0), u32(FILE_SHARE_ALL), mem.null<u8>(), u32(OPEN_EXISTING), u32(flags), 0);
@@ -156,7 +156,7 @@ fn statRaw(view str p, bool follow, ref FileInfo fi) : bool unsafe {
         let ip = mem.cast<u8>(mem.addr(info));
         if GetFileInformationByHandle(h, ip) != 0 {
             dev = le32(ip, 28);
-            ino = (le32(ip, 44) << 32) | le32(ip, 48);
+            ino = (u64.wrap(le32(ip, 44)) << 32) | u64.wrap(le32(ip, 48));
         }
         CloseHandle(h);
     }

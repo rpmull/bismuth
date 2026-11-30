@@ -851,6 +851,13 @@ impl<K, V> Map<K, V> {
     fn iter(view self) : MapIter<K, V> unsafe { MapIter<K, V> { keys: self.ks, vals: self.vs, used: self.used, cap: self.cap, i: 0 } }
 
     fn clear(ref self) unsafe {
+        if self.cap == 0 { return; }
+        if !mem.needsDrop<K>() && !mem.needsDrop<V>() {
+            core.memset(self.used, 0, self.cap);
+            self.count = 0;
+            self.tombs = 0;
+            return;
+        }
         var i = 0;
         while i < self.cap {
             if self.used[i] == 1 {
@@ -865,22 +872,45 @@ impl<K, V> Map<K, V> {
     }
 
     fn drop(ref self) unsafe {
-        var i = 0;
-        while i < self.cap {
-            if self.used[i] == 1 {
-                mem.drop(self.ks, i);
-                mem.drop(self.vs, i);
+        if mem.needsDrop<K>() || mem.needsDrop<V>() {
+            var i = 0;
+            while i < self.cap {
+                if self.used[i] == 1 {
+                    mem.drop(self.ks, i);
+                    mem.drop(self.vs, i);
+                }
+                i += 1;
             }
-            i += 1;
         }
         mem.free(self.ks);
         mem.free(self.vs);
         mem.free(self.used);
     }
 
-    fn clone(view self) : Map<K, V> {
-        var r = Map<K, V>.new();
-        for k, v in self { ref r.set(k, v); }
+    fn clone(view self) : Map<K, V> unsafe {
+        if self.count == 0 { return Map<K, V>.new(); }
+        if !mem.needsDrop<K>() && !mem.needsDrop<V>() && self.tombs == 0 {
+            let ks = mem.alloc<K>(self.cap);
+            let vs = mem.alloc<V>(self.cap);
+            let used = mem.alloc<u8>(self.cap);
+            core.memcpy(mem.cast<u8>(ks), mem.cast<u8>(self.ks), self.cap * mem.size<K>());
+            core.memcpy(mem.cast<u8>(vs), mem.cast<u8>(self.vs), self.cap * mem.size<V>());
+            core.memcpy(used, self.used, self.cap);
+            return Map<K, V> { ks: ks, vs: vs, used: used, count: self.count, cap: self.cap, tombs: 0 };
+        }
+        var r = Map<K, V> {
+            ks: mem.alloc<K>(self.cap),
+            vs: mem.alloc<V>(self.cap),
+            used: mem.allocZeroed<u8>(self.cap),
+            count: 0,
+            cap: self.cap,
+            tombs: 0,
+        };
+        var i = 0;
+        while i < self.cap {
+            if self.used[i] == 1 { ref r.insertRaw(self.ks[i], self.vs[i]); }
+            i += 1;
+        }
         r
     }
 

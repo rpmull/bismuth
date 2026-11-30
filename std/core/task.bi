@@ -40,6 +40,7 @@ struct Pool {
     int workers;
     int gen;
     bool started;
+    bool running;
     int busy;
     // current job
     fn(int, int, int) job;
@@ -99,7 +100,7 @@ fn poolWorker(*u8 arg) : *u8 unsafe {
         heapTrim(0);
         heapIdle();
         syncLock(p[0].sync);
-        while p[0].gen == seen {
+        while p[0].gen == seen || !p[0].running {
             syncWait(p[0].sync);
         }
         seen = p[0].gen;
@@ -168,6 +169,7 @@ fn parallelFor(int n, int chunk, fn(int, int, int) job) unsafe {
     p[0].njobs = njobs;
     core.atomicStore(mem.addr(p[0].next), 0);
     core.atomicStore(mem.addr(p[0].done), 0);
+    p[0].running = true;
     p[0].gen += 1;
     syncNotify(p[0].sync);
     syncUnlock(p[0].sync);
@@ -176,6 +178,7 @@ fn parallelFor(int n, int chunk, fn(int, int, int) job) unsafe {
     while core.atomicLoad(mem.addr(p[0].done)) < njobs {
         syncWait(p[0].sync);
     }
+    p[0].running = false;
     syncUnlock(p[0].sync);
     // let workers leave poolRun before the next job is published
     while core.atomicLoad(mem.addr(p[0].active)) > 0 { sysYield(); }
@@ -368,7 +371,7 @@ fn taskJoin(*u8 h) unsafe {
         waitqPush(mem.addr(t[0].waiters), mem.addr(w));
         // awaiting is not interrupted by cancelling the awaiting task
         parkerWait(mem.addr(p), mem.addr(t[0].lock), 0, false);
-        if w.linked != 0 {
+        if core.atomicLoad(mem.addr(w.linked)) != 0 {
             spinLock(mem.addr(t[0].lock));
             waitqRemove(mem.addr(t[0].waiters), mem.addr(w));
             spinUnlock(mem.addr(t[0].lock));
@@ -410,7 +413,7 @@ fn taskWaitAny(*int hs, int n) : int unsafe {
         if found < 0 { parkerWait(mem.addr(p), mem.null<int>(), 0, false); }
         var j = 0;
         while j < n {
-            if ws[j].linked != 0 {
+            if core.atomicLoad(mem.addr(ws[j].linked)) != 0 {
                 let t = mem.cast<TaskBlock>(bitsPtr(hs[j]));
                 spinLock(mem.addr(t[0].lock));
                 waitqRemove(mem.addr(t[0].waiters), mem.offset(ws, j));
@@ -698,7 +701,7 @@ fn taskLockAcquire(*TaskLock l) unsafe {
         parkerInit(mem.addr(p));
         waitqPush(mem.addr(l[0].waiters), mem.addr(w));
         parkerWait(mem.addr(p), mem.addr(l[0].lock), 0, false);
-        if w.linked != 0 {
+        if core.atomicLoad(mem.addr(w.linked)) != 0 {
             spinLock(mem.addr(l[0].lock));
             waitqRemove(mem.addr(l[0].waiters), mem.addr(w));
             spinUnlock(mem.addr(l[0].lock));
@@ -821,7 +824,7 @@ fn taskSyncWaitFor(view TaskSync s, int ns) unsafe {
     parkerInit(mem.addr(p));
     waitqPush(mem.addr(s.p[0].cv), mem.addr(w));
     parkerWait(mem.addr(p), spin, ns > 0 ? nowNanos() + ns : 0, false);
-    if w.linked != 0 {
+    if core.atomicLoad(mem.addr(w.linked)) != 0 {
         spinLock(spin);
         waitqRemove(mem.addr(s.p[0].cv), mem.addr(w));
         spinUnlock(spin);
@@ -894,7 +897,7 @@ fn chanWait(*int lock, *WaitQ q, int deadline) : int unsafe {
     parkerInit(mem.addr(p));
     waitqPush(q, mem.addr(w));
     let r = parkerWait(mem.addr(p), lock, deadline, true);
-    if w.linked != 0 {
+    if core.atomicLoad(mem.addr(w.linked)) != 0 {
         spinLock(lock);
         waitqRemove(q, mem.addr(w));
         spinUnlock(lock);
@@ -1104,16 +1107,18 @@ impl Arena {
     // that was handed out again or given back.
     fn alloc<T>(view self, int n) : ArenaSlice<T> unsafe {
         if mem.needsDrop<T>() { panic("arena: {core.typeName<T>()} needs drop glue and cannot live in an arena"); }
+        if n < 0 { panic("arena: negative count {n}"); }
         let st = self.s;
         if mem.isNull(st[0].base) { panic("arena: alloc after free()"); }
         let al = mem.align<T>();
         var off = (st[0].used + al - 1) / al * al;
-        let size = mem.size<T>() * n;
-        if off + size > st[0].cap {
-            panic("arena: out of memory (need {off + size} bytes, have {st[0].cap})");
+        let es = mem.size<T>();
+        if off > st[0].cap || (es > 0 && n > (st[0].cap - off) / es) {
+            panic("arena: out of memory (need {n} * {es} bytes at {off}, have {st[0].cap})");
         }
+        let size = es * n;
         let p = mem.offset(st[0].base, off);
-        memset(p, 0, size);
+        if size > 0 { memset(p, 0, size); }
         st[0].used = off + size;
         ArenaSlice<T> { ptr: mem.cast<T>(p), count: n, st: st, gen: st[0].gen }
     }

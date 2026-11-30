@@ -2135,7 +2135,7 @@ impl Parser {
                     ref self.failAt(sub.offOf(lexOffs[k2]), lexMsgs[k2]);
                     k2 += 1;
                 }
-                if toks.kind.len() == 1 && !self.soft { ref self.fail("empty interpolation \{}; write \\\{ and \\\} for literal braces"); }
+                if sub.t.kind.len() == 1 && !self.soft { ref self.fail("empty interpolation \{}; write \\\{ and \\\} for literal braces"); }
                 var e = ref sub.expr(ref tr);
                 if sub.kind() != lexer.T_EOF { ref sub.fail("unexpected {sub.describe()} in interpolation"); }
                 k2 = 0;

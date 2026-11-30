@@ -1,0 +1,6 @@
+poly: sub sub 9
+parfor: 100
+consts: 1 true
+ranged: -1 true 100 42
+shared is Sub: true 12
+blockMove: ok no

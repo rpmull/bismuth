@@ -31,28 +31,24 @@ fn inspectASTOpt(view checker.Checker c, int root, bool ownOnly) : List<int> {
         ref out.push(n);
         if ownOnly && n != root && c.tr.kind[n] == ast.N_LAMBDA { continue; }
         // push in reverse so that children come out in slot order
-        var kids = List<int>();
         let vs = checker.valueSlots(c.tr.kind[n]);
-        if vs & 1 == 0 && c.tr.a[n] >= 0 { ref kids.push(c.tr.a[n]); }
-        if vs & 2 == 0 && c.tr.b[n] >= 0 { ref kids.push(c.tr.b[n]); }
-        if vs & 4 == 0 && c.tr.c[n] >= 0 { ref kids.push(c.tr.c[n]); }
-        if vs & 8 == 0 && c.tr.d.get(n) >= 0 { ref kids.push(c.tr.d.get(n)); }
-        if vs & 16 == 0 && c.tr.e.get(n) >= 0 { ref kids.push(c.tr.e.get(n)); }
-        var i = 0;
-        while i < c.tr.count(n) {
-            ref kids.push(c.tr.kid(n, i));
-            i += 1;
+        var i = c.tr.count2(n) - 1;
+        while i >= 0 {
+            ref stack.push(c.tr.kid2(n, i));
+            i -= 1;
         }
-        i = 0;
-        while i < c.tr.count2(n) {
-            ref kids.push(c.tr.kid2(n, i));
-            i += 1;
+        i = c.tr.count(n) - 1;
+        while i >= 0 {
+            ref stack.push(c.tr.kid(n, i));
+            i -= 1;
         }
-        var j = kids.len() - 1;
-        while j >= 0 {
-            ref stack.push(kids[j]);
-            j -= 1;
-        }
+        let en = c.tr.e.get(n);
+        if vs & 16 == 0 && en >= 0 { ref stack.push(en); }
+        let dn = c.tr.d.get(n);
+        if vs & 8 == 0 && dn >= 0 { ref stack.push(dn); }
+        if vs & 4 == 0 && c.tr.c[n] >= 0 { ref stack.push(c.tr.c[n]); }
+        if vs & 2 == 0 && c.tr.b[n] >= 0 { ref stack.push(c.tr.b[n]); }
+        if vs & 1 == 0 && c.tr.a[n] >= 0 { ref stack.push(c.tr.a[n]); }
     }
     out
 }

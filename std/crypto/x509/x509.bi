@@ -518,11 +518,18 @@ fn readExtension(ref Certificate c, view str oid, bool critical, view List<u8> v
     if oid == OID_KEY_USAGE {
         let (bits, unused) = ref top.readBits()?;
         top.finish()?;
+        if unused > 7 || (bits.len() == 0 && unused > 0) { return der.DerError.Malformed(at, "bad keyUsage"); }
+        if bits.len() > 0 && unused > 0 {
+            let last = bits[bits.len() - 1];
+            if (last & u8.wrap((1 << unused) - 1)) != 0 { return der.DerError.Malformed(at, "non-zero unused keyUsage bits"); }
+        }
+        let total = bits.len() * 8 - unused;
+        let limit = min(total, 16);
         var ku = 0;
-        for i in 0..bits.len() {
-            for j in 0..8 {
-                if (bits[i] & u8.wrap(0x80 >> j)) != 0 { ku = ku | (1 << (i * 8 + j)); }
-            }
+        var bit = 0;
+        while bit < limit {
+            if (bits[bit / 8] & u8.wrap(0x80 >> (bit % 8))) != 0 { ku = ku | (1 << bit); }
+            bit += 1;
         }
         c.keyUsage = ku;
         return;

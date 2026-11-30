@@ -1464,9 +1464,18 @@ fn moduleMember(ref checker.Checker c, int m, int mod, int want) : int {
         let cv = cconst.constOf(ref c, s);
         if cv < 0 { return types.K_VOID; }
         if c.syUntyped[s] {
+            if c.cvKind[cv] == checker.CV_FLOAT {
+                let uw = unwrapWant(c, want);
+                if uw >= 0 && c.ty.isFloat(c.ty.numBase(uw)) { return uw; }
+                return types.K_UFLOAT;
+            }
             let w = unwrapWant(c, want);
-            if w >= 0 && c.ty.isNumeric(w) { return w; }
-            if c.cvKind[cv] == checker.CV_FLOAT { return types.K_UFLOAT; }
+            if w >= 0 && c.ty.isNumeric(w) {
+                if c.ty.isInt(w) && !cconst.fitsInt(c, cv, w) {
+                    ref c.errf(m, "{c.mName[mod]}.{name} ({c.cvI[cv]}) does not fit in {c.typeStr(w)}");
+                }
+                return w;
+            }
             return types.K_UINT;
         }
         return c.syType[s];

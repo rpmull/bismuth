@@ -56,21 +56,20 @@ fn decodeAll(view str text) : List<Block> ! ParseError {
 // next reads the block starting at or after at and moves at past it;
 // null when there is none.
 fn next(view str text, ref int at) : Block? ! ParseError {
-    let rest = text.sub(at, text.len());
-    let begin = rest.find("-----BEGIN ");
+    let begin = text.find("-----BEGIN ", at);
     if begin == null { return null; }
     let labelStart = begin + 11;
-    let close = rest.sub(labelStart, rest.len()).find("-----");
+    let close = text.find("-----", labelStart);
     if close == null { return ParseError.Invalid("unterminated BEGIN line"); }
-    let label = rest.sub(labelStart, labelStart + close);
+    let label = text.sub(labelStart, close);
     if label.contains("\n") { return ParseError.Invalid("unterminated BEGIN line"); }
-    let bodyStart = labelStart + close + 5;
+    let bodyStart = close + 5;
     let endLine = "-----END {label}-----";
-    let end = rest.sub(bodyStart, rest.len()).find(endLine);
+    let end = text.find(endLine, bodyStart);
     if end == null { return ParseError.Invalid("no END line for {label}"); }
-    let body = rest.sub(bodyStart, bodyStart + end);
+    let body = text.sub(bodyStart, end);
     if body.contains(":") { return ParseError.Invalid("PEM headers are not supported"); }
     let bytes = base64.decode(body)?;
-    at = at + bodyStart + end + endLine.len();
+    at = end + endLine.len();
     Block { label: label, bytes: bytes }
 }

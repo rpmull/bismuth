@@ -313,6 +313,9 @@ struct Reader {
                 self.dataLeft = len;
             } else if typ == FRAME_HEADERS {
                 // trailers: decoded for their QPACK state, not kept
+                if len > b[0].opts.maxFieldSectionSize {
+                    return H3Error.Protocol(H3_EXCESSIVE_LOAD, "trailers larger than {b[0].opts.maxFieldSectionSize}");
+                }
                 let block = (ref self.exact(len))?;
                 let fields = decodeBlock(b, block, self.s.id)?;
             } else if isControlFrame(typ) {
@@ -561,6 +564,8 @@ async fn controlStream(*Box b, quic.Stream s) : void ! H3Error unsafe {
         }
         let (typ, len) = h;
         if first && typ != FRAME_SETTINGS { return H3Error.Protocol(H3_MISSING_SETTINGS, "the control stream does not start with SETTINGS"); }
+        let maxCtl = max(b[0].opts.maxFieldSectionSize, 65536);
+        if len > maxCtl { return H3Error.Protocol(H3_EXCESSIVE_LOAD, "control frame larger than {maxCtl}"); }
         let payload = (ref r.exact(len))?;
         if typ == FRAME_SETTINGS {
             if !first { return H3Error.Protocol(H3_FRAME_UNEXPECTED, "a second SETTINGS frame"); }
@@ -573,6 +578,7 @@ async fn controlStream(*Box b, quic.Stream s) : void ! H3Error unsafe {
         } else if typ == FRAME_GOAWAY {
             var rd = tls.Rd.over(payload);
             let id = quic.getVarint(ref rd);
+            if rd.bad || !rd.isEmpty() { return H3Error.Protocol(H3_FRAME_ERROR, "malformed GOAWAY frame"); }
             lockBox(b);
             let bad = b[0].goaway >= 0 && id > b[0].goaway;
             if !bad { b[0].goaway = id; }

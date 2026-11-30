@@ -704,6 +704,7 @@ impl Reader {
         var i = self.i;
         var u64 m = 0;
         var ok = isDigit(self.p[i]);
+        if ok && self.p[i] == 48 && i + 1 < self.n && isDigit(self.p[i + 1]) { ok = false; }
         while ok && i < self.n && isDigit(self.p[i]) {
             let d = u64(self.p[i] - 48);
             if m > (18446744073709551615 - d) / 10 { ok = false; }

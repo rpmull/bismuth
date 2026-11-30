@@ -279,6 +279,8 @@ struct Checker {
     // structs and enums needsDrop is in, innermost last: met again, they
     // contain themselves by value (an error reported by sizeOf)
     List<int> dropping;
+    // memoized results of needsDrop(t): -1 unknown, 0 false, 1 true
+    List<int> dropCache = List<int>();
     // the function instance whose body is being checked (-1 for none), and
     // those in which an instantiation went too deep: the rest of their
     // errors would only be about the types left incomplete there
@@ -2457,6 +2459,7 @@ impl Checker {
         }
         self.ty.sBase[si] = bt;
         ref self.ty.sSubs[bi].push(s);
+        ref self.dropCache.clear();
         for f in self.ty.sFields[bi].clone() { ref self.ty.sFields[si].push(f); }
     }
 
@@ -3533,6 +3536,17 @@ fn valueSlots(int k) : int {
 
 impl Checker {
     fn needsDrop(ref self, int t) : bool {
+        if t < 0 { return false; }
+        if t < self.dropCache.len() && self.dropCache[t] >= 0 { return self.dropCache[t] == 1; }
+        let r = ref self.needsDropCompute(t);
+        if self.dropping.len() == 0 {
+            while self.dropCache.len() <= t { ref self.dropCache.push(-1); }
+            self.dropCache[t] = r ? 1 : 0;
+        }
+        r
+    }
+
+    fn needsDropCompute(ref self, int t) : bool {
         let k = self.ty.kind[t];
         if k == types.T_PRIM { return t == types.K_STR; }
         if k == types.T_STRUCT || k == types.T_ENUM {
@@ -3544,8 +3558,10 @@ impl Checker {
         }
         if k == types.T_NULLABLE || k == types.T_ARRAY || k == types.T_RANGED || k == types.T_DISTINCT { return ref self.needsDrop(self.ty.elem[t]); }
         if k == types.T_TUPLE {
-            for e in self.ty.listOf(t) {
-                if ref self.needsDrop(e) { return true; }
+            var i = 0;
+            while i < self.ty.ll[t] {
+                if ref self.needsDrop(self.ty.listAt(t, i)) { return true; }
+                i += 1;
             }
         }
         false
@@ -3563,11 +3579,16 @@ impl Checker {
         }
         if k == types.T_ENUM {
             ref self.resolveEnum(t);
-            for v in self.ty.enumVariants(t) {
-                let fList8 = self.ty.vFields[v];
-                for f in fList8 {
-                    if ref self.needsDrop(self.ty.fType[f]) { return true; }
+            let ei = self.ty.info[t];
+            var vi = 0;
+            while vi < self.ty.eVariants[ei].len() {
+                let v = self.ty.eVariants[ei][vi];
+                var fi = 0;
+                while fi < self.ty.vFields[v].len() {
+                    if ref self.needsDrop(self.ty.fType[self.ty.vFields[v][fi]]) { return true; }
+                    fi += 1;
                 }
+                vi += 1;
             }
         }
         false
@@ -3575,9 +3596,11 @@ impl Checker {
 
     fn familyNeedsDrop(ref self, int st) : bool {
         if ref self.needsDropExact(st) { return true; }
-        let subList9 = self.ty.sSubs[self.ty.info[st]];
-        for sub in subList9 {
-            if ref self.familyNeedsDrop(sub) { return true; }
+        let si = self.ty.info[st];
+        var i = 0;
+        while i < self.ty.sSubs[si].len() {
+            if ref self.familyNeedsDrop(self.ty.sSubs[si][i]) { return true; }
+            i += 1;
         }
         false
     }
@@ -3591,9 +3614,11 @@ impl Checker {
             if self.ty.sDropHook[self.ty.info[x]] >= 0 { return true; }
             x = self.ty.sBase[self.ty.info[x]];
         }
-        let fList10 = self.ty.sFields[self.ty.info[st]];
-        for f in fList10 {
-            if ref self.needsDrop(self.ty.fType[f]) { return true; }
+        let si = self.ty.info[st];
+        var i = 0;
+        while i < self.ty.sFields[si].len() {
+            if ref self.needsDrop(self.ty.fType[self.ty.sFields[si][i]]) { return true; }
+            i += 1;
         }
         false
     }

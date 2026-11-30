@@ -1,0 +1,7 @@
+str: 0 abc baXX AAAA
+sem: [1, 2] avail=3
+merge: [10, 20, 30]
+cr: [hello] [wor] [ld] [ABCD] [true]
+codec: badPrefix=true tooBig=true
+regex: a--$b
+colls: 0 7 true true 70 1 [1, 5, 9] [10, 50, 90]

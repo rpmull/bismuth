@@ -11,7 +11,7 @@ fn popCount(u64 x) : int {
 // trailingZeros is the index of the lowest set bit of x (64 for 0).
 fn trailingZeros(u64 x) : int {
     if x == 0 { return 64; }
-    popCount((x & (0 - x)) - 1)
+    core.ctz(x)
 }
 
 // BitSet: a set of small non-negative integers, one bit each, growing as
@@ -119,11 +119,7 @@ impl BitSet {
         var w = self.nwords - 1;
         while w >= 0 {
             let x = self.words[w];
-            if x != 0 {
-                var b = 63;
-                while (x >> u64(b)) & 1 == 0 { b -= 1; }
-                return w * 64 + b;
-            }
+            if x != 0 { return w * 64 + (63 - core.clz(x)); }
             w -= 1;
         }
         null

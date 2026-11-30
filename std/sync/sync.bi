@@ -17,7 +17,7 @@ fn wait(*int lock, *WaitQ q, int deadline, bool cancellable) : int unsafe {
     parkerInit(mem.addr(p));
     waitqPush(q, mem.addr(w));
     let r = parkerWait(mem.addr(p), lock, deadline, cancellable);
-    if w.linked != 0 {
+    if core.atomicLoad(mem.addr(w.linked)) != 0 {
         spinLock(lock);
         waitqRemove(q, mem.addr(w));
         spinUnlock(lock);
@@ -184,12 +184,58 @@ impl Notify {
 
 // ---------------------------------------------------------------- Semaphore
 
+struct SemWaiter {
+    *Parker p;
+    *SemWaiter next;
+    *SemWaiter prev;
+    int need;
+    int linked;
+    bool granted;
+}
+
 struct SemBox {
     int rc;
     int lock;
     int permits;
     bool closed;
-    WaitQ q;
+    *SemWaiter head;
+    *SemWaiter tail;
+}
+
+fn semPush(*SemBox b, *SemWaiter w) unsafe {
+    w[0].next = mem.null<SemWaiter>();
+    w[0].prev = b[0].tail;
+    if mem.isNull(b[0].tail) { b[0].head = w; } else { b[0].tail[0].next = w; }
+    b[0].tail = w;
+    w[0].linked = 1;
+}
+
+fn semUnlink(*SemBox b, *SemWaiter w) unsafe {
+    if mem.isNull(w[0].prev) { b[0].head = w[0].next; } else { w[0].prev[0].next = w[0].next; }
+    if mem.isNull(w[0].next) { b[0].tail = w[0].prev; } else { w[0].next[0].prev = w[0].prev; }
+}
+
+fn semWakeReady(*SemBox b) unsafe {
+    while !mem.isNull(b[0].head) && !b[0].closed {
+        let w = b[0].head;
+        if b[0].permits < w[0].need { break; }
+        semUnlink(b, w);
+        let woke = parkerWake(w[0].p, core.WAKE_OK);
+        if woke {
+            b[0].permits -= w[0].need;
+            w[0].granted = true;
+        }
+        core.atomicStore(mem.addr(w[0].linked), 0);
+    }
+}
+
+fn semWakeAll(*SemBox b) unsafe {
+    while !mem.isNull(b[0].head) {
+        let w = b[0].head;
+        semUnlink(b, w);
+        parkerWake(w[0].p, core.WAKE_OK);
+        core.atomicStore(mem.addr(w[0].linked), 0);
+    }
 }
 
 // Semaphore hands out a fixed number of permits; acquire waits until
@@ -201,60 +247,57 @@ struct Semaphore {
 impl Semaphore {
     fn new(int permits) : Semaphore unsafe {
         let p = mem.alloc<SemBox>(1);
-        mem.write(p, 0, SemBox { rc: 1, lock: 0, permits: permits, closed: false, q: emptyQ() });
+        mem.write(p, 0, SemBox {
+            rc: 1, lock: 0, permits: permits, closed: false,
+            head: mem.null<SemWaiter>(), tail: mem.null<SemWaiter>(),
+        });
         Semaphore { p: p }
     }
 
     fn acquireUntil(view self, int n, int deadline, bool block) : bool unsafe {
         let b = self.p;
         spinLock(mem.addr(b[0].lock));
-        loop {
-            if b[0].closed {
-                spinUnlock(mem.addr(b[0].lock));
-                return false;
-            }
-            // only the first waiter may take permits, so a large request
-            // is not starved by small ones
-            if b[0].permits >= n && (mem.isNull(b[0].q.head) || !block) {
-                b[0].permits -= n;
-                spinUnlock(mem.addr(b[0].lock));
-                return true;
-            }
-            if !block {
-                spinUnlock(mem.addr(b[0].lock));
-                return false;
-            }
-            var Parker pk;
-            var Waiter w;
-            w.p = mem.addr(pk);
-            parkerInit(mem.addr(pk));
-            waitqPush(mem.addr(b[0].q), mem.addr(w));
-            // permits enough and first in line: take them without parking
-            if b[0].permits >= n && b[0].q.head == mem.addr(w) {
-                waitqRemove(mem.addr(b[0].q), mem.addr(w));
-                parkerAbandon(mem.addr(pk));
-                b[0].permits -= n;
-                if b[0].permits > 0 { waitqWakeOne(mem.addr(b[0].q), core.WAKE_OK); }
-                spinUnlock(mem.addr(b[0].lock));
-                return true;
-            }
-            let r = parkerWait(mem.addr(pk), mem.addr(b[0].lock), deadline, true);
-            spinLock(mem.addr(b[0].lock));
-            if w.linked != 0 { waitqRemove(mem.addr(b[0].q), mem.addr(w)); }
-            parkerDone(mem.addr(pk));
-            if stopped(r) {
-                // pass the turn on
-                if b[0].permits > 0 { waitqWakeOne(mem.addr(b[0].q), core.WAKE_OK); }
-                spinUnlock(mem.addr(b[0].lock));
-                return false;
-            }
-            if b[0].permits >= n && !b[0].closed {
-                b[0].permits -= n;
-                if b[0].permits > 0 { waitqWakeOne(mem.addr(b[0].q), core.WAKE_OK); }
-                spinUnlock(mem.addr(b[0].lock));
-                return true;
-            }
+        if b[0].closed {
+            spinUnlock(mem.addr(b[0].lock));
+            return false;
         }
+        // only the first waiter may take permits, so a large request
+        // is not starved by small ones
+        if b[0].permits >= n && (mem.isNull(b[0].head) || !block) {
+            b[0].permits -= n;
+            spinUnlock(mem.addr(b[0].lock));
+            return true;
+        }
+        if !block {
+            spinUnlock(mem.addr(b[0].lock));
+            return false;
+        }
+        var Parker pk;
+        var SemWaiter w;
+        w.p = mem.addr(pk);
+        w.need = n;
+        w.granted = false;
+        parkerInit(mem.addr(pk));
+        semPush(b, mem.addr(w));
+        let r = parkerWait(mem.addr(pk), mem.addr(b[0].lock), deadline, true);
+        spinLock(mem.addr(b[0].lock));
+        if core.atomicLoad(mem.addr(w.linked)) != 0 {
+            semUnlink(b, mem.addr(w));
+            core.atomicStore(mem.addr(w.linked), 0);
+        }
+        parkerDone(mem.addr(pk));
+        if stopped(r) {
+            if w.granted { b[0].permits += n; }
+            semWakeReady(b);
+            spinUnlock(mem.addr(b[0].lock));
+            return false;
+        }
+        if w.granted {
+            spinUnlock(mem.addr(b[0].lock));
+            return true;
+        }
+        spinUnlock(mem.addr(b[0].lock));
+        false
     }
 
     // acquire takes n permits, waiting for them; false if the semaphore
@@ -267,7 +310,7 @@ impl Semaphore {
         let b = self.p;
         spinLock(mem.addr(b[0].lock));
         b[0].permits += n;
-        waitqWakeOne(mem.addr(b[0].q), core.WAKE_OK);
+        semWakeReady(b);
         spinUnlock(mem.addr(b[0].lock));
     }
 
@@ -287,7 +330,7 @@ impl Semaphore {
         let b = self.p;
         spinLock(mem.addr(b[0].lock));
         b[0].closed = true;
-        waitqWakeAll(mem.addr(b[0].q), core.WAKE_OK);
+        semWakeAll(b);
         spinUnlock(mem.addr(b[0].lock));
     }
 

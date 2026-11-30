@@ -614,7 +614,11 @@ fn ryuMulShift(u64 m, u64 lo, u64 hi, int j) : u64 {
 fn ryuTables() : *u64 unsafe {
     let t = mem.cast<u64>(core.static<[1336]u64>("rt.fmt.ryu"));
     let ready = core.static<int>("rt.fmt.ryuReady");
-    if core.atomicLoad(ready) != 0 { return t; }
+    if core.atomicLoad(ready) == 2 { return t; }
+    if !core.atomicCas(ready, 0, 1) {
+        while core.atomicLoad(ready) != 2 { sysYield(); }
+        return t;
+    }
     var [34]u64 limbs;
     let big = mem.cast<u64>(mem.addr(limbs));
     for k in 0..34 { big[k] = 0; }
@@ -678,7 +682,7 @@ fn ryuTables() : *u64 unsafe {
     let pp = mem.cast<u8>(mem.addr(probe));
     fmtFloatC(pp, 16, core.strData("%.*e"), i32(0), 2.5);
     core.static<int>("rt.fmt.ryuTiesAway")[0] = pp[0] == 51 ? 1 : 0;
-    core.atomicStore(ready, 1);
+    core.atomicStore(ready, 2);
     t
 }
 

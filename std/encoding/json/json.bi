@@ -456,9 +456,9 @@ impl Value {
     fn deserialize<R>(ref R r, ref Value out) : bool {
         let k = ref r.peekKind();
         if k == KIND_NULL {
-            ref r.readNull();
+            if !ref r.readNull() { return false; }
             out = Value.Null;
-            return ref r.ok();
+            return true;
         }
         if k == KIND_BOOL {
             var b = false;

@@ -441,11 +441,10 @@ fn validUtf8(*u8 p, int n) : bool unsafe {
     true
 }
 
-// utf8Prefix reports whether n bytes at p could start well-formed UTF-8:
-// valid, but for a sequence cut off at the end that could still be
-// completed. Fragments of a text message are checked with it as they
-// arrive, so bad text fails at once.
-fn utf8Prefix(*u8 p, int n) : bool unsafe {
+// utf8PrefixAt checks whether n bytes at p could start well-formed UTF-8
+// and returns the byte offset of the last complete valid sequence, or -1 if
+// invalid.
+fn utf8PrefixAt(*u8 p, int n) : int unsafe {
     // find where the last sequence starts (at most 3 bytes back)
     var k = n;
     var back = 0;
@@ -453,22 +452,24 @@ fn utf8Prefix(*u8 p, int n) : bool unsafe {
         k -= 1;
         back += 1;
     }
-    if k == 0 || p[k - 1] < 0xC0 { return validUtf8(p, n); }
+    if k == 0 || p[k - 1] < 0xC0 { return validUtf8(p, n) ? n : -1; }
     let at = k - 1;
     let lead = p[at];
     let need = lead >= 0xF0 ? 4 : (lead >= 0xE0 ? 3 : 2);
-    if n - at >= need { return validUtf8(p, n); }
+    if n - at >= need { return validUtf8(p, n) ? n : -1; }
     // a cut sequence: its lead and second byte must allow a completion
-    if lead < 0xC2 || lead > 0xF4 { return false; }
+    if lead < 0xC2 || lead > 0xF4 { return -1; }
     if n - at >= 2 {
         let c1 = p[at + 1];
-        if lead == 0xE0 && c1 < 0xA0 { return false; }
-        if lead == 0xED && c1 >= 0xA0 { return false; }
-        if lead == 0xF0 && c1 < 0x90 { return false; }
-        if lead == 0xF4 && c1 >= 0x90 { return false; }
+        if lead == 0xE0 && c1 < 0xA0 { return -1; }
+        if lead == 0xED && c1 >= 0xA0 { return -1; }
+        if lead == 0xF0 && c1 < 0x90 { return -1; }
+        if lead == 0xF4 && c1 >= 0x90 { return -1; }
     }
-    validUtf8(p, at)
+    validUtf8(p, at) ? at : -1
 }
+
+fn utf8Prefix(*u8 p, int n) : bool unsafe { utf8PrefixAt(p, n) >= 0 }
 
 // maskBytes XORs n bytes at p with the 4-byte key (as a u32 in memory
 // order), eight bytes at a time.
@@ -565,6 +566,7 @@ impl Socket {
         var msgOp = -1;
         var compressed = false;
         var data = StrBuf.new();
+        var utf8Ok = 0;
         loop {
             let hdr = await self.s.readExact(2)?;
             let b0 = int(hdr[0]);
@@ -646,8 +648,10 @@ impl Socket {
             if data.len() + n > self.maxMessage { return await self.fail(CLOSE_TOO_BIG, "message too large"); }
             ref data.writeBytes(pp, n);
             // fail bad text as soon as a fragment shows it
-            if msgOp == OP_TEXT && !compressed && !fin && !utf8Prefix(data.rawData(), data.len()) {
-                return await self.fail(CLOSE_BAD_DATA, "text is not UTF-8");
+            if msgOp == OP_TEXT && !compressed && !fin {
+                let adv = utf8PrefixAt(mem.offset(data.rawData(), utf8Ok), data.len() - utf8Ok);
+                if adv < 0 { return await self.fail(CLOSE_BAD_DATA, "text is not UTF-8"); }
+                utf8Ok += adv;
             }
             if !fin { continue; }
             var all = ref data.take();
@@ -661,7 +665,8 @@ impl Socket {
                 }
             }
             if msgOp == OP_TEXT {
-                if !validUtf8(all.cstr(), all.len) { return await self.fail(CLOSE_BAD_DATA, "text is not UTF-8"); }
+                let off = compressed ? 0 : utf8Ok;
+                if !validUtf8(mem.offset(all.cstr(), off), all.len - off) { return await self.fail(CLOSE_BAD_DATA, "text is not UTF-8"); }
                 return Message.Text(all);
             }
             return Message.Binary(all.bytes());
@@ -677,11 +682,11 @@ impl Socket {
         var piece = List<u8>();
         net.appendBytes(ref piece, data.cstr(), data.len);
         for b in [0, 0, 255, 255] { ref piece.push(u8(b)); }
-        let got = match ref inf.write(piece) {
+        let got = match ref inf.writeMax(piece, self.maxMessage) {
             Ok(x) => x,
             Err(e) => { return WsError.Protocol("bad compressed data"); },
         };
-        if got.len > self.maxMessage { return WsError.TooLarge; }
+        if got == null { return WsError.TooLarge; }
         var out = StrBuf.new();
         ref out.writeBytes(got.asSlice().data(), got.len);
         ref out.take()

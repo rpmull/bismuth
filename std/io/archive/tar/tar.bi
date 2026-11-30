@@ -154,6 +154,7 @@ fn readHeaders(view List<u8> d) : List<Entry> ! TarError {
         let ps = pax.get("size") ?? global.get("size");
         if ps != null && flag != 0x78 && flag != 0x67 {
             size = decimal(ps)?;
+            if size < 0 { return TarError.BadHeader("negative size"); }
         }
         let start = h + 512;
         // these types have no data, whatever the size field says

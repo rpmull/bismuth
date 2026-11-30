@@ -317,11 +317,11 @@ impl BodyReader {
                 st[0].finished = true;
                 continue;
             }
-            net.appendBytes(ref st[0].pending, more.asSlice().data(), got);
         }
     }
 
-    // readFresh reads past the pending bytes.
+    // readFresh reads past the pending bytes, preserving stream order:
+    // keep, then buf (up to READ_CHUNK), then any excess left in pending.
     priv async fn readFresh(view self, ref List<u8> buf) : int ! HttpError unsafe {
         let st = self.st;
         let keep = st[0].pending;
@@ -329,8 +329,9 @@ impl BodyReader {
         st[0].pending = List<u8>();
         st[0].pendPos = 0;
         let r = await self.read(ref buf, READ_CHUNK);
-        // anything the inflater left over goes after what was pending
+        // buf holds what read returned, and pending holds anything left over
         var merged = keep;
+        if buf.len > 0 { net.appendBytes(ref merged, buf.asSlice().data(), buf.len); }
         if st[0].pending.len > 0 { net.appendBytes(ref merged, st[0].pending.asSlice().data(), st[0].pending.len); }
         st[0].pending = merged;
         st[0].pendPos = at;

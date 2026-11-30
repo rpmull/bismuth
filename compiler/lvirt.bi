@@ -419,7 +419,10 @@ fn typeTestExpr(ref lower.Lower L, int v) : lower.Lval {
         let nn = lstmt.icmp(ref L, ir.PRED_NE, box, z2);
         j0 = lcall.ifBegin(ref L, nn);
     }
-    let vp = ref L.ptrAdd(box, sharedValueOff());
+    var st = L.c.tyOf(L.c.tr.a[v]);
+    if L.c.ty.kind[st] == types.T_NULLABLE { st = L.c.ty.elem[st]; }
+    let inner = L.c.ty.listAt(st, 0);
+    let vp = ref L.ptrAdd(box, types.alignUp(8, ref L.alignOf(inner)));
     let vt = ref L.load(ir.PTR, vp);
     let ok = isA(ref L, vt, target);
     let j = lcall.ifBegin(ref L, ok);

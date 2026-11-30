@@ -225,13 +225,36 @@ fn copyInto(ref lower.Lower L, int dst, int src, int t) {
 }
 
 // noCopyType returns the struct that defines drop but not clone that
-// copying a t would copy (t itself, or one in a tuple, array or nullable
-// t), or -1.
+// copying a t would copy (t itself, or one in a struct, enum, tuple,
+// array or nullable t), or -1.
 fn noCopyType(view lower.Lower L, int t, int depth) : int {
-    if t < 0 || depth > 16 { return -1; }
+    if t < 0 || depth > 32 { return -1; }
     let k = L.c.ty.kind[t];
     if k == types.T_STRUCT {
-        if L.c.ty.sCloneHook[L.c.ty.info[t]] < 0 && hasDropHook(L, t) { return t; }
+        let si = L.c.ty.info[t];
+        if L.c.ty.sCloneHook[si] >= 0 { return -1; }
+        if hasDropHook(L, t) { return t; }
+        var i = 0;
+        while i < L.c.ty.sFields[si].len() {
+            let b = noCopyType(L, L.c.ty.fType[L.c.ty.sFields[si][i]], depth + 1);
+            if b >= 0 { return b; }
+            i += 1;
+        }
+        return -1;
+    }
+    if k == types.T_ENUM {
+        let ei = L.c.ty.info[t];
+        var vi = 0;
+        while vi < L.c.ty.eVariants[ei].len() {
+            let v = L.c.ty.eVariants[ei][vi];
+            var fi = 0;
+            while fi < L.c.ty.vFields[v].len() {
+                let b = noCopyType(L, L.c.ty.fType[L.c.ty.vFields[v][fi]], depth + 1);
+                if b >= 0 { return b; }
+                fi += 1;
+            }
+            vi += 1;
+        }
         return -1;
     }
     if k == types.T_ARRAY || k == types.T_NULLABLE { return noCopyType(L, L.c.ty.elem[t], depth + 1); }
@@ -293,7 +316,8 @@ fn storeMoveLocalIf(ref lower.Lower L, int dst, int e, bool outer0) {
         let t = L.c.tyOf(inner);
         if ref L.isAgg(t) && ref L.c.needsDrop(t) && L.c.syNarrowOf[s] < 0 && !L.c.syBinding[s] && !L.c.syReduce[s] && (!L.c.syIsParam[s] || L.c.syMode[s] == ast.M_VALUE) {
             let p = L.fs.locals.get(s);
-            if p >= 0 && (outer || L.fs.frames[L.fs.frames.len() - 1].aPtr.contains(p)) {
+            let sf = lstmt.scopeFrame(L);
+            if p >= 0 && (outer || (sf >= 0 && L.fs.frames[sf].aPtr.contains(p) && !frameHasDefer(L.fs.frames[sf]))) {
                 let sz = ref L.sizeOf(t);
                 if wrap < 0 {
                     ref L.memcpy(dst, p, sz);
@@ -314,16 +338,21 @@ fn storeMoveLocalIf(ref lower.Lower L, int dst, int e, bool outer0) {
     storeMove(ref L, dst, e);
 }
 
+fn frameHasDefer(view lower.Lframe f) : bool {
+    var j = 0;
+    while j < f.aDefer.len() {
+        if f.aDefer[j] >= 0 { return true; }
+        j += 1;
+    }
+    false
+}
+
 // deferPending reports whether a defer statement is waiting to run in
 // the function being built.
 fn deferPending(view lower.Lower L) : bool {
     var i = 0;
     while i < L.fs.frames.len() {
-        var j = 0;
-        while j < L.fs.frames[i].aDefer.len() {
-            if L.fs.frames[i].aDefer[j] >= 0 { return true; }
-            j += 1;
-        }
+        if frameHasDefer(L.fs.frames[i]) { return true; }
         i += 1;
     }
     false
@@ -642,13 +671,17 @@ fn raw(ref lower.Lower L, int e) : lower.Lval {
     if k == ast.N_TUPLE {
         if L.c.tr.count(e) == 0 { return lower.lv(-1, false, false); }
         let tmp = ref L.allocaT(t);
+        lstmt.argsBegin(ref L);
         var i = 0;
         while i < L.c.tr.count(e) {
             let off = ref L.tupleOffset(t, i);
             let p = ref L.ptrAdd(tmp, off);
-            storeMove(ref L, p, L.c.tr.kid(e, i));
+            let ki = L.c.tr.kid(e, i);
+            storeMove(ref L, p, ki);
+            lstmt.pendingArg(ref L, p, L.c.finalType(ki));
             i += 1;
         }
+        lstmt.argsEnd(ref L);
         return lower.lv(tmp, true, true);
     }
     if k == ast.N_LISTLIT { return lcall.arrayLitExpr(ref L, e); }

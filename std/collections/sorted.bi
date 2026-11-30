@@ -368,9 +368,15 @@ impl<K, V> SortedMap<K, V> {
     }
 
     // countRange is the number of keys in [lo, hi) (O(log n + answer)).
-    fn countRange(view self, view K lo, view K hi) : int {
+    fn countRange(view self, view K lo, view K hi) : int unsafe {
+        if !(lo < hi) { return 0; }
+        var cur = self.ceilingNode(lo, false);
+        let stop = self.ceilingNode(hi, false);
         var n = 0;
-        for k, v in self.range(lo, hi) { n += 1; }
+        while !mem.isNull(cur) && cur != stop {
+            n += 1;
+            cur = treeNext(cur);
+        }
         n
     }
 
@@ -383,15 +389,23 @@ impl<K, V> SortedMap<K, V> {
         SortedMapIter<K, V> { cur: treeLast(self.root), stop: mem.null<TreeNode<K, V>>(), fwd: false }
     }
 
-    fn keys(view self) : List<K> {
+    fn keys(view self) : List<K> unsafe {
         var r = List<K>.withCapacity(self.count);
-        for k, v in self { ref r.push(k); }
+        var cur = treeFirst(self.root);
+        while !mem.isNull(cur) {
+            ref r.push(cur[0].key);
+            cur = treeNext(cur);
+        }
         r
     }
 
-    fn values(view self) : List<V> {
+    fn values(view self) : List<V> unsafe {
         var r = List<V>.withCapacity(self.count);
-        for k, v in self { ref r.push(v); }
+        var cur = treeFirst(self.root);
+        while !mem.isNull(cur) {
+            ref r.push(cur[0].val);
+            cur = treeNext(cur);
+        }
         r
     }
 

@@ -124,6 +124,13 @@ fn TestMatchAndOneLine(ref t.T tt) {
     let want5 = "fn k(int m) : Kind \{\n    if m == 1 \{ return .file; \}\n    .other\n\}\nfn w(int n) : str ! str \{\n    .Ok(\"x\")\n\}\nfn c() : int \{\n    let n = xs\n        .len();\n    n;\n    .A\n\}\n";
     let got5 = srcfmt.source(in5);
     if !got5.ok || got5.out != want5 { ref tt.errorf("leading enum variants, got:\n{got5.out}\nwant:\n{want5}"); }
+    // leading .Variant match arms after a comma stay aligned with the match body (#620)
+    let in6 = "fn arm(Kind k) : int \{\nmatch k \{\n.A => 1,\n.B => 2,\n.C => 3,\n\}\n\}\n";
+    let want6 = "fn arm(Kind k) : int \{\n    match k \{\n        .A => 1,\n        .B => 2,\n        .C => 3,\n    \}\n\}\n";
+    let got6 = srcfmt.source(in6);
+    if !got6.ok || got6.out != want6 { ref tt.errorf("leading .Variant match arms, got:\n{got6.out}\nwant:\n{want6}"); }
+    let again6 = srcfmt.source(want6);
+    if !again6.ok || again6.out != want6 { ref tt.errorf("leading .Variant match arms not idempotent:\n{again6.out}"); }
 }
 
 fn TestTabsAndCRLF(ref t.T tt) {

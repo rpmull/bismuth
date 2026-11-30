@@ -49,7 +49,7 @@ fn specializeClosures(ref opt.Ctx c) : bool {
             continue;
         }
         var haveU = false;
-        var u = analysis.users(c.m.funcs[gi]);
+        var u = analysis.UseInfo { vStart: List<int>(), vList: List<int>(), cStart: List<int>(), cList: List<int>() };
         let bs = c.m.funcs[gi].blocks;
         for b in bs {
             let vs = c.m.funcs[gi].bValues[b];

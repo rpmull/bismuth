@@ -122,12 +122,11 @@ impl StrBuf {
         }
     }
 
-    fn writeRepeat(ref self, u8 b, int n) {
-        var i = 0;
-        while i < n {
-            ref self.writeByte(b);
-            i += 1;
-        }
+    fn writeRepeat(ref self, u8 b, int n) unsafe {
+        if n <= 0 { return; }
+        if self.len + n > self.cap { ref self.reserve(n); }
+        memset(mem.offset(self.data, self.len), i32(b), n);
+        self.len += n;
     }
 
     // take moves the contents into a str and leaves the buffer empty.
@@ -259,8 +258,8 @@ impl str {
         let m = core.strLen(needle);
         let p = core.strData(self);
         let q = core.strData(needle);
-        if m == 0 { return from <= n ? from : null; }
         var i = from < 0 ? 0 : from;
+        if m == 0 { return i <= n ? i : null; }
         while i + m <= n {
             if p[i] == q[0] && memcmp(mem.offset(p, i), q, m) == 0 { return i; }
             i += 1;
@@ -384,19 +383,26 @@ impl str {
         ref b.take()
     }
 
-    fn replace(view self, view str from, view str to) : str {
-        if core.strLen(from) == 0 { return self; }
-        var b = StrBuf.new();
+    fn replace(view self, view str from, view str to) : str unsafe {
+        let m = core.strLen(from);
+        if m == 0 { return self; }
+        let first = self.find(from, 0);
+        if first == null { return self; }
+        let n = core.strLen(self);
+        let p = core.strData(self);
+        var b = StrBuf.withCapacity(n);
         var start = 0;
+        var pos = first;
         loop {
-            let at = self.find(from, start);
-            if at == null {
-                ref b.write(self.sub(start, core.strLen(self)));
+            ref b.writeBytes(mem.offset(p, start), pos - start);
+            ref b.write(to);
+            start = pos + m;
+            let next = self.find(from, start);
+            if next == null {
+                ref b.writeBytes(mem.offset(p, start), n - start);
                 return ref b.take();
             }
-            ref b.write(self.sub(start, at));
-            ref b.write(to);
-            start = at + core.strLen(from);
+            pos = next;
         }
     }
 
@@ -637,7 +643,11 @@ const CASE_SPECIAL_MAX = 128;
 fn caseTables() : *int unsafe {
     let t = mem.cast<int>(core.static<[3328]int>("rt.case"));
     let ready = mem.cast<int>(core.static<[1]int>("rt.caseReady"));
-    if core.atomicLoad(ready) != 0 { return t; }
+    if core.atomicLoad(ready) == 2 { return t; }
+    if !core.atomicCas(ready, 0, 1) {
+        while core.atomicLoad(ready) != 2 { sysYield(); }
+        return t;
+    }
     for d in 0..2 {
         let runs = d == 1 ? UPPER_RUNS : LOWER_RUNS;
         let base = d * 4 * CASE_RUNS_MAX;
@@ -676,7 +686,7 @@ fn caseTables() : *int unsafe {
             if c < 2048 { small[d * 2048 + c] = -1; }
         }
     }
-    core.atomicStore(ready, 1);
+    core.atomicStore(ready, 2);
     t
 }
 
