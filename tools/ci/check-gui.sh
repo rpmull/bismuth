@@ -14,7 +14,7 @@
 # bgfx needs (blend state, depth-only passes, ...); headless
 # devices need no desktop, so this runs in a Windows service session too. Windows: the window event test
 # (tests/gui/events_windows.bi against its .out), the text, cursor, scale,
-# display and clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi,
+# display, wait and clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi, wait_windows.bi,
 # scale_windows.bi, display_windows.bi, titlebar_windows.bi,
 # clipboard_windows.bi), the pointer
 # lock test (tests/gui/pointer_windows.bi, in the desktop session), the UI Automation test (tests/gui/access_windows.ps1

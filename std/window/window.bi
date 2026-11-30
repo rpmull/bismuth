@@ -341,6 +341,17 @@ impl Window {
         e
     }
 
+    // waitEvents rests until the OS has an event for the window or timeout
+    // passes, without spinning: an idle program's loop sleeps while
+    // staying immediately responsive to input. The event is then read by
+    // the next `for e in w`. It returns at once when events are already
+    // waiting.
+    fn waitEvents(view self, Duration timeout) unsafe {
+        let s = self.p;
+        if s[0].closed || s[0].head < s[0].queue.len() || timeout.nanos <= 0 { return; }
+        sysWait(s, max(1, (timeout.nanos + 999999) / 1000000));
+    }
+
     fn width(view self) : int unsafe { self.p[0].width }
     fn height(view self) : int unsafe { self.p[0].height }
 

@@ -240,6 +240,19 @@ fn x11Pump(*State s) unsafe {
     ibusPump(s);
 }
 
+// x11Wait: the requests out, then poll on the connection's socket (an
+// event xcb already read is waiting at once)
+fn x11Wait(*State s, int ms) unsafe {
+    let x = s[0].sys.x;
+    if !mem.isNull(x.pending) { return; }
+    x.flush(x.conn);
+    let getFd = dl.Lib { handle: x.lib }.sym("xcb_get_file_descriptor");
+    if mem.isNull(getFd) { return; }
+    // struct pollfd { int fd; short events (POLLIN); short revents; }
+    var u64 pfd = u64.wrap(int(core.bitcast<XcbGetFd>(getFd)(x.conn))) | (u64(1) << 32);
+    wlcPoll(mem.addr(pfd), 1, i32(min(ms, 0x7FFFFFFF)));
+}
+
 fn i16At(*u8 e, int off) : int unsafe { int(mem.cast<i16>(mem.offset(e, off))[0]) }
 fn u16At(*u8 e, int off) : int unsafe { int(mem.cast<u16>(mem.offset(e, off))[0]) }
 fn u32At(*u8 e, int off) : u32 unsafe { mem.cast<u32>(mem.offset(e, off))[0] }

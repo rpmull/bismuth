@@ -1221,6 +1221,34 @@ export c fn bicWlFrameDismissPopup(*u8 frame, *u8 seat, *u8 data) {}
 
 // ---------------------------------------------------------------- the window's operations
 
+// wlWait: as wlPump, but poll waits up to ms for the compositor; what
+// arrives is dispatched into the window's queue for the next read
+fn wlWait(*State s, int ms) unsafe {
+    let w = wlOf(s);
+    let d = w[0].display;
+    if w[0].lost { return; }
+    let wait = i32(min(ms, 0x7FFFFFFF));
+    if !mem.isNull(w[0].decor) {
+        w[0].decorDispatch(w[0].decor, wait);
+        return;
+    }
+    while w[0].prepareRead(d) != 0 { w[0].dispatchPending(d); }
+    // events libwayland had queued already: nothing to wait for
+    if s[0].head < s[0].queue.len() {
+        w[0].cancelRead(d);
+        return;
+    }
+    w[0].flush(d);
+    // struct pollfd { int fd; short events (POLLIN); short revents; }
+    var u64 pfd = u64.wrap(int(w[0].getFd(d))) | (u64(1) << 32);
+    if wlcPoll(mem.addr(pfd), 1, wait) > 0 {
+        w[0].readEvents(d);
+    } else {
+        w[0].cancelRead(d);
+    }
+    w[0].dispatchPending(d);
+}
+
 fn wlPump(*State s) unsafe {
     let w = wlOf(s);
     let d = w[0].display;
