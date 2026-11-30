@@ -1,0 +1,57 @@
+object 11 members, 35 slots
+name last (keyAt 0: name), version 3
+ratio 0.25 ok true off false none true true false
+tags 4: b	c|é😀|π ü
+deep 3 3 true
+missing chains: -1 null null
+strIs true false false
+keys ["name", "version", "ratio", "ok", "off", "none", "tags", "empty", "obj", "nested", "name"]
+  tags: ["a","b\tc","é😀","π ü"]
+same as parse: true
+{"deep":[[1],[2,[3]]],"added":1} | {"deep":[[1],[2,[3]]]}
+round trip true true
+kept [0, 1, 2]
+bytes {"k":[1,2]} 2
+bad UTF-8: 1:3: invalid UTF-8 in a string (parse: 1:3: invalid UTF-8 in a string)
+same array 9 slots: [0,0,1,-1,9223372036854775807,-9223372036854775808,9.223372036854776e+18,-9.223372036854776e+18]
+same array 11 slots: [0.1,-2.5e-8,1e+16,1.7976931348623157e+308,5e-324,1.2345678901234568e+29,1.0,100.0,0.02,1e-6]
+same error 1:7: number out of range
+same error 1:2: expected a digit
+same error 1:1: leading zero in a number
+same error 1:3: expected a digit after '.'
+same error 1:3: expected a digit in the exponent
+same string 1 slots: ""
+same string 1 slots: "plain"
+same string 1 slots: "\" \\ / \b \f \n \r \t A é € 𝄞"
+same string 1 slots: "mixed é ü 日本"
+same error 1:2: unpaired surrogate in \u escape
+same error 1:2: unpaired surrogate in \u escape
+same error 1:2: \u needs four hex digits
+same error 1:2: invalid escape '\x'
+same error 1:5: control character in a string (escape it)
+same error 1:14: unterminated string
+same array 1 slots: []
+same object 1 slots: {}
+same array 8 slots: [[],{},[[]],{"a":{}}]
+same object 13 slots: {"a":1,"a":2,"b":[1,{"a":3}],"a":4}
+same object 7 slots: {"":0,"a":1,"a":2}
+same error 1:7: unexpected character ']'
+same error 1:4: expected ',' or ']'
+same error 1:6: expected ':' after the key
+same error 1:9: expected a string key
+same error 1:2: expected a string key
+same error 1:6: unexpected end of input: expected ',' or ']'
+same error 1:8: unexpected end of input: expected ',' or '}'
+same bool 1 slots: true
+same null 1 slots: null
+same error 1:1: invalid literal (expected null)
+same error 1:1: invalid literal (expected true)
+same error 1:5: unexpected text after the document
+same error 1:1: unexpected end of input
+same error 1:4: unexpected end of input
+same error 1:1: unexpected character '@'
+same array 512 slots: 1024 bytes
+same error 1:513: nesting deeper than 512
+same object 1024 slots: 3069 bytes
+same error 3:3: unexpected character 'x'
+same error 1:17: invalid literal (expected true)

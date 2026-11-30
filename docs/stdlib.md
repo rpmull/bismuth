@@ -1640,6 +1640,38 @@ means it (numbers by value, `1 == 1.0`; objects whatever their order),
 `v.get(key) : Value?` copies a member, and `v.pointer("/nodes/0/name")`
 follows an RFC 6901 JSON Pointer.
 
+**Documents.** A `Value` tree is a heap block per array, object and
+string, and binding or matching one copies it whole. For reading,
+`json.parseDocument(text) : Document ! JsonError` (and
+`parseDocumentBytes(bytes)`, which keeps a copy of the bytes) parses the
+same JSON, with the same errors, numbers, depth limit and repeated keys,
+onto one flat tape: a 16-byte slot per value and per key, a container's
+elements side by side, strings left in the text (which the document keeps;
+a `str` is shared, not copied) unless they had escapes, which are decoded
+into one buffer. A document is a few heap blocks whatever its size, freed
+together when the `Document` and every `Node` taken from it are gone.
+`doc.root()` is a `Node`: a handle to the document and a place on its tape,
+so passing one around or binding it copies nothing, and it can't outlive
+the document. A `Node` has `Value`'s readers: `kind()`, `isNull()` ...
+`isObject()`, `bool()`, `int()`, `float()`, `str()` (the one copy a read
+makes; `strIs(s)` compares in place), `len()`, `has(key)`, `keys()`,
+`keyAt(i)`, `pointer(p) : Node?`, with `get(key)` and `at(i)` for
+`v["key"]` and `v[i]` (a `Null` node when there is nothing there, so lookups
+chain), `items()` and `members()` to loop over (a member has `key()`,
+`keyIs(s)` and `value`), and `toValue()` and `toJson()`. Parsing a 9.5 MB
+API listing (20,000 objects) takes about a third of `parse`'s time and
+holds 17 MB besides the text where the `Value` tree holds 55 MB.
+
+```bismuth
+let doc = json.parseDocument(text)?;
+let root = doc.root();
+for c in root.get("items").items() {
+    if c.get("state").strIs("running") { print(c.get("name").str() ?? "?"); }
+}
+let limit = root.get("items").at(0).get("mem").get("limit").int() ?? 0;
+var owned = root.get("config").toValue();   // a Value to change and write back
+```
+
 **Streaming.** `json.Pull` reads a document as it arrives, in pieces of
 any size, and hands out tokens without building the tree:
 
