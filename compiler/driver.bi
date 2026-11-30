@@ -38,6 +38,7 @@ import mbe.backend;
 import std.io.fs;
 import std.os;
 import std.os.process;
+import std.os.signal;
 
 const USAGE = "bic — the Bismuth compiler
 
@@ -220,6 +221,51 @@ fn dirName(view str p) : str {
 fn removeRunDir(view str dir) {
     if dir == "" { return; }
     match fs.removeAll(dir) { Ok(_) => {}, Err(_) => {} }
+}
+
+// sweepRunDirs removes bic-run folders in the temp folder that a bic run
+// killed from outside (SIGKILL, a cancelled CI job) left behind (#630):
+// those over a day old whose bic, named in bic-run-<pid>-<n>, is gone.
+// Folders from older bics (bic-run<n>) carry no pid and go by age alone;
+// ones another user owns stay, as removeAll can't touch them.
+fn sweepRunDirs() {
+    let tmp = osys.tempDir();
+    let names = match fs.listDir(tmp) { Ok(ns) => ns, Err(_) => { return; } };
+    let cutoff = core.unixNanos() - 86400 * 1000000000;
+    for n in names {
+        if !n.startsWith("bic-run") { continue; }
+        let p = "{tmp}/{n}";
+        let fi = match fs.lstat(p) { Ok(f) => f, Err(_) => { continue; } };
+        if !fi.isDir() || fi.mtimeNanos > cutoff { continue; }
+        if n.startsWith("bic-run-") {
+            let rest = n.sub(8, n.len());
+            let dash = rest.find("-") ?? 0;
+            if dash > 0 {
+                let owner = rest.sub(0, dash).parseInt().or(0);
+                if owner > 0 && unsafe { osys.pidAlive(owner) } { continue; }
+            }
+        }
+        removeRunDir(p);
+    }
+}
+
+// forwardStops passes a SIGTERM or SIGHUP that reaches bic run on to the
+// program it runs, so bic outlives it and removes its folder (#630). A
+// Ctrl-C at a terminal reaches both already; bic only stays alive for it.
+fn forwardStops(Chan<int> sigs, process.Child ch) {
+    for sig in sigs {
+        if sig == signal.INT { continue; }
+        match ch.terminate() { Ok(_) => {}, Err(_) => {} }
+    }
+}
+
+// waitCode waits for the program bic run started: its exit code, 255 when
+// a signal ended it.
+fn waitCode(view process.Child ch) : int {
+    match ch.wait() {
+        Ok(es) => es.code ?? 255,
+        Err(_) => 1,
+    }
 }
 
 fn exeName(view str file, view str target) : str {
@@ -413,7 +459,8 @@ fn main() {
         var exe = fl.out;
         var tmpDir = "";
         if exe == "" {
-            osys.mkdirTemp("", "bic-run", ref tmpDir);
+            sweepRunDirs();
+            osys.mkdirTemp("", "bic-run-{osys.pid()}-", ref tmpDir);
             exe = "{tmpDir}/{exeName(file, target)}";
         }
         var once = prof;
@@ -452,9 +499,19 @@ fn main() {
         var code = 1;
         match process.start(argvRun, po) {
             Ok(ch) => {
-                match ch.wait() {
-                    Ok(es) => { code = es.code ?? 255; },
-                    Err(_) => {},
+                if tmpDir == "" {
+                    code = waitCode(ch);
+                } else {
+                    // a folder to remove: outlive the program on a stop signal
+                    var stops = List<int>();
+                    ref stops.push(signal.TERM);
+                    ref stops.push(signal.HUP);
+                    ref stops.push(signal.INT);
+                    let sigs = signal.listen(stops);
+                    let fwd = spawn forwardStops(sigs.clone(), ch);
+                    code = waitCode(ch);
+                    sigs.close();
+                    await fwd;
                 }
             },
             Err(_) => {
