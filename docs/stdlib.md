@@ -30,7 +30,7 @@ library type.
 | | `MutSlice<T>`: a `Slice<T>` that writes its elements (`s[i] = v`, `for x in ref s`): `len` `sub` (a `MutSlice`) `asSlice` `reverseInPlace` `sortInPlace` `stableSortInPlace`, `atomicAdd(i, v)` (integer elements: adds atomically and returns the element before, as shader code's atomic counters do), plus every `Slice` method; converts to `Slice<T>` implicitly |
 | | `Map<K, V>`: `new` `len` `set` `get` `has` `remove` `keys` `values` `slotOf` `clear`; `for k, v in map` |
 | Memory | `Shared<T>` (what `new T { }` makes; fields reached through it; passes as a `view T`; `refCount`, `ptrEq(other)`: the same object, as `==` on two handles of one type), `Weak<T>` (`s.weak()`, `w.get()`, `ptrEq`), `Arena` (`Arena(4.mb)`, `alloc<T>(n)`, `reset`, `free`, `used`, `capacity`), `ArenaSlice<T>` (what `alloc` returns: `len`, indexing, `for`, `live`, `asSlice` and through it every `Slice` method, `asMutSlice`; each access panics with "arena slice used after reset/free" once the arena was reset or freed, except with `--unchecked`) |
-| Heap | `BismuthAllocator` (`alloc` `allocZeroed` `realloc` `free` `usableSize`, figures `heapsInUse` `heapsMade` `dirtyBytes` `committedBytes` `segmentBytes` `hugeBytes` `hugeCachedBytes`; see [Allocators](#allocators)), `cMalloc` `cCalloc` `cRealloc` `cFree` (the C library's heap, whatever the program's allocator) |
+| Heap | `BismuthAllocator` (`alloc` `allocZeroed` `realloc` `free` `usableSize` `trim`, figures `heapsInUse` `heapsMade` `dirtyBytes` `committedBytes` `segmentBytes` `hugeBytes` `hugeCachedBytes`; see [Allocators](#allocators)), `cMalloc` `cCalloc` `cRealloc` `cFree` (the C library's heap, whatever the program's allocator) |
 | Numbers | blanket methods on every integer type: `abs` `min` `max` `clampTo` `sign` `isEven` `isOdd` `pow`, `leadingZeros` `trailingZeros` (an `int`: the zero bits above the highest one bit or below the lowest, the type's width for 0) `swapBytes` (the bytes reversed; `bsr`/`bsf` with a `cmov` and `bswap` on x86-64, `clz`, `rbit` and `rev` on arm64); `f32`/`f64`: `abs` `sqrt` `floor` `ceil` `round` `trunc` (toward zero, a float) `pow` `min` `max` `clampTo` `isNan` (+ `exp` `ln` `log2` `log10` on f64); generic `min` `max` `clamp` `abs` `sqrt` `lerp` `swap`; `PI` `TAU` `E` |
 | Units | `90.deg` `1.57.rad` → `Angle`; `2.s` `16.ms` `5.us` `100.ns` `3.minutes` → `Duration`; `4.kb` `4.mb` `1.gb` → `int` |
 | Angles | `Angle` with operators; `sin` `cos` `tan` take an `Angle`; `asin` `acos` `atan2` return one |
@@ -2095,12 +2095,25 @@ again, or when it is trimmed. A trim takes back every page's thread-free
 blocks and gives back the pages whose blocks have all come back,
 including the current page of a size class the heap has stopped
 allocating from. The task scheduler's workers trim their heaps before
-they wait for work and every 100 ms while they are busy, its monitor
-trims the heaps of waiting threads (a `parallel for` worker between jobs,
-a thread that ended) every second, and a thread that needs a new segment
-first trims every waiting thread's heap. So a server whose tasks allocate
-on one worker and free on another keeps its resident memory near what it
-holds (`bench/alloc_crossthread.bi` shows it). A page given back stays
+they wait for work and every 100 ms while they are busy, any other thread
+that frees pages of its own (a program's main thread) trims its heap
+every 100 ms at most, the scheduler's monitor trims the heaps of waiting
+threads (a `parallel for` worker between jobs, a thread that ended) every
+second, and a thread that needs a new segment first trims every waiting
+thread's heap and takes over an emptied segment of one, its free pages
+still committed, instead of mapping a new one. So a server whose tasks
+allocate on one worker and free on another keeps its resident memory
+near what it holds (`bench/alloc_crossthread.bi` shows it).
+
+`BismuthAllocator.trim()` does it all now, for a program between phases
+that freed much (bic calls it after each optimizer stage and backend
+batch): the calling thread's heap and every waiting thread's take back
+the blocks other threads freed into their pages, give back the pages
+whose blocks have all come back and shrink the mostly free ones (see
+below; the caller's only those it found mostly free at its last trim
+too), and the waiting threads' heaps give back their free pages to the
+system. It does nothing in a program that never allocated through
+`BismuthAllocator`. A page given back stays
 committed for 100 to 200 ms, so a page freed and soon taken again costs
 no system call or page faults; then it goes back to the system
 (`madvise(MADV_DONTNEED)`, Windows' `MEM_DECOMMIT`, committed again when

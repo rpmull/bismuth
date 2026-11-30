@@ -39,8 +39,10 @@ for t in linux:amd64:linux-x86_64 linux:arm64:linux-arm64 windows:amd64:windows-
   mkdir -p "$dir"
   flags=(--release --target "$target" --arch "$arch")
   echo "== $name"
-  # build.sh writes the generated sources (the embedded std, the version)
-  bash "$src/build.sh" "$bic" "$dir/bic$x" "$version" "${flags[@]}"
+  # build.sh writes the generated sources (the embedded std, the version);
+  # bic allocates through BismuthAllocator, which builds bic about a fifth
+  # faster than the C library's malloc at no more peak memory (#203)
+  bash "$src/build.sh" "$bic" "$dir/bic$x" "$version" "${flags[@]}" --allocator=bismuth
   (cd "$src" && "$bic" build --no-lint "${flags[@]}" -o "$dir/bils$x" bils.bi)
   (cd "$src" && "$bic" build --no-lint "${flags[@]}" -o "$dir/bimake$x" bimake.bi)
   pkg="bic-$version-$name"

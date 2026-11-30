@@ -575,6 +575,36 @@ The optimizer also has type-based alias analysis behind
 guarantees that memory is never reread with a different scalar class
 outside `unsafe` punning.
 
+### bic's own heap
+
+The released bic is built with `--allocator=bismuth` (`tools/ci/package.sh`):
+std's `BismuthAllocator`, a heap per thread with no lock or atomic
+operation on the common path, builds bic about a fifth faster than the
+C library's heap. bic's optimizer
+stages and backend batches run on every core (`parallel for`), and the
+main thread frees what the workers made, so after each of them
+`compiler/memtrim_*.bi` gives the freed memory back: glibc's
+`malloc_trim`, and `BismuthAllocator.trim()`, which takes the blocks the
+main thread freed back into the waiting workers' pages and gives back the
+system pages of mostly free ones. The main thread also trims its own heap
+as it frees (#203): before that, the checker's and the optimizer's
+structures, freed on the main thread, left its pages three quarters free
+and committed, and bic peaked a sixth higher with `BismuthAllocator` than
+with the C library's heap.
+
+bic building `compiler/driver.bi` (default profile), x86-64 Windows,
+14 threads, three runs each, median (the wall times vary with the load of
+a shared machine):
+
+| bic's heap | wall | peak working set | page faults |
+|---|---|---|---|
+| C runtime's `malloc` | 24.7 s | 674 MB | 0.56 M |
+| `BismuthAllocator`, before #203 | 18.5 s | 777 MB | 0.79 M |
+| `BismuthAllocator` | 17.2 s | 649 MB | 1.22 M |
+
+The extra page faults are pages shrunk while mostly free and touched
+again when their blocks are reused.
+
 ## Optimization levels and build profiles
 
 ### Decision

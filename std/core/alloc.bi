@@ -35,14 +35,18 @@
 // have all come back, from its full lists and the current page of a size
 // class it has stopped allocating from. The scheduler's workers trim
 // their own heaps before they wait for work and every HEAP_TRIM_NS while
-// they are busy (findWork, at the generation heapMonitor counts). A
-// thread that is about to wait marks its heap idle (heapIdle: the job
-// pool's workers, the scheduler's on the idle condition, a thread asleep
-// on a task or channel), and another thread may then hold it (HELD) to
-// trim it: the scheduler's monitor does (heapMonitor), and a thread that
-// needs a new segment first gives back the free pages of every idle heap
-// (heapReclaimIdle). The owner takes its heap back (heapBusy) before it
-// allocates or frees again.
+// they are busy (findWork, at the generation heapMonitor counts); any
+// other thread that frees runs of its own (a program's main thread) trims
+// its heap every HEAP_TRIM_RELEASES of them, at most every HEAP_TRIM_NS
+// (heapRunFree). A thread that is about to wait marks its heap idle
+// (heapIdle: the job pool's workers, the scheduler's on the idle
+// condition, a thread asleep on a task or channel), and another thread may
+// then hold it (HELD) to trim it: the scheduler's monitor does
+// (heapMonitor), BismuthAllocator.trim does, and a thread that needs a new
+// segment first gives back the free pages of every idle heap and takes
+// over an emptied segment of one, its free pages still committed, instead
+// of mapping a new one (heapReclaimIdle). The owner takes its heap back
+// (heapBusy) before it allocates or frees again.
 //
 // A page given back stays committed, dirty, so a page freed and soon
 // taken again costs no system call or page faults. Each trim (and, on a
@@ -264,6 +268,29 @@ struct BismuthAllocator {
     // usableSize is the number of bytes the block at p can hold.
     fn usableSize(*u8 p) : int unsafe { heapUsable(p) }
 
+    // trim gives back now what the heaps hold free, for a program between
+    // phases that freed much (bic calls it after each optimizer stage and
+    // backend batch): the calling thread's heap and every waiting thread's
+    // take back the blocks other threads freed into all their pages and
+    // give back the pages whose blocks have all come back. A waiting
+    // thread's heap also shrinks its mostly free pages and gives back its
+    // free pages to the system at once; the caller's, busy, shrinks those
+    // it found mostly free at its last trim too, and keeps its reserve.
+    // Nothing when the program has not allocated through BismuthAllocator.
+    fn trim() unsafe {
+        let g = heapGlobals();
+        if core.atomicLoad(mem.addr(g[0].ready)) == 0 { return; }
+        let h = heapPeek();
+        let now = nowNanos();
+        if !mem.isNull(h) {
+            h[0].trimAt = now;
+            h[0].pending = heapCollect(h, int.max, false) ? 1 : 0;
+            if now - h[0].decommitAt >= HEAP_TRIM_NS { heapDecommit(h, now, false, 1); }
+        }
+        heapReclaimIdle(h, false);
+        heapHugeTrim(now);
+    }
+
     // heapsInUse is how many heaps threads hold now: one for each thread
     // that has allocated and not ended, however many tasks run on it.
     // heapsMade counts those and the pool's, left by threads that ended.
@@ -480,20 +507,54 @@ export c fn bicHeapThreadExit(*u8 p) unsafe {
 }
 
 // heapReclaimIdle gives back the free pages of every idle heap but mine:
-// all of them, since a thread needs memory.
-priv fn heapReclaimIdle(*Heap mine) unsafe {
+// all of them, since a thread needs memory. With adopt, the first empty
+// segment it finds moves to mine (the calling thread's heap) with its free
+// pages still committed, and is returned, so the caller maps none.
+priv fn heapReclaimIdle(*Heap mine, bool adopt) : *HeapSeg unsafe {
     let g = heapGlobals();
     heapLock(g);
     var h = g[0].all;
     heapUnlock(g);
+    var got = mem.null<HeapSeg>();
     while !mem.isNull(h) {
         if h != mine && core.atomicCas(mem.addr(h[0].state), HEAP_IDLE, HEAP_HELD) {
             if !heapCollect(h, int.max, true) { h[0].pending = 0; }
+            if adopt && mem.isNull(got) {
+                var s = h[0].segs;
+                while !mem.isNull(s) {
+                    if core.atomicLoad(mem.addr(s[0].used)) == 1 {
+                        heapSegMove(h, mine, s);
+                        got = s;
+                        break;
+                    }
+                    s = s[0].next;
+                }
+            }
             heapDecommit(h, nowNanos(), true, 1);
             core.atomicStore(mem.addr(h[0].state), HEAP_IDLE);
         }
         h = h[0].nextAll;
     }
+    got
+}
+
+// heapSegMove moves seg, empty, from the heap from (held) to to (the
+// calling thread's). Nothing else reads seg's heap: no block in it is live
+// for a thread to free.
+priv fn heapSegMove(*Heap from, *Heap to, *HeapSeg seg) unsafe {
+    if !mem.isNull(seg[0].prev) { seg[0].prev[0].next = seg[0].next; } else { from[0].segs = seg[0].next; }
+    if !mem.isNull(seg[0].next) { seg[0].next[0].prev = seg[0].prev; }
+    let d = heapBitCount(core.atomicLoad(mem.addr(seg[0].dirty)));
+    if d != 0 {
+        core.atomicAdd(mem.addr(from[0].dirty), 0 - d);
+        core.atomicAdd(mem.addr(to[0].dirty), d);
+    }
+    seg[0].aged = 0;
+    seg[0].heap = to;
+    seg[0].prev = mem.null<HeapSeg>();
+    seg[0].next = to[0].segs;
+    if !mem.isNull(to[0].segs) { to[0].segs[0].prev = seg; }
+    to[0].segs = seg;
 }
 
 // ---------------------------------------------------------------- trimming
@@ -1263,7 +1324,8 @@ priv fn heapHugeTrim(int now) unsafe {
 // ---------------------------------------------------------------- segments
 
 // heapRunAlloc takes np free pages in a row from one of the heap's
-// segments, mapping a new one when none has room, and returns the run's
+// segments, taking another when none has room (an idle heap's emptied
+// one, else a new one: heapSegNew), and returns the run's
 // descriptor (zeroed but for where the run is).
 priv fn heapRunAlloc(*Heap h, int np) : *HeapPage unsafe {
     let want = (1 << np) - 1;
@@ -1332,9 +1394,12 @@ priv fn heapRunAlloc(*Heap h, int np) : *HeapPage unsafe {
 // heapRunFree gives back a run of h's, on h's thread or one holding h:
 // its pages stay committed, dirty, for the heap to take again until a
 // decommit finds them still free (or a drain), unless h has
-// HEAP_DIRTY_MAX dirty pages already. With tick (a block freed, not a trim), every
-// HEAP_TRIM_RELEASES runs it looks whether a decommit is due, so a thread
-// that is never trimmed otherwise still gives back pages it stopped using.
+// HEAP_DIRTY_MAX dirty pages already. With tick (a block freed, not a
+// trim), every HEAP_TRIM_RELEASES runs it looks whether a trim (or only a
+// decommit) is due, so a thread that is never trimmed otherwise, such as a
+// program's main thread, still takes back the blocks others freed into its
+// pages, shrinks its mostly free pages and gives back pages it stopped
+// using.
 priv fn heapRunFree(*Heap h, *HeapSeg seg, *HeapPage pg, bool tick) unsafe {
     let np = pg[0].pages;
     // parts given back while in use (heapPageShrink): committed again now
@@ -1364,7 +1429,11 @@ priv fn heapRunFree(*Heap h, *HeapSeg seg, *HeapPage pg, bool tick) unsafe {
     if h[0].releases < HEAP_TRIM_RELEASES { return; }
     h[0].releases = 0;
     let now = nowNanos();
-    if now - h[0].decommitAt >= HEAP_TRIM_NS { heapDecommit(h, now, false, 1); }
+    if now - h[0].trimAt >= HEAP_TRIM_NS {
+        heapTrimHeap(h, now, false, false);
+    } else if now - h[0].decommitAt >= HEAP_TRIM_NS {
+        heapDecommit(h, now, false, 1);
+    }
 }
 
 // heapRunDrop gives back a large block's run from a thread other than its
@@ -1402,7 +1471,8 @@ priv fn heapRunRelease(*HeapSeg seg, *HeapPage pg, bool dirty) unsafe {
 }
 
 priv fn heapSegNew(*Heap h) : *HeapSeg unsafe {
-    heapReclaimIdle(h);
+    let got = heapReclaimIdle(h, true);
+    if !mem.isNull(got) { return got; }
     let seg = mem.cast<HeapSeg>(heapOsMap(HEAP_SEG_SIZE, HEAP_SEG_SIZE));
     if mem.isNull(seg) { return seg; }
     core.atomicAdd(mem.addr(heapGlobals()[0].segBytes), HEAP_SEG_SIZE);
