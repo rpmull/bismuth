@@ -2458,6 +2458,15 @@ with `NetError.Refused(peer)` (`ECONNREFUSED`; on Windows
 client of a dead server (a DNS upstream) fails at once instead of
 waiting out its timeout.
 
+**Polling without waiting**: for a loop driven from a game's main thread,
+`tryRecvInto(ref buf) : Addr? ! NetError` takes the next waiting datagram
+into `buf` (its storage reused, as by `recvInto`) and returns its sender,
+or null when none is waiting; on Windows an ICMP port unreachable for an
+earlier `sendTo` is skipped. `unsafe trySendTo(p, n, to) : bool ! NetError`
+sends the `n` bytes at `p` as one datagram without waiting, `false` when
+the socket's buffer is full (the datagram is dropped, as a full network
+would drop it).
+
 **Datagram batches**: a `Datagrams` holds up to `count` datagrams of up to
 `size` bytes (2048 by default) in buffers allocated once.
 `UdpSocket.recvBatch(ref batch, timeout)` waits for at least one datagram

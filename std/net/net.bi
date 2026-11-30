@@ -1915,6 +1915,50 @@ impl UdpSocket {
         NetError.Io("sendmmsg failed (error {sockErr()})")
     }
 
+    // tryRecvInto takes the next waiting datagram without waiting, for a
+    // loop polled on a game's main thread: it puts the datagram in buf in
+    // place of what buf held (buf's storage is reused, as by recvInto) and
+    // returns its sender, or null when none is waiting. On Windows an ICMP
+    // port unreachable for an earlier sendTo is skipped, as recvFrom does.
+    fn tryRecvInto(view self, ref List<u8> buf) : Addr? ! NetError unsafe {
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
+        if buf.capacity() < DGRAM_MAX { ref buf.reserve(DGRAM_MAX - buf.len); }
+        let p = buf.asSlice().data();
+        let cap = buf.capacity();
+        loop {
+            var raw = emptyAddr();
+            raw.len = 128;
+            let n = c_recvfrom(fd, p, DGRAM_MAX, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
+            let err = sockErr();
+            if n >= 0 {
+                mem.write(mem.addr(buf), 0, List<u8>.fromRaw(p, n, cap));
+                return addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, true);
+            }
+            if errWouldBlock(err) { return null; }
+            if err == 10054 { continue; }
+            if boxFd(self.b) < 0 { return NetError.Closed; }
+            return NetError.Io("recvfrom failed (error {err})");
+        }
+    }
+
+    // trySendTo sends the n bytes at p as one datagram to `to` without
+    // waiting: false when the socket's buffer is full (the datagram is
+    // dropped, as a full network would drop it).
+    unsafe fn trySendTo(view self, *u8 p, int n, view Addr to) : bool ! NetError {
+        let a = forFamily(to, self.b[0].family);
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
+        let w = c_sendto(fd, p, n, MSG_NOSIGNAL, mem.cast<u8>(mem.addr(a.bytes)), a.len);
+        if w >= 0 { return true; }
+        let err = sockErr();
+        if errWouldBlock(err) { return false; }
+        if boxFd(self.b) < 0 { return NetError.Closed; }
+        NetError.Io("sendto {to} failed (error {err})")
+    }
+
     // setBroadcast allows sending to broadcast addresses.
     fn setBroadcast(view self, bool on) : void ! NetError unsafe { boxSetOpt(self.b, SOL_SOCKET, SO_BROADCAST, on) }
 
