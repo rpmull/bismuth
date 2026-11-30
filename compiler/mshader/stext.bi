@@ -209,6 +209,85 @@ fn varName(ref TextGen g, int v) : str {
     n
 }
 
+// stageParam is the stage parameter index of v (-1: not one)
+fn stageParam(view TextGen g, int v) : int {
+    var pi = 0;
+    while pi < g.m.pVar.len() {
+        if g.m.pVar[pi] == v { return pi; }
+        pi += 1;
+    }
+    -1
+}
+
+// aliased says v is a @uniform block read where it is bound: HLSL reads its cbuffer
+// fields, MSL its constant layout struct (passed to every function as {v}_block)
+fn aliased(view TextGen g, int v) : bool {
+    let pi = stageParam(g, v);
+    pi >= 0 && g.m.pKind[pi] == sir.P_UNIFORM && g.m.pAlias[pi]
+}
+
+// MSL: the stage resources every helper receives after its own parameters (and every call passes)
+fn mslExtraParams(ref TextGen g) : List<str> {
+    var ps = List<str>();
+    var pi = 0;
+    while pi < g.m.pKind.len() {
+        let v = g.m.pVar[pi];
+        let vt = g.h.vT[v];
+        if g.m.pKind[pi] == sir.P_UNIFORM && g.m.pAlias[pi] {
+            ref ps.push("constant {getStr(g, g.snames, vt)}_layout& {varName(ref g, v)}_block");
+        } else if g.m.pKind[pi] == sir.P_STORAGE {
+            let q = if g.h.tRO[vt] { "const device " } else { "device " };
+            ref ps.push("{q}{storageElem(ref g, vt)}* {varName(ref g, v)}");
+        }
+        pi += 1;
+    }
+    ps
+}
+
+fn mslExtraArgs(ref TextGen g) : List<str> {
+    var as = List<str>();
+    var pi = 0;
+    while pi < g.m.pKind.len() {
+        let v = g.m.pVar[pi];
+        if g.m.pKind[pi] == sir.P_UNIFORM && g.m.pAlias[pi] {
+            ref as.push("{varName(ref g, v)}_block");
+        } else if g.m.pKind[pi] == sir.P_STORAGE {
+            ref as.push(varName(ref g, v));
+        }
+        pi += 1;
+    }
+    as
+}
+
+// the value of field f of an aliased block v, read from where it is bound
+fn aliasedField(ref TextGen g, int v, int f) : str {
+    let vt = g.h.vT[v];
+    let fd = g.h.tFields[vt][f];
+    let fname = ident(g.h.fdName[fd]);
+    if g.hlsl { return "{getStr(g, g.cbuf, v)}_{fname}"; }
+    let blk = "{varName(ref g, v)}_block.{fname}";
+    let ft = g.h.fdType[fd];
+    let k = g.h.tKind[ft];
+    if k == sir.TK_VECTOR { return "{typeName(ref g, ft)}({blk})"; }
+    if k == sir.TK_MATRIX { return "float4x4({blk}[0], {blk}[1], {blk}[2], {blk}[3])"; }
+    if k == sir.TK_ARRAY { return "{getStr(g, g.snames, vt)}_from({varName(ref g, v)}_block).{fname}"; }
+    blk
+}
+
+// element i of array field f of an aliased block v (MSL: one element converted, not the array)
+fn aliasedElem(ref TextGen g, int v, int f, view str i) : str {
+    let vt = g.h.vT[v];
+    let fd = g.h.tFields[vt][f];
+    let fname = ident(g.h.fdName[fd]);
+    if g.hlsl { return "{getStr(g, g.cbuf, v)}_{fname}[{i}]"; }
+    let blk = "{varName(ref g, v)}_block.{fname}";
+    let et = g.h.tElem[g.h.fdType[fd]];
+    if g.h.tKind[et] == sir.TK_MATRIX {
+        return "float4x4({blk}[4 * ({i})], {blk}[4 * ({i}) + 1], {blk}[4 * ({i}) + 2], {blk}[4 * ({i}) + 3])";
+    }
+    "{typeName(ref g, et)}({blk}[{i}])"
+}
+
 // ---------------------------------------------------------------- module
 
 fn generate(ref TextGen g) {
@@ -512,6 +591,10 @@ fn params(ref TextGen g, int f, bool main) : str {
     for p in fps {
         let pt = g.h.vT[p];
         if main && g.hlsl && g.h.isResource(pt) { continue; }
+        if main && aliased(g, p) {
+            if !g.hlsl { ref ps.push("constant {getStr(g, g.snames, pt)}_layout& {varName(ref g, p)}_block"); }
+            continue;
+        }
         if g.h.tKind[pt] == sir.TK_BUFFER {
             let q = if g.h.tRO[pt] { "const device " } else { "device " };
             let el = storageElem(ref g, pt);
@@ -519,6 +602,9 @@ fn params(ref TextGen g, int f, bool main) : str {
             continue;
         }
         ref ps.push(decl(ref g, pt, varName(ref g, p)));
+    }
+    if !main && !g.hlsl {
+        for x in mslExtraParams(ref g) { ref ps.push(x); }
     }
     joinStrs(ps, ", ")
 }
@@ -567,8 +653,20 @@ fn stmt(ref TextGen g, int st) {
         let n = varName(ref g, v);
         let init = g.h.sX[st];
         if init < 0 {
-            let d = decl(ref g, g.h.vT[v], n);
-            line(ref g, "{d};");
+            // zeroed, as Bismuth's locals are
+            let t = g.h.vT[v];
+            let d = decl(ref g, t, n);
+            if !g.hlsl {
+                line(ref g, "{d} = \{\};");
+            } else if g.h.tKind[t] == sir.TK_ARRAY {
+                line(ref g, "{d};");
+                let et = g.h.tElem[t];
+                if g.h.tKind[et] != sir.TK_ARRAY {
+                    line(ref g, "[unroll] for (int bi_z = 0; bi_z < {g.h.tN[t]}; bi_z++) \{ {n}[bi_z] = ({typeName(ref g, et)})0; \}");
+                }
+            } else {
+                line(ref g, "{d} = ({typeName(ref g, t)})0;");
+            }
             return;
         }
         if g.h.eKind[init] == sir.E_CONSTRUCT && g.hlsl && g.h.tKind[g.h.eT[init]] == sir.TK_ARRAY {
@@ -695,6 +793,19 @@ fn access(ref TextGen g, int e, bool place) : str {
     let x = g.h.eX[e];
     var idx = "";
     let xt = ref g.h.exprType(x);
+    if !place {
+        // a field of a block read in place, or an element of one of its arrays
+        if g.h.eKind[e] == sir.E_MEMBER && g.h.eKind[x] == sir.E_REF && aliased(g, g.h.eVar[x]) && g.h.tKind[xt] == sir.TK_STRUCT {
+            return aliasedField(ref g, g.h.eVar[x], g.h.eI[e]);
+        }
+        if g.h.eKind[e] == sir.E_INDEX && g.h.eKind[x] == sir.E_MEMBER && g.h.tKind[xt] == sir.TK_ARRAY {
+            let xx = g.h.eX[x];
+            if g.h.eKind[xx] == sir.E_REF && aliased(g, g.h.eVar[xx]) {
+                let i = expr(ref g, g.h.eY[e]);
+                return aliasedElem(ref g, g.h.eVar[xx], g.h.eI[x], i);
+            }
+        }
+    }
     if g.h.eKind[e] == sir.E_MEMBER {
         idx = "{g.h.eI[e]}";
         if g.h.tKind[xt] == sir.TK_STRUCT {
@@ -777,7 +888,19 @@ fn expr(ref TextGen g, int e) : str {
     if g.err != "" { return ""; }
     let k = g.h.eKind[e];
     if k == sir.E_CONST { return constant(g, g.h.eT[e], g.h.eBits[e]); }
-    if k == sir.E_REF { return varName(ref g, g.h.eVar[e]); }
+    if k == sir.E_REF {
+        let v = g.h.eVar[e];
+        if aliased(g, v) {
+            // the whole block as a value (a copy only here)
+            let vt = g.h.vT[v];
+            if !g.hlsl { return "{getStr(g, g.snames, vt)}_from({varName(ref g, v)}_block)"; }
+            var parts = List<str>();
+            let fs = g.h.tFields[vt];
+            for f in fs { ref parts.push("{getStr(g, g.cbuf, v)}_{ident(g.h.fdName[f])}"); }
+            return structOf(g, vt, parts);
+        }
+        return varName(ref g, v);
+    }
     if k == sir.E_BUFELEM {
         let s = bufElem(ref g, e);
         let t = ref g.h.exprType(e);
@@ -811,6 +934,9 @@ fn expr(ref TextGen g, int e) : str {
         var args = List<str>();
         let as = g.h.eArgs[e];
         for a in as { ref args.push(expr(ref g, a)); }
+        if !g.hlsl {
+            for x in mslExtraArgs(ref g) { ref args.push(x); }
+        }
         return "{getStr(g, g.fnames, g.h.eFn[e])}({joinStrs(args, ", ")})";
     }
     if k == sir.E_BUILTIN { return builtin(ref g, e); }
@@ -1192,6 +1318,13 @@ fn entry(ref TextGen g) {
             let d = decl(ref g, vt, pn);
             line(ref g, "{d} = {structOf(g, vt, parts)};");
             ref args.push(pn);
+        } else if k == sir.P_UNIFORM && g.m.pAlias[pi] {
+            // read in place: HLSL's cbuffer is global; MSL hands the body the bound block
+            if !g.hlsl {
+                let sn = getStr(g, g.snames, vt);
+                ref params.push("constant {sn}_layout& {pn}_block [[buffer({g.m.bMetal[pi]})]]");
+                ref args.push("{pn}_block");
+            }
         } else if k == sir.P_UNIFORM {
             if g.hlsl {
                 var parts = List<str>();
