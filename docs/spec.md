@@ -69,7 +69,19 @@ The compiler warns when a name breaks the convention for its kind.
 | Raw strings | `r"C:\temp\{no interpolation}"` |
 | Ranges | `0..10` (exclusive), `0..=10` (inclusive) |
 | Vectors | `vec3(1, 2, 3)` |
+| Arrays | `[1, 2, 3]`: a fixed array `[3]int`, or a `List<T>` where one is expected |
+| Repeated arrays | `[0; 256]`: a fixed array `[256]int` of 256 copies of `0` |
 | Struct literals | `{ proto: .udp, tickRate: 60 }` |
+
+`[value; count]` makes a fixed array `[count]T` whose elements are all
+`value`. `count` is a constant integer, zero or more (`[0; N]` with
+`const N = 16;`). `value` is evaluated once and copied into every element;
+`T` is its type, or the element type of the array expected
+(`let [4]u8 regs = [0; 4];`). It is a constant when `value` is (`const
+[16]i32 EMPTY = [-1; 16];`), it works as a field default (`[256]u8 mem =
+[0; 256];`), and it always makes a fixed array, never a `List`. A value
+whose bytes are all equal (`0`, `-1`, `0xAB`, `false`, any `u8`) is
+filled in with one `memset`.
 
 ## Types
 

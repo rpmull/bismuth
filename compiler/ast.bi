@@ -92,6 +92,8 @@ const N_ERROR = 85;
 // N_PLACE is made by lowering only: an expression whose value is at the IR
 // address a (Go's placeExpr); its type is its annotation.
 const N_PLACE = 86;
+// N_REPEATLIT is [value; count], a fixed array of count copies of value: a value, b count.
+const N_REPEATLIT = 87;
 
 // Node fields beyond kind, a..d, s, pos and the child list:
 //   e     a further slot (type parameters, guards, iterator lists)

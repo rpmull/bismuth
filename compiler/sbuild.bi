@@ -1286,6 +1286,17 @@ fn raw(ref checker.Checker c, ref B b, int e) : int {
             i += 1;
         }
         return ref c.sh.construct(at, els);
+    } else if k == ast.N_REPEATLIT {
+        // [value; count]: value once, then count copies of it
+        let at = typ(ref c, ref b, t, e);
+        let v = expr(ref c, ref b, c.tr.a[e]);
+        var els = List<int>();
+        var i = 0;
+        while i < c.ty.n[t] {
+            ref els.push(v);
+            i += 1;
+        }
+        return ref c.sh.construct(at, els);
     } else if k == ast.N_ENUMSHORT {
         let vr = c.nRef[e];
         if vr >= 0 && !c.ty.hasPayload(c.ty.vEnum[vr]) { return ref c.sh.cnst(sir.TINT, c.ty.vIndex[vr]); }

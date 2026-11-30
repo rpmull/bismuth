@@ -753,6 +753,121 @@ fn arrayLitExpr(ref lower.Lower L, int a) : lower.Lval {
     owned(tmp)
 }
 
+// repeatLitExpr lowers [value; count]. value is evaluated once and filled
+// in as cheaply as its bytes allow: one memset when every byte of it is
+// the same (a constant such as 0, -1, 0xAB or false, or any one-byte
+// value), plain stores for a few scalars, and otherwise the first element
+// put in place and then doubled with memcpy (log2(count) copies). An
+// element that needs drop is copied into all but the last slot, which the
+// value moves into (a borrowed value is copied into every slot).
+fn repeatLitExpr(ref lower.Lower L, int a) : lower.Lval {
+    let at = L.c.tyOf(a);
+    let tmp = ref L.allocaT(at);
+    let et = L.c.ty.elem[at];
+    let n = L.c.ty.n[at];
+    let es = ref L.sizeOf(et);
+    let x = L.c.tr.a[a];
+    let r = lexpr.consumed(ref L, x);
+    if !r.agg {
+        if n == 0 || r.v < 0 || es <= 0 { return owned(tmp); }
+        let fb = fillByte(L, r.v, es);
+        if fb >= 0 {
+            let b = ref L.iconst(ir.I8, fb);
+            let nv = ref L.i64(n * es);
+            ref L.emit3(ir.OP_MEMSET, ir.VOID, tmp, b, nv);
+            return owned(tmp);
+        }
+        if es == 1 {
+            var b = r.v;
+            if L.vtype(b) != ir.I8 { b = ref L.emit1(ir.OP_ZEXT, ir.I8, b); }
+            let nv = ref L.i64(n);
+            ref L.emit3(ir.OP_MEMSET, ir.VOID, tmp, b, nv);
+            return owned(tmp);
+        }
+        if n <= REPEAT_STORES {
+            var i = 0;
+            while i < n {
+                ref L.store(ref L.ptrAdd(tmp, i * es), r.v);
+                i += 1;
+            }
+            return owned(tmp);
+        }
+        ref L.store(tmp, r.v);
+        repeatDouble(ref L, tmp, es, n);
+        return owned(tmp);
+    }
+    let xt = L.c.finalType(x);
+    if !ref L.c.needsDrop(et) {
+        if n == 0 { return owned(tmp); }
+        lexpr.copyInto(ref L, tmp, r.v, et);
+        repeatDouble(ref L, tmp, es, n);
+        return owned(tmp);
+    }
+    // an owned value moves into the last slot; a borrowed one is copied
+    let copies = if r.owned { n - 1 } else { n };
+    if copies <= REPEAT_STORES {
+        var i = 0;
+        while i < copies {
+            lexpr.copyInto(ref L, ref L.ptrAdd(tmp, i * es), r.v, et);
+            i += 1;
+        }
+    } else {
+        let iv = lserde.countStart(ref L, ref L.i64(copies));
+        let head = L.out1;
+        let i = ref L.load(ir.I64, iv);
+        let esv = ref L.i64(es);
+        let off = ref L.emit2(ir.OP_MUL, ir.I64, i, esv);
+        let ep = ref L.emit2(ir.OP_PTRADD, ir.PTR, tmp, off);
+        lexpr.copyInto(ref L, ep, r.v, et);
+        lserde.countEnd(ref L, iv, i, head);
+    }
+    if r.owned {
+        if n == 0 {
+            lexpr.dropAt(ref L, r.v, xt);
+        } else {
+            lexpr.moveInto(ref L, ref L.ptrAdd(tmp, (n - 1) * es), r, et);
+        }
+    }
+    owned(tmp)
+}
+
+// REPEAT_STORES is how many elements [value; count] writes one by one
+// before it fills them with a loop or doubling copies instead.
+const REPEAT_STORES = 8;
+
+// repeatDouble fills elements 1..n of the array at p with copies of
+// element 0 (es bytes each), doubling the filled prefix with each memcpy.
+fn repeatDouble(ref lower.Lower L, int p, int es, int n) {
+    var have = 1;
+    while have < n {
+        let k = if have < n - have { have } else { n - have };
+        ref L.memcpy(ref L.ptrAdd(p, have * es), p, k * es);
+        have += k;
+    }
+}
+
+// fillByte is the byte that every one of a constant scalar's es bytes
+// holds (0..255), or -1 when v is not a constant or its bytes differ.
+fn fillByte(view lower.Lower L, int v, int es) : int {
+    if L.vop(v) != ir.OP_CONST { return -1; }
+    let t = L.vtype(v);
+    var bits = 0;
+    if t == ir.F32 {
+        bits = int(core.bitcast<u32>(f32(L.m.funcs[L.fs.fi].vAuxFloat[v])));
+    } else if t == ir.F64 {
+        bits = core.bitcast<i64>(L.m.funcs[L.fs.fi].vAuxFloat[v]);
+    } else {
+        bits = L.m.funcs[L.fs.fi].vAuxInt[v];
+    }
+    let b0 = bits & 255;
+    var i = 1;
+    while i < es && i < 8 {
+        if ((bits >> (8 * i)) & 255) != b0 { return -1; }
+        i += 1;
+    }
+    b0
+}
+
 // ---------------------------------------------------------------- try / unwrap / await / spawn
 
 fn errOff(ref lower.Lower L, int rt) : int { ref L.variantFieldOffset(L.c.ty.variant(rt, "Err"), 0) }

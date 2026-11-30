@@ -1,0 +1,14 @@
+cpu 0 [0, 0, 0, 0] 256
+ab [171, 171, 171, 171, 171]
+minus -1 -1 16
+small [7, 7, 7] large 7 7 20
+floats [0.0, 0.0, 0.0, 0.0] 1.5 2.25 [true, true, true]
+runtime byte [7, 7, 7, 7, 7, 7, 7, 7, 7, 7]
+once calls=1 10 10
+structs P { x: 1, y: 2.0 } P { x: 1, y: 2.0 }
+borrowed ["ann", "ann", "ann"] ann
+owned x1 x1 12
+zero 0
+nested [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]]
+mut [0, 0, 0, 9, 0, 0, 0, 0]
+lists ["a", "b"] [1, 1]

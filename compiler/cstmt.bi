@@ -457,7 +457,7 @@ fn checkLet(ref checker.Checker c, int v) {
 fn lamLinkable(view checker.Checker c, int e) : bool {
     if e < 0 { return false; }
     let k = c.tr.kind[e];
-    k == ast.N_LAMBDA || k == ast.N_SPAWN || k == ast.N_CALL || k == ast.N_STRUCTLIT || k == ast.N_LISTLIT || k == ast.N_TUPLE ||
+    k == ast.N_LAMBDA || k == ast.N_SPAWN || k == ast.N_CALL || k == ast.N_STRUCTLIT || k == ast.N_LISTLIT || k == ast.N_REPEATLIT || k == ast.N_TUPLE ||
         k == ast.N_NAME || k == ast.N_BLOCK || k == ast.N_IF || k == ast.N_TERNARY || k == ast.N_MATCH
 }
 

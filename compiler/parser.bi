@@ -2056,6 +2056,15 @@ impl Parser {
             var items = List<int>();
             while self.kind() != lexer.P_RBRACK && self.kind() != lexer.T_EOF {
                 ref items.push(ref self.expr(ref tr));
+                if items.len() == 1 && ref self.accept(lexer.P_SEMI) {
+                    // [value; count], a fixed array of count copies of value
+                    let n = ref tr.node(ast.N_REPEATLIT, ps);
+                    tr.a[n] = items[0];
+                    tr.b[n] = ref self.expr(ref tr);
+                    ref self.expect(lexer.P_RBRACK, "']'");
+                    self.noStruct = saved;
+                    return n;
+                }
                 if !ref self.accept(lexer.P_COMMA) { break; }
             }
             ref self.expect(lexer.P_RBRACK, "']'");
