@@ -3453,6 +3453,7 @@ fn genDec(ref lower.Lower L, int t, int out, int data, int n, int pos) {
         }
         let j = ifBegin(ref L, has);
         decSub(ref L, L.c.ty.elem[t], out, data, n, pos);
+        if L.c.nicheNullable(t) { lstmt.nullMarkSome(ref L, out, t); }
         ifEnd(ref L, j);
     } else if k == types.T_TUPLE {
         var i = 0;

@@ -97,6 +97,19 @@ dispatch:
   (`List`, `Map`, `StrBuf`, `Shared` and the other `std/core` handles, whose
   all-zero value is empty or never live) or packed has no live byte and
   skips the hooks for an all-zero value.
+- **Nullables.** A `T?` is `T` and a trailing flag byte, but
+  `checker.nicheNullable` types have no flag: null is the all-zero value
+  and a nonzero first word is present (`lstmt.nullHas`). They are
+  `Shared<T>?` and `Weak<T>?` (one pointer, `ptrNullable`) and `str?` (one
+  `str`, `strNullable`, also for a distinct or ranged `str`), whose data
+  pointer is never null: literals and `strFromBytes` of no bytes point at
+  read-only text, a declaration without an initializer (and a `reduce`
+  accumulator) is zeroed by `lstmt.zeroInit`, which points every `str`
+  inline in it (fields, tuples, arrays, an enum's first variant) at `""`,
+  and wrapping a `str` into a `str?` (`nullMarkSome`) turns a null data
+  pointer that unsafe code made from zeroed memory into `""`. JSON and
+  the binary wire format read and write `str?` as before (the wire keeps
+  its flag byte); debug info describes `str?` as a `str`.
 - **Assignment** into a struct with virtual methods drops and replaces
   only the static type's part and keeps the vtable pointer, so writing a
   `Component` through a `ref Component` that holds a `Spinner` leaves a

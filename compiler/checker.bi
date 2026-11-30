@@ -3301,11 +3301,12 @@ impl Checker {
             return 8;
         }
         if k == types.T_NULLABLE {
-            if self.nicheNullable(t) {
+            if self.ptrNullable(t) {
                 self.lastAlign = 8;
                 return 8;
             }
             let s = ref self.sizeOf(self.ty.elem[t]);
+            if self.nicheNullable(t) { return s; }
             if s < 0 { return -1; }
             let a = self.lastAlign;
             self.lastAlign = a;
@@ -3396,9 +3397,29 @@ impl Checker {
         types.alignUp(types.alignUp(4, maxA) + maxS, maxA)
     }
 
-    // nicheNullable reports whether t is a Shared<T>? or Weak<T>? stored
-    // as a plain pointer (null is the null pointer).
+    // nicheNullable reports whether t is a nullable with no flag: null is
+    // the all-zero value, told apart by a zero first word. These are
+    // Shared<T>? and Weak<T>? (ptrNullable) and str? (and a ranged or
+    // distinct str's), since a live str never has a null data pointer: an
+    // empty one points at an empty literal, and a declaration without an
+    // initializer stores that literal (lstmt.zeroInit).
     fn nicheNullable(view self, int t) : bool {
+        if self.ty.kind[t] != types.T_NULLABLE { return false; }
+        self.strNullable(t) || self.ptrNullable(t)
+    }
+
+    // strNullable reports whether t is str? (or a ranged or distinct
+    // str's T?), one str with null as the null data pointer.
+    fn strNullable(view self, int t) : bool {
+        if self.ty.kind[t] != types.T_NULLABLE { return false; }
+        var e = self.ty.elem[t];
+        while self.ty.kind[e] == types.T_RANGED || self.ty.kind[e] == types.T_DISTINCT { e = self.ty.elem[e]; }
+        e == types.K_STR
+    }
+
+    // ptrNullable reports whether t is a Shared<T>? or Weak<T>? stored as
+    // a plain pointer (null is the null pointer).
+    fn ptrNullable(view self, int t) : bool {
         if self.ty.kind[t] != types.T_NULLABLE { return false; }
         let st = self.ty.elem[t];
         if self.ty.kind[st] != types.T_STRUCT { return false; }

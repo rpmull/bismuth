@@ -494,7 +494,12 @@ let sure = me!;                    // crash if null; flagged by the linter
 A `T?` is the value followed by a flag byte (padded to `T`'s alignment),
 except for the reference-counted handles `Shared<T>?` and `Weak<T>?`, which
 are one word with null as the zero pointer, so a tree of `Shared<Node>?`
-children costs no more memory than C pointers.
+children costs no more memory than C pointers, and `str?`, which is one
+`str` (24 bytes, not 32) with null as the all-zero value. A `str` never
+holds a null data pointer: an empty one points at an empty literal, and a
+variable declared without an initializer (`var str s;`, or a struct, tuple,
+array or enum holding a `str`) starts as `""`, so `""` is a present `str?`
+and never reads as null.
 
 ## Memory
 

@@ -576,7 +576,7 @@ fn render(ref checker.Checker c, ref Gen g, int t, int te, int mod) : Ts {
         return render(ref c, ref g, c.ty.elem[t], c.tr.a[rd], c.modOf(rd));
     }
     if k == types.T_NULLABLE {
-        if c.nicheNullable(t) { return unsupported(ref c, g, t, ""); }
+        if c.ptrNullable(t) { return unsupported(ref c, g, t, ""); }
         let e = render(ref c, ref g, c.ty.elem[t], nullElemTe(c, te), mod);
         return Ts { text: "{e.text} | null", union: true };
     }
