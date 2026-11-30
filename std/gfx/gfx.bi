@@ -1062,6 +1062,8 @@ struct DevState {
     bool    timing;       // Options.timing
     bool    headless;
     bool    resized;
+    // setVsync changed vsync since the swap chain was made
+    bool    vsyncChanged;
     bool    inFrame;      // a swapchain image is acquired for this frame
     bool    inPass;
     int     frame;        // frames committed
@@ -1122,6 +1124,7 @@ fn newState(Options o, int width, int height, bool headless) : *DevState unsafe 
         timing: o.timing,
         headless: headless,
         resized: false,
+        vsyncChanged: false,
         inFrame: false,
         inPass: false,
         frame: 0,
@@ -1315,6 +1318,18 @@ impl Device {
     // size with no pixels (a window dragged down to no client area) is not
     // one a swap chain can have: the swap chain keeps its size until the
     // window has pixels again.
+    // setVsync: whether presenting waits for the display's refresh, from the
+    // next frame (Options.vsync at open). Vulkan makes its swap chain again
+    // with the other present mode; Direct3D and Metal switch in place.
+    fn setVsync(view self, bool on) unsafe {
+        let s = self.p;
+        if s[0].vsync == on { return; }
+        s[0].vsync = on;
+        s[0].vsyncChanged = true;
+    }
+
+    fn vsync(view self) : bool unsafe { self.p[0].vsync }
+
     fn resize(view self, int width, int height) unsafe {
         let s = self.p;
         if width <= 0 || height <= 0 { return; }

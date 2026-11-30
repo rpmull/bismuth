@@ -583,6 +583,7 @@ dev.commit();
 | Call | What it does |
 |---|---|
 | `gfx.open(window, Options { backend, vsync, depth, debug })` | a device drawing into the window; `depth: true` gives the window's passes a `Depth32F` depth buffer, `debug: true` (or `BISMUTH_GFX_DEBUG=1`) the API's validation layer where installed |
+| `dev.setVsync(on)`, `dev.vsync()` | whether presenting waits for the display's refresh, changed from the next frame (Vulkan makes its swap chain again with the other present mode; Direct3D and Metal switch in place) |
 | `gfx.headless(Options)` | a device with no window: passes draw into render target images, `readImage` reads them back (tests, tools, benchmarks; it needs no desktop session) |
 | `dev.buffer(BufferDesc { usage: .Vertex/.Index, data, size, dynamic })` | immutable buffers take their data at creation; dynamic ones get `dev.update(buf, bytes)` once a frame, and grow when the data is larger |
 | `dev.image(ImageDesc { width, height, format, data, renderTarget })` | `Rgba8`, `Bgra8`, `R8`, `Rgba16F`, `Rgba32F` and `Depth32F`, and [more](#what-an-engine-renderer-needs-602-and-after); `dev.updateImage(img, bytes)` replaces the pixels |

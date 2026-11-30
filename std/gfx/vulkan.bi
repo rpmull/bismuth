@@ -1511,7 +1511,12 @@ fn vkPickSurfaceFormat(*DevState s, *Vk v) : void ! GfxError unsafe {
     }
     if v[0].format == 0 { return GfxError.Failed("the surface offers neither BGRA8 nor RGBA8 (first format {fmts[0]})"); }
     s[0].swapFormat = v[0].format == 44 ? PixelFormat.Bgra8 : PixelFormat.Rgba8;
-    // present mode: FIFO (always there) with vsync; else MAILBOX, IMMEDIATE
+    vkPickPresentMode(s, v);
+}
+
+// the present mode: FIFO (always there) with vsync; else MAILBOX, IMMEDIATE
+fn vkPickPresentMode(*DevState s, *Vk v) unsafe {
+    s[0].vsyncChanged = false;
     v[0].presentMode = 2;
     if !s[0].vsync {
         var u32 nm = 0;
@@ -3052,7 +3057,8 @@ fn vkBegin(*DevState s, ref PassRec rec) : bool unsafe {
     vkFrame(v);
     if rec.compute || rec.colors[0].id != 0 || rec.desc.depth.id != 0 || v[0].acquired { return true; }
     let dev = v[0].device;
-    if s[0].resized || v[0].swapchain == 0 {
+    if s[0].resized || s[0].vsyncChanged || v[0].swapchain == 0 {
+        if s[0].vsyncChanged { vkPickPresentMode(s, v); }
         match vkSwapchain(s, v) { Ok => {}, Err(e) => { return false; } }
         if v[0].swapchain == 0 { return false; }
         rec.width = s[0].width;

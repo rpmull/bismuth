@@ -481,6 +481,19 @@ fn timingChecks() {
     dev.close();
 }
 
+// setVsync: the device's vsync changes, and frames still draw after it
+fn vsyncChecks() {
+    let dev = gfx.headless({ vsync: true }).expect("headless device");
+    check(dev.vsync(), "Options.vsync is the device's vsync");
+    dev.setVsync(false);
+    let rt = target(dev, 4, 4);
+    dev.beginPass({ color: rt, clear: gfx.rgb(1.0, 0.0, 0.0) });
+    dev.endPass();
+    dev.commit();
+    check(!dev.vsync() && dev.readImage(rt).or(List<u8>()).len() == 64, "setVsync(false), then a frame");
+    dev.close();
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -497,4 +510,5 @@ fn main() {
     sortChecks(dev);
     dev.close();
     timingChecks();
+    vsyncChecks();
 }

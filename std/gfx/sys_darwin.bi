@@ -952,6 +952,10 @@ fn sysBegin(*DevState s, ref PassRec rec) : bool unsafe {
     mtlFrame(m);
     if rec.compute || rec.colors[0].id != 0 || rec.desc.depth.id != 0 || !mem.isNull(m[0].drawable) { return true; }
     if s[0].resized { mtlSize(s, m); }
+    if s[0].vsyncChanged {
+        s[0].vsyncChanged = false;
+        objc.msgB(m[0].layer, objc.sel("setDisplaySyncEnabled:"), s[0].vsync);
+    }
     let d = objc.call(m[0].layer, "nextDrawable");
     if mem.isNull(d) { return false; }
     m[0].drawable = objc.call(d, "retain");
