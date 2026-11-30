@@ -24,6 +24,7 @@ import std.crypto;
 @cname("readlink") extern c fn c_readlink(*u8 path, *u8 buf, int n) : int;
 @cname("getcwd") extern c fn c_getcwd(*u8 buf, int n) : *u8;
 @cname("getpid") extern c fn c_getpid() : i32;
+@cname("kill") extern c fn c_kill(i32 pid, i32 sig) : i32;
 
 const ENOENT = 2;
 const EINTR = 4;
@@ -58,6 +59,14 @@ fn errText() : str { ostat.errText() }
 fn getenv(str name) : str { os.env(name) ?? "" }
 
 fn pid() : int { int(c_getpid()) }
+
+// pidAlive reports whether a process with this id exists (signal 0 checks
+// without sending; EPERM means it exists under another user).
+fn pidAlive(int p) : bool unsafe {
+    if p <= 0 { return false; }
+    if c_kill(i32.wrap(p), i32(0)) == 0 { return true; }
+    errno() == 1
+}
 
 // isNotExist is os.IsNotExist for an error text from this module.
 fn isNotExist(view str err) : bool { err.endsWith(": no such file or directory") }
