@@ -97,7 +97,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.io.archive.zip` | zip archives: `Reader.open(bytes) : Reader ! ZipError` (`entries`, `len`, `find(name)`, `read(i, maxBytes)`, `readName`), `Entry` (`name` `kind` `method` `size` `compressedSize` `crc` `mode` `mtime`), `Writer` (`add(name, bytes, method, mode)`, `addDir`, `addSymlink`, `finish`), `isZip`; stored and deflate, CRC-32 checked, zip64; see [below](#zip-and-tar-archives) |
 | `std.io.archive.tar` | tar archives: `Reader.open(bytes)`, `Reader.openGz(bytes, maxBytes)` (`entries`, `len`, `find`, `read(i)`, `readName`), `Entry` (`name` `kind` `size` `mode` `mtime` `linkName` ids), `Writer` (`add`, `addDir`, `addSymlink`, `addHardlink`, `finish`, `finishGz`); ustar, pax and GNU long names |
 | `std.io.archive` | `cleanPath(name) : str ! PathError`: an entry name as a relative path, absolute, drive and `..` paths refused; `decodeName(bytes, cp437)` |
-| `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; see [below](#png) |
+| `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; any format in (PNG, JPEG, BMP, TGA, PSD, GIF, PNM, Radiance HDR): `Image.decode(bytes)`, `Image.load(path) : Image ! ImageError`, `decodeJpeg` `decodeBmp` `decodeTga` `decodePsd` `decodeGif` `decodePnm`, `decodeHdr(bytes) : FloatImage ! ImageError`; see [below](#png) |
 | `std.gfx.model` | 3D models, as Assimp reads them: `load(path, Options { format, steps, obj, fbx, stl }) : Scene ! ModelError`, `loadBytes`, `process(ref scene, Steps)`; FBX 7.1-7.7 (binary and ASCII), OBJ with MTL, STL (ASCII and binary); `Scene` (`nodes` `meshes` `materials` `textures` `animations` `cameras` `lights` `meta`, `findNode` `globalTransform` `pose` `skin` `bounds`), `Mesh`, `Material`, `Bone`, `MorphTarget`, `Animation`; the 32 post-processing steps (`Steps { triangulate, genSmoothNormals, calcTangentSpace, joinIdenticalVertices, ... }`, `Steps.realtimeQuality()`); `save`, `encodeObj`, `encodeStl`, `encodeStlAscii`; see [below](#model) |
 | `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`, and to move a subtree out instead of copying it `take` (leaving Null) `takeKey(key) : Value?` `takeAt(i) : Value?` (leaving Null) `takeItems` `takeMembers`; `equals` `get` `pointer` (RFC 6901); `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`, `toValue`, `fromValue<T>`, `@serde(...)` attributes (rename, renameAll, alias, skip, skipIfNull, skipIfEmpty, default, flatten, denyUnknownFields; enums with data externally, internally (`tag`), adjacently (`tag`, `content`) tagged or `untagged`), `RawValue`; `Pull` (a streaming pull parser fed in pieces), `Writer` (with `drain` for streamed output) and `Reader`; see [below](#json) |
 | `std.window` | `open(Options { title, width, height, resizable, x, y, center, fullscreen, maximized, clientTitleBar }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat, scancode)`, `KeyUp(Key, scancode)` (scancode: the evdev code, the same on every OS: PC set 1 for the main block), `MouseMove`, `MouseDelta(dx, dy)` (while the pointer is locked), `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Scale(f32)`, `State(WindowState)`, `Text(str)` and an input method's `Preedit(str, caret)` after `textInput(true)`); `width` `height` `scale()` (the content scale, DPI / 96: Xft.dpi, Wayland's buffer scale, GetDpiForWindow, backingScaleFactor) `isFocused()` `state()` (`Normal` `Minimized` `Maximized` `Fullscreen`) `minimize` `maximize` `restore` `setFullscreen(Fullscreen) : bool` (`Off`, `Borderless`, `Exclusive(VideoMode)`) `fullscreen()` `monitors() : List<Monitor>` `monitor() : Monitor?` (`name`, `x` `y` `width` `height`, `workX` `workY` `workWidth` `workHeight`, `scale`, `primary`, `mode`, `modes`: `VideoMode { width, height, refresh }`) `position() : (int, int)?` `setPosition(x, y) : bool` `center()` `setSize(w, h)` (Wayland can't place windows or switch modes) `setPointerLock(bool) : bool` `isPointerLocked()` `warpPointer(x, y) : bool` (Wayland only while locked) `setTitle` `textInput` `setTextInputRect(x, y, w, h)` `setCursor(Cursor)` (`Arrow` `IBeam` `Hand` `Crosshair` `ResizeEW` `ResizeNS` `ResizeNWSE` `ResizeNESW` `ResizeAll` `NotAllowed` `Wait` `Hidden`) `cursor()` `setClipboard(text)` `clipboard() : str?` `setAccessTree(AccessTree)` (accessibility: `AccessNode { id, role, name, value, x, y, width, height, children, actions, focusable, checked, expanded, selected, range, caret }`, requests as `Event.Access(node, AccessAction, value)`; AT-SPI on Linux, UI Automation on Windows, NSAccessibility on macOS) `native` `close`; a client-drawn title bar (`clientTitleBar`: the program draws the bar and its window buttons and gives the window their places each frame with `setTitleBar(TitleBar { caption, minimize, maximize, close, exclude })` (`HitRect { x, y, width, height }` in pixels), answered to the OS's hit test (`hitTitleBar`, `titleBarHit(x, y) : TitleBarHit`): on Windows `WM_NCCALCSIZE`/`WM_NCHITTEST` with the system frame, Aero Snap and Snap Layouts on the maximize button, on X11 `_MOTIF_WM_HINTS` and `_NET_WM_MOVERESIZE`, on Wayland `xdg_toplevel.move`/`resize`; `hasClientTitleBar()` is false on macOS, which keeps its own; the edge bands show the edges' resize cursors on X11 and Wayland; `requestClose()` reports `Close`; `setBorderColor(BorderColor) : bool` (`Default`, `None`, `Rgb(r, g, b)`: the border Windows 11 draws, `DWMWA_BORDER_COLOR`; false and nothing elsewhere); see [graphics.md](graphics.md#client-drawn-title-bar)). Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; input methods on Wayland, Windows, macOS and X11 (IBus over D-Bus), dead keys and compose sequences on X11 and Wayland; see [graphics.md](graphics.md) |
@@ -1037,6 +1037,41 @@ Encoding writes 8-bit RGB, or RGBA when a pixel is not opaque
 chunk. Each row takes the filter whose output has the smallest sum of
 absolute values, libpng's heuristic. `rgba()` and `Image.fromRgba(w, h,
 bytes)` move pixels in and out as bytes.
+
+### Other formats
+
+`Image.decode(bytes)` (and `Image.load(path)`) reads any of PNG, JPEG,
+BMP, GIF, PSD, PNM, Radiance HDR and TGA, picking the format by the data,
+in stb_image's order (TGA, which has no signature, last). The decoders
+are stb_image's, ported, so an image decodes to the same RGBA8 bytes as
+`stbi_load(..., 4)` gives:
+
+```bismuth
+import std.io.fs;
+import std.gfx.image;
+
+let img = image.Image.load("albedo.jpg")?;       // Image ! ImageError
+let sky = image.Image.decodeHdr(fs.read("sky.hdr")?)?;   // FloatImage: w, h, rgb
+```
+
+- JPEG (`decodeJpeg`): baseline and progressive Huffman, 8-bit, grey,
+  YCbCr, RGB, CMYK and YCCK, any integer sampling, restart intervals;
+  stb's integer IDCT, colour conversion and bilinear chroma upsampling
+  (in SIMD). No arithmetic coding, 12-bit samples or EXIF rotation.
+- BMP (`decodeBmp`): 1, 4, 8, 16, 24 and 32 bits, bit fields, either row
+  order; an all-zero alpha channel reads as opaque. No RLE.
+- TGA (`decodeTga`): colour-mapped, true-colour and grey, raw or RLE, 8 to
+  32 bits, either row order.
+- PSD (`decodePsd`): the merged image of an RGB document, 8 or 16 bits,
+  raw or RLE.
+- GIF (`decodeGif`): the first frame, transparent pixels clear.
+- PNM (`decodePnm`): binary PGM and PPM (P5, P6), 8 or 16 bits.
+- Radiance HDR: `decodeHdr` gives float RGB (`FloatImage { int w; int h;
+  List<f32> rgb }`); `decode` gives it tone-mapped as stb does (gamma
+  1/2.2, clamped).
+
+`ImageError` is `Unknown` (no decoder takes the data), `Corrupt(what)`,
+`Unsupported(what)`, `TooLarge`, a `PngError` or an `fs.IoError`.
 
 ## model
 
