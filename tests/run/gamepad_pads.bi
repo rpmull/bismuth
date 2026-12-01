@@ -1,6 +1,6 @@
-// std.gamepad: opening the system's pads with none plugged in (CI has
-// none) on Linux (evdev) and Windows (XInput), where macOS reports them
-// unsupported (gamepad_pads.darwin.out), and virtual pads driving the
+// std.gamepad: opening the system's pads (whatever is plugged in) on
+// Linux (evdev) and Windows (XInput), where macOS reports them unsupported
+// (gamepad_pads.darwin.out), and virtual pads driving the
 // events, deadzones and queries.
 import std.gamepad;
 
@@ -15,19 +15,30 @@ fn drain(gamepad.Gamepads pads) {
     }
 }
 
-// systemPads looks at the real devices: none here, and nothing goes wrong
-// looking.
+// systemPads looks at the real devices, with or without pads plugged in
+// (a CI runner may have one): what it prints holds either way, and
+// nothing goes wrong looking.
 fn systemPads(gamepad.Gamepads sys) {
     print("system backend known: {sys.backend() == "evdev" || sys.backend() == "xinput"}");
-    print("system pads: {sys.count()} {sys.list()}");
-    var events = 0;
+    let list = sys.list();
+    print("system pads: list and count agree {list.len() == sys.count()}");
+    var connects = 0;
     for frame in 0..3 {
-        for e in sys { events += 1; }
+        for e in sys {
+            match e {
+                Connected(p) => { connects += 1; },
+                _ => {},
+            }
+        }
         sys.update();
     }
-    print("system events: {events}");
-    print("pad 0: connected {sys.connected(0)} name \"{sys.name(0)}\" A {sys.down(0, gamepad.Button.A)} stick {q(sys.leftStick(0).x)} rumble {sys.rumble(0, 1.0, 1.0, 100.ms)}");
-    print("pad -1 and 99: {sys.connected(-1)} {sys.connected(99)} {q(sys.axis(99, gamepad.Axis.LeftX))}");
+    print("system events: one Connected per pad {connects == list.len()}");
+    var named = true;
+    for p in list {
+        if !sys.connected(p) || sys.name(p) == "" { named = false; }
+    }
+    print("each pad connected and named: {named}");
+    print("pad -1 and 99: {sys.connected(-1)} {sys.connected(99)} {q(sys.axis(99, gamepad.Axis.LeftX))} rumble {sys.rumble(99, 1.0, 1.0, 100.ms)}");
     match sys.addMappings("not a mapping") {
         Ok(n) => print("added {n}"),
         Err(e) => print("addMappings: {e}"),
