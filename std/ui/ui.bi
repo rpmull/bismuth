@@ -957,6 +957,10 @@ impl Ui {
     // drawText draws a line of text with its top-left corner at (x, y).
     fn drawText(view self, f32 x, f32 y, str text, Rgba8 c) { ref self.s.drawText(x, y, text, c); }
 
+    // drawTextIn draws text like drawText, clipped to box where it doesn't
+    // fit in it.
+    fn drawTextIn(view self, Rect box, f32 x, f32 y, str text, Rgba8 c) { ref self.s.drawTextIn(box, x, y, text, c); }
+
     // pushClip limits drawing to r (within the current clip) until popClip.
     fn pushClip(view self, Rect r) { ref self.s.pushClip(r); }
     fn popClip(view self) { ref self.s.popClip(); }

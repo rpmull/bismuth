@@ -594,7 +594,39 @@ impl State {
         if t.frameBorderSize > 0.0 { ref self.strokeRect(r, t.frameBorder, t.frameRounding, t.frameBorderSize); }
     }
 
+    // drawText draws a line of text, the theme's text shadow first when it
+    // has one.
     fn drawText(ref self, f32 x, f32 y, view str s, Rgba8 c) {
+        let sh = self.theme.textShadow;
+        let sx = self.theme.textShadowX;
+        let sy = self.theme.textShadowY;
+        let blur = self.theme.textShadowBlur;
+        let alpha = (int(sh.a) * int(c.a) + 127) / 255;
+        if alpha > 0 && (sx != 0.0 || sy != 0.0 || blur > 0.0) {
+            if blur <= 0.0 {
+                ref self.drawGlyphs(x + sx, y + sy, s, Rgba8.new(sh.r, sh.g, sh.b, u8.clamp(alpha)));
+            } else {
+                // Nine faint copies, at the offset and around it at radius
+                // blur: where all nine overlap they reach 90% of the
+                // shadow's alpha, and fade towards the edges.
+                let each = 1.0 - (1.0 - 0.9 * f32(alpha) / 255.0).pow(1.0 / 9.0);
+                let ec = Rgba8.new(sh.r, sh.g, sh.b, u8.clamp(max(int((each * 255.0).round()), 1)));
+                let d = blur * 0.7071;
+                ref self.drawGlyphs(x + sx, y + sy, s, ec);
+                ref self.drawGlyphs(x + sx - blur, y + sy, s, ec);
+                ref self.drawGlyphs(x + sx + blur, y + sy, s, ec);
+                ref self.drawGlyphs(x + sx, y + sy - blur, s, ec);
+                ref self.drawGlyphs(x + sx, y + sy + blur, s, ec);
+                ref self.drawGlyphs(x + sx - d, y + sy - d, s, ec);
+                ref self.drawGlyphs(x + sx + d, y + sy - d, s, ec);
+                ref self.drawGlyphs(x + sx - d, y + sy + d, s, ec);
+                ref self.drawGlyphs(x + sx + d, y + sy + d, s, ec);
+            }
+        }
+        ref self.drawGlyphs(x, y, s, c);
+    }
+
+    priv fn drawGlyphs(ref self, f32 x, f32 y, view str s, Rgba8 c) {
         let l = self.layer();
         if l < 0 { ref self.root.text(ref self.face, x, y, s, c); } else { ref self.windows[l].list.text(ref self.face, x, y, s, c); }
     }
