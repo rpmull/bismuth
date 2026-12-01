@@ -850,7 +850,11 @@ Not implemented yet:
   after 10 s idle), one socket poller per process, and a monitor thread that
   hands off work queued behind a task blocking its thread and, while tasks
   wait for sockets and no worker is in the poller, polls them itself every
-  100 us. Tasks are not preempted: loops that may find their input ready
+  100 us (backing off to 1 ms while those polls find nothing). While no
+  task runs, the monitor sleeps until one does or a timer it must fire is
+  due, so an idle program does not wake the CPU on its own; outside a task
+  `sleep` waits in one-second slices. Tasks are not preempted: loops that
+  may find their input ready
   every time (the ssh reader, the SFTP server) call `core.yieldIfLong()`
   per message, which yields once the task has run 2 ms. `parallel for`
   runs on a pool of its own (`Pool` in `std/core/task.bi`, as many threads

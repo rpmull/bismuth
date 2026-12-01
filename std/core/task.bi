@@ -35,11 +35,12 @@ fn sleep(Duration d) : bool unsafe {
         }
         return true;
     }
+    // outside a task nothing cancels it: second-long slices (each OS's
+    // limit is far above), not the 10 ms ones that woke an idle thread
     loop {
-        if taskCancelled() { return false; }
         let left = end - nowNanos();
         if left <= 0 { return true; }
-        sleepRaw(left < 10000000 ? left : 10000000);
+        sleepRaw(left < 1000000000 ? left : 1000000000);
     }
 }
 
