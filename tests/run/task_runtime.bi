@@ -1,6 +1,7 @@
 // The task scheduler: many tasks on a few threads, channels, locks held
 // across waits, select, cancellation and timeouts.
 import std.io.fs;
+import std.time;
 
 async fn sleeper(int i) : int {
     sleep(20.ms);
@@ -21,7 +22,7 @@ async fn holdLock(Mutex<List<int>> m, int id) {
 }
 
 async fn forever() : str {
-    if !sleep(60.s) { return "cancelled while sleeping"; }
+    sleep(60.s);
     "slept"
 }
 
@@ -75,14 +76,18 @@ fn main() {
     }
     print("lock held across sleep: {paired}");
 
-    // cancelling wakes a sleeping task and a waiting receiver at once
+    // cancelling wakes a sleeping task and a waiting receiver at once: both
+    // unwind at their wait, with no result (awaiting them would panic)
     let f = spawn forever();
     let c = Chan<int>.new();
     let r = spawn receiver(c.clone());
     sleep(10.ms);
+    let woke = time.now();
     f.cancel();
     r.cancel();
-    print("{await f}; {await r}");
+    f.wait();
+    r.wait();
+    print("cancelled while sleeping {f.cancelled()}; receiver unwound {r.cancelled()}; at once {woke.elapsed() < 5.s}");
 
     // select and race
     var sel = List<Task<int>>();
