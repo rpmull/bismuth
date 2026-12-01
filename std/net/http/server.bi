@@ -658,7 +658,7 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
             match await s.waitReadable(idle.nanos > 0 ? idle : 3600.s) {
                 Ok(ready) => {
                     if ready { break; }
-                    if idle.nanos > 0 { return; }
+                    if idle.nanos > 0 || core.taskUnwinding() { return; }
                 },
                 Err(e) => { return; },
             }
@@ -723,6 +723,12 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
         });
         req.conn = conn;
         let resp = sp[0].catchPanics ? dispatchCaught(sp, mem.addr(s), mem.addr(req), m) : sp[0].dispatch(req, m);
+        // a handler cancelled at a wait unwound and left a zeroed response:
+        // this body is unsafe, so bic places no unwind checks in it, and the
+        // calls below would each return at once with zeroed results (a
+        // waitReadable that is never ready, so the loop would spin); end
+        // the connection here and let the caller go on unwinding
+        if core.taskUnwinding() { return; }
         let st = conn.st;
         // a response whose body is a reader is sent as it is read
         let src = resp.bodyReader;
