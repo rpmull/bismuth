@@ -479,8 +479,9 @@ impl Channel {
         var w = Writer.msg(MSG_CHANNEL_EOF);
         ref w.uint32(remote);
         let r = sendLockedWaiting(c, w.rawData(), w.len());
-        wunlock(c);
-        r
+        let f = wdone(c);
+        r?;
+        f
     }
 
     // close closes the channel; the peer answers with its own close.
@@ -501,8 +502,9 @@ impl Channel {
         var w = Writer.msg(MSG_CHANNEL_CLOSE);
         ref w.uint32(remote);
         let r = sendLockedWaiting(c, w.rawData(), w.len());
-        wunlock(c);
-        r
+        let f = wdone(c);
+        r?;
+        f
     }
 
     // exit ends a server's session: exit-status, then EOF and close.
@@ -662,8 +664,9 @@ impl Channel {
         ref w.boolean(true);
         ref w.rawPtr(body.rawData(), body.len());
         let r = writePacketLocked(c, w.rawData(), w.len());
-        wunlock(c);
+        let f = wdone(c);
         r?;
+        f?;
         core.syncLock(c[0].sync);
         loop {
             let ch2 = c[0].chans.slot(self.id);
@@ -787,8 +790,9 @@ fn writeData(*Core c, int id, *u8 p, int n, int ext) : void ! SshError unsafe {
             return SshError.Closed;
         }
         let r = sendLockedWaiting(c, w.rawData(), w.len());
-        wunlock(c);
+        let f = wdone(c);
         r?;
+        f?;
         off += k;
     }
 }
@@ -1006,8 +1010,9 @@ fn globalRequest(*Core c, view Writer body, int deadline) : GlobalReply ! SshErr
     ref c[0].globalPending.push(0);
     core.syncUnlock(c[0].sync);
     let r = writePacketLocked(c, body.rawData(), body.len());
-    wunlock(c);
+    let f = wdone(c);
     r?;
+    f?;
     core.syncLock(c[0].sync);
     while c[0].globalReplies.len() <= base + ticket {
         match waitConn(c, deadline) {

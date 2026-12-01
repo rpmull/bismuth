@@ -2,7 +2,7 @@
 threads bounded: true
 pipeline: 100 values, total 10100, closed true
 lock held across sleep: true
-cancelled while sleeping; woken with nothing
+cancelled while sleeping true; receiver unwound true; at once true
 race: 0
 select: true
 recvTimeout: timed out
