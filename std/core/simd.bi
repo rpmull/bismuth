@@ -80,7 +80,9 @@ impl u32x4 {
     fn eq(self, u32x4 o) : u32x4 { core.simdEq32(self, o) }
     fn gt(self, u32x4 o) : u32x4 { core.simdGtU32(self, o) }
     fn lt(self, u32x4 o) : u32x4 { core.simdGtU32(o, self) }
+    @inline
     fn min(self, u32x4 o) : u32x4 { core.simdMinU32(self, o) }
+    @inline
     fn max(self, u32x4 o) : u32x4 { core.simdMaxU32(self, o) }
     fn blend(self, u32x4 o, u32x4 mask) : u32x4 { core.simdXor(self, core.simdAnd(core.simdXor(self, o), mask)) }
 
@@ -430,7 +432,9 @@ impl u8x16 {
     fn eq(self, u8x16 o) : u8x16 { core.simdEq8(self, o) }
     fn gt(self, u8x16 o) : u8x16 { core.simdGtU8(self, o) }
     fn lt(self, u8x16 o) : u8x16 { core.simdGtU8(o, self) }
+    @inline
     fn min(self, u8x16 o) : u8x16 { core.simdMinU8(self, o) }
+    @inline
     fn max(self, u8x16 o) : u8x16 { core.simdMaxU8(self, o) }
     fn blend(self, u8x16 o, u8x16 mask) : u8x16 { core.simdXor(self, core.simdAnd(core.simdXor(self, o), mask)) }
 
@@ -518,6 +522,7 @@ impl i16x8 {
     fn opMul(self, i16x8 o) : i16x8 { core.simdMul16(self, o) }
     fn mulHi(self, i16x8 o) : i16x8 { core.simdMulHiS16(self, o) }
     fn madd(self, i16x8 o) : i32x4 { core.simdCast<i32x4>(core.simdMadd16(self, o)) }
+    @inline
     fn abs(self) : i16x8 { core.simdAbs16(self) }
 
     // sign is self's lanes negated where o's are negative, 0 where o's are
@@ -550,7 +555,9 @@ impl i16x8 {
     fn eq(self, i16x8 o) : i16x8 { core.simdEq16(self, o) }
     fn gt(self, i16x8 o) : i16x8 { core.simdGtS16(self, o) }
     fn lt(self, i16x8 o) : i16x8 { core.simdGtS16(o, self) }
+    @inline
     fn min(self, i16x8 o) : i16x8 { core.simdMinS16(self, o) }
+    @inline
     fn max(self, i16x8 o) : i16x8 { core.simdMaxS16(self, o) }
     fn blend(self, i16x8 o, i16x8 mask) : i16x8 { core.simdXor(self, core.simdAnd(core.simdXor(self, o), mask)) }
 
@@ -632,6 +639,7 @@ impl i32x4 {
     // shl, shr (logical) and sra (arithmetic) shift every lane by n bits
     // (n mod 32).
     fn opMul(self, i32x4 o) : i32x4 { core.simdMul32(self, o) }
+    @inline
     fn abs(self) : i32x4 { core.simdAbs32(self) }
 
     // sign is self's lanes negated where o's are negative, 0 where o's are
@@ -656,7 +664,9 @@ impl i32x4 {
     fn eq(self, i32x4 o) : i32x4 { core.simdEq32(self, o) }
     fn gt(self, i32x4 o) : i32x4 { core.simdGtS32(self, o) }
     fn lt(self, i32x4 o) : i32x4 { core.simdGtS32(o, self) }
+    @inline
     fn min(self, i32x4 o) : i32x4 { core.simdMinS32(self, o) }
+    @inline
     fn max(self, i32x4 o) : i32x4 { core.simdMaxS32(self, o) }
     fn blend(self, i32x4 o, i32x4 mask) : i32x4 { core.simdXor(self, core.simdAnd(core.simdXor(self, o), mask)) }
 
@@ -1369,13 +1379,19 @@ impl f32x4 {
 
     // min and max lane by lane, as the scalar min and max: where o's lane
     // is NaN the result is self's.
+    @inline
     fn min(self, f32x4 o) : f32x4 { core.simdFMin(self, o) }
+    @inline
     fn max(self, f32x4 o) : f32x4 { core.simdFMax(self, o) }
+    @inline
     fn sqrt(self) : f32x4 { core.simdFSqrt(self) }
+    @inline
     fn abs(self) : f32x4 { core.simdFAbs(self) }
 
     // sum is ((x + y) + z) + w; dot the sum of the lane products.
+    @inline
     fn sum(self) : f32 { self.x + self.y + self.z + self.w }
+    @inline
     fn dot(self, f32x4 o) : f32 { core.simdFMul(self, o).sum() }
 
     fn fromVec4(vec4 v) : f32x4 { f32x4 { x: v.x, y: v.y, z: v.z, w: v.w } }
@@ -1411,11 +1427,17 @@ impl f64x2 {
     @inline
     fn opNeg(self) : f64x2 { core.simdFNeg(self) }
 
+    @inline
     fn min(self, f64x2 o) : f64x2 { core.simdFMin(self, o) }
+    @inline
     fn max(self, f64x2 o) : f64x2 { core.simdFMax(self, o) }
+    @inline
     fn sqrt(self) : f64x2 { core.simdFSqrt(self) }
+    @inline
     fn abs(self) : f64x2 { core.simdFAbs(self) }
 
+    @inline
     fn sum(self) : f64 { self.x + self.y }
+    @inline
     fn dot(self, f64x2 o) : f64 { core.simdFMul(self, o).sum() }
 }
