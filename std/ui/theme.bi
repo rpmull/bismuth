@@ -30,6 +30,15 @@ struct Theme {
     f32 buttonShadowSize = 0.0; // the same under buttons and headers
     f32 buttonShadowX = 0.0;
     f32 buttonShadowY = 0.0;
+    // A drop shadow under every text std.ui draws (labels, buttons, menus,
+    // tabs, fields, tooltips, drawText), for text over a busy background.
+    // Off while textShadow's alpha is 0. The shadow is textShadow, its
+    // alpha scaled by the text's own (dim text, a fainter shadow), drawn
+    // at the offset just before the glyphs; textShadowBlur above 0 softens
+    // it into faint copies up to that many pixels around the offset.
+    f32 textShadowX = 1.0;
+    f32 textShadowY = 1.0;
+    f32 textShadowBlur = 0.0;
 
     Rgba8 text = rgba(255, 255, 255, 255);
     Rgba8 textDim = rgba(128, 128, 128, 255);
@@ -65,6 +74,7 @@ struct Theme {
     Rgba8 frameBorder = rgba(110, 110, 128, 128);
     Rgba8 windowShadow = rgba(0, 0, 0, 0);
     Rgba8 buttonShadow = rgba(0, 0, 0, 0);
+    Rgba8 textShadow = rgba(0, 0, 0, 0);
     Rgba8 tab = rgba(46, 89, 148, 220);
     Rgba8 tabHover = rgba(66, 150, 250, 204);
     Rgba8 tabActive = rgba(51, 105, 173, 255);
@@ -144,6 +154,9 @@ impl Theme {
         t.buttonShadowSize = self.buttonShadowSize * s;
         t.buttonShadowX = (self.buttonShadowX * s).round();
         t.buttonShadowY = (self.buttonShadowY * s).round();
+        t.textShadowX = (self.textShadowX * s).round();
+        t.textShadowY = (self.textShadowY * s).round();
+        t.textShadowBlur = self.textShadowBlur * s;
         t.popupRounding = self.popupRounding * s;
         t.childRounding = self.childRounding * s;
         t.dragThreshold = self.dragThreshold * s;
