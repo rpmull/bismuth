@@ -45,6 +45,18 @@ fn main() {
     var popts = pty.Options {};
     ref popts.setEnv("PATH", path);
     let t = pty.start(["bilookpath", "--hello"], popts).expect("pty start");
+    // where ResizePseudoConsole is a stub (some Wine versions) the
+    // pseudoconsole relays nothing, and TestWindowsRunPrograms skips the
+    // line; on Windows a miss still prints false and fails
+    let stub = match t.resize(80, 25) {
+        Ok(_) => false,
+        Err(e) => e == pty.PtyError.Io("ResizePseudoConsole: HRESULT 80004001"),
+    };
     let text = t.readAll().or("read failed");
-    print("pty: {text.contains("hello from the copy")}");
+    let ok = text.contains("hello from the copy");
+    if !ok && stub {
+        print("pty: E_NOTIMPL from the pseudoconsole");
+    } else {
+        print("pty: {ok}");
+    }
 }

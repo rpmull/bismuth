@@ -517,7 +517,7 @@ fn log2(f32 x) : f32 { clog2f(x) }
 fn inverseSqrt(f32 x) : f32 { 1.0 / core.fsqrt(x) }
 fn atan(f32 x) : Angle { Angle { radians: catanf(x) } }
 
-fn trunc(f32 x) : f32 { ctruncf(x) }
+fn trunc(f32 x) : f32 { x.trunc() }
 
 impl vec2 {
     fn floor(self) : vec2 { vec2(self.x.floor(), self.y.floor()) }

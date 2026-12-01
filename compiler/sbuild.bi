@@ -1896,6 +1896,14 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
         let d = c.ty.sDecl[c.ty.info[selfT]];
         if d >= 0 { selfName = c.tr.s[d]; }
     }
+    // f32's rounding methods are computed in std without libm (bit
+    // operations shaders lack): the GPU's own built-ins instead
+    if selfT == types.K_F32 && xs.len() == 1 {
+        if name == "floor" { return bi(ref c, sir.B_FLOOR, sir.TFLOAT, xs); }
+        if name == "ceil" { return bi(ref c, sir.B_CEIL, sir.TFLOAT, xs); }
+        if name == "round" || name == "roundEven" { return bi(ref c, sir.B_ROUND, sir.TFLOAT, xs); }
+        if name == "trunc" { return bi(ref c, sir.B_TRUNC, sir.TFLOAT, xs); }
+    }
     if selfName == "vec2" || selfName == "vec3" || selfName == "vec4" || selfName == "ivec2" || selfName == "ivec3" {
         let vt = typ(ref c, ref b, selfT, p);
         let isF = c.sh.scalarOf(vt) == sir.TFLOAT;
