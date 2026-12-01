@@ -1,8 +1,5 @@
-// memtrim elsewhere: the system allocator returns free memory itself.
+// memtrim on macOS: the system allocator returns free memory itself; a bic
+// built with --allocator=bismuth trims BismuthAllocator's heaps (trim does
+// nothing in a bic that never allocated through it).
 
-fn release() { }
-
-// BismuthAllocator.trim() (std after v0.1.1417) is not called yet: bic is
-// bootstrapped from the previous release, whose std lacks it. A bic built
-// with --allocator=bismuth trims its main heap from the free path instead.
-// Call it here once the bootstrap starts from a release that has it.
+fn release() unsafe { BismuthAllocator.trim(); }
