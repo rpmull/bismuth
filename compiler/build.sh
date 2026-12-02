@@ -9,7 +9,9 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 bic=$1
-out=$(realpath -m "$2")
+# absolute, without needing it to exist (macOS realpath has no -m)
+out="$2"
+case $out in /*) ;; *) out=$PWD/$out ;; esac
 version=${3:-0.1.0-dev}
 shift $(( $# < 3 ? $# : 3 ))
 tmp=$(mktemp -d)

@@ -16,7 +16,9 @@
 # scripts/install.sh.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-out=$(realpath -m "$1")
+# absolute, without needing it to exist (macOS realpath has no -m)
+out="$1"
+case $out in /*) ;; *) out=$PWD/$out ;; esac
 version=${2:-0.1.0-dev}
 src=$root/compiler
 api=${BISMUTH_RELEASES_API:-https://git.philab.io/api/v1/repos/ryan/bismuth/releases}

@@ -18,7 +18,9 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 version=$1
-out=$(realpath -m "${2:-out}")
+# absolute, without needing it to exist (macOS realpath has no -m)
+out="${2:-out}"
+case $out in /*) ;; *) out=$PWD/$out ;; esac
 src=$root/compiler
 rm -rf "$out"
 mkdir -p "$out/dist"
