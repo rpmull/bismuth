@@ -2,7 +2,8 @@
 # Runs every program that has an expected output with bic and compares
 # stdout byte for byte: samples/*.bi and tests/run/*.bi, each beside its
 # .out file. tests/errors/*.bi must fail to type-check with their
-# "// error:" messages. A program named name_windows.bi, name_linux.bi or
+# "// error:" messages (compiled by bic shader when the file has a
+# "// run: bic shader" line). A program named name_windows.bi, name_linux.bi or
 # name_darwin.bi runs only on that OS, and one whose output differs on an
 # OS has it in name.<os>.out (windows, linux, darwin) beside name.out.
 # --allocator=... is not passed to a program that declares its own
@@ -69,8 +70,18 @@ for f in samples/*.bi tests/run/*.bi; do
 done
 for f in tests/errors/*.bi; do
   picked "$f" || continue
-  out=$("$bic" check --no-lint "$f" 2>&1)
-  if [ $? -eq 0 ]; then
+  # a file with a "// run: bic shader" line is compiled by bic shader, as
+  # tests/rt_run.bi does
+  if grep -qF "// run: bic shader" "$f"; then
+    sd=$(mktemp -d)
+    out=$("$bic" shader --no-lint -o "$sd" "$f" 2>&1)
+    rc=$?
+    rm -rf "$sd"
+  else
+    out=$("$bic" check --no-lint "$f" 2>&1)
+    rc=$?
+  fi
+  if [ $rc -eq 0 ]; then
     fail=$((fail + 1))
     echo "FAIL  $f: expected a compile error"
     continue
