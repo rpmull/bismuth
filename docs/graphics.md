@@ -651,7 +651,7 @@ Notes on the choices:
 | depth images in `BindingsDesc.images` | a `Depth32F` render target is sampled as a `Texture2D`, its depth in `.r` |
 | `PassDesc.sort`, `enc.setSortKey(key)` | a sorted pass: draws go in order of sort key, then pipeline, then bindings, each with the state it was recorded with |
 | `Options.parallel` (default on), `BISMUTH_GFX_THREADS=1` | a pass with several encoders and at least 1,024 draws is translated on the `parallel for` pool: Vulkan secondary command buffers, Direct3D 12 command lists, a Metal parallel render command encoder |
-| `Options.timing`, `Stats.gpuMs`, `Stats.dispatches` | the GPU time of the latest frame the GPU has finished, from timestamp queries (Vulkan, Direct3D 12 and 11) or the command buffers' GPU times (Metal); -1 without |
+| `Options.timing`, `Stats.gpuMs`, `Stats.dispatches` | the GPU time of the latest frame the GPU has finished, from timestamp queries (Vulkan, Direct3D 12 and 11; on Direct3D 11 from the frame's first pass, so updates and copies before it are not counted) or the command buffers' GPU times (Metal); -1 without |
 
 How each part works:
 
