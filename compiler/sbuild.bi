@@ -128,6 +128,30 @@ fn checkShaders(ref checker.Checker c) {
     }
 }
 
+// SHADER_COOPS is how many cooperative matrix shapes a stage may
+// multiply: ShaderCode.coops (std/core/shader.bi) holds four, and
+// std/gfx/shaderpack.bi refuses a package that lists more.
+const SHADER_COOPS = 4;
+
+// checkPackageLimits refuses, for bic shader, a stage (entry's alone
+// when entry is set) that a shader package can't hold, with the error
+// core.shader gives for it (compiler/lcall.bi shLimit). The coops are
+// already the distinct shapes (mshader/spirv.bi addCoop).
+fn checkPackageLimits(ref checker.Checker c, view str entry) {
+    var fi = 0;
+    while fi < c.fiDecl.len() {
+        let oi = c.shaders.get(fi);
+        if oi > 0 {
+            let o = c.shOuts[oi - 1];
+            let n = o.coops.len() / 6;
+            if (entry == "" || o.m.name == entry) && n > SHADER_COOPS {
+                ref c.errf(c.fiDecl[fi], "shader {o.m.name} has {n} coops; ShaderCode holds {SHADER_COOPS}");
+            }
+        }
+        fi += 1;
+    }
+}
+
 // compileShader returns the index of the stage's output in c.shOuts, or
 // -1 when it has errors.
 fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a) : int {

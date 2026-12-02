@@ -4,6 +4,7 @@
 //                      (name_windows.bi and the like run on that OS only;
 //                      name.<os>.out replaces name.out on that OS)
 //   tests/errors/*.bi  programs that must fail with the "// error:" text
+//                      (bic check, or bic shader with "// run: bic shader")
 //
 // Programs run natively, or with BIC_INTERP=1 through the IR interpreter
 // (then only the interpOnly list: the others need threads, files or
@@ -87,7 +88,11 @@ fn checkError(ref rt.Ctx c, ref rt.T t, str f) {
         let i = line.find("// error:");
         if i != null { ref wants.push(line.sub(i + 9, line.len()).trim()); }
     }
-    let r = rt.combined(rt.cmd([c.bic, "check", "--no-lint", f]));
+    // a file with a "// run: bic shader" line is compiled by bic shader
+    let List<str> argv = src.contains("// run: bic shader")
+        ? [c.bic, "shader", "--no-lint", "-o", rt.tempDir(ref c), f]
+        : [c.bic, "check", "--no-lint", f];
+    let r = rt.combined(rt.cmd(argv));
     if !r.started {
         ref t.fatal(r.err);
         return;

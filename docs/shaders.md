@@ -607,7 +607,10 @@ checks it on every backend CI runs).
 `<fn>.metallib` where it made them, and `<fn>.plain.spv`, the SPIR-V
 without integer dot product instructions, for a stage that has them), for tools like spirv-val, RenderDoc
 or Xcode's shader debugger. It precompiles for every backend the host
-can, whatever the target. `gfx.loadShader(path) : ShaderCode ! GfxError`
+can, whatever the target. Like `core.shader`, it refuses a stage a
+package can't hold, such as one multiplying more than four distinct
+cooperative matrix shapes (`shader gemm has 5 coops; ShaderCode holds 4`).
+`gfx.loadShader(path) : ShaderCode ! GfxError`
 reads a package (`gfx.parseShader(bytes)` one in memory), for shaders a
 program was not compiled with: mods, tools, hot reload.
 
