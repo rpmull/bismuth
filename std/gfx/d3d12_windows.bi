@@ -318,6 +318,8 @@ const DOOM12_PLACE = 9;        // a: the D12Heap, b: offset << 32 | size
 
 const D12_HEAP_SIZE = 64 << 20;
 const D12_PLACED_MAX = 16 << 20;     // larger resources are committed
+const D12_UPLOAD_HEAP_SIZE = 16 << 20;   // upload heaps for dynamic buffers
+const D12_UPLOAD_PLACED_MAX = 2 << 20;   // larger dynamic buffers are committed
 
 struct D12Doomed {
     int kind;
@@ -327,7 +329,8 @@ struct D12Doomed {
 
 // D12Heap is a 64 MB default heap that small resources are placed in, one
 // kind each (buffers, textures, render target and depth textures), as
-// resource heap tier 1 requires.
+// resource heap tier 1 requires; or a 16 MB upload heap for dynamic
+// buffers (kind 3).
 struct D12Heap {
     *u8 heap;
     int kind;
@@ -1111,8 +1114,13 @@ fn iidD12Heap2() : Guid { guid(0x6b3b2502, 0x6e51, 0x45b3, 0x90, 0xee, 0x98, 0x8
 // d12DefaultResource makes a resource in a default heap: placed in one of
 // the device's 64 MB heaps when it is small (a committed resource is an
 // allocation of its own, and costs a hundred times as much to make),
-// else committed. kind: 0 buffer, 1 texture, 2 render target or depth.
+// else committed. kind: 0 buffer, 1 texture, 2 render target or depth;
+// 3 a buffer in an upload heap (a dynamic buffer's copy, in GENERIC_READ),
+// placed in one of the 16 MB upload heaps when it is at most 2 MB.
 fn d12DefaultResource(*D12 d, int kind, D12ResourceDesc rd, u32 state, ref D12Place place) : *u8 ! GfxError unsafe {
+    let u32 heapType = kind == 3 ? 2 : 1;      // UPLOAD or DEFAULT
+    let heapSize = kind == 3 ? D12_UPLOAD_HEAP_SIZE : D12_HEAP_SIZE;
+    let placedMax = kind == 3 ? D12_UPLOAD_PLACED_MAX : D12_PLACED_MAX;
     place = D12Place { heap: mem.null<D12Heap>(), offset: 0, size: 0 };
     var desc = rd;
     let DevAllocInfo info = com(d[0].device, 25);
@@ -1128,8 +1136,8 @@ fn d12DefaultResource(*D12 d, int kind, D12ResourceDesc rd, u32 state, ref D12Pl
     } else {
         a = info(d[0].device, 0, 1, mem.addr(desc));
     }
-    if a.size == 0 || int(a.size) > D12_PLACED_MAX || a.size == 18446744073709551615 {
-        return d12Resource(d, 1, rd, state, mem.null<D12ClearValue>());
+    if a.size == 0 || int(a.size) > placedMax || a.size == 18446744073709551615 {
+        return d12Resource(d, heapType, rd, state, mem.null<D12ClearValue>());
     }
     let size = int(a.size);
     let align = int(a.alignment) < 1 ? 65536 : int(a.alignment);
@@ -1145,21 +1153,21 @@ fn d12DefaultResource(*D12 d, int kind, D12ResourceDesc rd, u32 state, ref D12Pl
     }
     if off < 0 {
         // ALLOW_ONLY_BUFFERS, ALLOW_ONLY_NON_RT_DS_TEXTURES, ALLOW_ONLY_RT_DS_TEXTURES
-        let u32 flags = kind == 0 ? 192 : kind == 1 ? 68 : 132;
+        let u32 flags = kind == 0 || kind == 3 ? 192 : kind == 1 ? 68 : 132;
         var hd = D12HeapDesc2 {
-            size: u64(D12_HEAP_SIZE), props: D12HeapProps { kind: 1, cpuPage: 0, pool: 0, creationMask: 1, visibleMask: 1 },
+            size: u64(heapSize), props: D12HeapProps { kind: heapType, cpuPage: 0, pool: 0, creationMask: 1, visibleMask: 1 },
             alignment: 0, flags: flags,
         };
         var iid = iidD12Heap2();
         var hp = mem.null<u8>();
         let DevCreateHeap12 ch = com(d[0].device, 28);
         let h = ch(d[0].device, mem.addr(hd), mem.addr(iid), mem.addr(hp));
-        if h < 0 { return d12Resource(d, 1, rd, state, mem.null<D12ClearValue>()); }
+        if h < 0 { return d12Resource(d, heapType, rd, state, mem.null<D12ClearValue>()); }
         heap = mem.cast<D12Heap>(calloc(1, sizeof(D12Heap)));
         heap[0].heap = hp;
         heap[0].kind = kind;
         mem.write(mem.addr(heap[0].free), 0, List<u64>());
-        ref heap[0].free.push(u64(D12_HEAP_SIZE));
+        ref heap[0].free.push(u64(heapSize));
         ref d[0].heaps.push(heap);
         off = vkTakeRange(ref heap[0].free, size, align);
     }
@@ -1193,12 +1201,15 @@ fn d12BufferDesc(int size) : D12ResourceDesc {
 }
 
 // d12MakeBuffer makes a buffer: in an upload heap, mapped, when host is
-// set; else in a default heap, in COPY_DEST, with unordered access when
-// storage is set.
-fn d12MakeBuffer(*D12 d, int size, bool host, bool storage = false) : D12Mem ! GfxError unsafe {
+// set (placed in a shared upload heap when pooled is set too: a dynamic
+// buffer's copy, made with no allocation of its own); else in a default
+// heap, in COPY_DEST, with unordered access when storage is set.
+fn d12MakeBuffer(*D12 d, int size, bool host, bool storage = false, bool pooled = false) : D12Mem ! GfxError unsafe {
     var place = D12Place { heap: mem.null<D12Heap>(), offset: 0, size: 0 };
     var res = mem.null<u8>();
-    if host {
+    if host && pooled {
+        res = d12DefaultResource(d, 3, d12BufferDesc(size), ST_GENERIC_READ, ref place)?;
+    } else if host {
         res = d12Resource(d, 2, d12BufferDesc(size), ST_GENERIC_READ, mem.null<D12ClearValue>())?;
     } else {
         var rd = d12BufferDesc(size);
@@ -1211,6 +1222,7 @@ fn d12MakeBuffer(*D12 d, int size, bool host, bool storage = false) : D12Mem ! G
         let h = map(res, 0, mem.null<u8>(), mem.addr(p));
         if h < 0 {
             release(res);
+            d12FreePlace(place);
             return GfxError.Failed("ID3D12Resource::Map failed ({hr(h)})");
         }
     }
@@ -1255,19 +1267,24 @@ fn d12Buffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError uns
     let b = mem.cast<D12Buf>(calloc(1, sizeof(D12Buf)));
     if o.dynamic {
         for i in 0..2 {
-            match d12MakeBuffer(d, o.size, true) {
+            match d12MakeBuffer(d, o.size, true, false, true) {
                 Ok(m) => { b[0].copies[i] = m; },
                 Err(e) => {
-                    if i == 1 { release(b[0].copies[0].res); }
+                    if i == 1 {
+                        release(b[0].copies[0].res);
+                        d12FreePlace(b[0].copies[0].place);
+                    }
                     free(mem.cast<u8>(b));
                     return e;
                 },
             }
         }
-        if data.len() > 0 {
-            mem.copy(b[0].copies[0].map, data.data(), data.len());
-            o.frameUpdated = s[0].frame;
-        }
+        // placed memory starts undefined and is reused: what draws read
+        // before the first update is the data, then zeros
+        let first = b[0].copies[0].map;
+        if data.len() > 0 { mem.copy(first, data.data(), data.len()); }
+        if o.size > data.len() { memset(mem.offset(first, data.len()), 0, o.size - data.len()); }
+        if data.len() > 0 { o.frameUpdated = s[0].frame; }
     } else {
         let storage = isStorage(o);
         match d12MakeBuffer(d, o.size, false, storage) {
@@ -1336,7 +1353,8 @@ fn d12Update(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
         var size = b[0].copies[next].size * 2;
         while size < data.len() { size *= 2; }
         d12DoomObj(d, b[0].copies[next].res);
-        b[0].copies[next] = d12MakeBuffer(d, size, true).expect("gfx: growing a D3D12 buffer");
+        d12DoomPlace(d, b[0].copies[next].place);
+        b[0].copies[next] = d12MakeBuffer(d, size, true, false, true).expect("gfx: growing a D3D12 buffer");
         if size > o[0].size { o[0].size = size; }
     }
     mem.copy(b[0].copies[next].map, data.data(), data.len());
@@ -1349,6 +1367,7 @@ fn d12DropBuffer(*DevState s, *BufferObj o) unsafe {
     d12DoomObj(d, b[0].copies[0].res);
     d12DoomObj(d, b[0].copies[1].res);
     d12DoomPlace(d, b[0].copies[0].place);
+    d12DoomPlace(d, b[0].copies[1].place);
     d12Doom(d, DOOM12_FREE, core.bitcast<u64>(o[0].be), 0);
 }
 
