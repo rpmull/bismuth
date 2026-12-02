@@ -675,11 +675,20 @@ fn lex(str name, str src, bool allowTicks) : Tokens {
     mem.take(lx.toks)
 }
 
+// hasBom reports whether src starts with the UTF-8 byte order mark (EF BB
+// BF), which some Windows editors and PowerShell 5 write.
+fn hasBom(view str src) : bool { src.len() >= 3 && src.byteAt(0) == 0xEF && src.byteAt(1) == 0xBB && src.byteAt(2) == 0xBF }
+
+// stripBom is src without a leading byte order mark.
+fn stripBom(str src) : str { if hasBom(src) { src.sub(3, src.len()) } else { src } }
+
 fn newLexer(str name, str src, bool soft) : Lexer {
+    // a leading byte order mark is not part of the program
+    let start = hasBom(src) ? 3 : 0;
     Lexer {
         src: src,
         name: name,
-        i: 0,
+        i: start,
         toks: Tokens { kind: List<int>(), start: List<int>(), end: List<int>(), ival: List<int>(), at: List<int>() },
         soft: soft, bad: false, errOff: 0, errMsg: "", errOffs: List<int>(), errMsgs: List<str>(), ticks: false,
     }
