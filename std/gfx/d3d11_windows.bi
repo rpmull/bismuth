@@ -76,12 +76,23 @@ struct D3D11Buf {
     *u8 uav;
     *u8 args;            // an indirect buffer's arguments, copied here before each indirect draw (RESOURCE_MISC_DRAWINDIRECT_ARGS)
     *u8 ia;              // a BufferDesc.storage vertex or index buffer's: the buffer draws read (buf is its structured buffer)
+    bool stale;          // a dispatch wrote buf since ia was last copied from it
 }
 
-// d3dIa is the D3D11 buffer draws read of a vertex or index buffer.
-fn d3dIa(*u8 be) : *u8 unsafe {
+// d3dIa is the D3D11 buffer draws read of a vertex or index buffer. A
+// BufferDesc.storage buffer's is brought up to date here, on its first
+// read since a dispatch wrote its structured buffer: one copy however
+// many dispatches wrote it, and none for one only shaders read.
+fn d3dIa(*D3D11 d, *u8 be) : *u8 unsafe {
     let x = mem.cast<D3D11Buf>(be);
-    mem.isNull(x[0].ia) ? x[0].buf : x[0].ia
+    if mem.isNull(x[0].ia) { return x[0].buf; }
+    if x[0].stale {
+        // d3dStorage made the two the same size
+        let d3d11.CopyResourceFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYRESOURCE);
+        cp(d[0].ctx, x[0].ia, x[0].buf);
+        x[0].stale = false;
+    }
+    x[0].ia
 }
 
 struct D3D11Img {
@@ -420,15 +431,12 @@ fn d3dIaBuffer(*D3D11 d, BufferUsage u, int size, *u8 init) : *u8 ! GfxError uns
     b
 }
 
-// d3dCopyWritten copies the structured buffers of the BufferDesc.storage
-// buffers the bound compute bindings write into the buffers draws read
-// (d3dStorage made them the same size).
-fn d3dCopyWritten(*D3D11 d) unsafe {
-    if d[0].nwritten == 0 { return; }
-    let d3d11.CopyResourceFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYRESOURCE);
+// d3dMarkWritten marks the BufferDesc.storage buffers the bound compute
+// bindings write, after a dispatch: their buffers draws read are copied
+// from them on their next read (d3dIa).
+fn d3dMarkWritten(*D3D11 d) unsafe {
     for k in 0..d[0].nwritten {
-        let x = mem.cast<D3D11Buf>(d[0].written[k]);
-        cp(d[0].ctx, x[0].ia, x[0].buf);
+        mem.cast<D3D11Buf>(d[0].written[k])[0].stale = true;
     }
 }
 
@@ -438,7 +446,7 @@ fn d3dCopyWritten(*D3D11 d) unsafe {
 fn d3dCopyHead(*D3D11 d, *u8 dst, *BufferObj o, int n) unsafe {
     var box = d3d11.Box { left: 0, top: 0, front: 0, right: u32.wrap(n), bottom: 1, back: 1 };
     let d3d11.CopySubresourceRegionFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYSUBRESOURCEREGION);
-    cp(d[0].ctx, dst, 0, 0, 0, 0, d3dIa(o[0].be), 0, mem.addr(box));
+    cp(d[0].ctx, dst, 0, 0, 0, 0, d3dIa(d, o[0].be), 0, mem.addr(box));
 }
 
 fn d3dUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
@@ -457,9 +465,12 @@ fn d3dUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
             if o[0].storage {
                 release(x[0].ia);
                 x[0].ia = d3dIaBuffer(d, o[0].usage, size, x[0].data).expect("gfx: growing a D3D11 buffer");
+                x[0].stale = false;
             }
         }
         if o[0].storage {
+            // what dispatches wrote first, then the update over it
+            d3dIa(d, o[0].be);
             var box = d3d11.Box { left: 0, top: 0, front: 0, right: u32.wrap(data.len()), bottom: 1, back: 1 };
             let d3d11.UpdateSubresourceFn up = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UPDATESUBRESOURCE);
             up(d[0].ctx, x[0].ia, 0, mem.addr(box), data.data(), 0, 0);
@@ -911,7 +922,7 @@ fn d3dReadBufferAsync(*DevState s, ref ReadbackObj rb, *BufferObj o, int offset,
     }
     var box = d3d11.Box { left: u32.wrap(offset), top: 0, front: 0, right: u32.wrap(offset + n), bottom: 1, back: 1 };
     let d3d11.CopySubresourceRegionFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYSUBRESOURCEREGION);
-    cp(d[0].ctx, x[0].staging, 0, 0, 0, 0, d3dIa(o[0].be), 0, mem.addr(box));
+    cp(d[0].ctx, x[0].staging, 0, 0, 0, 0, d3dIa(d, o[0].be), 0, mem.addr(box));
 }
 
 // d3dReadbackReady maps the staging resource without waiting
@@ -1369,12 +1380,12 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
                 i += 5;
             } else if op == OP_DISPATCH {
                 dispatch(ctx, words[i + 1], words[i + 2], words[i + 3]);
-                d3dCopyWritten(d);
+                d3dMarkWritten(d);
                 i += 4;
             } else if op == OP_DISPATCH_INDIRECT {
                 let d3d11.IndirectFn di = com(ctx, d3d11.ID3D11DEVICECONTEXT_DISPATCHINDIRECT);
                 di(ctx, args, words[i + 2]);
-                d3dCopyWritten(d);
+                d3dMarkWritten(d);
                 i += 3;
             } else if op == OP_DRAW_INDIRECT && (words[i] & 256) == 0 {
                 let d3d11.IndirectFn dr = com(ctx, d3d11.ID3D11DEVICECONTEXT_DRAWINSTANCEDINDIRECT);
@@ -1386,7 +1397,7 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
                     let ib = s[0].buffers.get(bo[0].index.id);
                     if mem.isNull(ib) { panic("gfx: bindings use a destroyed index buffer"); }
                     let d3d11.IaSetIndexBufferFn sib = com(ctx, d3d11.ID3D11DEVICECONTEXT_IASETINDEXBUFFER);
-                    sib(ctx, d3dIa(ib[0].be), p[0].indexFormat, u32.wrap(bo[0].indexOffset));
+                    sib(ctx, d3dIa(d, ib[0].be), p[0].indexFormat, u32.wrap(bo[0].indexOffset));
                     ibDirty = false;
                 }
                 if op == OP_DRAW_INDIRECT {
@@ -1511,7 +1522,7 @@ fn d3dBindVertexBuffers(*DevState s, *D3D11 d, *D3D11Pipe p, *BindingsObj bo) un
     for k in 0..n {
         let b = s[0].buffers.get(bo[0].vertex[k].id);
         if mem.isNull(b) { panic("gfx: bindings use a destroyed vertex buffer"); }
-        bufs[k] = d3dIa(b[0].be);
+        bufs[k] = d3dIa(d, b[0].be);
         strides[k] = p[0].strides[k];
         offs[k] = u32.wrap(bo[0].vertexOffsets[k]);
     }
@@ -1568,7 +1579,7 @@ fn d3dBindTextures(*DevState s, *D3D11 d, *PipelineObj po, *BindingsObj bo) unsa
                     var uav = x[0].uav;
                     let d3d11.CsSetUnorderedAccessViewsFn su = com(ctx, d3d11.ID3D11DEVICECONTEXT_CSSETUNORDEREDACCESSVIEWS);
                     su(ctx, u32.wrap(b.hlsl), 1, mem.addr(uav), mem.null<u32>());
-                    // a vertex or index buffer: its draws read a copy, made after each dispatch
+                    // a vertex or index buffer: its draws read a copy, made on their first read after a dispatch
                     if !mem.isNull(x[0].ia) && !mem.isNull(uav) && d[0].nwritten < 16 {
                         d[0].written[d[0].nwritten] = mem.cast<u8>(x);
                         d[0].nwritten += 1;
