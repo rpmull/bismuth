@@ -584,7 +584,7 @@ fn worker(sync.Semaphore sem, Chan<Job> jobs) {
 }
 ```
 
-A task that unwound has no result: `task.cancelled()` tells, and awaiting it panics, except in a task that is itself cancelled. `core.taskCancelled()` reports a pending cancel to a loop that never waits.
+A task that unwound has no result: `task.cancelled()` tells, and awaiting it panics, except in a task that is itself cancelled. `core.taskCancelled()` reports a pending cancel to a loop that never waits. `core.taskUnwinding()` reports that the task is unwinding, to the body of an `unsafe` function that called a function which unwound: there every later call of a safe function that waits (or may) returns at once with a zeroed result (a read of nothing, a `false`; socket waits give `Cancelled` errors), so a loop around such calls ends itself when it is true rather than taking those results for "not yet".
 
 ### parallel for
 

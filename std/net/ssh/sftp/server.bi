@@ -76,6 +76,10 @@ async fn serve(ssh.Channel ch, str root, ServeOptions opts = {}) : void ! SftpEr
                 return e;
             },
         }
+        // srvSend is safe: had the task begun to unwind, it and every
+        // read after it would return at once with nothing done, and this
+        // body gets no unwind checks of its own (#661)
+        if core.taskUnwinding() { break; }
     }
     srvCloseAll(ref s);
 }

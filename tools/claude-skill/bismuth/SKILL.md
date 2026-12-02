@@ -567,7 +567,10 @@ fn main() : void ! str {
   do, and the task it awaits is cancelled too. So release with `defer`
   (`sem.acquire(); defer sem.release();`), not by a call after the work;
   a `loop { sleep(1.s); poll(); }` ends by itself. `task.cancelled()` says it ended so (awaiting it then panics). Socket
-  waits return `Cancelled` errors instead, for `?` to carry out.
+  waits return `Cancelled` errors instead, for `?` to carry out. An
+  `unsafe` body gets no such stops: it runs on, each call of a safe
+  function that may wait returning at once with a zeroed result, so a
+  loop in one ends itself with `if core.taskUnwinding() { return; }`.
 - An async method that changes its receiver: `await ref conn.read()`.
   `for await msg in server.messages<T>()` consumes a stream.
 - The compiler rejects writes to shared data from a `parallel for` body or
