@@ -6,7 +6,9 @@
 # name_darwin.bi runs only on that OS, and one whose output differs on an
 # OS has it in name.<os>.out (windows, linux, darwin) beside name.out.
 # --allocator=... is not passed to a program that declares its own
-# @allocator struct.
+# @allocator struct. CHECK_PROGRAMS_ONLY=<extended regex> checks only the
+# programs whose path (samples/hello.bi, tests/errors/x.bi) it matches;
+# unset or empty, every one.
 # Run from the repository root:
 #
 #   tools/ci/check-programs.sh path/to/bic [bic flags, e.g. --interp]
@@ -23,9 +25,12 @@ case "$(uname -s)" in
 esac
 fail=0
 pass=0
+only=${CHECK_PROGRAMS_ONLY:-}
+picked() { [ -z "$only" ] || grep -qE -- "$only" <<<"$1"; }
 for f in samples/*.bi tests/run/*.bi; do
   want="${f%.bi}.out"
   [ -f "$want" ] || continue
+  picked "$f" || continue
   [ -f "${f%.bi}.$hostos.out" ] && want="${f%.bi}.$hostos.out"
   case "$f" in
     *_windows.bi | *_linux.bi | *_darwin.bi) [ "${f%_"$hostos".bi}" != "$f" ] || continue ;;
@@ -60,6 +65,7 @@ for f in samples/*.bi tests/run/*.bi; do
   rm -f "$got" "$got.err"
 done
 for f in tests/errors/*.bi; do
+  picked "$f" || continue
   out=$("$bic" check --no-lint "$f" 2>&1)
   if [ $? -eq 0 ]; then
     fail=$((fail + 1))
@@ -77,4 +83,8 @@ for f in tests/errors/*.bi; do
   if [ $ok = 1 ]; then pass=$((pass + 1)); echo "ok    $f"; else fail=$((fail + 1)); fi
 done
 echo "$pass passed, $fail failed"
+if [ -n "$only" ] && [ $((pass + fail)) -eq 0 ]; then
+  echo "FAIL  no program matches CHECK_PROGRAMS_ONLY=$only"
+  exit 1
+fi
 [ "$fail" -eq 0 ]

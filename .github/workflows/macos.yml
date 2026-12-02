@@ -1,0 +1,138 @@
+# Runs only by hand (Actions › macos › Run workflow, on any branch): a push
+# starts nothing. The macOS checks alone, on the mesh's macOS runner
+# (macos-15, the macbook), with no Linux job before them: ci's macos job
+# waits for its 40 to 90 minute linux job, and the macbook has no other way
+# in. Instead of a ci artifact it takes the macOS packages of a published
+# release (the latest unless `version` names one), checks them against the
+# release's SHA256SUMS, unpacks this Mac's build (macos-arm64 on Apple
+# Silicon, macos-x86_64 on Intel or under Rosetta, by `uname -m`) into
+# dist/macos-<arch>/ as tools/ci/test-dist.sh expects, and runs, each as its
+# own step and each with its own box: every program compiled natively by
+# that bic and run (tools/ci/test-dist.sh; `programs` narrows it to the
+# paths an extended regex, or a list of names, matches, for a short run),
+# the windowed programs on Cocoa and Metal (tools/ci/check-gui.sh, which
+# needs the runner in a desktop session), and the release's package
+# installed, reinstalled, upgraded and uninstalled as a user would
+# (tools/ci/test-install.sh).
+#
+# The programs (samples/, tests/, examples/) and the Claude Code skill
+# (tools/claude-skill) come from the release's tag, so the bic under test
+# meets the files it was released with; tick `programs-from-ref` to run
+# the dispatched branch's own programs instead (an expected-output fix,
+# say). The scripts in tools/ci always come from the dispatched branch.
+# Each check runs whether or not the one before it passed.
+#
+# It runs on the mesh's own git (git.philab.io): its runners are the hosts
+# enabled under git settings › runners, which run each step on the host
+# itself with its own tools. A job no runner takes stays queued: the
+# macOS runner is not always up.
+#
+# A second run started on the same branch replaces the first (the
+# `concurrency` setting, for forges that cancel runs).
+name: macos
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release to test, e.g. 0.1.1492 (empty = the latest)
+        type: string
+        default: ""
+      programs:
+        description: Only these programs, an extended regex on the path or a list of names (empty = all)
+        type: string
+        default: ""
+      programs-from-ref:
+        description: Take samples, tests and examples from this branch, not the release's tag
+        type: boolean
+        default: false
+      test-dist:
+        description: Programs, compiled natively and run (tools/ci/test-dist.sh)
+        type: boolean
+        default: true
+      check-gui:
+        description: Windowed programs, Cocoa and Metal (tools/ci/check-gui.sh)
+        type: boolean
+        default: true
+      test-install:
+        description: Install, reinstall, upgrade, uninstall (tools/ci/test-install.sh)
+        type: boolean
+        default: true
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos:
+    runs-on: macos-15
+    # four program profiles, the windowed programs and the install test
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ inputs.version }}
+      PROGRAMS: ${{ inputs.programs }}
+      # (true from the web form, "true" from an API dispatch)
+      FROM_REF: ${{ inputs.programs-from-ref == true || inputs.programs-from-ref == 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # the release named, else the highest vX.Y.Z listed (as
+      # scripts/install.sh picks it), and this Mac's package of it, checked
+      # against the release's SHA256SUMS
+      - name: release packages
+        run: |
+          set -euo pipefail
+          api=https://git.philab.io/api/v1/repos/ryan/bismuth/releases
+          dl=https://git.philab.io/ryan/bismuth/releases/download
+          ver=${VERSION#v}
+          if [ -z "$ver" ]; then
+            ver=$(curl -fsSL --retry 3 "$api?limit=10" | tr ',{' '\n\n' |
+              sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"v\([0-9][0-9A-Za-z.+-]*\)".*/\1/p' |
+              sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+            [ -n "$ver" ] || { echo "::error::no releases listed at $api"; exit 1; }
+          fi
+          arch=$(uname -m)
+          pkg=bic-$ver-macos-$arch
+          echo "bic $ver for macos-$arch"
+          rm -rf out dist
+          mkdir -p out "dist/macos-$arch"
+          curl -fsSL --retry 3 -o out/SHA256SUMS "$dl/v$ver/SHA256SUMS"
+          curl -fsSL --retry 3 -o "out/$pkg.tar.gz" "$dl/v$ver/$pkg.tar.gz"
+          grep -q "  $pkg.tar.gz\$" out/SHA256SUMS || { echo "::error::SHA256SUMS of v$ver has no $pkg.tar.gz"; exit 1; }
+          (cd out && grep "  $pkg.tar.gz\$" SHA256SUMS | shasum -a 256 -c -)
+          # the whole package: bic finds third_party beside itself
+          tar -xzf "out/$pkg.tar.gz" -C "dist/macos-$arch" --strip-components 1
+          xattr -dr com.apple.quarantine "dist/macos-$arch" 2>/dev/null || true
+          ls -l "dist/macos-$arch"
+          echo "VER=$ver" >> "$GITHUB_ENV"
+          echo "ARCH=$arch" >> "$GITHUB_ENV"
+      # the Claude Code skill the package carries, which test-install.sh
+      # compares with tools/claude-skill, and the programs, unless
+      # programs-from-ref is ticked
+      - name: files from the release's tag
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth 1 origin "refs/tags/v$VER:refs/tags/v$VER"
+          dirs=(tools/claude-skill)
+          [ "$FROM_REF" = true ] || dirs+=(samples tests examples)
+          rm -rf "${dirs[@]}"
+          git checkout "v$VER" -- "${dirs[@]}"
+          echo "${dirs[*]} from v$VER ($(git rev-parse --short "v$VER^{commit}"))"
+      # the macOS build of bic for this Mac's CPU, which writes native code
+      # for it: arm64 on Apple Silicon
+      - name: programs, native macOS executables
+        if: inputs.test-dist == true || inputs.test-dist == 'true'
+        run: |
+          # a list of names (hello, process_run) becomes a regex on their paths
+          only=$PROGRAMS
+          if [ -n "$only" ] && ! grep -q '[][()|\\^$*+?{}/]' <<<"$only"; then
+            only="/($(tr -s ' ,' '\n\n' <<<"$only" | sed '/^$/d; s/\.bi$//; s/\./\\./g' | paste -sd '|' -))\\.bi\$"
+          fi
+          [ -z "$only" ] || echo "only the programs matching $only"
+          CHECK_PROGRAMS_ONLY=$only bash tools/ci/test-dist.sh dist macos
+      # examples/window on Metal, plain and from its .app bundle (needs the
+      # runner in a desktop session)
+      - name: windowed programs
+        if: ${{ !cancelled() && env.ARCH != '' && (inputs.check-gui == true || inputs.check-gui == 'true') }}
+        run: bash tools/ci/check-gui.sh "dist/macos-$ARCH/bic"
+      # against a temporary home and a file:// mirror of the release, built
+      # from out/ (the package and SHA256SUMS)
+      - name: install, reinstall, upgrade, uninstall
+        if: ${{ !cancelled() && env.ARCH != '' && (inputs.test-install == true || inputs.test-install == 'true') }}
+        run: bash tools/ci/test-install.sh out
