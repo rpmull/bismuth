@@ -28,6 +28,7 @@ struct TextGen {
     bool subgroupVals;      // MSL: the stage reads the subgroup built-ins, which every function takes
     bool dots;              // the stage uses packed dot products (helper functions)
     bool ballot;            // MSL: the stage takes subgroup ballots (a helper)
+    bool precise;           // the function being written is @precise
     str err;
 }
 
@@ -63,7 +64,7 @@ fn emitText(ref sir.Sh h, view sir.Module m, bool hlsl, ref str err) : str {
         h: h, m: m, hlsl: hlsl, out: StrBuf.new(), body: StrBuf.new(), ind: 0, pre: List<str>(), ntmp: 0,
         conts: List<List<int>>(), names: util.IntMap.new(), global: util.IntMap.new(), cbuf: util.IntMap.new(),
         snames: util.IntMap.new(), sorder: List<int>(), used: util.StrMap.new(), lay: util.IntMap.new(),
-        fnames: util.IntMap.new(), strs: List<str>(), main: false, outOk: false, outParts: List<str>(), subgroupVals: false, dots: false, ballot: false, err: "",
+        fnames: util.IntMap.new(), strs: List<str>(), main: false, outOk: false, outParts: List<str>(), subgroupVals: false, dots: false, ballot: false, precise: false, err: "",
     };
     generate(ref g);
     h = g.h;
@@ -671,6 +672,12 @@ fn function(ref TextGen g, int f, bool main) {
     g.body = StrBuf.new();
     g.main = main;
     g.ind = 1;
+    g.precise = sir.isPrecise(g.h, g.m, f);
+    if g.precise && !g.hlsl {
+        // MSL: no contraction here; std.gfx and bic's metallib also compile
+        // a stage holding this pragma without fast math
+        line(ref g, PRECISE_MSL);
+    }
     let fps = g.h.fnParams[f];
     for p in fps { varName(ref g, p); }
     let body = g.h.fnBody[f];
@@ -1108,6 +1115,7 @@ fn binary(ref TextGen g, int e) : str {
     let r = g.h.eY[e];
     let lt = ref g.h.exprType(l);
     let sc = g.h.scalarOf(lt);
+    if g.precise && g.hlsl && preciseOp(ref g, e) { return preciseBinary(ref g, e, op, l, r, lt); }
     if g.h.tKind[lt] == sir.TK_MATRIX && op == "*" && g.hlsl {
         let xl = expr(ref g, l);
         let xr = expr(ref g, r);
@@ -1133,6 +1141,41 @@ fn binary(ref TextGen g, int e) : str {
     let xl = expr(ref g, l);
     let xr = expr(ref g, r);
     "({xl} {op} {xr})"
+}
+
+// PRECISE_MSL starts each @precise function in MSL. A stage whose MSL
+// holds it is compiled without fast math (std.gfx's Metal backend, bic's
+// metallib).
+const PRECISE_MSL = "#pragma clang fp contract(off)";
+
+// preciseBinary is float arithmetic in a @precise HLSL function: each
+// result in a precise temporary, so the compiler rounds every operation
+// on its own (no mad, no reassociation). A left side with effects is
+// evaluated first, as Bismuth does.
+fn preciseBinary(ref TextGen g, int e, view str op, int l, int r, int lt) : str {
+    var xl = expr(ref g, l);
+    if !pure(g, l) && !preciseOp(ref g, l) { xl = preciseTmp(ref g, lt, xl); }
+    let xr = expr(ref g, r);
+    let t = ref g.h.exprType(e);
+    if g.h.tKind[lt] == sir.TK_MATRIX && op == "*" { return preciseTmp(ref g, t, "mul({xl}, {xr})"); }
+    preciseTmp(ref g, t, "({xl} {op} {xr})")
+}
+
+// preciseOp says whether e is float arithmetic (+ - * /), which a @precise
+// HLSL function writes to a precise temporary.
+fn preciseOp(ref TextGen g, int e) : bool {
+    if g.h.eKind[e] != sir.E_BINARY { return false; }
+    let op = g.h.eOp[e];
+    if op != "+" && op != "-" && op != "*" && op != "/" { return false; }
+    let t = ref g.h.exprType(g.h.eX[e]);
+    sir.scFloat(g.h.scalarOf(t))
+}
+
+fn preciseTmp(ref TextGen g, int t, view str x) : str {
+    let t0 = tmp(ref g);
+    let d = decl(ref g, t, t0);
+    preLine(ref g, "precise {d} = {x};");
+    t0
 }
 
 fn construct(ref TextGen g, int e) : str {
@@ -1286,7 +1329,12 @@ fn builtin(ref TextGen g, int e) : str {
         return "float2(as_type<half2>({args[0]}))";
     }
     if op == sir.B_BITCAST {
-        if g.hlsl { return "asuint({args[0]})"; }
+        if g.hlsl {
+            let to = g.h.eT[e];
+            if to == sir.TFLOAT { return "asfloat({args[0]})"; }
+            if to == sir.TINT { return "asint({args[0]})"; }
+            return "asuint({args[0]})";
+        }
         return "as_type<{typeName(ref g, g.h.eT[e])}>({args[0]})";
     }
     if op >= sir.B_COOPLOAD {

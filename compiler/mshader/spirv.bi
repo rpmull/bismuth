@@ -67,6 +67,7 @@ const OP_CONVERTUTOF = 112;
 const OP_UCONVERT = 113;
 const OP_SCONVERT = 114;
 const OP_FCONVERT = 115;
+const OP_VECTORTIMESSCALAR = 142;
 const OP_MATRIXTIMESSCALAR = 143;
 const OP_BITFIELDSEXTRACT = 202;
 const OP_BITFIELDUEXTRACT = 203;
@@ -182,6 +183,7 @@ const DEC_ARRAYSTRIDE = 6;
 const DEC_MATRIXSTRIDE = 7;
 const DEC_BUILTIN = 11;
 const DEC_FLAT = 14;
+const DEC_NOCONTRACTION = 42;
 const DEC_NONWRITABLE = 24;
 const DEC_LOCATION = 30;
 const DEC_BINDING = 33;
@@ -367,6 +369,7 @@ struct Spv {
     bool dead;
     int ret;
     bool main;
+    bool precise;            // @precise: float arithmetic results are NoContraction
     List<int> loopMerge;
     List<int> loopCont;
     util.IntMap varPtr;     // var -> index into ptrs
@@ -420,7 +423,7 @@ fn emitSPIRVWith(ref sir.Sh h, view sir.Module m, bool noDot, ref SpvInfo info, 
         coops: List<int>(), sgVars: util.IntMap.new(), header: List<int>(), entry: List<int>(), modes: List<int>(), debug: List<int>(),
         annot: List<int>(), types: List<int>(), funcs: List<int>(), glsl: 0, typeIDs: util.StrMap.new(), consts: util.StrMap.new(),
         funcIDs: util.IntMap.new(), ifaces: List<int>(), capSet: util.IntMap.new(), blocks: util.IntMap.new(),
-        code: List<int>(), vars: List<int>(), cur: 0, dead: false, ret: sir.TVOID, main: false, loopMerge: List<int>(),
+        code: List<int>(), vars: List<int>(), cur: 0, dead: false, ret: sir.TVOID, main: false, precise: false, loopMerge: List<int>(),
         loopCont: List<int>(), varPtr: util.IntMap.new(), ptrs: List<SpvPtr>(), stageIdx: util.IntMap.new(), stagePtr: List<SpvPtr>(),
         outVars: List<int>(), posOut: 0,
         depthReplacing: false, err: "",
@@ -751,13 +754,25 @@ fn value(ref Spv s, int code, int t, view List<int> args) : int {
     let i = id(ref s);
     let tt = typ(ref s, t);
     emit(ref s, code, cat(l2(tt, i), args));
+    noContraction(ref s, code, i);
     i
 }
 
 fn valueT(ref Spv s, int code, int tid, view List<int> args) : int {
     let i = id(ref s);
     emit(ref s, code, cat(l2(tid, i), args));
+    noContraction(ref s, code, i);
     i
+}
+
+// noContraction decorates a float arithmetic result of a @precise function
+// NoContraction, so the driver rounds it on its own: no fused multiply-add,
+// no reassociation.
+fn noContraction(ref Spv s, int code, int i) {
+    if !s.precise { return; }
+    let arith = code == OP_FADD || code == OP_FSUB || code == OP_FMUL || code == OP_FDIV || code == OP_FREM ||
+        code == OP_VECTORTIMESSCALAR || code == OP_MATRIXTIMESSCALAR || code == OP_MATRIXTIMESVECTOR || code == OP_MATRIXTIMESMATRIX || code == OP_DOT;
+    if arith { decorate(ref s, i, DEC_NOCONTRACTION, List<int>()); }
 }
 
 fn label(ref Spv s, int i) {
@@ -793,6 +808,7 @@ fn function(ref Spv s, int f, bool main) {
     s.dead = false;
     s.ret = s.h.fnRet[f];
     s.main = main;
+    s.precise = sir.isPrecise(s.h, s.m, f);
     s.loopMerge = List<int>();
     s.loopCont = List<int>();
     s.varPtr = util.IntMap.new();
