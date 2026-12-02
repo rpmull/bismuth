@@ -539,7 +539,7 @@ fn testUIDrawGPU(ref rt.Ctx c, ref rt.T t) {
 // vkcompute.c (groups, binds, env), which must agree within tol. The CPU's
 // output, or null after a skip or a fatal error.
 fn threeWays(ref rt.Ctx c, ref rt.T t, str h, str dir, str prog, view List<str> args, view List<str> spvs, str entry,
-             str groups, view List<str> binds, view List<str> env, f64 tol) : List<Buffer>? {
+    str groups, view List<str> binds, view List<str> env, f64 tol) : List<Buffer>? {
     var List<str> run = ["run", "--no-lint", prog];
     ref run.append(args);
     let cpuOut = bic(c, ref t, run);
@@ -632,28 +632,40 @@ fn testSubgroupGPU(ref rt.Ctx c, ref rt.T t) {
     }
     let small = threeWays(ref c, ref t, h, dir, "subgroup.bi", ["small", dir], ["smallTypes.spv", "smallTypes.plain.spv"], "smallTypes_main", "3",
         ["b:{dir}/words.bin:n", "b:{dir}/bytes.bin:n", "b:{dir}/bytes.bin:n", "b:{dir}/halves.bin:n", "s:640:zero:i", "s:80:zero:h",
-         "s:160:zero:u", "s:160:zero:u", "s:160:zero:f", "s:160:zero:u"], [], 1e-6);
+            "s:160:zero:u", "s:160:zero:u", "s:160:zero:f", "s:160:zero:u"], [], 1e-6);
     if small == null { return; }
     ref t.log("subgroup operations, 8- and 16-bit types, f16 and dot products agree on the CPU, in the interpreter and on the GPU");
 }
 
 // testCoopMatrixGPU runs tests/gpu/coopmat.bi's f16 and int8 cooperative
 // matrix GEMMs three ways; the GPU half skips without
-// VK_KHR_cooperative_matrix (lavapipe has none).
+// VK_KHR_cooperative_matrix (lavapipe has none) or without the stage's
+// shape. Devices differ in the int8 shapes they multiply (RDNA3 under RADV
+// 16x16x16, NVIDIA 16x16x32), so each int8 stage is a subtest of its own
+// that runs where the device has its shape.
 fn testCoopMatrixGPU(ref rt.Ctx c, ref rt.T t) {
     let dir = rt.tempDir(ref c);
     if bic(c, ref t, ["shader", "--no-lint", "-o", dir, "coopmat.bi"]) == null { return; }
     let h = harness(ref c, ref t, dir, "vkcompute");
     if h == null { return; }
     let d = dimsFile(ref t, dir, "gemm.dims", 32, 48, 64);
-    let List<str> env = ["VKCOMPUTE_NEED=coop", "VKCOMPUTE_SUBGROUP=32"];
+    let List<str> env = ["VKCOMPUTE_NEED=coop:16x16x16:f16:f16:f32", "VKCOMPUTE_SUBGROUP=32"];
     let f = threeWays(ref c, ref t, h, dir, "coopmat.bi", ["f16", dir], ["gemmF16.spv"], "gemmF16_main", "3x2",
         ["u:{d}", "b:{dir}/a16.bin:n", "b:{dir}/b16.bin:n", "s:{32 * 48 * 4}:zero:f"], env, 1e-5);
     if f == null { return; }
-    let i = threeWays(ref c, ref t, h, dir, "coopmat.bi", ["i8", dir], ["gemmI8.spv"], "gemmI8_main", "3x2",
-        ["u:{d}", "b:{dir}/a8.bin:n", "b:{dir}/b8.bin:n", "s:{32 * 48 * 4}:zero:i"], env, f64(0));
-    if i == null { return; }
-    ref t.log("f16 and int8 cooperative matrix GEMMs agree on the CPU, in the interpreter and on the GPU");
+    ref t.log("f16 cooperative matrix GEMMs agree on the CPU, in the interpreter and on the GPU");
+    for k in [16, 32] {
+        let maybe = rt.sub(ref c, t, "i8 16x16x{k}");
+        if maybe == null { continue; }
+        var s = maybe;
+        let which = k == 16 ? "i8" : "i8k32";
+        let stage = k == 16 ? "gemmI8" : "gemmI8K32";
+        let List<str> ienv = ["VKCOMPUTE_NEED=coop:16x16x{k}:i8:i8:i32", "VKCOMPUTE_SUBGROUP=32"];
+        let i = threeWays(ref c, ref s, h, dir, "coopmat.bi", [which, dir], ["{stage}.spv"], "{stage}_main", "3x2",
+            ["u:{d}", "b:{dir}/a8.bin:n", "b:{dir}/b8.bin:n", "s:{32 * 48 * 4}:zero:i"], ienv, f64(0));
+        if i != null { ref s.log("int8 16x16x{k} cooperative matrix GEMMs agree on the CPU, in the interpreter and on the GPU"); }
+        rt.endSub(ref c, ref t, ref s);
+    }
 }
 
 // testGfxComputeGPU runs tests/gpu/gfxcompute.bi on a headless device:

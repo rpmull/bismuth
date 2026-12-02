@@ -3,7 +3,7 @@
 // VK_KHR_cooperative_matrix (vkcompute.c; the test skips without one).
 // Each run prints the stage's output buffer in vkcompute's format.
 //
-//     bic run coopmat.bi f16|i8 [dir]      (dir: write the inputs there)
+//     bic run coopmat.bi f16|i8|i8k32 [dir]      (dir: write the inputs there)
 
 import std.os;
 import std.io.fs;
@@ -21,13 +21,15 @@ type FloatAcc = CoopMatAcc<f32, [16][16]f32>;
 type ByteA = CoopMatA<i8, [16][16]i8>;
 type ByteB = CoopMatB<i8, [16][16]i8>;
 type IntAcc = CoopMatAcc<i32, [16][16]i32>;
+type ByteA32 = CoopMatA<i8, [16][32]i8>;
+type ByteB32 = CoopMatB<i8, [32][16]i8>;
 
 // gemmF16 is c = 2 * a * b + 1 in f32 from f16 a and b, a 16x16 tile of c
 // per workgroup (one subgroup of 32). b's tile goes through workgroup
 // memory, column-major, to load from there too.
 @compute(32, subgroupSize: 32)
 fn gemmF16(@localIndex i32 li, @groupId ivec3 gid, @uniform Dims d, Slice<f16> a, Slice<f16> b, MutSlice<f32> c,
-           @workgroup(256) MutSlice<f16> tb) {
+    @workgroup(256) MutSlice<f16> tb) {
     let row = int(gid.y) * 16;
     let col = int(gid.x) * 16;
     let n = int(d.n);
@@ -67,6 +69,28 @@ fn gemmI8(@groupId ivec3 gid, @uniform Dims d, Slice<i8> a, Slice<i8> b, MutSlic
     while k < kk {
         acc = acc.mulAdd(ByteA.load(a, row * kk + k, kk, CoopLayout.RowMajor), ByteB.load(b, k * n + col, n, CoopLayout.RowMajor));
         k += 16;
+    }
+    for e in 0..acc.len() {
+        let v = acc.get(e);
+        acc = acc.with(e, v > 0 ? v : 0);
+    }
+    acc.store(c, row * n + col, n, CoopLayout.RowMajor);
+}
+
+// gemmI8K32 is gemmI8 in 16x16x32 multiplies: devices differ in the int8
+// shapes they run (RDNA3 under RADV 16x16x16 only, NVIDIA 16x16x32 and
+// 16x8x32 only), and the test runs each stage where the device has its.
+@compute(32, subgroupSize: 32)
+fn gemmI8K32(@groupId ivec3 gid, @uniform Dims d, Slice<i8> a, Slice<i8> b, MutSlice<i32> c) {
+    let row = int(gid.y) * 16;
+    let col = int(gid.x) * 16;
+    let n = int(d.n);
+    let kk = int(d.k);
+    var acc = IntAcc.zero();
+    var k = 0;
+    while k < kk {
+        acc = acc.mulAdd(ByteA32.load(a, row * kk + k, kk, CoopLayout.RowMajor), ByteB32.load(b, k * n + col, n, CoopLayout.RowMajor));
+        k += 32;
     }
     for e in 0..acc.len() {
         let v = acc.get(e);
@@ -133,7 +157,11 @@ fn main() {
         let sa = a.asSlice();
         let sb = b.asSlice();
         var sc = c.asMutSlice();
-        cpuDispatch(ivec3(N / 16, M / 16, 1), ivec3(32, 1, 1), inv => gemmI8(inv.groupId, d, sa, sb, sc), 32);
+        if which == "i8k32" {
+            cpuDispatch(ivec3(N / 16, M / 16, 1), ivec3(32, 1, 1), inv => gemmI8K32(inv.groupId, d, sa, sb, sc), 32);
+        } else {
+            cpuDispatch(ivec3(N / 16, M / 16, 1), ivec3(32, 1, 1), inv => gemmI8(inv.groupId, d, sa, sb, sc), 32);
+        }
         for x in c { print("{x}"); }
     }
 }
