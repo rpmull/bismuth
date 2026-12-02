@@ -17,7 +17,7 @@ import std.io.fs;
 // positive count (wg).
 @compute(64)
 fn sgScan(@localIndex i32 li, @groupId ivec3 gid, MutSlice<i32> out, MutSlice<i32> chk, MutSlice<i32> wg,
-          @workgroup(64) MutSlice<i32> tot, @workgroup(64) MutSlice<i32> pos) {
+    @workgroup(64) MutSlice<i32> tot, @workgroup(64) MutSlice<i32> pos) {
     let i = int(gid.x) * 64 + int(li);
     let x = i32((i * 7 + 3) % 13 - 4);
     let sid = int(subgroupId());
@@ -77,7 +77,7 @@ fn sgScan(@localIndex i32 li, @groupId ivec3 gid, MutSlice<i32> out, MutSlice<i3
 // buffers and as values, and with packed int8 dot products.
 @compute(16)
 fn smallTypes(@globalId ivec3 id, Slice<u32> words, Slice<u8> bytes, Slice<i8> sbytes, Slice<f16> halves,
-              MutSlice<i32> dots, MutSlice<f16> hout, MutSlice<i8> bout, MutSlice<u16> sh, MutSlice<f32> fo, MutSlice<u32> pk) {
+    MutSlice<i32> dots, MutSlice<f16> hout, MutSlice<i8> bout, MutSlice<u16> sh, MutSlice<f32> fo, MutSlice<u32> pk) {
     let i = int(id.x);
     if i >= N { return; }
     let w = words[i];

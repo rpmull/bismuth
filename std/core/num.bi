@@ -88,7 +88,6 @@ fn rintAbs64(f64 a) : f64 { (a + 4503599627370496.0) - 4503599627370496.0 }
 fn copySign32(f32 mag, f32 s) : f32 { core.bitcast<f32>(core.bitcast<u32>(mag) | (core.bitcast<u32>(s) & 0x80000000)) }
 fn copySign64(f64 mag, f64 s) : f64 { core.bitcast<f64>(core.bitcast<u64>(mag) | (core.bitcast<u64>(s) & 0x8000000000000000)) }
 
-
 impl f32 {
     fn abs(self) : f32 { core.fabs(self) }
     fn sqrt(self) : f32 { core.fsqrt(self) }

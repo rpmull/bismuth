@@ -18,7 +18,6 @@ import std.os;
 import std.os.process;
 import std.io.fs;
 
-
 // CModule is a C header imported with `import c "h.h" as name`.
 struct CModule {
     str alias;

@@ -109,6 +109,21 @@ fn testRunArgs(ref rt.Ctx c, ref rt.T t) {
     }
 }
 
+// testSourcesFormatted fails when a checked-in .bi file's layout differs
+// from what bic fmt writes (#674).
+fn testSourcesFormatted(ref rt.Ctx c, ref rt.T t) {
+    var cm = rt.cmd([c.bic, "fmt", "-l", "std", "tests", "examples", "samples", "compiler", "tools", "wiki", "bench"]);
+    cm.dir = c.root;
+    let r = rt.combined(cm);
+    if !r.started {
+        ref t.fatal(r.err);
+        return;
+    }
+    if r.code != 0 || r.out != "" {
+        ref t.errorf("{r.status()}; run bic fmt -w on:\n{r.out}");
+    }
+}
+
 fn testNoMain(ref rt.Ctx c, ref rt.T t) {
     let dir = rt.tempDir(ref c);
     let srcs = ["", r"fn helper() {}", r"struct main { int x; }"];

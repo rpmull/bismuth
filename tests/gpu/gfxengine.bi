@@ -711,7 +711,7 @@ fn regionChecks(gfx.Device dev) {
     check(bytes.len() == 12 && bytes[0] == 20 && bytes[4] == 30 && bytes[8] == 40, "readBufferAsync reads a range of a buffer");
 
     check(dev.readImageRegion(a, { x: 3, y: 3, width: 2, height: 1 }).isErr() && dev.readImageRegion(a, { level: 1 }).isErr()
-        && dev.readImageAsync(a, { layer: 1 }).isErr() && dev.readBufferAsync(sb, 0, 64).isErr(), "regions outside the image or buffer are refused");
+            && dev.readImageAsync(a, { layer: 1 }).isErr() && dev.readBufferAsync(sb, 0, 64).isErr(), "regions outside the image or buffer are refused");
     for img in [a, b, arr, mipped, rt] { dev.destroyImage(img); }
     dev.destroyBuffer(sb);
 }
@@ -789,8 +789,8 @@ fn vertexChecks(gfx.Device dev) {
     let missing = gfx.VertexLayout { buffers: one, attrs: [gfx.VertexAttr { location: 0, format: .Snorm16x2 }] };
     let misplaced = gfx.VertexLayout { buffers: one, attrs: [gfx.VertexAttr { location: 0, format: .Snorm16x2 }, gfx.VertexAttr { location: 1, offset: 6, format: .Unorm8x4 }] };
     check(dev.pipeline({ vertex: vs, fragment: fsc(), colorFormat: .Rgba8, vertexLayout: asUint }).isErr()
-        && dev.pipeline({ vertex: vs, fragment: fsc(), colorFormat: .Rgba8, vertexLayout: missing }).isErr()
-        && dev.pipeline({ vertex: vs, fragment: fsc(), colorFormat: .Rgba8, vertexLayout: misplaced }).isErr(),
+            && dev.pipeline({ vertex: vs, fragment: fsc(), colorFormat: .Rgba8, vertexLayout: missing }).isErr()
+            && dev.pipeline({ vertex: vs, fragment: fsc(), colorFormat: .Rgba8, vertexLayout: misplaced }).isErr(),
         "vertex layouts that give a float an integer, miss an attribute or overrun an element are refused");
 }
 

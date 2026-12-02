@@ -539,7 +539,7 @@ fn testUIDrawGPU(ref rt.Ctx c, ref rt.T t) {
 // vkcompute.c (groups, binds, env), which must agree within tol. The CPU's
 // output, or null after a skip or a fatal error.
 fn threeWays(ref rt.Ctx c, ref rt.T t, str h, str dir, str prog, view List<str> args, view List<str> spvs, str entry,
-             str groups, view List<str> binds, view List<str> env, f64 tol) : List<Buffer>? {
+    str groups, view List<str> binds, view List<str> env, f64 tol) : List<Buffer>? {
     var List<str> run = ["run", "--no-lint", prog];
     ref run.append(args);
     let cpuOut = bic(c, ref t, run);
@@ -632,7 +632,7 @@ fn testSubgroupGPU(ref rt.Ctx c, ref rt.T t) {
     }
     let small = threeWays(ref c, ref t, h, dir, "subgroup.bi", ["small", dir], ["smallTypes.spv", "smallTypes.plain.spv"], "smallTypes_main", "3",
         ["b:{dir}/words.bin:n", "b:{dir}/bytes.bin:n", "b:{dir}/bytes.bin:n", "b:{dir}/halves.bin:n", "s:640:zero:i", "s:80:zero:h",
-         "s:160:zero:u", "s:160:zero:u", "s:160:zero:f", "s:160:zero:u"], [], 1e-6);
+            "s:160:zero:u", "s:160:zero:u", "s:160:zero:f", "s:160:zero:u"], [], 1e-6);
     if small == null { return; }
     ref t.log("subgroup operations, 8- and 16-bit types, f16 and dot products agree on the CPU, in the interpreter and on the GPU");
 }

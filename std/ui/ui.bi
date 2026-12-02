@@ -407,14 +407,14 @@ impl Ui {
     // (0 to 1 across the image), tint multiplies its colors, and a border
     // color that isn't transparent outlines it.
     fn image(view self, int texture, f32 w, f32 h, vec2 uv0 = vec2(0.0, 0.0), vec2 uv1 = vec2(1.0, 1.0),
-             Rgba8 tint = rgba(255, 255, 255, 255), Rgba8 border = rgba(0, 0, 0, 0)) {
+        Rgba8 tint = rgba(255, 255, 255, 255), Rgba8 border = rgba(0, 0, 0, 0)) {
         ref self.s.image(texture, w, h, uv0, uv1, tint, border);
     }
 
     // imageButton is a button showing a picture (as image) instead of text;
     // it reports whether it was clicked.
     fn imageButton(view self, str label, int texture, f32 w, f32 h, vec2 uv0 = vec2(0.0, 0.0), vec2 uv1 = vec2(1.0, 1.0),
-                   Rgba8 tint = rgba(255, 255, 255, 255)) : bool {
+        Rgba8 tint = rgba(255, 255, 255, 255)) : bool {
         ref self.s.imageButton(label, texture, w, h, uv0, uv1, tint)
     }
 

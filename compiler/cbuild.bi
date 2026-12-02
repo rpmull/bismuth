@@ -65,7 +65,7 @@ fn recipe(view str name) : Recipe {
         r.dir = "sqlite";
         ref r.sources.push("sqlite3.c");
         for f in ["-O2", "-DSQLITE_THREADSAFE=1", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DHAVE_USLEEP=1", "-DSQLITE_ENABLE_FTS5",
-                "-DSQLITE_ENABLE_RTREE", "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DSQLITE_ENABLE_COLUMN_METADATA"] {
+            "-DSQLITE_ENABLE_RTREE", "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DSQLITE_ENABLE_COLUMN_METADATA"] {
             ref r.cflags.push(f);
         }
         return r;
@@ -79,7 +79,7 @@ fn recipe(view str name) : Recipe {
         // the C++ sources are listed in sources.txt
         ref r.sources.push(CXXRT_NAME);
         for inc in ["codec/api/wels", "codec/common/inc", "codec/processing/interface", "codec/processing/src/common",
-                "codec/encoder/core/inc", "codec/encoder/plus/inc"] {
+            "codec/encoder/core/inc", "codec/encoder/plus/inc"] {
             ref r.includes.push(inc);
         }
         for f in ["-O2", "-fno-strict-aliasing", "-fno-common", "-w"] { ref r.cflags.push(f); }

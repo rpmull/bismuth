@@ -176,7 +176,7 @@ fn abbrevs() : List<u8> {
     var b = newBuf();
     var cu = List<int>();
     for x in [DW_AT_PRODUCER, DW_FORM_STRING, DW_AT_LANGUAGE, DW_FORM_DATA2, DW_AT_NAME, DW_FORM_STRING,
-            DW_AT_COMP_DIR, DW_FORM_STRING, DW_AT_LOW_PC, DW_FORM_ADDR, DW_AT_HIGH_PC, DW_FORM_DATA8, DW_AT_STMT_LIST, DW_FORM_SEC_OFFSET] { ref cu.push(x); }
+        DW_AT_COMP_DIR, DW_FORM_STRING, DW_AT_LOW_PC, DW_FORM_ADDR, DW_AT_HIGH_PC, DW_FORM_DATA8, DW_AT_STMT_LIST, DW_FORM_SEC_OFFSET] { ref cu.push(x); }
     def(ref b, AB_CU, DW_TAG_COMPILE_UNIT, DW_CHILDREN_YES, cu);
     var nd = 0;
     while nd < 2 {
