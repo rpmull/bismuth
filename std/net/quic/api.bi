@@ -146,6 +146,7 @@ struct Stats {
     int keyUpdates;
     int datagramsDropped;          // queued datagrams dropped unsent (the queue was full, or the path shrank)
     bool retried;                  // client: the server asked for a Retry first
+    Duration idleTimeout;          // the idle timeout in effect (0: none): the smaller of both sides', at least three probe timeouts
 }
 
 // Connection is one QUIC connection.
@@ -391,7 +392,7 @@ struct Connection {
             bytesInFlight: k[0].inFlight, pacingRate: k[0].paceRate, mtu: k[0].mds,
             packetsSent: k[0].packetsSent, packetsReceived: k[0].packetsRecv, packetsLost: k[0].packetsLost, sentPastWindow: k[0].sentPastWindow,
             bytesSent: k[0].bytesSentTotal, bytesReceived: k[0].bytesRecvTotal, keyUpdates: k[0].keyUpdates,
-            datagramsDropped: k[0].dgSendDropped, retried: k[0].retried,
+            datagramsDropped: k[0].dgSendDropped, retried: k[0].retried, idleTimeout: Duration { nanos: k[0].idleLimitNs() },
         };
         unlock(self.c);
         s

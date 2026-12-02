@@ -488,7 +488,8 @@ workgroup memory up to 32 KB, the barriers and the dot products; not 8-
 or 16-bit types, f16, subgroups or cooperative matrices. Metal has all
 but cooperative matrices. `ShaderCode.features` says what a stage needs
 (`code.needs(ShaderFeature.Subgroup)`), with `workgroupBytes`,
-`subgroupSize` and `coops` (the multiplies), and std.gfx's
+`subgroupSize` and `coops` (the distinct shapes it multiplies, each once
+however many `mulAdd` calls use it; at most four), and std.gfx's
 `computePipeline` compares them with `computeFeatures()`: a device that
 lacks something gets `GfxError.Unavailable("compute stage gemm needs
 subgroups of 32 (it has 8 to 8), which Vulkan on llvmpipe lacks; pick
@@ -556,7 +557,7 @@ struct ShaderCode {
     u32 features;           // ShaderFeature bits: what it needs of the device (needs(f))
     i32 subgroupSize;       // compute: the subgroup size it asks for; 0 for any
     i32 workgroupBytes;     // compute: its @workgroup memory
-    i32 coopCount; [4]ShaderCoopShape coops;          // m, n, k and the A, B, C element types it multiplies
+    i32 coopCount; [4]ShaderCoopShape coops;          // the distinct shapes it multiplies: m, n, k and the A, B, C element types
 }
 ```
 

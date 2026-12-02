@@ -1,0 +1,2 @@
+gemm2x2: 1 cooperative shape(s), needs coop matrices true
+  16x16x16 F16 * F16 + F32
