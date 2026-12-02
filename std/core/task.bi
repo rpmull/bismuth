@@ -740,7 +740,7 @@ struct ThreadFn {
 fn startThread(fn() f) unsafe { startThreadStack(f, 0); }
 
 // startThreadStack is startThread with a stack of at least stackBytes
-// (0: the system's default, 8 MB on most systems), for deep recursion
+// (0: the default, 8 MB on Linux, macOS and Windows), for deep recursion
 // that a task's fixed stack can't hold.
 fn startThreadStack(fn() f, int stackBytes) unsafe {
     assert(stackBytes >= 0, "startThreadStack: negative stack size");

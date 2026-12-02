@@ -165,6 +165,8 @@ jobs:
         if: ${{ always() }}
         run: |
           dir="$HOME/Library/Logs/DiagnosticReports"
+          # ReportCrash writes a report a moment after the process ends
+          sleep 5
           n=0
           while IFS= read -r f; do
             n=$((n + 1))
