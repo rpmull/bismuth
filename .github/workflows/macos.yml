@@ -22,6 +22,12 @@
 # say). The scripts in tools/ci always come from the dispatched branch.
 # Each check runs whether or not the one before it passed.
 #
+# `command` runs one shell command on the Mac first, from the checkout with
+# BIC set to the unpacked bic (bic run --debug tests/run/x.bi, say), to see
+# a failure's own output. The last step prints the crash reports
+# (~/Library/Logs/DiagnosticReports) written during the run, so a program
+# that crashed in any step shows its faulting thread.
+#
 # It runs on the mesh's own git (git.philab.io): its runners are the hosts
 # enabled under git settings › runners, which run each step on the host
 # itself with its own tools. A job no runner takes stays queued: the
@@ -57,6 +63,10 @@ on:
         description: Install, reinstall, upgrade, uninstall (tools/ci/test-install.sh)
         type: boolean
         default: true
+      command:
+        description: A shell command to run first, with BIC set to the unpacked bic (empty = none)
+        type: string
+        default: ""
 concurrency:
   group: macos-${{ github.ref }}
   cancel-in-progress: true
@@ -67,11 +77,15 @@ jobs:
     timeout-minutes: 60
     env:
       VERSION: ${{ inputs.version }}
+      COMMAND: ${{ inputs.command }}
       PROGRAMS: ${{ inputs.programs }}
       # (true from the web form, "true" from an API dispatch)
       FROM_REF: ${{ inputs.programs-from-ref == true || inputs.programs-from-ref == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # crash reports newer than this are the run's
+      - name: start time
+        run: touch "$RUNNER_TEMP/macos-start"
       # the release named, else the highest vX.Y.Z listed (as
       # scripts/install.sh picks it), and this Mac's package of it, checked
       # against the release's SHA256SUMS
@@ -114,6 +128,15 @@ jobs:
           rm -rf "${dirs[@]}"
           git checkout "v$VER" -- "${dirs[@]}"
           echo "${dirs[*]} from v$VER ($(git rev-parse --short "v$VER^{commit}"))"
+      - name: command
+        if: ${{ env.COMMAND != '' }}
+        run: |
+          export BIC="$PWD/dist/macos-$ARCH/bic"
+          echo "\$ $COMMAND"
+          # its exit code is reported, not a failure: the checks still run
+          rc=0
+          bash -c "$COMMAND" || rc=$?
+          echo "exit $rc"
       # the macOS build of bic for this Mac's CPU, which writes native code
       # for it: arm64 on Apple Silicon
       - name: programs, native macOS executables
@@ -136,3 +159,17 @@ jobs:
       - name: install, reinstall, upgrade, uninstall
         if: ${{ !cancelled() && env.ARCH != '' && (inputs.test-install == true || inputs.test-install == 'true') }}
         run: bash tools/ci/test-install.sh out
+      # each crash report written since the job started, from the top: the
+      # process, the exception and the faulting thread's frames
+      - name: crash reports
+        if: ${{ always() }}
+        run: |
+          dir="$HOME/Library/Logs/DiagnosticReports"
+          n=0
+          while IFS= read -r f; do
+            n=$((n + 1))
+            echo "== $f"
+            head -c 12000 "$f"
+            echo
+          done < <(find "$dir" -type f \( -name '*.ips' -o -name '*.crash' \) -newer "$RUNNER_TEMP/macos-start" 2>/dev/null)
+          echo "$n crash reports"
