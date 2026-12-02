@@ -774,14 +774,20 @@ const DOOM_SUBALLOC = 12;   // a: the VkBlock, b: offset << 32 | size
 
 const VK_BLOCK_SIZE = 64 << 20;       // device-local memory comes in blocks of this
 const VK_DEDICATED = 16 << 20;        // resources this large get their own allocation
+const VK_HOST_BLOCK_SIZE = 16 << 20;  // host-visible memory for dynamic buffers comes in blocks of this
+const VK_HOST_DEDICATED = 2 << 20;    // dynamic buffers this large get their own allocation
 
-// VkBlock is a block of device-local memory that buffers (or images: the
-// two never share a block, so buffer-image granularity cannot bite) are
-// placed in. free holds its free ranges, offset << 32 | size, by offset.
+// VkBlock is a block of device memory that buffers (or images: the two
+// never share a block, so buffer-image granularity cannot bite) are placed
+// in: device-local, or host-visible and mapped for good (host, map) for
+// dynamic buffers. free holds its free ranges, offset << 32 | size, by
+// offset.
 struct VkBlock {
     u64 mem;
     u32 typeIndex;
     bool images;
+    bool host;
+    *u8 map;
     List<u64> free;
 }
 
@@ -1674,7 +1680,7 @@ fn vkSuballoc(*Vk v, VkMemoryRequirements req, bool images) : VkAlloc ! GfxError
     if t < 0 { return GfxError.Failed("no Vulkan memory type for {size} bytes"); }
     let align = int(req.alignment) < 1 ? 1 : int(req.alignment);
     for b in v[0].blocks {
-        if int(b[0].typeIndex) != t || b[0].images != images { continue; }
+        if int(b[0].typeIndex) != t || b[0].images != images || b[0].host { continue; }
         let off = vkTakeRange(ref b[0].free, size, align);
         if off >= 0 { return VkAlloc { mem: b[0].mem, offset: u64(off), block: b, size: size }; }
     }
@@ -1692,6 +1698,47 @@ fn vkSuballoc(*Vk v, VkMemoryRequirements req, bool images) : VkAlloc ! GfxError
     b[0].images = images;
     mem.write(mem.addr(b[0].free), 0, List<u64>());
     ref b[0].free.push(u64(VK_BLOCK_SIZE));          // offset 0, the whole block
+    ref v[0].blocks.push(b);
+    let off = vkTakeRange(ref b[0].free, size, align);
+    VkAlloc { mem: m, offset: u64(off), block: b, size: size }
+}
+
+// vkHostSuballoc places a buffer in a block of host-visible, coherent
+// memory that stays mapped, making a block when none has room. Making a
+// dynamic buffer then costs no vkAllocateMemory and no vkMapMemory (each a
+// trip to the kernel: about 0.3 ms on Windows, and the allocations count
+// against maxMemoryAllocationCount). Fails where the block cannot be made,
+// for the caller to give the buffer its own memory instead.
+fn vkHostSuballoc(*Vk v, VkMemoryRequirements req) : VkAlloc ! GfxError unsafe {
+    let size = int(req.size);
+    var t = vkMemType(v, req.typeBits, 6);       // HOST_VISIBLE | HOST_COHERENT
+    if t < 0 { return GfxError.Failed("no coherent host-visible Vulkan memory type"); }
+    // alignment: the buffer's own (which covers minStorageBufferOffsetAlignment
+    // for storage buffers); blocks hold only buffers, so no buffer-image
+    // granularity applies
+    let align = int(req.alignment) < 1 ? 1 : int(req.alignment);
+    for b in v[0].blocks {
+        if !b[0].host || int(b[0].typeIndex) != t { continue; }
+        let off = vkTakeRange(ref b[0].free, size, align);
+        if off >= 0 { return VkAlloc { mem: b[0].mem, offset: u64(off), block: b, size: size }; }
+    }
+    var ai = VkMemoryAllocateInfo { sType: 5, next: mem.null<u8>(), size: u64(VK_HOST_BLOCK_SIZE), typeIndex: u32.wrap(t) };
+    var u64 m = 0;
+    let r = v[0].allocateMemory(v[0].device, mem.addr(ai), mem.null<u8>(), mem.addr(m));
+    if r != 0 { return GfxError.Failed("vkAllocateMemory of a {VK_HOST_BLOCK_SIZE}-byte host block failed (VkResult {r})"); }
+    var p = mem.null<u8>();
+    let rm = v[0].mapMemory(v[0].device, m, 0, VK_WHOLE, 0, mem.addr(p));
+    if rm != 0 {
+        v[0].freeMemory(v[0].device, m, mem.null<u8>());
+        return GfxError.Failed("vkMapMemory of a host block failed (VkResult {rm})");
+    }
+    let b = mem.cast<VkBlock>(calloc(1, sizeof(VkBlock)));
+    b[0].mem = m;
+    b[0].typeIndex = u32.wrap(t);
+    b[0].host = true;
+    b[0].map = p;
+    mem.write(mem.addr(b[0].free), 0, List<u64>());
+    ref b[0].free.push(u64(VK_HOST_BLOCK_SIZE));
     ref v[0].blocks.push(b);
     let off = vkTakeRange(ref b[0].free, size, align);
     VkAlloc { mem: m, offset: u64(off), block: b, size: size }
@@ -1767,6 +1814,36 @@ fn vkDoomAlloc(*Vk v, VkAlloc a) unsafe {
 fn vkMakeReadback(*Vk v, int size) : VkMem ! GfxError unsafe { vkMakeBufferFlags(v, size, 2, true, 14) }   // TRANSFER_DST
 
 fn vkMakeBuffer(*Vk v, int size, u32 usage, bool host) : VkMem ! GfxError unsafe { vkMakeBufferFlags(v, size, usage, host, 6) }
+
+// vkMakeDynamic makes one copy of a dynamic buffer: host-visible and
+// mapped, placed in a host block (vkHostSuballoc) when it is small, else
+// with its own memory as vkMakeBuffer. Its memory is freed through
+// vkDoomMem as any buffer's; it is never unmapped on its own.
+fn vkMakeDynamic(*Vk v, int size, u32 usage) : VkMem ! GfxError unsafe {
+    if size > VK_HOST_DEDICATED { return vkMakeBuffer(v, size, usage, true); }
+    let dev = v[0].device;
+    var ci = VkBufferCreateInfo {
+        sType: 12, next: mem.null<u8>(), flags: 0, size: u64(size), usage: usage, sharingMode: 0, familyCount: 0, families: mem.null<u32>(),
+    };
+    var u64 b = 0;
+    vkCheck(v[0].createBuffer(dev, mem.addr(ci), mem.null<u8>(), mem.addr(b)), "vkCreateBuffer")?;
+    var req = VkMemoryRequirements { size: 0, alignment: 0, typeBits: 0 };
+    v[0].getBufferMemoryRequirements(dev, b, mem.addr(req));
+    let a = match vkHostSuballoc(v, req) {
+        Ok(a) => a,
+        Err(_) => {
+            v[0].destroyBuffer(dev, b, mem.null<u8>());
+            return vkMakeBuffer(v, size, usage, true);
+        },
+    };
+    let rb = v[0].bindBufferMemory(dev, b, a.mem, a.offset);
+    if rb != 0 {
+        v[0].destroyBuffer(dev, b, mem.null<u8>());
+        vkFreeAlloc(v, a);
+        return GfxError.Failed("vkBindBufferMemory (dynamic) failed (VkResult {rb})");
+    }
+    VkMem { buf: b, mem: 0, map: mem.offset(a.block[0].map, int(a.offset)), size: size, alloc: a }
+}
 
 fn vkMakeBufferFlags(*Vk v, int size, u32 usage, bool host, u32 hostFlags) : VkMem ! GfxError unsafe {
     let dev = v[0].device;
@@ -2171,7 +2248,7 @@ fn vkBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError unsa
     let b = mem.cast<VkBufObj>(calloc(1, sizeof(VkBufObj)));
     if o.dynamic {
         for i in 0..2 {
-            match vkMakeBuffer(v, o.size, usage, true) {
+            match vkMakeDynamic(v, o.size, usage) {
                 Ok(m) => { b[0].copies[i] = m; },
                 Err(e) => {
                     if i == 1 { vkDoomMem(v, b[0].copies[0]); }
@@ -2180,10 +2257,12 @@ fn vkBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError unsa
                 },
             }
         }
-        if data.len() > 0 {
-            mem.copy(b[0].copies[0].map, data.data(), data.len());
-            o.frameUpdated = s[0].frame;
-        }
+        // pooled memory is not zeroed when it is reused: what draws read
+        // before the first update is the data, then zeros
+        let first = b[0].copies[0].map;
+        if data.len() > 0 { mem.copy(first, data.data(), data.len()); }
+        if o.size > data.len() { memset(mem.offset(first, data.len()), 0, o.size - data.len()); }
+        if data.len() > 0 { o.frameUpdated = s[0].frame; }
     } else {
         match vkMakeBuffer(v, o.size, usage, false) {
             Ok(m) => { b[0].copies[0] = m; },
@@ -2291,7 +2370,7 @@ fn vkUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
         while size < data.len() { size *= 2; }
         let usage = vkBufUsage(o[0]);
         vkDoomMem(v, b[0].copies[next]);
-        b[0].copies[next] = vkMakeBuffer(v, size, usage, true).expect("gfx: growing a Vulkan buffer");
+        b[0].copies[next] = vkMakeDynamic(v, size, usage).expect("gfx: growing a Vulkan buffer");
         if size > o[0].size { o[0].size = size; }
     }
     mem.copy(b[0].copies[next].map, data.data(), data.len());
