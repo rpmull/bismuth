@@ -1,0 +1,5 @@
+3f800000 -1073741824 3.1416 true
+madBits 40500000
+sortKeys on the CPU 40500000
+sortKeys: hlsl precise true asuint true, msl contract off true as_type true
+flipped: hlsl precise true asfloat true, msl contract off true

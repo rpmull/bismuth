@@ -43,7 +43,13 @@ fn compileMetalLib(view str msl, view str name, ref str err) : str {
     var r = "";
     err = osys.writeFileTrunc(src, msl, 420);
     if err == "" {
-        let e = osys.runCombined(["xcrun", "-sdk", "macosx", "metal", "-c", "-mmacosx-version-min={METAL_MIN_MACOS}", "-o", air, src], ref out);
+        var List<str> argv = ["xcrun", "-sdk", "macosx", "metal", "-c", "-mmacosx-version-min={METAL_MIN_MACOS}"];
+        // a stage with @precise code (its MSL turns contraction off) compiles without fast math
+        if msl.contains("#pragma clang fp contract(off)") { ref argv.push("-fno-fast-math"); }
+        ref argv.push("-o");
+        ref argv.push(air);
+        ref argv.push(src);
+        let e = osys.runCombined(argv, ref out);
         if e != "" { err = "metal: {e}: {out}"; }
     }
     if err == "" {

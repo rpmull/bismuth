@@ -800,8 +800,15 @@ fn sysShader(*DevState s, ref ShaderObj o) : void ! GfxError unsafe {
         defer free(src);
         let ns = objc.msg1(objc.cls("NSString"), objc.sel("stringWithUTF8String:"), src);
         var err = mem.null<u8>();
+        // a stage with @precise code (its MSL turns contraction off) compiles without fast math
+        var opts = mem.null<u8>();
+        if o.code.msl.contains("#pragma clang fp contract(off)") {
+            opts = objc.call(objc.call(objc.cls("MTLCompileOptions"), "alloc"), "init");
+            objc.msgB(opts, objc.sel("setFastMathEnabled:"), false);
+        }
         lib = objc.send<extern c fn(*u8, *u8, *u8, *u8, **u8) : *u8>()(m[0].device, objc.sel("newLibraryWithSource:options:error:"),
-            ns, mem.null<u8>(), mem.addr(err));
+            ns, opts, mem.addr(err));
+        if !mem.isNull(opts) { objc.call(opts, "release"); }
         if mem.isNull(lib) {
             let why = mem.isNull(err) ? "" : objc.toStr(objc.call(err, "localizedDescription"));
             return GfxError.Failed("compiling {o.code.name}'s MSL failed: {why}");
