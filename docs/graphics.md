@@ -642,7 +642,7 @@ Notes on the choices:
 |---|---|
 | `dev.computePipeline(ComputeDesc { compute })` | a pipeline that runs a `@compute` stage; destroyed with `destroyPipeline` |
 | `dev.beginCompute()`, `enc.dispatch(x, y, z)`, `dev.endPass()` | a compute pass: encoders record dispatches of compute pipelines, x × y × z workgroups of the stage's `@compute` size |
-| `BufferDesc { usage: .Storage }`, `BufferDesc.storage` | a storage buffer, zeroed when made without data; `storage: true` makes a vertex or index buffer one too (not on Direct3D 11). A dynamic storage buffer (`update` each frame) is read-only to shaders |
+| `BufferDesc { usage: .Storage }`, `BufferDesc.storage` | a storage buffer, zeroed when made without data; `storage: true` makes a vertex or index buffer one too (on Direct3D 11 a structured buffer beside it, copied into the vertex or index buffer after each dispatch that writes it). A dynamic storage buffer (`update` each frame) is read-only to shaders |
 | `BindingsDesc.storage` | a stage's k-th storage parameter (`MutSlice<T>` or `Slice<T>`, in parameter order) reads `storage[k]`. Compute stages write `MutSlice<T>`; any stage reads `Slice<T>` (vertex pulling, say) |
 | `dev.readBuffer(buf)` | a buffer's bytes, once the GPU has finished what was committed |
 | `ImageDesc.mipLevels` (0: a full chain), `dev.generateMipmaps(img)`, `SamplerDesc.mipFilter` (`.None`, `.Nearest`, `.Linear`) | mipmapped images: levels below 0 are made from level 0 when the image is made with data and by `updateImage`, and by `generateMipmaps` for a render target a pass drew into. `sampleLevel` reads a level |

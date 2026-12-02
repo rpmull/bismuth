@@ -40,6 +40,17 @@ fn quadPositions(@globalId ivec3 id, MutSlice<vec4> out) {
     out[i] = vec4(xs[i], ys[i], 0.5, 1.0);
 }
 
+// PosVertex is quadPositions' element as a vertex.
+struct PosVertex {
+    vec4 pos;
+}
+
+// posVs draws a vertex buffer quadPositions wrote, in cyan.
+@vertex
+fn posVs(PosVertex v) : gfx.ColorVaryings {
+    gfx.ColorVaryings { pos: v.pos, color: vec4(0.0, 1.0, 1.0, 1.0) }
+}
+
 // pullVs reads its positions from a storage buffer rather than vertex
 // buffers.
 @vertex
@@ -203,6 +214,32 @@ fn computeChecks(gfx.Device dev) {
     dev.commit();
     let px = dev.readImage(rt).expect("readImage");
     check(pixel(px, 8, 6, 4) == [255, 0, 255, 255] && pixel(px, 8, 1, 4)[3] == 0, "a vertex stage reads what a compute pass wrote");
+
+    // compute writes a vertex buffer made with storage: true, which a draw
+    // then reads as vertices (every backend, Direct3D 11 through a copy);
+    // 100 bytes is not whole vec4s, which the compute binding rounds up
+    let svb = dev.buffer({ usage: .Vertex, size: 6 * 16 + 4, storage: true }).expect("vertex buffer with storage");
+    let sb = dev.bindings({ storage: [svb] }).expect("bindings");
+    let vb = dev.bindings({ vertex: [svb] }).expect("bindings");
+    let draw = dev.pipeline({ vertex: core.shader(posVs), fragment: core.shader(gfx.colorFs), colorFormat: .Rgba8 }).expect("vertex pipeline");
+    let rt2 = target(dev, 8, 8);
+    dev.beginCompute();
+    enc = dev.encoder();
+    ref enc.setPipeline(qp);
+    ref enc.setBindings(sb);
+    ref enc.dispatch(1);
+    dev.endPass();
+    dev.beginPass({ color: rt2, clear: gfx.rgba(0.0, 0.0, 0.0, 0.0) });
+    enc = dev.encoder();
+    ref enc.setPipeline(draw);
+    ref enc.setBindings(vb);
+    ref enc.draw(0, 6);
+    dev.endPass();
+    dev.commit();
+    let px2 = dev.readImage(rt2).expect("readImage");
+    check(pixel(px2, 8, 6, 4) == [0, 255, 255, 255] && pixel(px2, 8, 1, 4)[3] == 0, "a draw reads a vertex buffer (BufferDesc.storage) a compute pass wrote");
+    let vbytes = dev.readBuffer(svb).expect("readBuffer");
+    check(vbytes.len() == 100 && near(f32At(vbytes, 4), 1.0) && near(f32At(vbytes, 5), -1.0), "readBuffer of a vertex buffer a compute pass wrote");
 }
 
 fn mipChecks(gfx.Device dev) {
