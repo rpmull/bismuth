@@ -3612,5 +3612,22 @@ fn shaderCode(ref lower.Lower L, int call, view List<int> finals) : lower.Lval {
         shSetInt(ref L, p, es, "hlsl", m.bHLSL[bi]);
         i += 1;
     }
+    shSetStr(ref L, tmp, st, "spirvPlain", bytesStr(o.spirvPlain));
+    shSetInt(ref L, tmp, st, "features", o.features);
+    shSetInt(ref L, tmp, st, "subgroupSize", m.subgroupSize);
+    shSetInt(ref L, tmp, st, "workgroupBytes", m.wgBytes);
+    let nc = shLimit(ref L, call, st, "coops", m.name, o.coops.len() / 6);
+    shSetInt(ref L, tmp, st, "coopCount", nc);
+    i = 0;
+    while i < nc {
+        let p = shElem(ref L, tmp, st, "coops", i);
+        let es = L.out2;
+        let names = ["m", "n", "k", "a", "b", "c"];
+        for k in 0..6 {
+            let v = o.coops[i * 6 + k];
+            shSetInt(ref L, p, es, names[k], k < 3 ? v : sir.coopScalar(v));
+        }
+        i += 1;
+    }
     lower.lv(tmp, true, true)
 }

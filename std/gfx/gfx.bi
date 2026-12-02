@@ -1605,6 +1605,7 @@ impl Device {
     fn computePipeline(view self, ComputeDesc d) : Pipeline ! GfxError unsafe {
         let s = self.p;
         if d.compute.stage != ShaderStage.Compute { return GfxError.Invalid("{d.compute.name} is not a @compute stage"); }
+        checkCompute(s, d.compute)?;
         let cs = self.shader(d.compute)?;
         var desc = PipelineDesc { vertex: d.compute, fragment: d.compute, colorFormat: PixelFormat.None, depthFormat: PixelFormat.None, samples: 1 };
         var o = newPipelineObj(desc, cs, Shader {}, true);

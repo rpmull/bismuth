@@ -5,7 +5,7 @@
 // error: shader shade: helper calls itself: recursion is not available in shader code
 // error: shader shade: null is not available in shader code
 // error: shader shade: match is not available in shader code yet; use if
-// error: shader shade: u8 is not available in shader code; use i32 or u32
+// error: shader shade: char is not available in shader code
 struct Out { @position vec4 pos; vec4 color; }
 struct Node { f32 v; }
 
@@ -21,7 +21,7 @@ fn shade(Out o) : vec4 {
     let h = helper(o.color.x);
     let f32? maybe = null;
     let k = match 2 { 1 => 1.0, _ => 2.0 };
-    let u8 b = 3;
+    let c = 'x';
     o.color
 }
 

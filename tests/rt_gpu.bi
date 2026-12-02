@@ -530,3 +530,149 @@ fn testUIDrawGPU(ref rt.Ctx c, ref rt.T t) {
     }
     if oks != 4 { ref t.errorf("{oks} ok lines, want 4:\n{out}"); }
 }
+
+// ---------------------------------------------------------------- compute features
+
+// threeWays runs `bic run prog args` natively and in the IR interpreter
+// (without args' second, the folder the native run writes its inputs to:
+// the interpreter writes no files), which must agree exactly, then each of the stage's SPIR-V files through
+// vkcompute.c (groups, binds, env), which must agree within tol. The CPU's
+// output, or null after a skip or a fatal error.
+fn threeWays(ref rt.Ctx c, ref rt.T t, str h, str dir, str prog, view List<str> args, view List<str> spvs, str entry,
+             str groups, view List<str> binds, view List<str> env, f64 tol) : List<Buffer>? {
+    var List<str> run = ["run", "--no-lint", prog];
+    ref run.append(args);
+    let cpuOut = bic(c, ref t, run);
+    if cpuOut == null { return null; }
+    let cpu = parseBuffers(ref t, cpuOut);
+    if cpu == null { return null; }
+    var List<str> irun = ["run", "--interp", "--no-lint", prog];
+    if args.len() > 0 { ref irun.push(args[0]); }
+    let interpOut = bic(c, ref t, irun);
+    if interpOut == null { return null; }
+    let interp = parseBuffers(ref t, interpOut);
+    if interp == null { return null; }
+    if !compareBuffers(ref t, "{prog} {args.join(" ")}: interpreter", cpu, interp, f64(0)) { return null; }
+    for spv in spvs {
+        let path = "{dir}/{spv}";
+        let val = rt.lookPath("spirv-val");
+        if val != null {
+            let r = rt.combined(rt.cmd([val, "--target-env", "vulkan1.1", path]));
+            if !r.ok() {
+                ref t.fatal("spirv-val {spv}: {r.status()}\n{r.out}");
+                return null;
+            }
+        }
+        var List<str> argv = [h, path, entry, groups];
+        ref argv.append(binds);
+        var cm = rt.cmd(argv);
+        cm.env = env.clone();
+        let out = runHarness(ref t, cm, "vkcompute {spv}");
+        if out == null { return null; }
+        let gpu = parseBuffers(ref t, out);
+        if gpu == null { return null; }
+        if !compareBuffers(ref t, "{spv} on the GPU", cpu, gpu, tol) { return null; }
+    }
+    cpu
+}
+
+fn dimsFile(ref rt.T t, str dir, str name, int a, int b, int c) : str {
+    var d = List<u8>();
+    for v in [a, b, c, 0] { ref putU32(ref d, v); }
+    writeFile(ref t, dir, name, d)
+}
+
+// testWorkgroupGPU runs tests/gpu/workgroup.bi's tiled matrix multiply
+// and workgroup reduction (workgroup memory, barriers, a workgroup
+// atomic) on the CPU through cpuDispatch, in the IR interpreter and on a
+// Vulkan device, and checks that they agree; the HLSL passes glslang.
+fn testWorkgroupGPU(ref rt.Ctx c, ref rt.T t) {
+    let dir = rt.tempDir(ref c);
+    if bic(c, ref t, ["shader", "--no-lint", "-o", dir, "workgroup.bi"]) == null { return; }
+    let gl = rt.lookPath("glslangValidator");
+    if gl != null {
+        for st in ["tiledGemm", "wgReduce"] {
+            let r = rt.combined(rt.cmd([gl, "-D", "-V", "-S", "comp", "-e", "{st}_main", "-o", "{dir}/{st}.hlsl.spv", "{dir}/{st}.hlsl"]));
+            if !r.ok() { ref t.errorf("glslangValidator {st}.hlsl: {r.status()}\n{r.out}"); }
+        }
+    }
+    let h = harness(ref c, ref t, dir, "vkcompute");
+    if h == null { return; }
+    let gd = dimsFile(ref t, dir, "gemm.dims", 20, 12, 28);
+    let gemm = threeWays(ref c, ref t, h, dir, "workgroup.bi", ["gemm"], ["tiledGemm.spv"], "tiledGemm_main", "2x3",
+        ["u:{gd}", "s:{20 * 28 * 4}:ramp:n", "s:{28 * 12 * 4}:ramp:n", "s:{20 * 12 * 4}:zero:f"], [], 1e-5);
+    if gemm == null { return; }
+    let rd = dimsFile(ref t, dir, "reduce.dims", 200, 0, 0);
+    let red = threeWays(ref c, ref t, h, dir, "workgroup.bi", ["reduce"], ["wgReduce.spv"], "wgReduce_main", "4",
+        ["u:{rd}", "s:800:ramp:n", "s:32:zero:f"], [], 1e-5);
+    if red == null { return; }
+    ref t.log("tiled GEMM and workgroup reduction agree on the CPU, in the interpreter and on the GPU");
+}
+
+// testSubgroupGPU runs tests/gpu/subgroup.bi's subgroup operations and its
+// 8- and 16-bit, f16 and packed dot product stage three ways, the last
+// also from its plain-integer SPIR-V (devices without
+// shaderIntegerDotProduct), and checks that they agree.
+fn testSubgroupGPU(ref rt.Ctx c, ref rt.T t) {
+    let dir = rt.tempDir(ref c);
+    if bic(c, ref t, ["shader", "--no-lint", "-o", dir, "subgroup.bi"]) == null { return; }
+    let h = harness(ref c, ref t, dir, "vkcompute");
+    if h == null { return; }
+    let scan = threeWays(ref c, ref t, h, dir, "subgroup.bi", ["scan"], ["sgScan.spv"], "sgScan_main", "3",
+        ["s:768:zero:i", "s:768:zero:i", "s:24:zero:i"], [], f64(0));
+    if scan == null { return; }
+    for b in scan {
+        if b.key != "binding 1:" { continue; }
+        for v in b.vals {
+            if v != f64(1) {
+                ref t.errorf("sgScan: a subgroup operation disagrees with another (chk {v})");
+                break;
+            }
+        }
+    }
+    let small = threeWays(ref c, ref t, h, dir, "subgroup.bi", ["small", dir], ["smallTypes.spv", "smallTypes.plain.spv"], "smallTypes_main", "3",
+        ["b:{dir}/words.bin:n", "b:{dir}/bytes.bin:n", "b:{dir}/bytes.bin:n", "b:{dir}/halves.bin:n", "s:640:zero:i", "s:80:zero:h",
+         "s:160:zero:u", "s:160:zero:u", "s:160:zero:f", "s:160:zero:u"], [], 1e-6);
+    if small == null { return; }
+    ref t.log("subgroup operations, 8- and 16-bit types, f16 and dot products agree on the CPU, in the interpreter and on the GPU");
+}
+
+// testCoopMatrixGPU runs tests/gpu/coopmat.bi's f16 and int8 cooperative
+// matrix GEMMs three ways; the GPU half skips without
+// VK_KHR_cooperative_matrix (lavapipe has none).
+fn testCoopMatrixGPU(ref rt.Ctx c, ref rt.T t) {
+    let dir = rt.tempDir(ref c);
+    if bic(c, ref t, ["shader", "--no-lint", "-o", dir, "coopmat.bi"]) == null { return; }
+    let h = harness(ref c, ref t, dir, "vkcompute");
+    if h == null { return; }
+    let d = dimsFile(ref t, dir, "gemm.dims", 32, 48, 64);
+    let List<str> env = ["VKCOMPUTE_NEED=coop", "VKCOMPUTE_SUBGROUP=32"];
+    let f = threeWays(ref c, ref t, h, dir, "coopmat.bi", ["f16", dir], ["gemmF16.spv"], "gemmF16_main", "3x2",
+        ["u:{d}", "b:{dir}/a16.bin:n", "b:{dir}/b16.bin:n", "s:{32 * 48 * 4}:zero:f"], env, 1e-5);
+    if f == null { return; }
+    let i = threeWays(ref c, ref t, h, dir, "coopmat.bi", ["i8", dir], ["gemmI8.spv"], "gemmI8_main", "3x2",
+        ["u:{d}", "b:{dir}/a8.bin:n", "b:{dir}/b8.bin:n", "s:{32 * 48 * 4}:zero:i"], env, f64(0));
+    if i == null { return; }
+    ref t.log("f16 and int8 cooperative matrix GEMMs agree on the CPU, in the interpreter and on the GPU");
+}
+
+// testGfxComputeGPU runs tests/gpu/gfxcompute.bi on a headless device:
+// computeFeatures, and pipelines with workgroup memory, subgroup
+// operations, 8- and 16-bit types, dot products and cooperative matrices
+// (where the device has them) through std.gfx, each printing ok or FAIL.
+fn testGfxComputeGPU(ref rt.Ctx c, ref rt.T t) {
+    let r = gfxRun(c, ref t, "gfxcompute.bi", []);
+    if r == null { return; }
+    let out = r.out;
+    if out.startsWith("skip:") {
+        ref t.skip(out.trim());
+        return;
+    }
+    ref t.log(r.err.trim());
+    var checks = 0;
+    for line in out.split("\n") {
+        if line.startsWith("FAIL ") { ref t.errorf(line); }
+        if line.startsWith("ok ") { checks += 1; }
+    }
+    if checks < 6 { ref t.errorf("{checks} checks passed, want 6 or more:\n{out}"); }
+}

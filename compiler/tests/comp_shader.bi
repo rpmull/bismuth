@@ -43,6 +43,7 @@ fn compileShaders(ref t.T tt, view str src) : Shaders {
 fn program(view str name) : str {
     if name == "builtins" { return prog_builtins(); }
     if name == "subset" { return prog_subset(); }
+    if name == "compute" { return prog_compute(); }
     prog_instanced()
 }
 
@@ -78,7 +79,7 @@ fn strOf(view List<u8> b) : str {
 fn TestShaderOutputsValidate(ref t.T tt) {
     let spirvVal = h.lookPath("spirv-val");
     let glslang = h.lookPath("glslangValidator");
-    for name in ["builtins", "instanced", "subset"] {
+    for name in ["builtins", "instanced", "subset", "compute"] {
         var st = t.newT("{tt.name}/{name}");
         validate(ref st, name, spirvVal, glslang);
         for e in st.errors { ref tt.errorf("{st.name}: {e}"); }
@@ -98,15 +99,25 @@ fn validate(ref t.T tt, view str name, view str spirvVal, view str glslang) {
         if o.spirv.len() < 20 || o.spirv[0] != u8(3) || o.spirv[1] != u8(2) || o.spirv[2] != u8(35) || o.spirv[3] != u8(7) {
             ref tt.errorf("{m.name}: not a SPIR-V module");
         }
-        checkMSL(ref tt, m, o.msl);
-        if !o.hlsl.contains("{m.entryName()}(") { ref tt.errorf("{m.name}: HLSL has no entry point {m.entryName()}"); }
+        // a stage a backend can't run has a stub there saying why
+        let mslStub = o.msl.contains("#error ");
+        let hlslStub = o.hlsl.contains("#error ");
+        if !mslStub { checkMSL(ref tt, m, o.msl); }
+        if !hlslStub && !o.hlsl.contains("{m.entryName()}(") { ref tt.errorf("{m.name}: HLSL has no entry point {m.entryName()}"); }
         let spv = "{dir}/{m.name}.spv";
         h.writeFile(spv, strOf(o.spirv));
         if spirvVal != "" {
             let r = h.runArgv([spirvVal, "--target-env", "vulkan1.1", spv]);
             if !r.ok || r.code != 0 { ref tt.errorf("{m.name}: spirv-val: exit {r.code}\n{r.out}{r.err}"); }
         }
-        if glslang != "" {
+        if o.spirvPlain.len() > 0 && spirvVal != "" {
+            let plain = "{dir}/{m.name}.plain.spv";
+            h.writeFile(plain, strOf(o.spirvPlain));
+            let r = h.runArgv([spirvVal, "--target-env", "vulkan1.1", plain]);
+            if !r.ok || r.code != 0 { ref tt.errorf("{m.name}: spirv-val (plain): exit {r.code}\n{r.out}{r.err}"); }
+            if strOf(o.spirvPlain).contains("SPV_KHR_integer_dot_product") { ref tt.errorf("{m.name}: the plain SPIR-V uses SPV_KHR_integer_dot_product"); }
+        }
+        if glslang != "" && !hlslStub {
             let hl = "{dir}/{m.name}.hlsl";
             h.writeFile(hl, o.hlsl);
             let r = h.runArgv([glslang, "-D", "-V", "-S", stageFlag(m.stage), "-e", m.entryName(), "-o", "{dir}/{m.name}.hlsl.spv", hl]);
@@ -367,5 +378,81 @@ fn instVs(Corner c, @instance Inst i) : Out \{
 \}
 @fragment
 fn instFs(Out o) : vec4 \{ (o.flags & 1u32) != 0u32 ? o.color : vec4(o.color.xyz, 1.0) \}
+fn main() \{\}"
+}
+
+// prog_compute: workgroup memory and barriers (HLSL and MSL too), subgroup
+// operations, 8- and 16-bit types, f16, packed dot products (plain SPIR-V
+// too) and cooperative matrices.
+fn prog_compute() : str {
+    "struct P \{ i32 n; u32 pad0; u32 pad1; u32 pad2; \}
+struct Pair \{ f16 h; u8 a; i8 b; \}
+type HA = CoopMatA<f16, [16][16]f16>;
+type HB = CoopMatB<f16, [16][16]f16>;
+type Acc = CoopMatAcc<f32, [16][16]f32>;
+type IA = CoopMatA<i8, [16][16]i8>;
+type IB = CoopMatB<u8, [16][16]u8>;
+type IAcc = CoopMatAcc<i32, [16][16]i32>;
+fn tileSum(MutSlice<f32> t, i32 i) : f32 \{ t[int(i)] + t[int(i) + 1] \}
+@compute(64)
+fn shared(@localIndex i32 li, @uniform P p, Slice<f32> xs, MutSlice<f32> out, @workgroup(64) MutSlice<f32> t, @workgroup(4) MutSlice<u32> c, @workgroup(8) MutSlice<vec4> v) \{
+    t[int(li)] = int(li) < int(p.n) ? xs[int(li)] : 0.0;
+    if li == 0 \{ c[0] = 0u32; v[0] = vec4(1.0); \}
+    workgroupBarrier();
+    let k = c.atomicAdd(0, 1u32);
+    storageBarrier();
+    workgroupMemoryBarrier();
+    storageMemoryBarrier();
+    if li < 63 \{ out[int(li)] = tileSum(t, li) + f32(k) + v[0].x; \}
+\}
+@compute(64, subgroupSize: 32)
+fn waves(@localIndex i32 li, Slice<u32> w, MutSlice<i32> out, MutSlice<f32> fo, MutSlice<u32> bo) \{
+    let x = li * 3 - 7;
+    let f = f32(li) * 0.5;
+    var r = subgroupAdd(x) + subgroupMin(x) + subgroupMax(x) + subgroupInclusiveAdd(x) + subgroupExclusiveAdd(x);
+    r = r + subgroupBroadcast(x, 3) + subgroupBroadcast(x, li & 1) + subgroupBroadcastFirst(x) + subgroupShuffle(x, li ^ 5) + subgroupShuffleXor(x, 2);
+    r = r + subgroupBallotCount(x > 0) + subgroupSize() + subgroupInvocationId() + subgroupId() + numSubgroups();
+    r = r + (subgroupAll(x > -100) ? 1 : 0) + (subgroupAny(x > 100) ? 1 : 0) + (subgroupElect() ? 1 : 0);
+    r = r + subgroupAnd(x) + subgroupOr(x) + subgroupXor(x);
+    let bal = subgroupBallot(x > 0);
+    out[int(li)] = r + i32(bal[0] & 255u32);
+    fo[int(li)] = subgroupAdd(f) + subgroupMax(vec2(f, -f)).y;
+    bo[int(li)] = dot4U8Packed(w[int(li)], w[0]) + dot4U8PackedSat(w[1], w[2], 7u32);
+\}
+@compute(16)
+fn narrow(@globalId ivec3 id, Slice<u8> a, Slice<i8> b, Slice<u16> c, Slice<i16> d, Slice<f16> e, Slice<Pair> pairs, MutSlice<i32> out, MutSlice<f16> ho, MutSlice<u8> bo, MutSlice<Pair> po, Slice<u32> w) \{
+    let i = int(id.x);
+    let s = a[i] + u8(2) - (a[i] >> 1u8);
+    let t = b[i] * -2i8;
+    let q = u16(s) * c[i] + u16(t & 3i8);
+    let r = i16(t) - d[i];
+    let h = e[i] * f16(0.5) + f16(f32(r)) - pairs[i].h.abs() + f16.fromBits(c[i]);
+    out[i] = i32(q) + i32(r) + i32(pairs[i].a) + i32(pairs[i].b) + i32(h.toF32()) + i32(h.toBits()) + dot4I8Packed(w[i], w[i + 1]) + dot4I8U8Packed(w[i], w[0]) + dot4I8PackedSat(w[i], w[0], 5i32);
+    ho[i] = h.max(e[0]).min(f16(4.0));
+    bo[i] = s ^ u8(i);
+    po[i] = Pair \{ h: -h, a: s, b: t \};
+    let p = packHalf2x16(vec2(h.toF32(), 1.0));
+    out[i + 16] = i32(p) + i32(unpackHalf2x16(p).y);
+\}
+@compute(8)
+fn dots(@globalId ivec3 id, Slice<u32> w, MutSlice<i32> out, MutSlice<u32> uo) \{
+    let i = int(id.x);
+    out[i] = dot4I8Packed(w[i], w[i + 1]) + dot4I8U8Packed(w[i], w[0]) + dot4I8PackedSat(w[i], w[0], 5i32) + dot4I8U8PackedSat(w[1], w[i], -5i32);
+    uo[i] = dot4U8Packed(w[i], w[2]) + dot4U8PackedSat(w[i], w[3], 4000000000u32) + packHalf2x16(unpackHalf2x16(w[i]) * 0.5);
+\}
+@compute(32, subgroupSize: 32)
+fn tiles(@localIndex i32 li, Slice<f16> a, Slice<f16> b, MutSlice<f32> c, Slice<i8> ia, Slice<u8> ib, MutSlice<i32> ic, @workgroup(256) MutSlice<f16> tile, MutSlice<f16> hc) \{
+    tile[int(li)] = a[int(li)];
+    workgroupBarrier();
+    var acc = Acc.fill(1.0);
+    acc = acc.mulAdd(HA.load(tile, 0, 16, CoopLayout.RowMajor), HB.load(b, 0, 16, CoopLayout.ColMajor));
+    acc = (acc + Acc.zero()) * acc - acc.scale(0.5);
+    for e in 0..acc.len() \{ acc = acc.with(e, acc.get(e) * 2.0); \}
+    acc.store(c, 0, 16, CoopLayout.RowMajor);
+    let ha = CoopMatAcc<f16, [16][16]f16>.convert(acc);
+    ha.store(hc, 0, 16, CoopLayout.ColMajor);
+    let ii = IAcc.zero().mulAdd(IA.load(ia, 0, 16, CoopLayout.RowMajor), IB.load(ib, 0, 16, CoopLayout.RowMajor));
+    ii.store(ic, 0, 16, CoopLayout.RowMajor);
+\}
 fn main() \{\}"
 }

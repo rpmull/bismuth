@@ -119,6 +119,13 @@ struct Interpreter {
     List<int> cArgs;
     List<int> cAund;
     List<int> cTemps;
+    // coroutines: the stacks of std's cpuDispatch invocations (std.core.cpuCo*,
+    // run here in place of their bodies, which use tasks); coFn the indexes of
+    // cpuCoStart, cpuCoResume, cpuCoYield, cpuCoFinish and cpuCoEntry (-1 none)
+    List<List<Frame>> coFrames;
+    List<bool> coWaiting;
+    int coDepth;
+    List<int> coFn;
 }
 
 // Frame is one active call of a defined function: its values, the objects
@@ -156,6 +163,7 @@ fn isExtern(view ir.Func f) : bool { f.linkage == ir.LINK_IMPORT || f.blocks.len
 const ACT_RET = 0;
 const ACT_CALL = 1;
 const ACT_ERR = 2;
+const ACT_YIELD = 3;   // a coroutine called cpuCoYield
 
 // newInterpreter prepares memory (globals with relocations, function
 // addresses) for m.
@@ -167,7 +175,15 @@ fn newInterpreter(view ir.Module m) : Interpreter {
         symObj: util.StrMap.new(), funcs: util.StrMap.new(), funcNames: List<str>(), externOf: util.ints(m.funcs.len(), -2), depth: 0,
         failed: false, msg: "", exited: false, exitCode: 0, rUnd: 0, lUnd: 0, spId: 0, spOff: 0, spSize: 0,
         rVal: 0, cFi: 0, cArgs: List<int>(), cAund: List<int>(), cTemps: List<int>(),
+        coFrames: List<List<Frame>>(), coWaiting: List<bool>(), coDepth: 0, coFn: List<int>(),
     };
+    for n in ["std.core.cpuCoStart", "std.core.cpuCoResume", "std.core.cpuCoYield", "std.core.cpuCoFinish", "std.core.cpuCoEntry"] {
+        var k = -1;
+        for i in 0..m.funcs.len() {
+            if m.funcs[i].name == n { k = i; }
+        }
+        ref it.coFn.push(k);
+    }
     ref it.oNames.push("malloc");
     ref it.oNames.push("realloc");
     ref it.oNames.push("alloc");
@@ -629,11 +645,15 @@ impl Interpreter {
         while true {
             let top = frames.len() - 1;
             let tfi = frames[top].fi;
-            let act = ref self.runFrame(m, m.funcs[tfi], ref frames[top]);
+            var act = ref self.runFrame(m, m.funcs[tfi], ref frames[top]);
             if act == ACT_CALL {
                 let cfi = self.cFi;
                 ref frames.push(newFrame(m.funcs[cfi], cfi, mem.take(self.cArgs), mem.take(self.cAund), mem.take(self.cTemps)));
                 continue;
+            }
+            if act == ACT_YIELD {
+                ref self.ub("cpuCoYield in a call a coroutine's own stack does not run (a callback)");
+                act = ACT_ERR;
             }
             // the frame returned or failed
             var k = frames.len() - 1;
@@ -658,6 +678,76 @@ impl Interpreter {
             frames[c].i += 1;
         }
         0
+    }
+
+    // coStart makes a coroutine that runs std.core.cpuCoEntry with args:
+    // its handle.
+    fn coStart(ref self, view ir.Module m, List<int> args, List<int> aund) : int {
+        let fi = self.coFn[4];
+        if fi < 0 { return ref self.fail("no std.core.cpuCoEntry"); }
+        var a = args;
+        var temps = List<int>();
+        if !ref self.prologue(m, fi, ref a, ref temps) { return 0; }
+        var frames = List<Frame>();
+        ref frames.push(newFrame(m.funcs[fi], fi, a, aund, temps));
+        ref self.coFrames.push(frames);
+        ref self.coWaiting.push(false);
+        self.coFrames.len() - 1
+    }
+
+    // coResume runs coroutine co until it calls cpuCoYield (true) or
+    // returns (false), as exec runs a call.
+    fn coResume(ref self, view ir.Module m, int co) : bool {
+        if co < 0 || co >= self.coFrames.len() || self.coFrames[co].len() == 0 {
+            ref self.ub("cpuCoResume of coroutine {co}, which is not waiting");
+            return false;
+        }
+        var frames = mem.take(self.coFrames[co]);
+        if self.coWaiting[co] {
+            // back from its cpuCoYield (void)
+            let c = frames.len() - 1;
+            let v = frames[c].callV;
+            frames[c].vals[v] = 0;
+            frames[c].und[v] = 0;
+            frames[c].i += 1;
+        }
+        self.coDepth += 1;
+        defer self.coDepth -= 1;
+        while true {
+            let top = frames.len() - 1;
+            let tfi = frames[top].fi;
+            let act = ref self.runFrame(m, m.funcs[tfi], ref frames[top]);
+            if act == ACT_CALL {
+                let cfi = self.cFi;
+                ref frames.push(newFrame(m.funcs[cfi], cfi, mem.take(self.cArgs), mem.take(self.cAund), mem.take(self.cTemps)));
+                continue;
+            }
+            if act == ACT_YIELD {
+                self.coFrames[co] = frames;
+                self.coWaiting[co] = true;
+                return true;
+            }
+            var k = frames.len() - 1;
+            let stop = if act == ACT_ERR { 0 } else { k };
+            while k >= stop {
+                for id in frames[k].allocas { ref self.kill(id); }
+                for id in frames[k].temps { ref self.kill(id); }
+                self.depth -= 1;
+                ref frames.pop();
+                k -= 1;
+            }
+            if act == ACT_ERR || frames.len() == 0 {
+                self.coWaiting[co] = false;
+                return false;
+            }
+            let c = frames.len() - 1;
+            let v = frames[c].callV;
+            let t = m.funcs[frames[c].fi].vType[v];
+            frames[c].vals[v] = eval.mask(t, self.rVal);
+            frames[c].und[v] = self.rUnd & fullMask(t);
+            frames[c].i += 1;
+        }
+        false
     }
 
     // runFrame runs a frame until it returns (ACT_RET: the result is in
@@ -869,7 +959,30 @@ impl Interpreter {
                         ref at.push(f.vType[x]);
                         k += 1;
                     }
-                    if isExtern(m.funcs[callee]) {
+                    let co = self.coFn.len() > 0 ? self.coFn.indexOf(callee) ?? -1 : -1;
+                    if co >= 0 && co < 4 {
+                        // std's cpuDispatch coroutines
+                        if co == 2 {
+                            if self.coDepth == 0 {
+                                ref self.ub("cpuCoYield outside a coroutine");
+                                break;
+                            }
+                            fr.i = i;
+                            fr.callV = v;
+                            return ACT_YIELD;
+                        }
+                        if co == 0 {
+                            r = ref self.coStart(m, av, au);
+                        } else if co == 1 {
+                            r = ref self.coResume(m, av[0]) ? 1 : 0;
+                        } else {
+                            ref self.coFrames.clear();
+                            ref self.coWaiting.clear();
+                        }
+                        if self.failed { break; }
+                        r = eval.mask(f.vType[v], r);
+                        u = 0;
+                    } else if isExtern(m.funcs[callee]) {
                         r = ref self.callF(m, callee, ref av, au, at);
                         if self.failed { break; }
                         r = eval.mask(f.vType[v], r);

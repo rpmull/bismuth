@@ -66,11 +66,18 @@ fn stageOf(view checker.Checker c, int fd, ref List<int> wg, ref int attr) : int
             ref wg.push(1);
             ref wg.push(1);
             ref wg.push(1);
+            ref wg.push(0);     // a required subgroup size (subgroupSize: n), 0 for any
             var j = 0;
+            var pos = 0;
             while j < c.tr.count(a) {
-                if j < 3 {
-                    let x = c.tr.kid(a, j);
-                    wg[j] = if c.tr.kind[x] == ast.N_INT { c.tr.a[x] } else { 0 };
+                let x = c.tr.kid(a, j);
+                if c.tr.kind[x] == ast.N_FIELDINIT {
+                    let v = c.tr.a[x];
+                    let n = if v >= 0 && c.tr.kind[v] == ast.N_INT { c.tr.a[v] } else { -1 };
+                    wg[3] = if c.tr.s[x] == "subgroupSize" { n } else { -2 };
+                } else if pos < 3 {
+                    wg[pos] = if c.tr.kind[x] == ast.N_INT { c.tr.a[x] } else { 0 };
+                    pos += 1;
                 }
                 j += 1;
             }
@@ -130,11 +137,21 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
         ref c.errf(fd, "@{sn}: a shader stage can't be unsafe");
     }
     if st == sir.COMPUTE {
-        for n in wg {
+        for k in 0..3 {
+            let n = wg[k];
             if n < 1 || n > 1024 {
                 ref c.errf(a, "@compute: workgroup sizes are 1 to 1024, got {wg[0]}, {wg[1]}, {wg[2]}");
                 break;
             }
+        }
+        if wg[0] * wg[1] * wg[2] > 1024 {
+            ref c.errf(a, "@compute: a workgroup has at most 1024 invocations, got {wg[0] * wg[1] * wg[2]}");
+        }
+        let sg = wg[3];
+        if sg == -2 {
+            ref c.errf(a, "@compute takes the workgroup size and subgroupSize: n (@compute(64, subgroupSize: 32))");
+        } else if sg != 0 && (sg < 4 || sg > 128 || (sg & (sg - 1)) != 0) {
+            ref c.errf(a, "@compute: subgroupSize is a power of two from 4 to 128 (32 and 64 on AMD, 32 on NVIDIA), got {sg}");
         }
     }
     if c.errors > errs { return -1; }
@@ -148,19 +165,28 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
     }
     slayout.assignBindings(c.sh, ref b.m);
     var err = "";
-    let spv = spirv.emitSPIRV(ref c.sh, b.m, ref err);
+    var info = spirv.SpvInfo { features: 0, coops: List<int>() };
+    let spv = spirv.emitSPIRVWith(ref c.sh, b.m, false, ref info, ref err);
+    var plain = List<u8>();
+    if err == "" && (info.features & spirv.FEAT_INT_DOT) != 0 {
+        var info2 = spirv.SpvInfo { features: 0, coops: List<int>() };
+        plain = spirv.emitSPIRVWith(ref c.sh, b.m, true, ref info2, ref err);
+    }
     var msl = "";
     var hlsl = "";
     if err == "" {
-        msl = stext.emitMSL(ref c.sh, b.m, ref err);
-        if err == "" { hlsl = stext.emitHLSL(ref c.sh, b.m, ref err); }
+        // a backend that lacks what the stage needs gets a stub saying so
+        let mslWhy = stext.unsupported(info.features, b.m.wgBytes, false);
+        msl = mslWhy != "" ? stext.stub(b.m, false, mslWhy) : stext.emitMSL(ref c.sh, b.m, ref err);
+        let hlslWhy = stext.unsupported(info.features, b.m.wgBytes, true);
+        if err == "" { hlsl = hlslWhy != "" ? stext.stub(b.m, true, hlslWhy) : stext.emitHLSL(ref c.sh, b.m, ref err); }
     }
     if err != "" {
         ref c.errf(fd, "shader {name}: {err}");
         return -1;
     }
     var o = sir.Out {
-        m: b.m, spirv: spv, msl: msl, hlsl: hlsl, dxbc: List<u8>(), metallib: List<u8>(), bufStride: List<int>(),
+        m: b.m, spirv: spv, spirvPlain: plain, features: info.features, coops: info.coops, msl: msl, hlsl: hlsl, dxbc: List<u8>(), metallib: List<u8>(), bufStride: List<int>(),
         bufInstance: List<bool>(), attrLocation: List<int>(), attrBuffer: List<int>(), attrOffset: List<int>(), attrFormat: List<int>(),
     };
     if st == sir.VERTEX {
@@ -178,8 +204,10 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
 }
 
 fn newB(int st, str name, view List<int> wg, int fi, util.IntMap noAlias) : B {
+    var m = sir.newModule(st, name, wg[0], wg[1], wg[2]);
+    if wg.len() > 3 && wg[3] > 0 { m.subgroupSize = wg[3]; }
     B {
-        m: sir.newModule(st, name, wg[0], wg[1], wg[2]), entry: fi, funcs: util.IntMap.new(), building: util.IntMap.new(),
+        m: m, entry: fi, funcs: util.IntMap.new(), building: util.IntMap.new(),
         structs: util.IntMap.new(), vars: util.IntMap.new(), nvar: 0, curFn: -1, fi: -1, out: List<int>(), quiet: 0, why: "",
         bad: false, lines: util.StrMap.new(), stageVar: util.IntMap.new(), mutated: util.IntMap.new(), noAlias: noAlias,
         specs: util.StrMap.new(),
@@ -271,7 +299,7 @@ fn isCore(view checker.Checker c, int t, view str names) : bool {
     n != "" && " {names} ".contains(" {n} ")
 }
 
-const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D DepthTexture2D TextureCube Texture2DArray StorageImage2D Sampler SamplerCmp Rgba8";
+const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D DepthTexture2D TextureCube Texture2DArray StorageImage2D Sampler SamplerCmp Rgba8 f16 CoopMatA CoopMatB CoopMatAcc";
 const RESOURCES = "Texture2D DepthTexture2D TextureCube Texture2DArray StorageImage2D Sampler SamplerCmp";
 
 fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
@@ -282,10 +310,12 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         if t == types.K_I32 || t == types.K_I64 || t == types.K_UINT { return sir.TINT; }
         if t == types.K_U32 || t == types.K_U64 { return sir.TUINT; }
         if t == types.K_F32 || t == types.K_UFLOAT { return sir.TFLOAT; }
+        if t == types.K_I8 { return sir.TI8; }
+        if t == types.K_U8 { return sir.TU8; }
+        if t == types.K_I16 { return sir.TI16; }
+        if t == types.K_U16 { return sir.TU16; }
         if t == types.K_F64 {
             errf(ref c, ref b, p, "f64 is not available on the GPU (Metal has no doubles); use f32");
-        } else if t == types.K_I8 || t == types.K_I16 || t == types.K_U8 || t == types.K_U16 {
-            errf(ref c, ref b, p, "{c.typeStr(t)} is not available in shader code; use i32 or u32");
         } else if t == types.K_CHAR {
             errf(ref c, ref b, p, "char is not available in shader code");
         } else if t == types.K_STR {
@@ -307,6 +337,8 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         if cn == "Sampler" { return sir.TSAMPLER; }
         if cn == "SamplerCmp" { return sir.TSAMPLERCMP; }
         if cn == "Rgba8" { return ref c.sh.vec(sir.FLOAT, 4); }
+        if cn == "f16" { return sir.THALF; }
+        if cn == "CoopMatA" || cn == "CoopMatB" || cn == "CoopMatAcc" { return coopType(ref c, ref b, t, p); }
         if cn == "StorageImage2D" { return storageImageType(ref c, ref b, t, p); }
         if ccall.sliceElem(c, t) >= 0 {
             errf(ref c, ref b, p, "a Slice<T> is a storage buffer: a helper takes the stage's own Slice parameter (pass it as it is), nothing else");
@@ -349,6 +381,34 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         errf(ref c, ref b, p, "{c.typeStr(t)} is not available in shader code");
     }
     sir.TINT
+}
+
+// coopType is the shader type of a CoopMatA<E, S>, CoopMatB<E, S> or
+// CoopMatAcc<E, S>: S is [rows][columns]E, E a number type of 8, 16 or 32 bits.
+fn coopType(ref checker.Checker c, ref B b, int t, int p) : int {
+    let cn = coreStruct(c, t);
+    let use = if cn == "CoopMatA" { sir.USE_A } else if cn == "CoopMatB" { sir.USE_B } else { sir.USE_ACC };
+    if c.ty.ll[t] != 2 {
+        errf(ref c, ref b, p, "{cn}<E, S> takes the element type and the shape as [rows][columns]E");
+        return sir.TINT;
+    }
+    let et = c.ty.listAt(t, 0);
+    let st = c.ty.listAt(t, 1);
+    var rows = 0;
+    var cols = 0;
+    if c.ty.kind[st] == types.T_ARRAY && c.ty.kind[c.ty.elem[st]] == types.T_ARRAY && c.ty.elem[c.ty.elem[st]] == et {
+        rows = c.ty.n[st];
+        cols = c.ty.n[c.ty.elem[st]];
+    } else {
+        errf(ref c, ref b, p, "{c.typeStr(t)}: the shape is [rows][columns] of the element type, as in {cn}<f16, [16][16]f16>");
+        return sir.TINT;
+    }
+    let e = typ(ref c, ref b, et, p);
+    if c.sh.tKind[e] != sir.TK_SCALAR || e == sir.TBOOL {
+        errf(ref c, ref b, p, "{c.typeStr(t)}: a cooperative matrix holds numbers (f16, f32, i8, u8, i16, u16, i32, u32)");
+        return sir.TINT;
+    }
+    ref c.sh.coop(e, rows, cols, use)
 }
 
 // storageImageType is the shader type of a StorageImage2D<T>: texels of
@@ -467,8 +527,8 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
         while j < c.tr.count2(prm) {
             let a = c.tr.kid2(prm, j);
             let an = c.tr.s[a];
-            if an != "uniform" && an != "instance" && builtinAttr(an) < 0 {
-                ref c.errf(a, "unknown parameter attribute @{an} (shader parameters take @uniform, @instance, @vertexIndex, @instanceIndex, @frontFacing, @globalId, @localId, @groupId, @localIndex)");
+            if an != "uniform" && an != "instance" && an != "workgroup" && builtinAttr(an) < 0 {
+                ref c.errf(a, "unknown parameter attribute @{an} (shader parameters take @uniform, @instance, @workgroup(n), @vertexIndex, @instanceIndex, @frontFacing, @globalId, @localId, @groupId, @localIndex)");
             }
             j += 1;
         }
@@ -488,6 +548,9 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
                 let wn = if want == sir.TINT { "i32" } else if want == sir.TBOOL { "bool" } else if want == i3 { "ivec3" } else { "" };
                 errf(ref c, ref b, prm, "@{an} needs type {wn}, not {c.typeStr(t)}");
             }
+        } else if attrNamed(c, prm, "workgroup") >= 0 {
+            kind = sir.P_WORKGROUP;
+            workgroupParam(ref c, ref b, prm, sym, t);
         } else if attrNamed(c, prm, "uniform") >= 0 {
             kind = sir.P_UNIFORM;
             // its slot: @uniform(slot: n), else its place among the stage's uniform blocks
@@ -568,7 +631,7 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
         let v = symVar(ref c, ref b, sym, prm);
         ref c.sh.fnParams[main].push(v);
         let pi = ref b.m.addParam(kind, v);
-        if (kind == sir.P_UNIFORM || kind == sir.P_STORAGE) && b.noAlias.get(sym) < 0 {
+        if (kind == sir.P_UNIFORM || kind == sir.P_STORAGE || kind == sir.P_WORKGROUP) && b.noAlias.get(sym) < 0 {
             ref b.stageVar.put(v, sym);
             b.m.pAlias[pi] = kind == sir.P_UNIFORM;
         }
@@ -611,6 +674,49 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
     b.m.out = rt;
     c.sh.fnRet[main] = rt;
     funcBody(ref c, ref b, fi, main);
+}
+
+// workgroupParam declares a @workgroup(n) MutSlice<T> parameter: n
+// elements of T that the invocations of a workgroup share (GLSL's shared,
+// HLSL's groupshared, MSL's threadgroup). It has no binding: the GPU
+// makes one for each workgroup, and on the CPU the caller passes a slice
+// of at least n elements to every invocation.
+fn workgroupParam(ref checker.Checker c, ref B b, int prm, int sym, int t) {
+    let pname = c.tr.s[prm];
+    let a = attrNamed(c, prm, "workgroup");
+    var n = -1;
+    if c.tr.count(a) == 1 {
+        let x = c.tr.kid(a, 0);
+        if c.tr.kind[x] == ast.N_INT { n = c.tr.a[x]; }
+    }
+    if b.m.stage != sir.COMPUTE {
+        errf(ref c, ref b, prm, "@workgroup {pname}: workgroup memory belongs to compute stages");
+        return;
+    }
+    if n < 1 {
+        errf(ref c, ref b, prm, "@workgroup {pname}: give the element count, @workgroup(256) MutSlice<f32> {pname}");
+        return;
+    }
+    let et = ccall.sliceElem(c, t);
+    if et < 0 || ccall.readSliceElem(c, t) >= 0 || c.tr.b[prm] == ast.M_VIEW {
+        errf(ref c, ref b, prm, "@workgroup {pname}: workgroup memory is a MutSlice<T> (@workgroup({n}) MutSlice<f32> {pname}), not {c.typeStr(t)}");
+        return;
+    }
+    let el = typ(ref c, ref b, et, prm);
+    let ek = c.sh.tKind[el];
+    if (ek == sir.TK_SCALAR || ek == sir.TK_VECTOR) && c.sh.tSc[el] == sir.BOOL {
+        errf(ref c, ref b, prm, "@workgroup {pname}: bool has no fixed size on the GPU; use u32");
+    } else if ek != sir.TK_SCALAR && ek != sir.TK_VECTOR && ek != sir.TK_STRUCT && ek != sir.TK_MATRIX {
+        errf(ref c, ref b, prm, "@workgroup {pname}: elements are numbers, vectors, mat4 or structs of them, not {c.typeStr(et)}");
+    }
+    let sz = ref c.sizeOf(et);
+    b.m.wgBytes += n * sz;
+    if b.m.wgBytes > 65536 {
+        errf(ref c, ref b, prm, "@workgroup {pname}: the stage's workgroup memory is {b.m.wgBytes} bytes; GPUs give a workgroup at most 64 KB (32 KB on Direct3D and Metal, and each device says its own: gfx's computeFeatures().maxWorkgroupBytes)");
+    }
+    let bt = ref c.sh.wgBuffer(el, sz, n);
+    let v = newVar(ref c, ref b, pname, bt);
+    ref b.vars.put(sym, v);
 }
 
 fn checkBlock(ref checker.Checker c, ref B b, int s, bool uniform, int p) {
@@ -1506,7 +1612,11 @@ fn structLit(ref checker.Checker c, ref B b, int v) : int {
         errf(ref c, ref b, v, "build a mat4 with mat4.identity(), mat4.new(d) or an array literal of 16 floats");
         return bad0(ref c);
     }
-    if isCore(c, st, "{RESOURCES} Rgba8") {
+    if isCore(c, st, "f16") {
+        errf(ref c, ref b, v, "build an f16 with f16(x) or f16.fromBits(bits) in shader code");
+        return bad0(ref c);
+    }
+    if isCore(c, st, "{RESOURCES} Rgba8 CoopMatA CoopMatB CoopMatAcc") {
         errf(ref c, ref b, v, "{c.typeStr(st)} values come from the stage's parameters in shader code");
         return bad0(ref c);
     }
@@ -1763,6 +1873,7 @@ fn callInst(ref checker.Checker c, ref B b, int fi, int recv, view List<int> arg
     for a in args { ref xs.push(expr(ref c, ref b, a)); }
     let x = intrinsic(ref c, ref b, fi, xs, p);
     if x >= 0 { return x; }
+    if x == -2 { return bad0(ref c); }
     let md = c.modOf(fd);
     let prelude = md >= 0 && c.mPrelude[md];
     if c.tr.s[fd] == "discard" && prelude && selfT < 0 {
@@ -1976,6 +2087,10 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
         if name == "toVec4" { return xs[0]; }
         return -1;
     }
+    if selfName == "f16" { return halfIntrinsic(ref c, ref b, name, xs, p); }
+    if selfName == "CoopMatA" || selfName == "CoopMatB" || selfName == "CoopMatAcc" {
+        return coopIntrinsic(ref c, ref b, fi, name, xs, p);
+    }
     if selfName == "Texture2D" {
         let v4 = ref c.sh.vec(sir.FLOAT, 4);
         if name == "sample" {
@@ -2062,6 +2177,8 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
     }
     if selfName == "" {
         if selfT >= 0 { return -1; }
+        let x = computeIntrinsic(ref c, ref b, fi, name, xs, p);
+        if x != -1 { return x; }
         if name == "fract" { return bi(ref c, sir.B_FRACT, sir.TFLOAT, xs); }
         if name == "mix" { return bi(ref c, sir.B_MIX, sir.TFLOAT, xs); }
         if name == "step" { return bi(ref c, sir.B_STEP, sir.TFLOAT, xs); }
@@ -2090,4 +2207,192 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
         }
     }
     -1
+}
+
+// ---------------------------------------------------------------- compute built-ins
+
+fn none() : List<int> { List<int>() }
+
+fn one(int a) : List<int> {
+    var r = List<int>();
+    ref r.push(a);
+    r
+}
+
+// needCompute reports name() outside a compute stage; false after the error.
+fn needCompute(ref checker.Checker c, ref B b, view str name, int p) : bool {
+    if b.m.stage == sir.COMPUTE { return true; }
+    errf(ref c, ref b, p, "{name}() works with the other invocations of a workgroup; it is only available in a compute stage, not a {sir.stageName(b.m.stage)} stage");
+    false
+}
+
+// computeIntrinsic maps the prelude's compute built-ins (barriers,
+// subgroup operations, packed dot products, half packing): the shader
+// expression, -1 for none of them (-2 after an error).
+fn computeIntrinsic(ref checker.Checker c, ref B b, int fi, view str name, view List<int> xs, int p) : int {
+    var op = match name {
+        "workgroupBarrier" => sir.B_WGBARRIER, "storageBarrier" => sir.B_STORAGEBARRIER,
+        "workgroupMemoryBarrier" => sir.B_WGMEMBARRIER, "storageMemoryBarrier" => sir.B_STORAGEMEMBARRIER,
+        "subgroupSize" => sir.B_SGSIZE, "subgroupInvocationId" => sir.B_SGINVID, "subgroupId" => sir.B_SGID,
+        "numSubgroups" => sir.B_NUMSG, "subgroupAdd" => sir.B_SGADD, "subgroupMin" => sir.B_SGMIN, "subgroupMax" => sir.B_SGMAX,
+        "subgroupAnd" => sir.B_SGAND, "subgroupOr" => sir.B_SGOR, "subgroupXor" => sir.B_SGXOR,
+        "subgroupInclusiveAdd" => sir.B_SGINCADD, "subgroupExclusiveAdd" => sir.B_SGEXCADD,
+        "subgroupBroadcast" => sir.B_SGBCAST, "subgroupBroadcastFirst" => sir.B_SGBCASTFIRST,
+        "subgroupShuffle" => sir.B_SGSHUFFLE, "subgroupShuffleXor" => sir.B_SGSHUFFLEXOR, "subgroupBallot" => sir.B_SGBALLOT,
+        "subgroupBallotCount" => sir.B_SGBALLOTCOUNT, "subgroupAll" => sir.B_SGALL, "subgroupAny" => sir.B_SGANY,
+        "subgroupElect" => sir.B_SGELECT, "dot4I8Packed" => sir.B_DOT4I8, "dot4U8Packed" => sir.B_DOT4U8,
+        "dot4I8U8Packed" => sir.B_DOT4SU8, "dot4I8PackedSat" => sir.B_DOT4I8SAT, "dot4U8PackedSat" => sir.B_DOT4U8SAT,
+        "dot4I8U8PackedSat" => sir.B_DOT4SU8SAT, "packHalf2x16" => sir.B_PACKHALF2, "unpackHalf2x16" => sir.B_UNPACKHALF2,
+        _ => -1,
+    };
+    if op < 0 { return -1; }
+    let rt = typ(ref c, ref b, c.fiRet[fi], p);
+    if op >= sir.B_DOT4I8 && op <= sir.B_UNPACKHALF2 { return bi(ref c, op, rt, xs); }
+    if !needCompute(ref c, ref b, name, p) { return -2; }
+    if op <= sir.B_STORAGEMEMBARRIER || (op >= sir.B_SGSIZE && op <= sir.B_NUMSG) || op == sir.B_SGELECT {
+        return bi(ref c, op, rt, none());
+    }
+    if op == sir.B_SGBALLOT || op == sir.B_SGBALLOTCOUNT || op == sir.B_SGALL || op == sir.B_SGANY { return bi(ref c, op, rt, xs); }
+    // the operations on a value of the stage's own: a number or a vector of numbers
+    let xt = ref c.sh.exprType(xs[0]);
+    let xk = c.sh.tKind[xt];
+    let sc = c.sh.scalarOf(xt);
+    let arith = op >= sir.B_SGADD && op <= sir.B_SGEXCADD;
+    if (xk != sir.TK_SCALAR && xk != sir.TK_VECTOR) || (arith && sc == sir.TBOOL) {
+        errf(ref c, ref b, p, "{name} takes a number or a vector of numbers, not {c.sh.typeStr(xt)}");
+        return -2;
+    }
+    if (op == sir.B_SGAND || op == sir.B_SGOR || op == sir.B_SGXOR) && !sir.scInt(sc) {
+        errf(ref c, ref b, p, "{name} takes integers or vectors of integers, not {c.sh.typeStr(xt)}");
+        return -2;
+    }
+    bi(ref c, op, xt, xs)
+}
+
+// halfIntrinsic maps f16's methods to the GPU's 16-bit float.
+fn halfIntrinsic(ref checker.Checker c, ref B b, view str name, view List<int> xs, int p) : int {
+    if name == "new" {
+        let xt = ref c.sh.exprType(xs[0]);
+        if c.sh.tKind[xt] != sir.TK_SCALAR { return -1; }
+        return ref c.sh.convert(sir.THALF, xs[0]);
+    }
+    if name == "toF32" { return ref c.sh.convert(sir.TFLOAT, xs[0]); }
+    if name == "fromBits" { return bi(ref c, sir.B_BITCAST, sir.THALF, xs); }
+    if name == "toBits" { return bi(ref c, sir.B_BITCAST, sir.TU16, xs); }
+    if name == "opAdd" { return ref c.sh.binary("+", xs[0], xs[1]); }
+    if name == "opSub" { return ref c.sh.binary("-", xs[0], xs[1]); }
+    if name == "opMul" { return ref c.sh.binary("*", xs[0], xs[1]); }
+    if name == "opDiv" { return ref c.sh.binary("/", xs[0], xs[1]); }
+    if name == "opNeg" { return ref c.sh.unary("-", xs[0]); }
+    if name == "opCmp" {
+        // -1, 0 or 1, as the CPU's
+        let lt = ref c.sh.binary("<", xs[0], xs[1]);
+        let gt = ref c.sh.binary(">", xs[0], xs[1]);
+        let m1 = ref c.sh.cnst(sir.TINT, -1);
+        let z = ref c.sh.cnst(sir.TINT, 0);
+        let p1 = ref c.sh.cnst(sir.TINT, 1);
+        let g = ref c.sh.select(gt, p1, z);
+        return ref c.sh.select(lt, m1, g);
+    }
+    if name == "min" || name == "max" || name == "abs" {
+        let op = if name == "min" { sir.B_MIN } else if name == "max" { sir.B_MAX } else { sir.B_ABS };
+        return bi(ref c, op, sir.THALF, xs);
+    }
+    errf(ref c, ref b, p, "f16.{name} is not available in shader code");
+    -2
+}
+
+// coopPlace is the element place a cooperative matrix load or store
+// starts at: element offset of a stage's storage buffer or workgroup
+// buffer (-1 after an error).
+fn coopPlace(ref checker.Checker c, ref B b, int buf, int off, int et, view str what, int p) : int {
+    if c.sh.eKind[buf] != sir.E_REF || c.sh.tKind[c.sh.vT[c.sh.eVar[buf]]] != sir.TK_BUFFER {
+        errf(ref c, ref b, p, "{what} takes one of the stage's storage buffers or @workgroup buffers, passed as it is");
+        return -1;
+    }
+    let v = c.sh.eVar[buf];
+    if c.sh.tElem[c.sh.vT[v]] != et {
+        errf(ref c, ref b, p, "{what}: {c.sh.vName[v]} holds {c.sh.typeStr(c.sh.tElem[c.sh.vT[v]])}, the matrix {c.sh.typeStr(et)}");
+        return -1;
+    }
+    ref c.sh.bufElem(v, off)
+}
+
+// coopIntrinsic maps CoopMatA, CoopMatB and CoopMatAcc's methods to the
+// cooperative matrix instructions.
+fn coopIntrinsic(ref checker.Checker c, ref B b, int fi, view str name, view List<int> xs, int p) : int {
+    if !needCompute(ref c, ref b, "cooperative matrices: {name}", p) { return -2; }
+    let mt = typ(ref c, ref b, c.fiSelf[fi], p);
+    if c.sh.tKind[mt] != sir.TK_COOPMAT { return -2; }
+    let et = c.sh.tElem[mt];
+    if name == "load" {
+        let pl = coopPlace(ref c, ref b, xs[0], xs[1], et, "{c.sh.typeStr(mt)}.load", p);
+        if pl < 0 { return -2; }
+        if c.sh.eKind[xs[3]] != sir.E_CONST {
+            errf(ref c, ref b, p, "load: the layout is a constant (CoopLayout.RowMajor or ColMajor)");
+            return -2;
+        }
+        var a = one(pl);
+        ref a.push(xs[2]);
+        ref a.push(xs[3]);
+        return bi(ref c, sir.B_COOPLOAD, mt, a);
+    }
+    if name == "store" {
+        let pl = coopPlace(ref c, ref b, xs[1], xs[2], et, "{c.sh.typeStr(mt)}.store", p);
+        if pl < 0 { return -2; }
+        let bv = c.sh.eVar[xs[1]];
+        if c.sh.tRO[c.sh.vT[bv]] {
+            errf(ref c, ref b, p, "store writes {c.sh.vName[bv]}, which is read-only here: take it as a MutSlice<T>");
+            return -2;
+        }
+        if c.sh.eKind[xs[4]] != sir.E_CONST {
+            errf(ref c, ref b, p, "store: the layout is a constant (CoopLayout.RowMajor or ColMajor)");
+            return -2;
+        }
+        var a = two(xs[0], pl);
+        ref a.push(xs[3]);
+        ref a.push(xs[4]);
+        return bi(ref c, sir.B_COOPSTORE, sir.TVOID, a);
+    }
+    if name == "zero" {
+        let z = ref c.sh.cnst(et, 0);
+        return bi(ref c, sir.B_COOPFILL, mt, one(z));
+    }
+    if name == "fill" { return bi(ref c, sir.B_COOPFILL, mt, xs); }
+    if name == "len" { return bi(ref c, sir.B_COOPLEN, sir.TINT, xs); }
+    if name == "get" { return bi(ref c, sir.B_COOPGET, et, xs); }
+    if name == "with" { return bi(ref c, sir.B_COOPSET, mt, xs); }
+    if name == "scale" { return bi(ref c, sir.B_COOPSCALE, mt, xs); }
+    if name == "opAdd" { return ref c.sh.binary("+", xs[0], xs[1]); }
+    if name == "opSub" { return ref c.sh.binary("-", xs[0], xs[1]); }
+    if name == "opMul" { return ref c.sh.binary("*", xs[0], xs[1]); }
+    if name == "opDiv" { return ref c.sh.binary("/", xs[0], xs[1]); }
+    if name == "opNeg" { return ref c.sh.unary("-", xs[0]); }
+    if name == "convert" {
+        let from = ref c.sh.exprType(xs[0]);
+        if c.sh.tKind[from] != sir.TK_COOPMAT || c.sh.tN[from] != c.sh.tN[mt] || c.sh.tStride[from] != c.sh.tStride[mt] || c.sh.tUse[from] != c.sh.tUse[mt] {
+            errf(ref c, ref b, p, "convert changes the element type of a matrix of the same shape and use; {c.sh.typeStr(from)} is not one");
+            return -2;
+        }
+        return bi(ref c, sir.B_COOPCONVERT, mt, xs);
+    }
+    if name == "mulAdd" && c.sh.tUse[mt] == sir.USE_ACC {
+        // acc.mulAdd(a, b): a * b + acc
+        let at = ref c.sh.exprType(xs[1]);
+        let bt = ref c.sh.exprType(xs[2]);
+        if c.sh.tN[at] != c.sh.tN[mt] || c.sh.tStride[bt] != c.sh.tStride[mt] || c.sh.tStride[at] != c.sh.tN[bt] {
+            errf(ref c, ref b, p, "mulAdd: A is {c.sh.tN[at]}x{c.sh.tStride[at]}, B {c.sh.tN[bt]}x{c.sh.tStride[bt]} and the accumulator {c.sh.tN[mt]}x{c.sh.tStride[mt]}; they must be MxK, KxN and MxN");
+            return -2;
+        }
+        let ai = sir.scFloat(c.sh.tElem[at]);
+        if ai != sir.scFloat(c.sh.tElem[bt]) || ai != sir.scFloat(et) {
+            errf(ref c, ref b, p, "mulAdd: A, B and the accumulator are all floats or all integers");
+            return -2;
+        }
+        var a = two(xs[1], xs[2]);
+        ref a.push(xs[0]);
+        return bi(ref c, sir.B_COOPMULADD, mt, a);
+    }
+    errf(ref c, ref b, p, "{c.sh.typeStr(mt)}.{name} is not available in shader code");
+    -2
 }
