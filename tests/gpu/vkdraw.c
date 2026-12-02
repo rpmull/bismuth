@@ -85,6 +85,10 @@ typedef struct { int32_t sType; const void *next; uint32_t flags; int32_t mag, m
 static PFN_GetInstanceProcAddr gipa;
 static VkHandle inst, dev;
 static MemProps mp;
+// owned are the memory and shader modules made by buffer, image and
+// module, freed before exit
+static VkND owned[16];
+static int nowned, ownedMod[16];
 #define FN(name, ...) VkResult (*name)(__VA_ARGS__) = (VkResult (*)(__VA_ARGS__))gipa(inst, #name)
 #define VFN(name, ...) void (*name)(__VA_ARGS__) = (void (*)(__VA_ARGS__))gipa(inst, #name)
 
@@ -123,6 +127,7 @@ static VkND buffer(uint32_t usage, const void *data, size_t n, void **mapped) {
 	CHECK(vkAllocateMemory(dev, &ai, 0, &mem));
 	CHECK(vkBindBufferMemory(dev, b, mem, 0));
 	void *p;
+	owned[nowned++] = mem;
 	CHECK(vkMapMemory(dev, mem, 0, mr.size, 0, &p));
 	memset(p, 0, n);
 	if (data) memcpy(p, data, n);
@@ -144,6 +149,7 @@ static VkND image(uint32_t w, uint32_t h, uint32_t usage, VkND *view) {
 	AllocInfo ai = {5, 0, mr.size, memType(mr.bits, 0)};
 	CHECK(vkAllocateMemory(dev, &ai, 0, &mem));
 	CHECK(vkBindImageMemory(dev, img, mem, 0));
+	owned[nowned++] = mem;
 	ViewInfo vi = {15, 0, 0, img, 1, 37, {0, 0, 0, 0}, {1, 0, 1, 0, 1}};
 	CHECK(vkCreateImageView(dev, &vi, 0, view));
 	return img;
@@ -156,6 +162,9 @@ static VkND module(const char *path) {
 	ModInfo mi = {16, 0, 0, n, code};
 	VkND m;
 	CHECK(vkCreateShaderModule(dev, &mi, 0, &m));
+	free(code);
+	ownedMod[nowned] = 1;
+	owned[nowned++] = m;
 	return m;
 }
 
@@ -363,5 +372,48 @@ int main(int argc, char **argv) {
 			uint8_t *p = px + (y * W + x) * 4;
 			printf("%u %u %u %u %u %u\n", x, y, p[0], p[1], p[2], p[3]);
 		}
+	fflush(stdout);
+	// everything destroyed before exit: NVIDIA's driver threads otherwise
+	// still run while the process unloads it, and crash it (SIGSEGV) once
+	// in a few runs, after the output (as vkcompute did, #686)
+	VFN(vkDestroyCommandPool, VkHandle, VkND, const void *);
+	vkDestroyCommandPool(dev, cmdPool, 0);
+	VFN(vkDestroyPipeline, VkHandle, VkND, const void *);
+	vkDestroyPipeline(dev, pipe, 0);
+	VFN(vkDestroyDescriptorPool, VkHandle, VkND, const void *);
+	vkDestroyDescriptorPool(dev, pool, 0);
+	VFN(vkDestroyPipelineLayout, VkHandle, VkND, const void *);
+	vkDestroyPipelineLayout(dev, layout, 0);
+	VFN(vkDestroyDescriptorSetLayout, VkHandle, VkND, const void *);
+	for (uint32_t i = 0; i < nsets; i++) vkDestroyDescriptorSetLayout(dev, setLayouts[i], 0);
+	VFN(vkDestroyFramebuffer, VkHandle, VkND, const void *);
+	vkDestroyFramebuffer(dev, fb, 0);
+	VFN(vkDestroyRenderPass, VkHandle, VkND, const void *);
+	vkDestroyRenderPass(dev, pass, 0);
+	VFN(vkDestroyImageView, VkHandle, VkND, const void *);
+	VFN(vkDestroyImage, VkHandle, VkND, const void *);
+	VFN(vkDestroyBuffer, VkHandle, VkND, const void *);
+	if (textured) {
+		VFN(vkDestroySampler, VkHandle, VkND, const void *);
+		vkDestroySampler(dev, smp, 0);
+		vkDestroyImageView(dev, texView, 0);
+		vkDestroyImage(dev, tex, 0);
+		vkDestroyBuffer(dev, staging, 0);
+	}
+	vkDestroyImageView(dev, rtView, 0);
+	vkDestroyImage(dev, rt, 0);
+	vkDestroyBuffer(dev, vbuf, 0);
+	vkDestroyBuffer(dev, ubuf, 0);
+	vkDestroyBuffer(dev, rb, 0);
+	VFN(vkDestroyShaderModule, VkHandle, VkND, const void *);
+	VFN(vkFreeMemory, VkHandle, VkND, const void *);
+	for (int i = 0; i < nowned; i++) {
+		if (ownedMod[i]) vkDestroyShaderModule(dev, owned[i], 0);
+		else vkFreeMemory(dev, owned[i], 0);
+	}
+	VFN(vkDestroyDevice, VkHandle, const void *);
+	vkDestroyDevice(dev, 0);
+	VFN(vkDestroyInstance, VkHandle, const void *);
+	vkDestroyInstance(inst, 0);
 	return 0;
 }
