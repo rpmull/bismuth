@@ -403,7 +403,8 @@ fn testHostMemGPU(ref rt.Ctx c, ref rt.T t) {
         if line.startsWith("ok ") { checks += 1; }
         if line.startsWith("info: ") { ref t.log(line); }
     }
-    let want = out.contains("info: no host imports") ? 2 : 15;
+    // Windows maps no files (tests/gpu/mapfile_windows.bi): one check fewer
+    let want = out.contains("info: no host imports") ? 2 : out.contains("info: no file mappings here") ? 14 : 15;
     if checks < want { ref t.errorf("{checks} checks passed, want {want}:\n{out}"); }
 }
 
