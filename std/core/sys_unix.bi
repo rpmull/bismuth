@@ -103,11 +103,12 @@ fn sysYield() unsafe { sched_yield(); }
 
 // threadStart runs poolWorker (which 0), a scheduler worker (2), the
 // scheduler's monitor (3) or a startThread function (4) on a new detached
-// thread with the system's default stack.
+// thread with the default stack (THREAD_STACK_DEFAULT: 8 MB on macOS, the
+// system's default elsewhere).
 fn threadStart(int which, *u8 arg) unsafe { threadStartStack(which, arg, 0); }
 
 // threadStartStack is threadStart with a stack of stack bytes (0: the
-// system's default).
+// default).
 fn threadStartStack(int which, *u8 arg, int stack) unsafe {
     markThreaded();
     var u64 tid = 0;
@@ -116,12 +117,13 @@ fn threadStartStack(int which, *u8 arg, int stack) unsafe {
     if which == 3 { start = core.fnAddr(monitorMain); }
     if which == 4 { start = core.fnAddr(threadFnMain); }
     var attr = mem.null<u8>();
-    if stack > 0 {
+    let size = stack > 0 ? stack : THREAD_STACK_DEFAULT;
+    if size > 0 {
         // pthread_attr_t: 56 bytes on Linux, 64 on macOS
         attr = calloc(1, 128);
         pthread_attr_init(attr);
         // rounded up to whole pages, as some libcs require
-        pthread_attr_setstacksize(attr, (stack + 65535) / 65536 * 65536);
+        pthread_attr_setstacksize(attr, (size + 65535) / 65536 * 65536);
     }
     pthread_create(mem.cast<u8>(mem.addr(tid)), attr, start, arg);
     if !mem.isNull(attr) {

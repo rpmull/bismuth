@@ -4,6 +4,9 @@ const CLOCK_REALTIME = 0;
 const CLOCK_MONOTONIC = 6;
 const SC_NPROCESSORS_ONLN = 58;
 const SC_PAGESIZE = 29;
+// the stack of a thread std starts with no size asked: macOS gives a
+// secondary thread 512 KB, so 8 MB, as Linux's default is (issue 710)
+const THREAD_STACK_DEFAULT = 8388608;
 
 @cname("__error") extern c fn errnoPtr() : *i32;
 

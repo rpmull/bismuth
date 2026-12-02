@@ -4,6 +4,9 @@ const CLOCK_REALTIME = 0;
 const CLOCK_MONOTONIC = 1;
 const SC_NPROCESSORS_ONLN = 84;
 const SC_PAGESIZE = 30;
+// the stack of a thread std starts with no size asked: 0, the system's
+// default (the stack ulimit, 8 MB on most systems)
+const THREAD_STACK_DEFAULT = 0;
 
 @cname("__errno_location") extern c fn errnoPtr() : *i32;
 
