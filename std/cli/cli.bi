@@ -362,9 +362,9 @@ impl Command {
                         i += 1;
                     }
                     match setValue(ref m, f, "-{c}", v) {
-                    Ok(x) => {},
-                    Err(e) => { return self.fail(path, ErrorKind.BadValue, e); },
-                }
+                        Ok(x) => {},
+                        Err(e) => { return self.fail(path, ErrorKind.BadValue, e); },
+                    }
                     break;
                 }
                 continue;

@@ -8,7 +8,6 @@
 import mlsp.stdio;
 import std.encoding.json;
 
-
 // error codes
 const CODE_PARSE_ERROR = -32700;
 const CODE_INVALID_REQUEST = -32600;

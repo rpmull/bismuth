@@ -647,7 +647,7 @@ fn link(ref Program p0) : List<u8> {
     let flags1 = if p0.library { DF_1_NOW } else { DF_1_NOW | DF_1_PIE };
     let dbgTag = if p0.library { DT_NULL } else { DT_DEBUG };
     for x in [DT_HASH, 0, DT_STRTAB, 0, DT_SYMTAB, 0, DT_STRSZ, 0, DT_SYMENT, SYM_SIZE, DT_RELA, 0, DT_RELASZ, nRela * RELA_SIZE, DT_RELAENT, RELA_SIZE,
-            DT_RELACOUNT, nRelative, DT_FLAGS, DF_BIND_NOW, DT_FLAGS_1, flags1, dbgTag, 0, DT_NULL, 0] {
+        DT_RELACOUNT, nRelative, DT_FLAGS, DF_BIND_NOW, DT_FLAGS_1, flags1, dbgTag, 0, DT_NULL, 0] {
         if dynTag.len() == dynVal.len() { ref dynTag.push(x); } else { ref dynVal.push(x); }
     }
 

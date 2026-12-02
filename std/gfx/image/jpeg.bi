@@ -88,7 +88,6 @@ priv const [31]str JPEG_ERRORS = [
     "bad component count", "bad delta", "bad huffman code", "can't merge dc and ac", "expected marker", "no SOF",
     "no SOI", "no header height", "only 8-bit", "too large", "unknown marker"];
 
-
 // stbi__jpeg_dezigzag, with 15 entries past the end for corrupt runs
 priv fn jpegDezigzag() : *u8 unsafe {
     let t = mem.cast<u8>(core.static<[80]u8>("jpeg.dezigzag"));
@@ -1166,7 +1165,7 @@ priv fn jpegDecode(view List<u8> data) : Image ! ImageError unsafe {
     if !decodeJpegImage(ref z[0]) {
         let why = JPEG_ERRORS[z[0].error];
         return why == "too large" ? ImageError.TooLarge : (why == "only 8-bit" ? ImageError.Unsupported("JPEG: 12-bit samples")
-            : ImageError.Corrupt("JPEG: {why}"));
+                : ImageError.Corrupt("JPEG: {why}"));
     }
     convertJpeg(ref z[0])
 }

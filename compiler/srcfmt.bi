@@ -23,7 +23,6 @@ import std.os;
 import std.io.fs;
 import std.io.stdin;
 
-
 // FmtOptions controls indentation.
 struct FmtOptions {
     int tabSize;    // spaces per level (default 4)

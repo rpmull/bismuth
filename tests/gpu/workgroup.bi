@@ -21,7 +21,7 @@ const TILE = 8;
 // memory, loaded once per workgroup instead of once per invocation.
 @compute(8, 8)
 fn tiledGemm(@localId ivec3 lid, @groupId ivec3 gid, @uniform Dims d, Slice<f32> a, Slice<f32> b, MutSlice<f32> c,
-             @workgroup(64) MutSlice<f32> ta, @workgroup(64) MutSlice<f32> tb) {
+    @workgroup(64) MutSlice<f32> ta, @workgroup(64) MutSlice<f32> tb) {
     let tx = int(lid.x);
     let ty = int(lid.y);
     let row = int(gid.y) * TILE + ty;
@@ -46,7 +46,7 @@ fn tiledGemm(@localId ivec3 lid, @groupId ivec3 gid, @uniform Dims d, Slice<f32>
 // memory, and counts the positive ones in a workgroup-shared counter.
 @compute(64)
 fn wgReduce(@localIndex i32 li, @groupId ivec3 gid, @uniform Dims d, Slice<f32> xs, MutSlice<f32> sums,
-            @workgroup(64) MutSlice<f32> part, @workgroup(1) MutSlice<u32> count) {
+    @workgroup(64) MutSlice<f32> part, @workgroup(1) MutSlice<u32> count) {
     let i = int(gid.x) * 64 + int(li);
     let x = i < int(d.m) ? xs[i] : 0.0;
     part[int(li)] = x;

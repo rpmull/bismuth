@@ -11,7 +11,7 @@ fn main() {
         print("leap {y}: {time.isLeapYear(y)} feb has {time.daysInMonth(y, 2)} days");
     }
     for d in [date(1970, 1, 1), date(1969, 12, 31), date(2000, 2, 29), date(2000, 3, 1), date(1900, 2, 28),
-              date(1900, 3, 1), date(2024, 2, 29), date(1, 1, 1), date(0, 2, 29), date(-1, 12, 31), date(9999, 12, 31)] {
+        date(1900, 3, 1), date(2024, 2, 29), date(1, 1, 1), date(0, 2, 29), date(-1, 12, 31), date(9999, 12, 31)] {
         print("{d}: day {d.unixDays()} {d.weekday()} doy {d.dayOfYear()} week {d.isoWeek().year}-W{d.isoWeek().week}");
     }
     // February 29th exists only in leap years
@@ -45,7 +45,7 @@ fn main() {
 
     // weekdays and ISO weeks at the year edges
     for d in [date(2021, 1, 3), date(2021, 1, 4), date(2024, 12, 30), date(2026, 1, 1), date(2008, 12, 29),
-              date(2010, 1, 3), date(2020, 12, 31), date(1900, 1, 1)] {
+        date(2010, 1, 3), date(2020, 12, 31), date(1900, 1, 1)] {
         let w = d.isoWeek();
         print("{d} {d.weekday().shortName()} #{d.weekday().number()}: ISO {w.year}-W{w.week}");
     }

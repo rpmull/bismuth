@@ -1540,7 +1540,7 @@ fn convert(ref Spv s, int x, int from, int to) : int {
     if s.h.tKind[to] == sir.TK_COOPMAT {
         // a matrix's elements, converted one by one
         let code = if sir.scFloat(fs) && sir.scFloat(ts) { OP_FCONVERT } else if sir.scFloat(fs) { sir.scSigned(ts) ? OP_CONVERTFTOS : OP_CONVERTFTOU }
-            else if sir.scFloat(ts) { sir.scSigned(fs) ? OP_CONVERTSTOF : OP_CONVERTUTOF } else if sir.scSigned(fs) { OP_SCONVERT } else { OP_UCONVERT };
+        else if sir.scFloat(ts) { sir.scSigned(fs) ? OP_CONVERTSTOF : OP_CONVERTUTOF } else if sir.scSigned(fs) { OP_SCONVERT } else { OP_UCONVERT };
         return value(ref s, code, to, l1(x));
     }
     if ts == sir.TBOOL {

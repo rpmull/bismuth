@@ -11,7 +11,6 @@ import micon.icon;
 import mpe.rsrc;
 import mmacho.bundle;
 
-
 // AppFlags are the packaging flags: --app, --icon, --app-name, --app-id,
 // --app-version, --company, --copyright, --manifest, --sign-identity.
 struct AppFlags {
