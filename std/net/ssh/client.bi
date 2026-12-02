@@ -294,6 +294,9 @@ impl Client {
                 ref prompts.push(Prompt { text: text, echo: echo });
             }
             let answers = respond(name, instruction, prompts);
+            // respond waited and unwound (the task was cancelled): its
+            // answers are a zeroed list, so send none (#661)
+            if core.taskUnwinding() { return SshError.Cancelled; }
             var a = Writer.msg(MSG_USERAUTH_INFO_RESPONSE);
             ref a.uint32(n);
             for i in 0..n { ref a.text(i < answers.len() ? answers[i] : ""); }
