@@ -117,6 +117,9 @@ fn poolWorker(*u8 arg) : *u8 unsafe {
     let p = mem.cast<Pool>(arg);
     var ran = false;
     loop {
+        // trims at most every HEAP_TRIM_NS / 2, also for a worker that
+        // always finds the next job while it spins and so never idles
+        heapTrim(0);
         if ran { poolSpin(p); }
         var idle = false;
         syncLock(p[0].sync);
