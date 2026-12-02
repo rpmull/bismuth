@@ -487,6 +487,10 @@ async fn runSession(Channel ch) unsafe {
         cols: st.cols, rows: st.rows, modes: st.modes, pxWidth: st.pxWidth, pxHeight: st.pxHeight, envNames: st.envNames, envValues: st.envValues,
     };
     c[0].scfg.session(s);
+    // a handler cancelled at a wait unwound: this body gets no unwind
+    // checks, and exit or close would return at once, half done; the
+    // connection is ending, so leave the channel to it (#661)
+    if core.taskUnwinding() { return; }
     core.syncLock(c[0].sync);
     let exited = c[0].chans[ch.id].hasExit;
     core.syncUnlock(c[0].sync);

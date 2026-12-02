@@ -1,0 +1,9 @@
+http, a handler sleeping: handler sleeps, cancelled, ended; handler unwound
+  the client got a response: false
+ssh, a session sleeping: handler sleeps, cancelled, ended; handler ended
+ssh, a session reading: handler reads, cancelled, ended; handler ended
+ssh, a password check sleeping: password check sleeps, cancelled, ended; check unwound
+  the client was let in: false
+ssh, a direct-tcpip channel open: the target is connected, cancelled, ended
+ssh, a remote forward listening: the forward listens, cancelled, ended
+sftp, serve idle: serve waits for a request, cancelled, ended; serve ended

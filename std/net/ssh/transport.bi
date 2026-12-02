@@ -737,6 +737,12 @@ fn readLoop(*Core c) unsafe {
                 return;
             },
         }
+        // a server's callback (an auth check, a channel or request
+        // handler) that waited when the task was cancelled unwound: this
+        // body gets no unwind checks, and the calls below would each
+        // return at once with zeroed results, so stop here and let the
+        // caller go on unwinding (#661)
+        if core.taskUnwinding() { return; }
         if c[0].rxBytes >= c[0].rekeyBytes || c[0].rxPackets >= REKEY_PACKETS {
             wlock(c);
             if !c[0].kexActive && c[0].firstKexDone { let ignored = startKexLocked(c); }
