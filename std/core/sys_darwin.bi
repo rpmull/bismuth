@@ -9,6 +9,9 @@ const SC_PAGESIZE = 29;
 
 fn sysInit() {}
 
+// cpuAffinityCount: macOS has no affinity masks to narrow cpuCount.
+fn cpuAffinityCount() : int { 0 }
+
 // rawLock guards stdout. A zeroed pthread mutex is not a valid one on
 // macOS (it needs its signature word), so this is a small spin lock.
 fn rawLock(*u8 m) unsafe {

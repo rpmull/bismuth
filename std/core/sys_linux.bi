@@ -9,6 +9,24 @@ const SC_PAGESIZE = 30;
 
 fn sysInit() {}
 
+extern c fn sched_getaffinity(i32 pid, int size, *u8 mask) : i32;
+
+// cpuAffinityCount is how many CPUs the calling thread's affinity mask
+// allows (sched_getaffinity, up to 1024 CPUs), or 0 when it can't tell.
+fn cpuAffinityCount() : int unsafe {
+    var mask = [0; 16];
+    if sched_getaffinity(0, 128, mem.cast<u8>(mem.addr(mask))) != 0 { return 0; }
+    var n = 0;
+    for w in mask {
+        var v = w;
+        while v != 0 {
+            v = v & (v - 1);
+            n += 1;
+        }
+    }
+    n
+}
+
 // rawLock guards stdout: a zeroed pthread mutex is a ready one on Linux.
 fn rawLock(*u8 m) unsafe { pthread_mutex_lock(m); }
 fn rawUnlock(*u8 m) unsafe { pthread_mutex_unlock(m); }
