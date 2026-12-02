@@ -170,6 +170,15 @@ fn heapOsMap(int n, int align) : *u8 unsafe {
 
 fn heapOsUnmap(*u8 p, int n) unsafe { heapMunmap(p, n); }
 
+// heapOsNoHuge keeps transparent huge pages out of n bytes at p (Linux):
+// with THP "always", a 2 MiB-aligned half of a segment that a few small
+// blocks touch became one resident huge page, and a 4 KiB discard could
+// not give part of it back, which cost release bic 12% more peak memory
+// than glibc's malloc on x86-64 (issue 687).
+fn heapOsNoHuge(*u8 p, int n) unsafe {
+    if MADV_NOHUGEPAGE != 0 { heapMadvise(p, n, i32(MADV_NOHUGEPAGE)); }
+}
+
 // heapOsDiscard gives the pages of n bytes at p back to the system but
 // keeps them mapped: they read as zero (Linux) or as before (macOS, which
 // reclaims them under pressure) when next touched.

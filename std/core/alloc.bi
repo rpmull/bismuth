@@ -1507,6 +1507,8 @@ priv fn heapSegNew(*Heap h) : *HeapSeg unsafe {
     if !mem.isNull(got) { return got; }
     let seg = mem.cast<HeapSeg>(heapOsMap(HEAP_SEG_SIZE, HEAP_SEG_SIZE));
     if mem.isNull(seg) { return seg; }
+    // pages, not huge pages: see heapOsNoHuge
+    heapOsNoHuge(mem.cast<u8>(seg), HEAP_SEG_SIZE);
     core.atomicAdd(mem.addr(heapGlobals()[0].segBytes), HEAP_SEG_SIZE);
     seg[0].size = HEAP_SEG_SIZE;
     seg[0].heap = h;
