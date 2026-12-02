@@ -859,7 +859,12 @@ Not implemented yet:
   per message, which yields once the task has run 2 ms. `parallel for`
   runs on a pool of its own (`Pool` in `std/core/task.bi`, as many threads
   as the scheduler has workers), not on the scheduler's workers, with the
-  thread that reached it taking jobs too. Cancellation is cooperative: blocking std
+  thread that reached it taking jobs too. A `parallel for` of n jobs wakes
+  at most n - 1 pool threads (one ticket each; a thread that claims no job
+  goes back to sleep and is not waited for), and a thread that ran a job
+  looks for the next one for 50 us, yielding, before it sleeps, so a run
+  of small `parallel for`s close together (a frame's passes) does not wait
+  for threads to wake each time. Cancellation is cooperative: blocking std
   operations (sleep, channels, std.sync, sockets) check it and wake for it,
   and all but sockets then unwind the task (see Lowering).
   The IR interpreter (`--interp`) does not run tasks; it runs

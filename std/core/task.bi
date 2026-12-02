@@ -47,12 +47,15 @@ fn sleep(Duration d) : bool unsafe {
 // ---------------------------------------------------------------- job pool
 
 struct Pool {
-    Sync sync;
+    Sync sync;       // workers wait here for a ticket
+    Sync fin;        // the calling thread waits here for the last job
     int workers;
-    int gen;
     bool started;
-    bool running;
     int busy;
+    // workers still to join the current job, guarded by sync: a worker
+    // that wakes takes one, so a job of n parts wakes at most n - 1 of
+    // them, and the caller takes back those not taken when it is done
+    int tickets;
     // current job
     fn(int, int, int) job;
     int n;
@@ -60,8 +63,14 @@ struct Pool {
     int njobs;
     int next;
     int done;
-    int active;
+    int active;      // workers that claimed a part and are still in poolRun
+    int spinning;    // workers in poolSpin, looking for the next ticket
 }
+
+// a worker that ran a part looks this long for the next job before it
+// sleeps, so a run of parallel fors close together (a frame's passes)
+// does not wait for a thread to wake each time
+const POOL_SPIN_NS = 50000;
 
 fn pool() : *Pool unsafe { core.static<Pool>("rt.pool") }
 
@@ -93,6 +102,7 @@ fn setWorkers(int n) : bool unsafe {
 
 fn poolStart(*Pool p) unsafe {
     p[0].sync = syncNew();
+    p[0].fin = syncNew();
     p[0].workers = workerCount();
     if p[0].workers > 64 { p[0].workers = 64; }
     var i = 1;
@@ -105,37 +115,85 @@ fn poolStart(*Pool p) unsafe {
 
 fn poolWorker(*u8 arg) : *u8 unsafe {
     let p = mem.cast<Pool>(arg);
-    var seen = 0;
+    var ran = false;
     loop {
-        // while it waits, other threads may give back its heap's free pages
+        // trims at most every HEAP_TRIM_NS / 2, also for a worker that
+        // always finds the next job while it spins and so never idles
         heapTrim(0);
-        heapIdle();
+        if ran { poolSpin(p); }
+        var idle = false;
         syncLock(p[0].sync);
-        while p[0].gen == seen || !p[0].running {
+        var j = 0;
+        loop {
+            if p[0].tickets > 0 {
+                // claim a part before joining, so the caller never waits
+                // for a worker that has none
+                j = core.atomicAdd(mem.addr(p[0].next), 1);
+                if j < p[0].njobs { break; }
+                // every part already taken: the rest of the tickets are no use
+                core.atomicStore(mem.addr(p[0].tickets), 0);
+                continue;
+            }
+            if !idle {
+                // while it waits, other threads may give back its heap's
+                // free pages
+                syncUnlock(p[0].sync);
+                heapTrim(0);
+                heapIdle();
+                idle = true;
+                syncLock(p[0].sync);
+                continue;
+            }
             syncWait(p[0].sync);
         }
-        seen = p[0].gen;
+        core.atomicStore(mem.addr(p[0].tickets), p[0].tickets - 1);
         core.atomicAdd(mem.addr(p[0].active), 1);
         syncUnlock(p[0].sync);
-        heapBusy();
+        if idle { heapBusy(); }
+        poolPart(p, j);
         poolRun(p);
         core.atomicAdd(mem.addr(p[0].active), -1);
+        ran = true;
     }
 }
 
+// poolSpin looks for a ticket for up to POOL_SPIN_NS, yielding the core
+// now and then; the caller of parallelFor wakes no sleeper for a ticket a
+// spinning worker can take.
+fn poolSpin(*Pool p) unsafe {
+    core.atomicAdd(mem.addr(p[0].spinning), 1);
+    let until = nowNanos() + POOL_SPIN_NS;
+    var n = 0;
+    while core.atomicLoad(mem.addr(p[0].tickets)) == 0 {
+        n += 1;
+        if n & 63 == 0 {
+            if nowNanos() >= until { break; }
+            sysYield();
+        }
+    }
+    core.atomicAdd(mem.addr(p[0].spinning), -1);
+}
+
+// poolRun runs parts of the current job until none is left.
 fn poolRun(*Pool p) unsafe {
     loop {
         let j = core.atomicAdd(mem.addr(p[0].next), 1);
         if j >= p[0].njobs { return; }
-        let lo = j * p[0].chunk;
-        var hi = lo + p[0].chunk;
-        if hi > p[0].n { hi = p[0].n; }
-        p[0].job(lo, hi, j);
-        if core.atomicAdd(mem.addr(p[0].done), 1) + 1 == p[0].njobs {
-            syncLock(p[0].sync);
-            syncNotify(p[0].sync);
-            syncUnlock(p[0].sync);
-        }
+        poolPart(p, j);
+    }
+}
+
+// poolPart runs part j of the current job; the one that finishes the last
+// part wakes the caller.
+fn poolPart(*Pool p, int j) unsafe {
+    let lo = j * p[0].chunk;
+    var hi = lo + p[0].chunk;
+    if hi > p[0].n { hi = p[0].n; }
+    p[0].job(lo, hi, j);
+    if core.atomicAdd(mem.addr(p[0].done), 1) + 1 == p[0].njobs {
+        syncLock(p[0].fin);
+        syncNotify(p[0].fin);
+        syncUnlock(p[0].fin);
     }
 }
 
@@ -173,6 +231,9 @@ fn parallelFor(int n, int chunk, fn(int, int, int) job) unsafe {
         return;
     }
     if !p[0].started { poolStart(p); }
+    // the caller runs parts too, so one worker per part beyond the first
+    var wake = njobs - 1;
+    if wake > p[0].workers - 1 { wake = p[0].workers - 1; }
     syncLock(p[0].sync);
     p[0].job = job;
     p[0].n = n;
@@ -180,18 +241,29 @@ fn parallelFor(int n, int chunk, fn(int, int, int) job) unsafe {
     p[0].njobs = njobs;
     core.atomicStore(mem.addr(p[0].next), 0);
     core.atomicStore(mem.addr(p[0].done), 0);
-    p[0].running = true;
-    p[0].gen += 1;
-    syncNotify(p[0].sync);
+    core.atomicStore(mem.addr(p[0].tickets), wake);
+    // spinning workers see the tickets themselves; wake sleepers for the rest
+    var i = core.atomicLoad(mem.addr(p[0].spinning));
+    while i < wake {
+        syncNotifyOne(p[0].sync);
+        i += 1;
+    }
     syncUnlock(p[0].sync);
     poolRun(p);
-    syncLock(p[0].sync);
-    while core.atomicLoad(mem.addr(p[0].done)) < njobs {
-        syncWait(p[0].sync);
+    if core.atomicLoad(mem.addr(p[0].done)) < njobs {
+        syncLock(p[0].fin);
+        while core.atomicLoad(mem.addr(p[0].done)) < njobs {
+            syncWait(p[0].fin);
+        }
+        syncUnlock(p[0].fin);
     }
-    p[0].running = false;
+    // take back the tickets no worker took: a worker that wakes late goes
+    // back to sleep without touching this job
+    syncLock(p[0].sync);
+    core.atomicStore(mem.addr(p[0].tickets), 0);
     syncUnlock(p[0].sync);
-    // let workers leave poolRun before the next job is published
+    // let the workers that ran a part leave poolRun before the next job is
+    // published (they have none left to run)
     while core.atomicLoad(mem.addr(p[0].active)) > 0 { sysYield(); }
     core.atomicStore(mem.addr(p[0].busy), 0);
 }
