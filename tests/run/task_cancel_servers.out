@@ -6,4 +6,5 @@ ssh, a password check sleeping: password check sleeps, cancelled, ended; check u
   the client was let in: false
 ssh, a direct-tcpip channel open: the target is connected, cancelled, ended
 ssh, a remote forward listening: the forward listens, cancelled, ended
+ssh, a remote forward with a connection open: a forwarded connection is open, cancelled, ended
 sftp, serve idle: serve waits for a request, cancelled, ended; serve ended
