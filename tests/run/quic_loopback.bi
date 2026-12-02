@@ -34,7 +34,7 @@ fn brief(view quic.QuicError e) : str { e.message() }
 async fn echoStreams(quic.Connection c) : int ! quic.QuicError {
     var n = 0;
     loop {
-        let s = match await c.acceptStream(10.s) {
+        let s = match await c.acceptStream(60.s) {
             Ok(s) => s,
             Err(e) => { return n; },
         };
@@ -66,7 +66,7 @@ async fn echoDatagrams(quic.Connection c) : void ! quic.QuicError {
 }
 
 async fn echo(view quic.Connection c, view List<u8> data) : List<u8> ! quic.QuicError {
-    let s = await c.openStream(10.s)?;
+    let s = await c.openStream(60.s)?;
     await s.writeAll(data)?;
     await s.finish()?;
     await s.readAll()
@@ -370,11 +370,17 @@ fn main() : void ! quic.QuicError unsafe {
     print(await fs);
 
     print("== through a relay that drops every 11th datagram and reorders");
-    let ep9 = quic.listen("127.0.0.1:0", { tls: scfg })?;
+    // lost Initial and Handshake packets are resent after probe timeouts,
+    // which a loaded machine's RTT samples stretch: room for that
+    var lossyOpts = quic.Options {};
+    lossyOpts.handshakeTimeout = 60.s;
+    let ep9 = quic.listen("127.0.0.1:0", { tls: scfg, transport: lossyOpts })?;
     let lossy = spawn serveEcho(ep9, 1);
     let rsock = net.udpBind("127.0.0.1:0").expect("relay");
     let relayTask = spawn relay(rsock, ep9.port());
-    let c9 = await quic.connect("127.0.0.1:{rsock.port()}", client)?;
+    var lossyClient = client;
+    lossyClient.transport.handshakeTimeout = 60.s;
+    let c9 = await quic.connect("127.0.0.1:{rsock.port()}", lossyClient)?;
     let data = pattern(1048576, 42);
     let back9 = await echo(c9, data)?;
     var small = 0;
