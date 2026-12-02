@@ -57,6 +57,7 @@ declaration and no reflection step:
 | `@vertexIndex i32`, `@instanceIndex i32` | vertex stage system values |
 | `@frontFacing bool` | fragment stage |
 | `@globalId ivec3`, `@localId ivec3`, `@groupId ivec3`, `@localIndex i32` | compute stage |
+| `@workgroup(n) MutSlice<T>` | compute stages only: n elements of T that the invocations of a workgroup share (§2, Compute); no binding |
 
 Fields of interface structs take `@position`, `@depth` and `@flat` (no
 interpolation; integer varyings are flat anyway).
@@ -254,6 +255,97 @@ prelude's `std/core/shader.bi` adds, with CPU implementations:
   `ceil`, `round`, `fract`, `sqrt`, `clamp`, `saturate`, `step`, and
   `reflect` on `vec3`; `vec4(vec2, f32, f32)`.
 
+### Compute: workgroup memory and barriers
+
+A compute stage can share memory among the invocations of its workgroup
+and wait for them (issue #669), so that a GEMM loads each tile once per
+workgroup instead of once per invocation. It is written as the rest of
+the subset is, and runs on the CPU too, through `cpuDispatch` (below),
+natively and in the IR interpreter.
+
+```bismuth
+struct Dims { i32 m; i32 n; i32 k; i32 pad; }
+
+// c = a * b, an 8x8 tile of c per workgroup, its rows of a and columns of b
+// read once per workgroup through workgroup memory
+@compute(8, 8)
+fn gemm(@localId ivec3 lid, @groupId ivec3 gid, @uniform Dims d, Slice<f32> a, Slice<f32> b, MutSlice<f32> c,
+        @workgroup(64) MutSlice<f32> ta, @workgroup(64) MutSlice<f32> tb) {
+    let tx = int(lid.x);
+    let ty = int(lid.y);
+    let row = int(gid.y) * 8 + ty;
+    let col = int(gid.x) * 8 + tx;
+    var acc = 0.0;
+    var t = 0;
+    while t < int(d.k) {
+        ta[ty * 8 + tx] = a[row * int(d.k) + t + tx];
+        tb[ty * 8 + tx] = b[(t + ty) * int(d.n) + col];
+        workgroupBarrier();
+        for i in 0..8 { acc = acc + ta[ty * 8 + i] * tb[i * 8 + tx]; }
+        workgroupBarrier();
+        t += 8;
+    }
+    c[row * int(d.n) + col] = acc;
+}
+```
+
+**Workgroup memory** is a parameter, `@workgroup(n) MutSlice<T>`: n
+elements of T (numbers, vectors, mat4 or structs of them) that the
+invocations of one workgroup share, indexed (`tile[i]`), passed to helpers
+as it is, and read by `atomicAdd`. It has no binding and no buffer: the GPU makes one per workgroup,
+uninitialized. A parameter rather than a module-level variable because
+that is how a stage says where everything comes from, and because MSL
+wants threadgroup memory declared in the kernel and passed down. SPIR-V:
+a `Workgroup` variable of an array type (no explicit layout); HLSL:
+`groupshared T name[n]`; MSL: `threadgroup T name[n]` in the kernel,
+`threadgroup T*` in its functions. bic refuses more than 64 KB in a stage
+(no GPU gives more), and a stage's HLSL over 32 KB is a stub (Direct3D's
+limit): `#error "shader gemm uses 40960 bytes of workgroup memory;
+Direct3D gives a thread group at most 32 KB: it runs on Vulkan, not
+Direct3D"`, so loading it there fails saying why while Vulkan runs it.
+Each Vulkan device has its own limit, `maxComputeSharedMemorySize` (32 KB
+on lavapipe and Metal, 64 KB on RDNA).
+
+**Barriers**, compute stages only, where every invocation of the
+workgroup reaches them (uniform control flow; anything else hangs or is
+undefined on a GPU):
+
+| Built-in | Waits for the workgroup | Makes visible | SPIR-V | HLSL | MSL |
+|---|---|---|---|---|---|
+| `workgroupBarrier()` | yes | workgroup memory | `OpControlBarrier` Workgroup, Workgroup, AcquireRelease \| WorkgroupMemory | `GroupMemoryBarrierWithGroupSync` | `threadgroup_barrier(mem_threadgroup)` |
+| `storageBarrier()` | yes | storage buffers and workgroup memory | `OpControlBarrier` Workgroup, Device, + UniformMemory | `AllMemoryBarrierWithGroupSync` | `threadgroup_barrier(mem_device \| mem_threadgroup)` |
+| `workgroupMemoryBarrier()` | no | workgroup memory | `OpMemoryBarrier` Workgroup | `GroupMemoryBarrier` | as `workgroupBarrier` |
+| `storageMemoryBarrier()` | no | storage buffers | `OpMemoryBarrier` Device | `DeviceMemoryBarrier` | as `storageBarrier` |
+
+MSL has no barrier that leaves execution out, so the memory-only ones wait
+there too: call them where every invocation does.
+
+**On the CPU**, `cpuDispatch(groups, size, body, subgroupSize = 32)` runs
+a dispatch: groups workgroups of size invocations, `body` called with each
+invocation's `Invocation` (its `globalId`, `localId`, `groupId` and
+`localIndex`), which passes them to the stage with the other arguments:
+
+```bismuth
+var tile = List<f32>();
+for i in 0..64 { ref tile.push(0.0); }
+var ta = tile.asMutSlice();
+cpuDispatch(ivec3(4, 1, 1), ivec3(64, 1, 1), inv => reduce(inv.localIndex, inv.groupId, p, xs, sums, ta));
+```
+
+A workgroup's invocations run one at a time, in `localIndex` order, each
+until it waits at a barrier, until every invocation that has not returned
+is there (`subgroupSize` is for the subgroup operations to come). Natively each invocation is a task,
+resumed and waited for through channels; the IR interpreter, which has no
+tasks, runs them as coroutines of its own (`std.core.cpuCo*`, whose bodies
+it replaces), so both run the same code in the same order and print the
+same results. Workgroups run one after another, so one list serves as a
+`@workgroup` buffer for all (pass one of at least n elements). Barriers
+outside `cpuDispatch` panic,
+saying so. One dispatch runs at a time in a process.
+
+These differ from the GPU as other compute stages do (§2), and a race a
+GPU might run either way runs one way here.
+
 ## 3. Getting the code into a program: `core.shader`
 
 `core.shader(f)` is a compile-time intrinsic. Its argument names a stage
@@ -379,7 +471,8 @@ let pip = dev.pipeline({ vertex: core.shader(gfx.spriteVs), fragment: core.shade
   (Vulkan and D3D compile it into the shader). A stage's storage
   parameters, of either kind in parameter order, read
   `BindingsDesc.storage`; its storage images (`StorageImage2D<T>`) read
-  `BindingsDesc.images`, counted with its textures.
+  `BindingsDesc.images`, counted with its textures. Its `@workgroup`
+  parameters take no binding.
 
 The built-in shaders are in `std/gfx/shaders.bi`: `colorVs`/`colorFs`
 (`ColorVertex` = `vec3 pos; vec4 color`, uniform `Transform { mat4 mvp }`),
@@ -439,7 +532,9 @@ HLSL with `glslangValidator -D` (when installed), and check MSL's shape
 (no Metal compiler on Linux; macOS runs come with the renderer). A
 compute shader runs natively on the CPU, in the IR interpreter and through
 Vulkan (lavapipe in CI) from the SPIR-V bic wrote, and the three results
-are compared; and std.gfx's color and GUI shaders draw the same triangles
+are compared: `tests/gpu/compute.bi`, and with `cpuDispatch`
+`workgroup.bi` (a tiled GEMM and a workgroup reduction, run on lavapipe
+and on the Radeon 780M); and std.gfx's color and GUI shaders draw the same triangles
 in a software rasterizer that calls them as functions and through Vulkan
 into an offscreen image, pixel for pixel (`tests/rt_gpu.bi`, with small
 dlopen-based harnesses in `tests/gpu`). On Windows the HLSL is compiled by
@@ -451,7 +546,8 @@ same tests (`tools/ci/check-gui.sh`); the MSL is compiled by Xcode's
 
 - `match` on plain enums and integers, `ref` parameters (SPIR-V function
   pointers, HLSL `inout`, MSL references), `ref self` methods.
-- Workgroup memory and barriers for compute; atomics other than `atomicAdd`
+- Subgroup operations, 8- and 16-bit types, packed int8 dot products and
+  cooperative matrices for compute; atomics other than `atomicAdd`
   (min, max, exchange, compare-exchange); storage images of other formats
   and kinds (arrays, cubes, 3D). (A depth image is read through a
   `Texture2D`, its depth in `.r`, or through a `DepthTexture2D` with a

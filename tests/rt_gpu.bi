@@ -505,3 +505,81 @@ fn testUIDrawGPU(ref rt.Ctx c, ref rt.T t) {
     }
     if oks != 4 { ref t.errorf("{oks} ok lines, want 4:\n{out}"); }
 }
+
+// ---------------------------------------------------------------- compute features
+
+// threeWays runs `bic run prog args` natively and in the IR interpreter
+// (without args' second, the folder the native run writes its inputs to:
+// the interpreter writes no files), which must agree exactly, then each of the stage's SPIR-V files through
+// vkcompute.c (groups, binds, env), which must agree within tol. The CPU's
+// output, or null after a skip or a fatal error.
+fn threeWays(ref rt.Ctx c, ref rt.T t, str h, str dir, str prog, view List<str> args, view List<str> spvs, str entry,
+             str groups, view List<str> binds, view List<str> env, f64 tol) : List<Buffer>? {
+    var List<str> run = ["run", "--no-lint", prog];
+    ref run.append(args);
+    let cpuOut = bic(c, ref t, run);
+    if cpuOut == null { return null; }
+    let cpu = parseBuffers(ref t, cpuOut);
+    if cpu == null { return null; }
+    var List<str> irun = ["run", "--interp", "--no-lint", prog];
+    if args.len() > 0 { ref irun.push(args[0]); }
+    let interpOut = bic(c, ref t, irun);
+    if interpOut == null { return null; }
+    let interp = parseBuffers(ref t, interpOut);
+    if interp == null { return null; }
+    if !compareBuffers(ref t, "{prog} {args.join(" ")}: interpreter", cpu, interp, f64(0)) { return null; }
+    for spv in spvs {
+        let path = "{dir}/{spv}";
+        let val = rt.lookPath("spirv-val");
+        if val != null {
+            let r = rt.combined(rt.cmd([val, "--target-env", "vulkan1.1", path]));
+            if !r.ok() {
+                ref t.fatal("spirv-val {spv}: {r.status()}\n{r.out}");
+                return null;
+            }
+        }
+        var List<str> argv = [h, path, entry, groups];
+        ref argv.append(binds);
+        var cm = rt.cmd(argv);
+        cm.env = env.clone();
+        let out = runHarness(ref t, cm, "vkcompute {spv}");
+        if out == null { return null; }
+        let gpu = parseBuffers(ref t, out);
+        if gpu == null { return null; }
+        if !compareBuffers(ref t, "{spv} on the GPU", cpu, gpu, tol) { return null; }
+    }
+    cpu
+}
+
+fn dimsFile(ref rt.T t, str dir, str name, int a, int b, int c) : str {
+    var d = List<u8>();
+    for v in [a, b, c, 0] { ref putU32(ref d, v); }
+    writeFile(ref t, dir, name, d)
+}
+
+// testWorkgroupGPU runs tests/gpu/workgroup.bi's tiled matrix multiply
+// and workgroup reduction (workgroup memory, barriers, a workgroup
+// atomic) on the CPU through cpuDispatch, in the IR interpreter and on a
+// Vulkan device, and checks that they agree; the HLSL passes glslang.
+fn testWorkgroupGPU(ref rt.Ctx c, ref rt.T t) {
+    let dir = rt.tempDir(ref c);
+    if bic(c, ref t, ["shader", "--no-lint", "-o", dir, "workgroup.bi"]) == null { return; }
+    let gl = rt.lookPath("glslangValidator");
+    if gl != null {
+        for st in ["tiledGemm", "wgReduce"] {
+            let r = rt.combined(rt.cmd([gl, "-D", "-V", "-S", "comp", "-e", "{st}_main", "-o", "{dir}/{st}.hlsl.spv", "{dir}/{st}.hlsl"]));
+            if !r.ok() { ref t.errorf("glslangValidator {st}.hlsl: {r.status()}\n{r.out}"); }
+        }
+    }
+    let h = harness(ref c, ref t, dir, "vkcompute");
+    if h == null { return; }
+    let gd = dimsFile(ref t, dir, "gemm.dims", 20, 12, 28);
+    let gemm = threeWays(ref c, ref t, h, dir, "workgroup.bi", ["gemm"], ["tiledGemm.spv"], "tiledGemm_main", "2x3",
+        ["u:{gd}", "s:{20 * 28 * 4}:ramp:n", "s:{28 * 12 * 4}:ramp:n", "s:{20 * 12 * 4}:zero:f"], [], 1e-5);
+    if gemm == null { return; }
+    let rd = dimsFile(ref t, dir, "reduce.dims", 200, 0, 0);
+    let red = threeWays(ref c, ref t, h, dir, "workgroup.bi", ["reduce"], ["wgReduce.spv"], "wgReduce_main", "4",
+        ["u:{rd}", "s:800:ramp:n", "s:32:zero:f"], [], 1e-5);
+    if red == null { return; }
+    ref t.log("tiled GEMM and workgroup reduction agree on the CPU, in the interpreter and on the GPU");
+}

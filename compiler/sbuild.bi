@@ -136,6 +136,9 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
                 break;
             }
         }
+        if wg[0] * wg[1] * wg[2] > 1024 {
+            ref c.errf(a, "@compute: a workgroup has at most 1024 invocations, got {wg[0] * wg[1] * wg[2]}");
+        }
     }
     if c.errors > errs { return -1; }
     entryFunc(ref c, ref b, fi);
@@ -153,7 +156,9 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
     var hlsl = "";
     if err == "" {
         msl = stext.emitMSL(ref c.sh, b.m, ref err);
-        if err == "" { hlsl = stext.emitHLSL(ref c.sh, b.m, ref err); }
+        // a backend that lacks what the stage needs gets a stub saying so
+        let hlslWhy = stext.unsupported(0, b.m.wgBytes, true);
+        if err == "" { hlsl = hlslWhy != "" ? stext.stub(b.m, true, hlslWhy) : stext.emitHLSL(ref c.sh, b.m, ref err); }
     }
     if err != "" {
         ref c.errf(fd, "shader {name}: {err}");
@@ -467,8 +472,8 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
         while j < c.tr.count2(prm) {
             let a = c.tr.kid2(prm, j);
             let an = c.tr.s[a];
-            if an != "uniform" && an != "instance" && builtinAttr(an) < 0 {
-                ref c.errf(a, "unknown parameter attribute @{an} (shader parameters take @uniform, @instance, @vertexIndex, @instanceIndex, @frontFacing, @globalId, @localId, @groupId, @localIndex)");
+            if an != "uniform" && an != "instance" && an != "workgroup" && builtinAttr(an) < 0 {
+                ref c.errf(a, "unknown parameter attribute @{an} (shader parameters take @uniform, @instance, @workgroup(n), @vertexIndex, @instanceIndex, @frontFacing, @globalId, @localId, @groupId, @localIndex)");
             }
             j += 1;
         }
@@ -488,6 +493,9 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
                 let wn = if want == sir.TINT { "i32" } else if want == sir.TBOOL { "bool" } else if want == i3 { "ivec3" } else { "" };
                 errf(ref c, ref b, prm, "@{an} needs type {wn}, not {c.typeStr(t)}");
             }
+        } else if attrNamed(c, prm, "workgroup") >= 0 {
+            kind = sir.P_WORKGROUP;
+            workgroupParam(ref c, ref b, prm, sym, t);
         } else if attrNamed(c, prm, "uniform") >= 0 {
             kind = sir.P_UNIFORM;
             // its slot: @uniform(slot: n), else its place among the stage's uniform blocks
@@ -568,7 +576,7 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
         let v = symVar(ref c, ref b, sym, prm);
         ref c.sh.fnParams[main].push(v);
         let pi = ref b.m.addParam(kind, v);
-        if (kind == sir.P_UNIFORM || kind == sir.P_STORAGE) && b.noAlias.get(sym) < 0 {
+        if (kind == sir.P_UNIFORM || kind == sir.P_STORAGE || kind == sir.P_WORKGROUP) && b.noAlias.get(sym) < 0 {
             ref b.stageVar.put(v, sym);
             b.m.pAlias[pi] = kind == sir.P_UNIFORM;
         }
@@ -611,6 +619,49 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
     b.m.out = rt;
     c.sh.fnRet[main] = rt;
     funcBody(ref c, ref b, fi, main);
+}
+
+// workgroupParam declares a @workgroup(n) MutSlice<T> parameter: n
+// elements of T that the invocations of a workgroup share (GLSL's shared,
+// HLSL's groupshared, MSL's threadgroup). It has no binding: the GPU
+// makes one for each workgroup, and on the CPU the caller passes a slice
+// of at least n elements to every invocation.
+fn workgroupParam(ref checker.Checker c, ref B b, int prm, int sym, int t) {
+    let pname = c.tr.s[prm];
+    let a = attrNamed(c, prm, "workgroup");
+    var n = -1;
+    if c.tr.count(a) == 1 {
+        let x = c.tr.kid(a, 0);
+        if c.tr.kind[x] == ast.N_INT { n = c.tr.a[x]; }
+    }
+    if b.m.stage != sir.COMPUTE {
+        errf(ref c, ref b, prm, "@workgroup {pname}: workgroup memory belongs to compute stages");
+        return;
+    }
+    if n < 1 {
+        errf(ref c, ref b, prm, "@workgroup {pname}: give the element count, @workgroup(256) MutSlice<f32> {pname}");
+        return;
+    }
+    let et = ccall.sliceElem(c, t);
+    if et < 0 || ccall.readSliceElem(c, t) >= 0 || c.tr.b[prm] == ast.M_VIEW {
+        errf(ref c, ref b, prm, "@workgroup {pname}: workgroup memory is a MutSlice<T> (@workgroup({n}) MutSlice<f32> {pname}), not {c.typeStr(t)}");
+        return;
+    }
+    let el = typ(ref c, ref b, et, prm);
+    let ek = c.sh.tKind[el];
+    if (ek == sir.TK_SCALAR || ek == sir.TK_VECTOR) && c.sh.tSc[el] == sir.BOOL {
+        errf(ref c, ref b, prm, "@workgroup {pname}: bool has no fixed size on the GPU; use u32");
+    } else if ek != sir.TK_SCALAR && ek != sir.TK_VECTOR && ek != sir.TK_STRUCT && ek != sir.TK_MATRIX {
+        errf(ref c, ref b, prm, "@workgroup {pname}: elements are numbers, vectors, mat4 or structs of them, not {c.typeStr(et)}");
+    }
+    let sz = ref c.sizeOf(et);
+    b.m.wgBytes += n * sz;
+    if b.m.wgBytes > 65536 {
+        errf(ref c, ref b, prm, "@workgroup {pname}: the stage's workgroup memory is {b.m.wgBytes} bytes; GPUs give a workgroup at most 64 KB (32 KB on Direct3D and Metal; Vulkan says each device's: maxComputeSharedMemorySize)");
+    }
+    let bt = ref c.sh.wgBuffer(el, sz, n);
+    let v = newVar(ref c, ref b, pname, bt);
+    ref b.vars.put(sym, v);
 }
 
 fn checkBlock(ref checker.Checker c, ref B b, int s, bool uniform, int p) {
@@ -1763,6 +1814,7 @@ fn callInst(ref checker.Checker c, ref B b, int fi, int recv, view List<int> arg
     for a in args { ref xs.push(expr(ref c, ref b, a)); }
     let x = intrinsic(ref c, ref b, fi, xs, p);
     if x >= 0 { return x; }
+    if x == -2 { return bad0(ref c); }
     let md = c.modOf(fd);
     let prelude = md >= 0 && c.mPrelude[md];
     if c.tr.s[fd] == "discard" && prelude && selfT < 0 {
@@ -2062,6 +2114,8 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
     }
     if selfName == "" {
         if selfT >= 0 { return -1; }
+        let x = computeIntrinsic(ref c, ref b, fi, name, xs, p);
+        if x != -1 { return x; }
         if name == "fract" { return bi(ref c, sir.B_FRACT, sir.TFLOAT, xs); }
         if name == "mix" { return bi(ref c, sir.B_MIX, sir.TFLOAT, xs); }
         if name == "step" { return bi(ref c, sir.B_STEP, sir.TFLOAT, xs); }
@@ -2090,4 +2144,28 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
         }
     }
     -1
+}
+
+// ---------------------------------------------------------------- compute built-ins
+
+fn none() : List<int> { List<int>() }
+
+// needCompute reports name() outside a compute stage; false after the error.
+fn needCompute(ref checker.Checker c, ref B b, view str name, int p) : bool {
+    if b.m.stage == sir.COMPUTE { return true; }
+    errf(ref c, ref b, p, "{name}() works with the other invocations of a workgroup; it is only available in a compute stage, not a {sir.stageName(b.m.stage)} stage");
+    false
+}
+
+// computeIntrinsic maps the prelude's compute built-ins (barriers): the
+// shader expression, -1 for none of them (-2 after an error).
+fn computeIntrinsic(ref checker.Checker c, ref B b, int fi, view str name, view List<int> xs, int p) : int {
+    let op = match name {
+        "workgroupBarrier" => sir.B_WGBARRIER, "storageBarrier" => sir.B_STORAGEBARRIER,
+        "workgroupMemoryBarrier" => sir.B_WGMEMBARRIER, "storageMemoryBarrier" => sir.B_STORAGEMEMBARRIER,
+        _ => -1,
+    };
+    if op < 0 { return -1; }
+    if !needCompute(ref c, ref b, name, p) { return -2; }
+    bi(ref c, op, sir.TVOID, none())
 }

@@ -862,7 +862,10 @@ Not implemented yet:
   thread that reached it taking jobs too. Cancellation is cooperative: blocking std
   operations (sleep, channels, std.sync, sockets) check it and wake for it,
   and all but sockets then unwind the task (see Lowering).
-  The IR interpreter (`--interp`) does not run tasks.
+  The IR interpreter (`--interp`) does not run tasks; it runs
+  `cpuDispatch`'s invocations (std's `cpuCoStart`, `cpuCoResume`,
+  `cpuCoYield` and `cpuCoFinish`, whose bodies use tasks) as coroutines of
+  its own, each a stack of frames it suspends at `cpuCoYield`.
 
 Design decisions taken where the spec was open:
 

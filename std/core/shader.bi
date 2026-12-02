@@ -553,3 +553,245 @@ impl vec4 {
     fn saturate(self) : vec4 { self.clamp(vec4(0.0), vec4(1.0)) }
     fn step(self, vec4 x) : vec4 { vec4(step(self.x, x.x), step(self.y, x.y), step(self.z, x.z), step(self.w, x.w)) }
 }
+
+// ---------------------------------------------------------------- compute stages on the CPU
+
+// Invocation is one invocation of a compute dispatch on the CPU: what its
+// stage's @globalId, @localId, @groupId and @localIndex parameters get.
+struct Invocation {
+    ivec3 globalId;
+    ivec3 localId;
+    ivec3 groupId;
+    i32 localIndex;
+}
+
+// cpuDispatch runs body for every invocation of groups workgroups of size
+// invocations each on the CPU, as a GPU dispatch of a @compute stage of
+// that workgroup size does, so that the stage's barriers, workgroup
+// memory and subgroup operations work there too:
+//
+//     var tile = List<f32>();                        // a @workgroup(256) MutSlice<f32>
+//     for i in 0..256 { ref tile.push(0.0); }
+//     cpuDispatch(ivec3(n / 16, n / 16, 1), ivec3(16, 16, 1), inv =>
+//         gemm(inv.localId, inv.groupId, p, a.asSlice(), b.asSlice(), c.asMutSlice(), tile.asMutSlice()));
+//
+// A workgroup's invocations run one at a time, in localIndex order, each
+// until it waits: at workgroupBarrier() until every invocation of the
+// workgroup that has not returned is there, at a subgroup operation until
+// the rest of its subgroup is. Workgroups run one after another, so one
+// list serves as a @workgroup buffer for all of them (a GPU gives each
+// workgroup its own, uninitialized). Subgroups are subgroupSize
+// consecutive invocations by localIndex (32, or the last argument), and subgroup
+// operations assume subgroup-uniform control flow: every running
+// invocation of the subgroup reaches the same one. Invocations that wait
+// for each other in a way no GPU could (some at a barrier, others at a
+// subgroup operation) panic. One dispatch runs at a time in a process;
+// a second waits for the first. Works natively and in the IR interpreter
+// (bic run --interp).
+fn cpuDispatch(ivec3 groups, ivec3 size, fn(Invocation) body, int subgroupSize = 32) unsafe {
+    if size.x < 1 || size.y < 1 || size.z < 1 { panic("cpuDispatch: workgroup size {size} is not positive"); }
+    if subgroupSize < 1 { panic("cpuDispatch: subgroup size {subgroupSize} is not positive"); }
+    let n = int(size.x) * int(size.y) * int(size.z);
+    let lock = core.static<int>("std.core.cpuDispatchLock");
+    while !core.atomicCas(lock, 0, 1) { yieldNow(); }
+    defer core.atomicStore(lock, 0);
+    let st = mem.alloc<CpuDispatch>(1);
+    mem.write(st, 0, CpuDispatch {
+        size: size, group: ivec3(0, 0, 0), n: n, sg: subgroupSize, current: 0, state: List<int>(), rounds: List<int>(),
+        slots: List<List<u8>>(), took: List<bool>(), tasks: List<Task<void>>(), resume: List<Chan<int>>(), back: Chan<int>(1),
+    });
+    for i in 0..2 * n {
+        ref st[0].slots.push(List<u8>());
+        ref st[0].took.push(false);
+    }
+    core.static<*CpuDispatch>("std.core.cpuDispatch")[0] = st;
+    for gz in 0..int(groups.z) {
+        for gy in 0..int(groups.y) {
+            for gx in 0..int(groups.x) {
+                st[0].group = ivec3(i32(gx), i32(gy), i32(gz));
+                cpuRunGroup(st, body);
+            }
+        }
+    }
+    core.static<*CpuDispatch>("std.core.cpuDispatch")[0] = mem.null<CpuDispatch>();
+    let done = mem.read(st, 0);
+    mem.free(st);
+}
+
+const CPU_READY = 0;
+const CPU_BARRIER = 1;
+const CPU_SUBGROUP = 2;
+const CPU_DONE = 3;
+
+// CpuDispatch is the state of the dispatch cpuDispatch runs.
+struct CpuDispatch {
+    ivec3 size;
+    ivec3 group;
+    int n;                       // invocations per workgroup
+    int sg;                      // subgroup size
+    int current;                 // the invocation running
+    List<int> state;             // each invocation's CPU_*
+    List<int> rounds;            // each subgroup's operations so far
+    List<List<u8>> slots;        // [bank * n + i]: the value invocation i gave its subgroup's operation
+    List<bool> took;             // [bank * n + i]: i took part in that operation
+    // native coroutines: one task per invocation, resumed through its channel
+    List<Task<void>> tasks;
+    List<Chan<int>> resume;
+    Chan<int> back;
+}
+
+// cpuRunGroup runs st's workgroup to its end.
+fn cpuRunGroup(*CpuDispatch st, fn(Invocation) body) unsafe {
+    let n = st[0].n;
+    let sg = st[0].sg;
+    let nsg = (n + sg - 1) / sg;
+    ref st[0].state.clear();
+    ref st[0].rounds.clear();
+    for i in 0..n { ref st[0].state.push(CPU_READY); }
+    for g in 0..nsg { ref st[0].rounds.push(0); }
+    var cos = List<int>();
+    for i in 0..n { ref cos.push(cpuCoStart(body, i)); }
+    var left = n;
+    while left > 0 {
+        for i in 0..n {
+            if st[0].state[i] != CPU_READY { continue; }
+            st[0].current = i;
+            if !cpuCoResume(cos[i]) {
+                st[0].state[i] = CPU_DONE;
+                left -= 1;
+            }
+        }
+        if left == 0 { break; }
+        // the subgroups whose running invocations all wait at an operation go on
+        var released = false;
+        for g in 0..nsg {
+            var running = 0;
+            var waiting = 0;
+            let lo = g * sg;
+            let hi = lo + sg < n ? lo + sg : n;
+            for i in lo..hi {
+                if st[0].state[i] != CPU_DONE { running += 1; }
+                if st[0].state[i] == CPU_SUBGROUP { waiting += 1; }
+            }
+            if running == 0 || waiting != running { continue; }
+            let bank = st[0].rounds[g] % 2;
+            for i in lo..hi {
+                st[0].took[bank * n + i] = st[0].state[i] == CPU_SUBGROUP;
+                if st[0].state[i] == CPU_SUBGROUP { st[0].state[i] = CPU_READY; }
+            }
+            st[0].rounds[g] += 1;
+            released = true;
+        }
+        if released { continue; }
+        // the workgroup barrier, once every running invocation is at it
+        var all = true;
+        for i in 0..n {
+            if st[0].state[i] != CPU_DONE && st[0].state[i] != CPU_BARRIER { all = false; }
+        }
+        if !all {
+            panic("cpuDispatch: the invocations of workgroup {st[0].group} wait for each other in a way a GPU can't run: some at a barrier, others at a subgroup operation");
+        }
+        for i in 0..n {
+            if st[0].state[i] == CPU_BARRIER { st[0].state[i] = CPU_READY; }
+        }
+    }
+    cpuCoFinish();
+}
+
+// cpuInvocation is invocation i of st's current workgroup.
+fn cpuInvocation(*CpuDispatch st, int i) : Invocation unsafe {
+    let s = st[0].size;
+    let l = ivec3(i32(i % int(s.x)), i32((i / int(s.x)) % int(s.y)), i32(i / (int(s.x) * int(s.y))));
+    let g = st[0].group;
+    Invocation { globalId: ivec3(g.x * s.x + l.x, g.y * s.y + l.y, g.z * s.z + l.z), localId: l, groupId: g, localIndex: i32(i) }
+}
+
+// The coroutines cpuRunGroup runs the invocations as: natively a task
+// each, resumed and waited for through channels, so one runs at a time;
+// the IR interpreter runs them itself (it has no tasks), in place of
+// these functions' bodies.
+
+// cpuCoStart makes the coroutine of invocation i: a handle for cpuCoResume.
+@noinline
+fn cpuCoStart(fn(Invocation) body, int i) : int unsafe {
+    let st = core.static<*CpuDispatch>("std.core.cpuDispatch")[0];
+    let ch = Chan<int>(1);
+    ref st[0].resume.push(ch);
+    ref st[0].tasks.push(spawn cpuCoTask(body, i, ch, st[0].back));
+    st[0].tasks.len() - 1
+}
+
+fn cpuCoTask(fn(Invocation) body, int i, Chan<int> resume, Chan<int> back) {
+    let go = resume.recv();
+    cpuCoEntry(body, i);
+    back.send(1);
+}
+
+// cpuCoEntry runs invocation i (a coroutine's whole run).
+@noinline
+fn cpuCoEntry(fn(Invocation) body, int i) unsafe {
+    let st = core.static<*CpuDispatch>("std.core.cpuDispatch")[0];
+    body(cpuInvocation(st, i));
+}
+
+// cpuCoResume runs a coroutine until it waits (true) or ends (false).
+@noinline
+fn cpuCoResume(int co) : bool unsafe {
+    let st = core.static<*CpuDispatch>("std.core.cpuDispatch")[0];
+    st[0].resume[co].send(1);
+    (st[0].back.recv() ?? 1) == 0
+}
+
+// cpuCoYield goes back to the coroutine's cpuCoResume.
+@noinline
+fn cpuCoYield() unsafe {
+    let st = core.static<*CpuDispatch>("std.core.cpuDispatch")[0];
+    let i = st[0].current;
+    let r = st[0].resume[i];
+    st[0].back.send(0);
+    let go = r.recv();
+}
+
+// cpuCoFinish ends a workgroup's coroutines (they have all returned).
+@noinline
+fn cpuCoFinish() unsafe {
+    let st = core.static<*CpuDispatch>("std.core.cpuDispatch")[0];
+    for t in st[0].tasks { await t; }
+    ref st[0].tasks.clear();
+    ref st[0].resume.clear();
+}
+
+// cpuCurrent is the running dispatch; name() panics outside one.
+fn cpuCurrent(str name) : *CpuDispatch unsafe {
+    let st = core.static<*CpuDispatch>("std.core.cpuDispatch")[0];
+    if mem.isNull(st) {
+        panic("{name}() on the CPU works with the other invocations of a workgroup: run the stage through cpuDispatch");
+    }
+    st
+}
+
+// ---------------------------------------------------------------- barriers
+
+// workgroupBarrier waits until every invocation of the workgroup has
+// reached it, and makes their writes to workgroup memory visible to each
+// other (GLSL's barrier(), HLSL's GroupMemoryBarrierWithGroupSync, MSL's
+// threadgroup_barrier). Every invocation must reach the same barrier
+// (uniform control flow): on a GPU anything else hangs or is undefined.
+fn workgroupBarrier() unsafe {
+    let st = cpuCurrent("workgroupBarrier");
+    st[0].state[st[0].current] = CPU_BARRIER;
+    cpuCoYield();
+}
+
+// storageBarrier is workgroupBarrier that also makes the workgroup's
+// writes to storage buffers visible to each other.
+fn storageBarrier() { workgroupBarrier(); }
+
+// workgroupMemoryBarrier orders this invocation's workgroup memory
+// accesses (GLSL's memoryBarrierShared) without waiting for the others;
+// storageMemoryBarrier does for storage buffers too. Metal has no such
+// barrier: there both wait as workgroupBarrier does, so call them where
+// every invocation does. The CPU runs one invocation at a time, so they
+// do nothing there.
+fn workgroupMemoryBarrier() {}
+fn storageMemoryBarrier() {}

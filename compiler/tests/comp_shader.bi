@@ -43,6 +43,7 @@ fn compileShaders(ref t.T tt, view str src) : Shaders {
 fn program(view str name) : str {
     if name == "builtins" { return prog_builtins(); }
     if name == "subset" { return prog_subset(); }
+    if name == "compute" { return prog_compute(); }
     prog_instanced()
 }
 
@@ -78,7 +79,7 @@ fn strOf(view List<u8> b) : str {
 fn TestShaderOutputsValidate(ref t.T tt) {
     let spirvVal = h.lookPath("spirv-val");
     let glslang = h.lookPath("glslangValidator");
-    for name in ["builtins", "instanced", "subset"] {
+    for name in ["builtins", "instanced", "subset", "compute"] {
         var st = t.newT("{tt.name}/{name}");
         validate(ref st, name, spirvVal, glslang);
         for e in st.errors { ref tt.errorf("{st.name}: {e}"); }
@@ -98,15 +99,18 @@ fn validate(ref t.T tt, view str name, view str spirvVal, view str glslang) {
         if o.spirv.len() < 20 || o.spirv[0] != u8(3) || o.spirv[1] != u8(2) || o.spirv[2] != u8(35) || o.spirv[3] != u8(7) {
             ref tt.errorf("{m.name}: not a SPIR-V module");
         }
-        checkMSL(ref tt, m, o.msl);
-        if !o.hlsl.contains("{m.entryName()}(") { ref tt.errorf("{m.name}: HLSL has no entry point {m.entryName()}"); }
+        // a stage a backend can't run has a stub there saying why
+        let mslStub = o.msl.contains("#error ");
+        let hlslStub = o.hlsl.contains("#error ");
+        if !mslStub { checkMSL(ref tt, m, o.msl); }
+        if !hlslStub && !o.hlsl.contains("{m.entryName()}(") { ref tt.errorf("{m.name}: HLSL has no entry point {m.entryName()}"); }
         let spv = "{dir}/{m.name}.spv";
         h.writeFile(spv, strOf(o.spirv));
         if spirvVal != "" {
             let r = h.runArgv([spirvVal, "--target-env", "vulkan1.1", spv]);
             if !r.ok || r.code != 0 { ref tt.errorf("{m.name}: spirv-val: exit {r.code}\n{r.out}{r.err}"); }
         }
-        if glslang != "" {
+        if glslang != "" && !hlslStub {
             let hl = "{dir}/{m.name}.hlsl";
             h.writeFile(hl, o.hlsl);
             let r = h.runArgv([glslang, "-D", "-V", "-S", stageFlag(m.stage), "-e", m.entryName(), "-o", "{dir}/{m.name}.hlsl.spv", hl]);
@@ -367,5 +371,23 @@ fn instVs(Corner c, @instance Inst i) : Out \{
 \}
 @fragment
 fn instFs(Out o) : vec4 \{ (o.flags & 1u32) != 0u32 ? o.color : vec4(o.color.xyz, 1.0) \}
+fn main() \{\}"
+}
+
+// prog_compute: workgroup memory and barriers, in SPIR-V, HLSL and MSL.
+fn prog_compute() : str {
+    "struct P \{ i32 n; u32 pad0; u32 pad1; u32 pad2; \}
+fn tileSum(MutSlice<f32> t, i32 i) : f32 \{ t[int(i)] + t[int(i) + 1] \}
+@compute(64)
+fn shared(@localIndex i32 li, @uniform P p, Slice<f32> xs, MutSlice<f32> out, @workgroup(64) MutSlice<f32> t, @workgroup(4) MutSlice<u32> c, @workgroup(8) MutSlice<vec4> v) \{
+    t[int(li)] = int(li) < int(p.n) ? xs[int(li)] : 0.0;
+    if li == 0 \{ c[0] = 0u32; v[0] = vec4(1.0); \}
+    workgroupBarrier();
+    let k = c.atomicAdd(0, 1u32);
+    storageBarrier();
+    workgroupMemoryBarrier();
+    storageMemoryBarrier();
+    if li < 63 \{ out[int(li)] = tileSum(t, li) + f32(k) + v[0].x; \}
+\}
 fn main() \{\}"
 }

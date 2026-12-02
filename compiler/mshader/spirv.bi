@@ -115,6 +115,8 @@ const OP_NOT = 200;
 const OP_DPDX = 207;
 const OP_DPDY = 208;
 const OP_FWIDTH = 209;
+const OP_CONTROLBARRIER = 224;
+const OP_MEMORYBARRIER = 225;
 const OP_ATOMICIADD = 234;
 const OP_PHI = 245;
 const OP_LOOPMERGE = 246;
@@ -131,6 +133,7 @@ const SC_UNIFORMCONSTANT = 0;
 const SC_INPUT = 1;
 const SC_UNIFORM = 2;
 const SC_OUTPUT = 3;
+const SC_WORKGROUP = 4;
 const SC_FUNCTION = 7;
 const SC_IMAGE = 11;
 const SC_STORAGEBUFFER = 12;
@@ -751,7 +754,7 @@ fn entryInputs(ref Spv s) {
                 ref parts.push(value(ref s, OP_LOAD, s.h.fdType[f], l1(g)));
             }
             initParam(ref s, v, value(ref s, OP_COMPOSITECONSTRUCT, vt, parts));
-        } else if (k == sir.P_UNIFORM || k == sir.P_STORAGE) && s.stageIdx.get(v) >= 0 {
+        } else if (k == sir.P_UNIFORM || k == sir.P_STORAGE || k == sir.P_WORKGROUP) && s.stageIdx.get(v) >= 0 {
             setPtr(ref s, v, s.stagePtr[s.stageIdx.get(v)]);
         } else if k == sir.P_UNIFORM {
             let lt = layoutTyp(ref s, vt);
@@ -878,6 +881,13 @@ fn stageGlobals(ref Spv s) {
             bind(ref s, g, pi);
             ref s.stageIdx.put(v, s.stagePtr.len());
             ref s.stagePtr.push(sp(g, SC_STORAGEBUFFER, vt, false));
+        } else if k == sir.P_WORKGROUP {
+            // an array of the logical type in Workgroup storage (no explicit layout there)
+            let at = ref s.h.arr(s.h.tElem[vt], s.h.tN[vt], s.h.tStride[vt]);
+            let tt = typ(ref s, at);
+            let g = global(ref s, tt, SC_WORKGROUP, sir.sanitize(s.h.vName[v]));
+            ref s.stageIdx.put(v, s.stagePtr.len());
+            ref s.stagePtr.push(sp(g, SC_WORKGROUP, vt, false));
         }
         pi += 1;
     }
@@ -1090,6 +1100,12 @@ fn place(ref Spv s, int e) : SpvPtr {
         }
         let b = s.ptrs[bi];
         let el = ref s.h.exprType(e);
+        if b.sc == SC_WORKGROUP {
+            let pt = ptrType(ref s, SC_WORKGROUP, typ(ref s, el));
+            let ix = expr(ref s, s.h.eY[e]);
+            let i = valueT(ref s, OP_ACCESSCHAIN, pt, l2(b.id, ix));
+            return sp(i, SC_WORKGROUP, el, false);
+        }
         let lt = layoutTyp(ref s, el);
         let pt = ptrType(ref s, SC_STORAGEBUFFER, lt);
         let z = constInt(ref s, sir.TINT, 0);
@@ -1411,6 +1427,7 @@ fn glslOf(int b) : int {
 
 fn builtin(ref Spv s, int e) : int {
     let op = s.h.eI[e];
+    if op >= sir.B_WGBARRIER && op <= sir.B_STORAGEMEMBARRIER { return barrier(ref s, op); }
     if op == sir.B_SAMPLE || op == sir.B_SAMPLELEVEL || op == sir.B_LOAD || op == sir.B_TEXSIZE || op == sir.B_SAMPLECMP || op == sir.B_SAMPLECMPLZ {
         return texture(ref s, e);
     }
@@ -1419,6 +1436,12 @@ fn builtin(ref Spv s, int e) : int {
         // a pointer to the storage buffer's element
         let p = place(ref s, s.h.eArgs[e][0]);
         let v = expr(ref s, s.h.eArgs[e][1]);
+        if p.sc == SC_WORKGROUP {
+            // workgroup memory: atomic within the workgroup
+            let scope = constInt(ref s, sir.TUINT, 2);
+            let sem = constInt(ref s, sir.TUINT, 0);
+            return value(ref s, OP_ATOMICIADD, s.h.eT[e], l4(p.id, scope, sem, v));
+        }
         return atomicAdd(ref s, s.h.eT[e], p.id, v);
     }
     let as = s.h.eArgs[e];
@@ -1557,4 +1580,22 @@ fn texture(ref Spv s, int e) : int {
     var lod = constFloat(ref s, 0.0);
     if op == sir.B_SAMPLELEVEL { lod = expr(ref s, as[next]); }
     value(ref s, OP_IMAGESAMPLEEXPLICIT, t, l4(si, uv, 2, lod))
+}
+
+// barrier emits a control barrier (all invocations of the workgroup wait)
+// or a memory barrier, over workgroup memory, or storage buffers and
+// workgroup memory.
+fn barrier(ref Spv s, int op) : int {
+    let wg = constInt(ref s, sir.TUINT, 2);       // Workgroup
+    let dev = constInt(ref s, sir.TUINT, 1);      // Device
+    if op == sir.B_WGBARRIER {
+        emit(ref s, OP_CONTROLBARRIER, l3(wg, wg, constInt(ref s, sir.TUINT, 264)));          // AcquireRelease | WorkgroupMemory
+    } else if op == sir.B_STORAGEBARRIER {
+        emit(ref s, OP_CONTROLBARRIER, l3(wg, dev, constInt(ref s, sir.TUINT, 328)));         // and UniformMemory
+    } else if op == sir.B_WGMEMBARRIER {
+        emit(ref s, OP_MEMORYBARRIER, l2(wg, constInt(ref s, sir.TUINT, 264)));
+    } else {
+        emit(ref s, OP_MEMORYBARRIER, l2(dev, constInt(ref s, sir.TUINT, 328)));
+    }
+    0
 }

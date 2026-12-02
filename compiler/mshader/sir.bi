@@ -142,10 +142,19 @@ const B_IMGSTORE = 45;      // StorageImage2D.store(image, ivec2, texel): void
 const B_IMGSIZE = 46;       // StorageImage2D.size(image)
 const B_IMGATOMICADD = 47;  // StorageImage2D.atomicAdd(image, ivec2, v): the texel before
 const B_BUFATOMICADD = 48;  // MutSlice.atomicAdd(element, v): args are a BufElem place and v; the element before
+// barriers (void): control and workgroup memory, control and storage
+// (and workgroup) memory, then the memory-only ones
+const B_WGBARRIER = 49;
+const B_STORAGEBARRIER = 50;
+const B_WGMEMBARRIER = 51;
+const B_STORAGEMEMBARRIER = 52;
 
-// hasEffect reports whether a built-in writes memory: it is evaluated
-// where it is written, once, even when its value is unused.
-fn hasEffect(int b) : bool { b == B_IMGSTORE || b == B_IMGATOMICADD || b == B_BUFATOMICADD }
+// hasEffect reports whether a built-in writes memory or waits for other
+// invocations: it is evaluated where it is written, once, even when its
+// value is unused.
+fn hasEffect(int b) : bool {
+    b == B_IMGSTORE || b == B_IMGATOMICADD || b == B_BUFATOMICADD || (b >= B_WGBARRIER && b <= B_STORAGEMEMBARRIER)
+}
 
 fn builtinName(int b) : str {
     match b {
@@ -156,7 +165,8 @@ fn builtinName(int b) : str {
         30 => "normalize", 31 => "reflect", 32 => "transpose", 33 => "sample", 34 => "sampleLevel", 35 => "load",
         36 => "textureSize", 37 => "ddx", 38 => "ddy", 39 => "fwidth", 40 => "all", 41 => "any", 42 => "sampleCompare",
         43 => "sampleCompareLevelZero", 44 => "imageLoad", 45 => "imageStore", 46 => "imageSize", 47 => "imageAtomicAdd",
-        _ => "atomicAdd",
+        48 => "atomicAdd", 49 => "workgroupBarrier", 50 => "storageBarrier", 51 => "workgroupMemoryBarrier",
+        _ => "storageMemoryBarrier",
     }
 }
 
@@ -169,6 +179,7 @@ const P_SAMPLER = 4;
 const P_STORAGE = 5;
 const P_BUILTIN = 6;
 const P_IMAGE = 7;       // a StorageImage2D<T>
+const P_WORKGROUP = 8;   // @workgroup(n) MutSlice<T>: n elements shared by the workgroup (no binding)
 
 // system values
 const BV_VERTEXINDEX = 0;
@@ -209,6 +220,7 @@ struct Sh {
     List<int> tN;           // vector, matrix or array size
     List<int> tStride;      // array or buffer stride
     List<bool> tRO;         // read-only buffer
+    List<bool> tWG;         // a workgroup buffer (tN elements) rather than a storage buffer
     List<str> tName;        // struct
     List<List<int>> tFields;
     List<int> tSize;
@@ -261,6 +273,7 @@ struct Sh {
         ref self.tN.push(0);
         ref self.tStride.push(0);
         ref self.tRO.push(false);
+        ref self.tWG.push(false);
         ref self.tName.push("");
         ref self.tFields.push(List<int>());
         ref self.tSize.push(0);
@@ -328,6 +341,14 @@ struct Sh {
         t
     }
 
+    // wgBuffer is a workgroup buffer of n elements: a @workgroup(n) MutSlice<T>.
+    fn wgBuffer(ref self, int elem, int stride, int n) : int {
+        let t = ref self.newBuffer(elem, stride, false);
+        self.tWG[t] = true;
+        self.tN[t] = n;
+        t
+    }
+
     fn addField(ref self, int st, str name, int t, int offset, int format) : int {
         let f = self.fdName.len();
         ref self.fdName.push(name);
@@ -366,6 +387,9 @@ struct Sh {
         let k = self.tKind[t];
         k == TK_TEXTURE || k == TK_SAMPLER || k == TK_BUFFER || k == TK_IMAGE
     }
+
+    // isWG reports whether t is a workgroup buffer.
+    fn isWG(view self, int t) : bool { self.tKind[t] == TK_BUFFER && self.tWG[t] }
 
     // scalarOf returns the scalar type (or element scalar of a vector) of
     // t, or -1.
@@ -611,6 +635,7 @@ fn scalarStr(int k) : str {
 fn newSh() : Sh {
     var s = Sh {
         tKind: List<int>(), tSc: List<int>(), tElem: List<int>(), tN: List<int>(), tStride: List<int>(), tRO: List<bool>(),
+        tWG: List<bool>(),
         tName: List<str>(), tFields: List<List<int>>(), tSize: List<int>(), tAlign: List<int>(),
         vecs: util.IntMap.new(), arrays: util.StrMap.new(),
         fdName: List<str>(), fdType: List<int>(), fdOffset: List<int>(), fdPosition: List<bool>(), fdDepth: List<bool>(),
@@ -667,6 +692,7 @@ struct Module {
     int wg0;
     int wg1;
     int wg2;
+    int wgBytes;            // the bytes of its @workgroup buffers
     List<int> funcs;
     int main;
     // entry parameters
@@ -722,7 +748,7 @@ struct Module {
 
 fn newModule(int stage, str name, int w0, int w1, int w2) : Module {
     Module {
-        stage: stage, name: name, wg0: w0, wg1: w1, wg2: w2, funcs: List<int>(), main: -1,
+        stage: stage, name: name, wg0: w0, wg1: w1, wg2: w2, wgBytes: 0, funcs: List<int>(), main: -1,
         pKind: List<int>(), pVar: List<int>(), pSlot: List<int>(), pInstance: List<bool>(), pBuiltin: List<int>(), pAlias: List<bool>(),
         bKind: List<int>(), bSlot: List<int>(), bSize: List<int>(), bSet: List<int>(), bBinding: List<int>(),
         bMetal: List<int>(), bHLSL: List<int>(), out: TVOID,

@@ -167,7 +167,7 @@ fn tests() : List<str> {
             "TestStaticArchive", "TestStaticLinkFlag", "TestStaticNotPIC", "TestStaticWindowsUndefinedCxx", "TestOpenH264",
             "TestDebugInfoELF", "TestNoDebugInfoByDefault", "TestDebugInfoARM64", "TestDebugInfoMachO",
             "TestDebugInfoPDB", "TestDebugLLDB", "TestDebugGDB",
-            "TestComputeShaderGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestGfxMoreGPU", "TestGfxEngineGPU", "TestUIFrameGPU", "TestUIDrawGPU",
+            "TestComputeShaderGPU", "TestWorkgroupGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestGfxMoreGPU", "TestGfxEngineGPU", "TestUIFrameGPU", "TestUIDrawGPU",
             "TestSelfHost", "TestSelfHostExpectations",
             "TestSqliteNoLib", "TestSqliteCrossBuilds", "TestSqliteBundled",
             "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages",
@@ -217,6 +217,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestDebugLLDB" { rt_debug.testDebugLLDB(ref c, ref t); }
     else if name == "TestDebugGDB" { rt_debug.testDebugGDB(ref c, ref t); }
     else if name == "TestComputeShaderGPU" { rt_gpu.testComputeShaderGPU(ref c, ref t); }
+    else if name == "TestWorkgroupGPU" { rt_gpu.testWorkgroupGPU(ref c, ref t); }
     else if name == "TestDrawShadersGPU" { rt_gpu.testDrawShadersGPU(ref c, ref t); }
     else if name == "TestGfxDrawGPU" { rt_gpu.testGfxDrawGPU(ref c, ref t); }
     else if name == "TestGfxMoreGPU" { rt_gpu.testGfxMoreGPU(ref c, ref t); }

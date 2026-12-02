@@ -1,6 +1,6 @@
 ---
 name: bismuth
-description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
+description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen), write GPU shaders (@vertex, @fragment, @compute with workgroup memory), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
 ---
 
 # Bismuth
@@ -652,6 +652,37 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
   (`Slice<T>`) are read in place, also in helpers the stage passes them to
   as they are (`walk(u, k)`, `sum(words, k)`): no copy per pixel. A local
   `var [16]vec4 r;` starts zeroed.
+- Compute stages (docs/shaders.md §2, Compute): `@workgroup(n) MutSlice<T>`
+  parameters are memory the workgroup shares (no binding);
+  `workgroupBarrier()` waits for the workgroup. On the CPU a stage with
+  barriers runs under `cpuDispatch(groups, size, inv => ...)`, never by
+  calling it per invocation.
+
+```bismuth
+@compute(64)
+fn sums(@localIndex i32 li, @groupId ivec3 gid, Slice<f32> xs, MutSlice<f32> out, @workgroup(64) MutSlice<f32> part) {
+    part[int(li)] = xs[int(gid.x) * 64 + int(li)];
+    workgroupBarrier();
+    if li == 0 {
+        var t = 0.0;
+        for k in 0..64 { t += part[k]; }
+        out[int(gid.x)] = t;
+    }
+}
+
+fn main() {
+    var List<f32> xs = [];
+    for i in 0..128 { ref xs.push(f32(i)); }
+    var List<f32> out = [0.0, 0.0];
+    var List<f32> part = [];
+    for i in 0..64 { ref part.push(0.0); }
+    let x = xs.asSlice();
+    var o = out.asMutSlice();
+    var p = part.asMutSlice();
+    cpuDispatch(ivec3(2, 1, 1), ivec3(64, 1, 1), inv => sums(inv.localIndex, inv.groupId, x, o, p));
+    print("{out}");     // [2016.0, 6112.0]
+}
+```
 - `core.includeStr("file.txt")` is a file's text, read at compile time
   (path relative to the source file); it can initialise a `const`.
 - Attributes: `@ts` (TypeScript declarations), `@serde(...)` (JSON/YAML
