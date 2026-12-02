@@ -130,7 +130,10 @@ fn main() {
         let maybe = rt.begin(ref c, name);
         if maybe == null { continue; }
         var t = maybe;
+        // one runner's GPU tests at a time on a host (#690)
+        let lock = name.endsWith("GPU") ? unsafe { rt_sys.gpuLock() } : i32(-1);
         dispatch(name, ref c, ref t);
+        unsafe { rt_sys.gpuUnlock(lock); }
         rt.end(ref c, ref t);
     }
     rt.removeAll(c.tmpRoot);
