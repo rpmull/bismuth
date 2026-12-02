@@ -40,6 +40,26 @@ fn quadPositions(@globalId ivec3 id, MutSlice<vec4> out) {
     out[i] = vec4(xs[i], ys[i], 0.5, 1.0);
 }
 
+// Column says which quad quadColumn writes.
+struct Column {
+    u32 quad;
+    u32 pad0;
+    u32 pad1;
+    u32 pad2;
+}
+
+// quadColumn writes quad c.quad's six corners (vertices c.quad * 6 on) as
+// a quarter-wide column: clip x -1 + quad * 0.5 .. -0.5 + quad * 0.5.
+@compute(8)
+fn quadColumn(@globalId ivec3 id, @uniform Column c, MutSlice<vec4> out) {
+    let i = int(id.x);
+    if i >= 6 { return; }
+    let x0 = -1.0 + f32(int(c.quad)) * 0.5;
+    let xs = [0.0, 0.5, 0.5, 0.0, 0.5, 0.0];
+    let ys = [-1.0, -1.0, 1.0, -1.0, 1.0, 1.0];
+    out[int(c.quad) * 6 + i] = vec4(x0 + xs[i], ys[i], 0.5, 1.0);
+}
+
 // PosVertex is quadPositions' element as a vertex.
 struct PosVertex {
     vec4 pos;
@@ -240,6 +260,64 @@ fn computeChecks(gfx.Device dev) {
     check(pixel(px2, 8, 6, 4) == [0, 255, 255, 255] && pixel(px2, 8, 1, 4)[3] == 0, "a draw reads a vertex buffer (BufferDesc.storage) a compute pass wrote");
     let vbytes = dev.readBuffer(svb).expect("readBuffer");
     check(vbytes.len() == 100 && near(f32At(vbytes, 4), 1.0) && near(f32At(vbytes, 5), -1.0), "readBuffer of a vertex buffer a compute pass wrote");
+
+    // several dispatches in one pass write different ranges of one such
+    // buffer, through two bindings; the fourth quad is the buffer's data,
+    // which no dispatch writes (Direct3D 11 copies the buffer once, at the
+    // pass's end)
+    var List<vec4> init = [];
+    for k in 0..24 { ref init.push(vec4(0.0, 0.0, 0.5, 1.0)); }
+    let xs = [0.0, 0.5, 0.5, 0.0, 0.5, 0.0];
+    let ys = [-1.0, -1.0, 1.0, -1.0, 1.0, 1.0];
+    for k in 0..6 { init[18 + k] = vec4(0.5 + xs[k], ys[k], 0.5, 1.0); }
+    var ibytes = gfx.bytes(init).toList();
+    for k in 0..4 { ref ibytes.push(0); }
+    let cvb = dev.buffer({ usage: .Vertex, data: ibytes.asSlice(), storage: true }).expect("vertex buffer with storage");
+    let cs1 = dev.bindings({ storage: [cvb] }).expect("bindings");
+    let cs2 = dev.bindings({ storage: [cvb] }).expect("bindings");
+    let cvbv = dev.bindings({ vertex: [cvb] }).expect("bindings");
+    let col = dev.computePipeline({ compute: core.shader(quadColumn) }).expect("compute pipeline");
+    let rt3 = target(dev, 8, 8);
+    dev.beginCompute();
+    enc = dev.encoder();
+    ref enc.setPipeline(col);
+    ref enc.setBindings(cs1);
+    ref enc.setUniforms(0, Column { quad: 0, pad0: 0, pad1: 0, pad2: 0 });
+    ref enc.dispatch(1);
+    ref enc.setUniforms(0, Column { quad: 1, pad0: 0, pad1: 0, pad2: 0 });
+    ref enc.dispatch(1);
+    ref enc.setBindings(cs2);
+    ref enc.setUniforms(0, Column { quad: 2, pad0: 0, pad1: 0, pad2: 0 });
+    ref enc.dispatch(1);
+    dev.endPass();
+    dev.beginPass({ color: rt3, clear: gfx.rgba(0.0, 0.0, 0.0, 0.0) });
+    enc = dev.encoder();
+    ref enc.setPipeline(draw);
+    ref enc.setBindings(cvbv);
+    ref enc.draw(0, 24);
+    dev.endPass();
+    dev.commit();
+    let px3 = dev.readImage(rt3).expect("readImage");
+    var cols = true;
+    for x in 0..8 {
+        if pixel(px3, 8, x, 4) != [0, 255, 255, 255] {
+            print("  column pixel {x}: {pixel(px3, 8, x, 4)}");
+            cols = false;
+        }
+    }
+    check(cols, "a draw reads what several dispatches in one pass wrote to one vertex buffer (BufferDesc.storage)");
+    let cbytes = dev.readBuffer(cvb).expect("readBuffer");
+    var cok = cbytes.len() == 24 * 16 + 4;
+    for q in 0..4 {
+        for k in 0..6 {
+            let v = (q * 6 + k) * 4;
+            if cok && (!near(f32At(cbytes, v), -1.0 + f32(q) * 0.5 + xs[k]) || !near(f32At(cbytes, v + 1), ys[k])) {
+                print("  vertex {q * 6 + k}: {f32At(cbytes, v)}, {f32At(cbytes, v + 1)}");
+                cok = false;
+            }
+        }
+    }
+    check(cok, "readBuffer of a vertex buffer several dispatches in one pass wrote");
 }
 
 fn mipChecks(gfx.Device dev) {
