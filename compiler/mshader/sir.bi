@@ -209,7 +209,7 @@ const B_DOT4U8SAT = 78;
 const B_DOT4SU8SAT = 79;
 const B_PACKHALF2 = 80;     // vec2 -> u32 (two f16)
 const B_UNPACKHALF2 = 81;   // u32 -> vec2
-const B_BITCAST = 82;       // the same bits as eT (f16 <-> u16)
+const B_BITCAST = 82;       // the same bits as eT (core.bitcast, f16.fromBits/toBits): f32 <-> i32/u32, f16 <-> u16/i16
 // cooperative matrices: load(element place, stride, layout const),
 // store(matrix, element place, stride, layout const) (void), mulAdd(a, b,
 // c), length, get(m, i), set(m, i, v) (a new matrix), fill(v), scale(m,
@@ -352,6 +352,7 @@ struct Sh {
     List<int> fnRet;
     List<List<int>> fnBody;
     List<bool> fnDiscards;
+    List<bool> fnPrecise;   // @precise: float arithmetic rounded op by op, never contracted or reassociated
 
     fn addType(ref self, int k) : int {
         let id = self.tKind.len();
@@ -729,6 +730,7 @@ struct Sh {
         ref self.fnRet.push(TVOID);
         ref self.fnBody.push(List<int>());
         ref self.fnDiscards.push(false);
+        ref self.fnPrecise.push(false);
         f
     }
 }
@@ -760,6 +762,7 @@ fn newSh() : Sh {
         eZ: List<int>(), eI: List<int>(), eOp: List<str>(), eArgs: List<List<int>>(), eFn: List<int>(),
         sKind: List<int>(), sVar: List<int>(), sX: List<int>(), sY: List<int>(), sL1: List<List<int>>(), sL2: List<List<int>>(),
         fnName: List<str>(), fnParams: List<List<int>>(), fnRet: List<int>(), fnBody: List<List<int>>(), fnDiscards: List<bool>(),
+        fnPrecise: List<bool>(),
     };
     var k = 0;
     while k < 4 {
@@ -883,6 +886,14 @@ fn newModule(int stage, str name, int w0, int w1, int w2) : Module {
         bKind: List<int>(), bSlot: List<int>(), bSize: List<int>(), bSet: List<int>(), bBinding: List<int>(),
         bMetal: List<int>(), bHLSL: List<int>(), out: TVOID,
     }
+}
+
+// isPrecise says whether function f of stage m is precise: f has
+// @precise, or the stage's own function does (a @precise stage makes every
+// function it calls precise).
+fn isPrecise(view Sh h, view Module m, int f) : bool {
+    if f >= 0 && f < h.fnPrecise.len() && h.fnPrecise[f] { return true; }
+    m.main >= 0 && m.main < h.fnPrecise.len() && h.fnPrecise[m.main]
 }
 
 // sanitize turns a Bismuth name into an identifier valid in every output

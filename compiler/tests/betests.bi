@@ -141,6 +141,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestShaderDeterministic");
     ref s.add("TestShaderInterface");
     ref s.add("TestShaderPrecompileHook");
+    ref s.add("TestShaderPrecise");
     ref s.add("TestStdFamilies");
 }
 
@@ -252,6 +253,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestShaderDeterministic" => comp_shader.TestShaderDeterministic(ref tt),
         "TestShaderInterface" => comp_shader.TestShaderInterface(ref tt),
         "TestShaderPrecompileHook" => comp_shader.TestShaderPrecompileHook(ref tt),
+        "TestShaderPrecise" => comp_shader.TestShaderPrecise(ref tt),
         "TestStdFamilies" => comp_stdfamily.TestStdFamilies(ref tt),
         _ => { return false; },
     }

@@ -67,6 +67,7 @@ const OP_CONVERTUTOF = 112;
 const OP_UCONVERT = 113;
 const OP_SCONVERT = 114;
 const OP_FCONVERT = 115;
+const OP_VECTORTIMESSCALAR = 142;
 const OP_MATRIXTIMESSCALAR = 143;
 const OP_BITFIELDSEXTRACT = 202;
 const OP_BITFIELDUEXTRACT = 203;
@@ -182,6 +183,7 @@ const DEC_ARRAYSTRIDE = 6;
 const DEC_MATRIXSTRIDE = 7;
 const DEC_BUILTIN = 11;
 const DEC_FLAT = 14;
+const DEC_NOCONTRACTION = 42;
 const DEC_NONWRITABLE = 24;
 const DEC_LOCATION = 30;
 const DEC_BINDING = 33;
@@ -344,7 +346,7 @@ struct Spv {
     util.StrMap extSet;
     int features;            // FEAT_* bits
     bool noDot;              // packed dot products as plain integer code (no SPV_KHR_integer_dot_product)
-    List<int> coops;         // cooperative mulAdd shapes: m, n, k and the A, B and C scalars, 6 per shape
+    List<int> coops;         // the distinct cooperative mulAdd shapes: m, n, k and the A, B and C scalars, 6 per shape
     util.IntMap sgVars;      // subgroup built-in -> its Input variable
     List<int> header;
     List<int> entry;
@@ -367,6 +369,7 @@ struct Spv {
     bool dead;
     int ret;
     bool main;
+    bool precise;            // @precise: float arithmetic results are NoContraction
     List<int> loopMerge;
     List<int> loopCont;
     util.IntMap varPtr;     // var -> index into ptrs
@@ -389,6 +392,22 @@ fn emitSPIRV(ref sir.Sh h, view sir.Module m, ref str errOut) : List<u8> {
     emitSPIRVWith(ref h, m, false, ref info, ref errOut)
 }
 
+// addCoop adds a cooperative mulAdd shape (6 ints) to coops unless it is
+// listed already: a stage lists each shape it multiplies once, however
+// many calls multiply it.
+fn addCoop(ref List<int> coops, [6]int shape) {
+    var i = 0;
+    while i < coops.len() {
+        var same = true;
+        for k in 0..6 {
+            if coops[i + k] != shape[k] { same = false; }
+        }
+        if same { return; }
+        i += 6;
+    }
+    for v in shape { ref coops.push(v); }
+}
+
 // SpvInfo is what emitting a module found: the features it needs and the
 // cooperative matrix shapes it multiplies.
 struct SpvInfo {
@@ -404,7 +423,7 @@ fn emitSPIRVWith(ref sir.Sh h, view sir.Module m, bool noDot, ref SpvInfo info, 
         coops: List<int>(), sgVars: util.IntMap.new(), header: List<int>(), entry: List<int>(), modes: List<int>(), debug: List<int>(),
         annot: List<int>(), types: List<int>(), funcs: List<int>(), glsl: 0, typeIDs: util.StrMap.new(), consts: util.StrMap.new(),
         funcIDs: util.IntMap.new(), ifaces: List<int>(), capSet: util.IntMap.new(), blocks: util.IntMap.new(),
-        code: List<int>(), vars: List<int>(), cur: 0, dead: false, ret: sir.TVOID, main: false, loopMerge: List<int>(),
+        code: List<int>(), vars: List<int>(), cur: 0, dead: false, ret: sir.TVOID, main: false, precise: false, loopMerge: List<int>(),
         loopCont: List<int>(), varPtr: util.IntMap.new(), ptrs: List<SpvPtr>(), stageIdx: util.IntMap.new(), stagePtr: List<SpvPtr>(),
         outVars: List<int>(), posOut: 0,
         depthReplacing: false, err: "",
@@ -735,13 +754,25 @@ fn value(ref Spv s, int code, int t, view List<int> args) : int {
     let i = id(ref s);
     let tt = typ(ref s, t);
     emit(ref s, code, cat(l2(tt, i), args));
+    noContraction(ref s, code, i);
     i
 }
 
 fn valueT(ref Spv s, int code, int tid, view List<int> args) : int {
     let i = id(ref s);
     emit(ref s, code, cat(l2(tid, i), args));
+    noContraction(ref s, code, i);
     i
+}
+
+// noContraction decorates a float arithmetic result of a @precise function
+// NoContraction, so the driver rounds it on its own: no fused multiply-add,
+// no reassociation.
+fn noContraction(ref Spv s, int code, int i) {
+    if !s.precise { return; }
+    let arith = code == OP_FADD || code == OP_FSUB || code == OP_FMUL || code == OP_FDIV || code == OP_FREM ||
+        code == OP_VECTORTIMESSCALAR || code == OP_MATRIXTIMESSCALAR || code == OP_MATRIXTIMESVECTOR || code == OP_MATRIXTIMESMATRIX || code == OP_DOT;
+    if arith { decorate(ref s, i, DEC_NOCONTRACTION, List<int>()); }
 }
 
 fn label(ref Spv s, int i) {
@@ -777,6 +808,7 @@ fn function(ref Spv s, int f, bool main) {
     s.dead = false;
     s.ret = s.h.fnRet[f];
     s.main = main;
+    s.precise = sir.isPrecise(s.h, s.m, f);
     s.loopMerge = List<int>();
     s.loopCont = List<int>();
     s.varPtr = util.IntMap.new();
@@ -1975,7 +2007,7 @@ fn coopOp(ref Spv s, int e) : int {
         if sir.scSigned(s.h.tElem[at]) { ops = ops | 1; }
         if sir.scSigned(s.h.tElem[bt]) { ops = ops | 2; }
         if sir.scSigned(s.h.tElem[t]) { ops = ops | 12; }
-        ref s.coops.append([s.h.tN[t], s.h.tStride[t], s.h.tStride[at], s.h.tElem[at], s.h.tElem[bt], s.h.tElem[t]]);
+        addCoop(ref s.coops, [s.h.tN[t], s.h.tStride[t], s.h.tStride[at], s.h.tElem[at], s.h.tElem[bt], s.h.tElem[t]]);
         var w = l3(args[0], args[1], args[2]);
         if ops != 0 { ref w.push(ops); }
         return value(ref s, OP_COOPMULADD, t, w);
