@@ -14,7 +14,7 @@ struct Count { u32 n; u32 pad0; u32 pad1; u32 pad2; }
 // subgroup sums (part holds one per subgroup).
 @compute(64)
 fn wgSum(@localIndex i32 li, @groupId ivec3 gid, @uniform Count c, Slice<i32> xs, MutSlice<i32> sums,
-         @workgroup(64) MutSlice<i32> part) {
+    @workgroup(64) MutSlice<i32> part) {
     let i = int(gid.x) * 64 + int(li);
     part[int(li)] = i < int(c.n) ? xs[i] : 0;
     workgroupBarrier();
@@ -29,7 +29,7 @@ fn wgSum(@localIndex i32 li, @groupId ivec3 gid, @uniform Count c, Slice<i32> xs
 
 @compute(64)
 fn sgSum(@localIndex i32 li, @groupId ivec3 gid, @uniform Count c, Slice<i32> xs, MutSlice<i32> sums,
-         @workgroup(64) MutSlice<i32> part) {
+    @workgroup(64) MutSlice<i32> part) {
     let i = int(gid.x) * 64 + int(li);
     let s = subgroupAdd(i < int(c.n) ? xs[i] : 0);
     if subgroupElect() { part[int(subgroupId())] = s; }

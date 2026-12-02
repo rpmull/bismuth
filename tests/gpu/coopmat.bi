@@ -27,7 +27,7 @@ type IntAcc = CoopMatAcc<i32, [16][16]i32>;
 // memory, column-major, to load from there too.
 @compute(32, subgroupSize: 32)
 fn gemmF16(@localIndex i32 li, @groupId ivec3 gid, @uniform Dims d, Slice<f16> a, Slice<f16> b, MutSlice<f32> c,
-           @workgroup(256) MutSlice<f16> tb) {
+    @workgroup(256) MutSlice<f16> tb) {
     let row = int(gid.y) * 16;
     let col = int(gid.x) * 16;
     let n = int(d.n);

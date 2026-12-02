@@ -2082,8 +2082,8 @@ fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
         if b == "core.simdFNeg" { return simdOut(ref L, call, ref L.emit1(ir.OP_FNEG, vt, x)); }
         let y = simdVal(ref L, call, 1);
         let op = if b == "core.simdFAdd" { ir.OP_FADD } else if b == "core.simdFSub" { ir.OP_FSUB }
-            else if b == "core.simdFMul" { ir.OP_FMUL } else if b == "core.simdFDiv" { ir.OP_FDIV }
-            else if b == "core.simdFMin" { ir.OP_FMIN } else { ir.OP_FMAX };
+        else if b == "core.simdFMul" { ir.OP_FMUL } else if b == "core.simdFDiv" { ir.OP_FDIV }
+        else if b == "core.simdFMin" { ir.OP_FMIN } else { ir.OP_FMAX };
         return simdOut(ref L, call, ref L.emit2(op, vt, x, y));
     }
     // a cast keeps the bits: the vector goes to a struct of the new type

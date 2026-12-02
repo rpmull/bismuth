@@ -70,7 +70,7 @@ priv fn opaque(vec3 c) : vec4 { vec4(c.x, c.y, c.z, 1.0) }
 // toRgba8 is a 0-to-1 colour as 8-bit channels.
 fn toRgba8(vec4 c) : Rgba8 {
     rgba(int((c.x.clampTo(0.0, 1.0) * 255.0).round()), int((c.y.clampTo(0.0, 1.0) * 255.0).round()),
-         int((c.z.clampTo(0.0, 1.0) * 255.0).round()), int((c.w.clampTo(0.0, 1.0) * 255.0).round()))
+        int((c.z.clampTo(0.0, 1.0) * 255.0).round()), int((c.w.clampTo(0.0, 1.0) * 255.0).round()))
 }
 
 // colorHex writes a colour as "#RRGGBB", or "#RRGGBBAA" with alpha.
