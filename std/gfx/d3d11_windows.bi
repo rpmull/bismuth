@@ -17,8 +17,12 @@
 // when the buffer is made: a storage buffer's D3D11 buffer is made when a
 // pass first binds it, with that binding's stride (its data waits in
 // memory until then), and binding it with another stride later panics.
-// Structured buffers cannot be vertex or index buffers here, so
-// BufferDesc.storage is refused. Mip levels come from GenerateMips, MSAA
+// Structured buffers cannot be vertex or index buffers, so a vertex or
+// index buffer made with BufferDesc.storage is two here: the structured
+// buffer shaders read and write (made on its first bind, as a Storage
+// buffer's, its size rounded up to whole elements) and a DEFAULT vertex
+// or index buffer draws read, which each dispatch that writes the
+// structured one copies it into, and update() writes as well. Mip levels come from GenerateMips, MSAA
 // targets are resolved with ResolveSubresource at the pass's end, and
 // depth images are R32_TYPELESS, so that they can be sampled as R32_FLOAT.
 //
@@ -57,6 +61,8 @@ struct D3D11 {
     [2]bool timed;
     [2]**u8 occQueries;    // occlusion queries: MAX_QUERY_BEGINS per frame in flight, each made on its first begin
     [2]QueryUses occ;      // each frame slot's begins
+    [16]*u8 written;       // the D3D11Bufs of BufferDesc.storage buffers the bound compute bindings write
+    int nwritten;
 }
 
 // D3D11Buf is a buffer. A storage buffer's buf is made on its first bind
@@ -69,6 +75,13 @@ struct D3D11Buf {
     *u8 srv;             // its structured views
     *u8 uav;
     *u8 args;            // an indirect buffer's arguments, copied here before each indirect draw (RESOURCE_MISC_DRAWINDIRECT_ARGS)
+    *u8 ia;              // a BufferDesc.storage vertex or index buffer's: the buffer draws read (buf is its structured buffer)
+}
+
+// d3dIa is the D3D11 buffer draws read of a vertex or index buffer.
+fn d3dIa(*u8 be) : *u8 unsafe {
+    let x = mem.cast<D3D11Buf>(be);
+    mem.isNull(x[0].ia) ? x[0].buf : x[0].ia
 }
 
 struct D3D11Img {
@@ -337,7 +350,25 @@ fn d3dDropTarget(*D3D11 d) unsafe {
 
 fn d3dBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError unsafe {
     let d = d3d11State(s);
-    if o.storage { return GfxError.Unavailable("D3D11 cannot bind a vertex or index buffer as a storage buffer (BufferDesc.storage): use a Storage buffer, or Vulkan or D3D12"); }
+    if o.storage {
+        // the structured buffer waits for its first bind (as a Storage
+        // buffer's); the vertex or index buffer is made now
+        let x = mem.cast<D3D11Buf>(calloc(1, sizeof(D3D11Buf)));
+        x[0].size = o.size;
+        x[0].data = calloc(o.size, 1);
+        mem.copy(x[0].data, data.data(), data.len());
+        match d3dIaBuffer(d, o.usage, o.size, x[0].data) {
+            Ok(b) => { x[0].ia = b; },
+            Err(e) => {
+                free(x[0].data);
+                free(mem.cast<u8>(x));
+                return e;
+            },
+        }
+        o.be = mem.cast<u8>(x);
+        if o.dynamic && data.len() > 0 { o.frameUpdated = s[0].frame; }
+        return;
+    }
     if o.usage == BufferUsage.Storage {
         // made on its first bind, with the binding's stride
         let x = mem.cast<D3D11Buf>(calloc(1, sizeof(D3D11Buf)));
@@ -373,10 +404,47 @@ fn d3dBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError uns
     if o.dynamic && data.len() > 0 { o.frameUpdated = s[0].frame; }
 }
 
+// d3dIaBuffer makes a BufferDesc.storage buffer's vertex or index buffer
+// (DEFAULT: copies and UpdateSubresource write it) of size bytes from init.
+fn d3dIaBuffer(*D3D11 d, BufferUsage u, int size, *u8 init) : *u8 ! GfxError unsafe {
+    var desc = d3d11.BufferDesc {
+        byteWidth: u32.wrap(size), usage: u32(d3d11.USAGE_DEFAULT),
+        bindFlags: u32(u == BufferUsage.Vertex ? d3d11.BIND_VERTEX_BUFFER : d3d11.BIND_INDEX_BUFFER),
+        cpuAccessFlags: 0, miscFlags: 0, structureByteStride: 0,
+    };
+    var sd = d3d11.SubresourceData { sysMem: init, sysMemPitch: 0, sysMemSlicePitch: 0 };
+    var b = mem.null<u8>();
+    let d3d11.CreateBufferFn cb = com(d[0].device, d3d11.ID3D11DEVICE_CREATEBUFFER);
+    let h = cb(d[0].device, mem.addr(desc), mem.addr(sd), mem.addr(b));
+    if h < 0 { return GfxError.Failed("CreateBuffer ({u} buffer with storage, {size} bytes) failed ({hr(h)})"); }
+    b
+}
+
+// d3dCopyWritten copies the structured buffers of the BufferDesc.storage
+// buffers the bound compute bindings write into the buffers draws read
+// (d3dStorage made them the same size).
+fn d3dCopyWritten(*D3D11 d) unsafe {
+    if d[0].nwritten == 0 { return; }
+    let d3d11.CopyResourceFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYRESOURCE);
+    for k in 0..d[0].nwritten {
+        let x = mem.cast<D3D11Buf>(d[0].written[k]);
+        cp(d[0].ctx, x[0].ia, x[0].buf);
+    }
+}
+
+// d3dCopyHead copies a buffer's first n bytes into dst (a staging or
+// arguments buffer of n bytes): a BufferDesc.storage buffer's from the
+// buffer draws read, which may be larger.
+fn d3dCopyHead(*D3D11 d, *u8 dst, *BufferObj o, int n) unsafe {
+    var box = d3d11.Box { left: 0, top: 0, front: 0, right: u32.wrap(n), bottom: 1, back: 1 };
+    let d3d11.CopySubresourceRegionFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYSUBRESOURCEREGION);
+    cp(d[0].ctx, dst, 0, 0, 0, 0, d3dIa(o[0].be), 0, mem.addr(box));
+}
+
 fn d3dUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
     let d = d3d11State(s);
     let x = mem.cast<D3D11Buf>(o[0].be);
-    if o[0].usage == BufferUsage.Storage {
+    if o[0].usage == BufferUsage.Storage || o[0].storage {
         if data.len() > x[0].size {
             // a larger buffer, made again on its next bind
             var size = x[0].size * 2;
@@ -386,6 +454,15 @@ fn d3dUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
             x[0].data = calloc(size, 1);
             x[0].size = size;
             o[0].size = size;
+            if o[0].storage {
+                release(x[0].ia);
+                x[0].ia = d3dIaBuffer(d, o[0].usage, size, x[0].data).expect("gfx: growing a D3D11 buffer");
+            }
+        }
+        if o[0].storage {
+            var box = d3d11.Box { left: 0, top: 0, front: 0, right: u32.wrap(data.len()), bottom: 1, back: 1 };
+            let d3d11.UpdateSubresourceFn up = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UPDATESUBRESOURCE);
+            up(d[0].ctx, x[0].ia, 0, mem.addr(box), data.data(), 0, 0);
         }
         if mem.isNull(x[0].buf) {
             mem.copy(x[0].data, data.data(), data.len());
@@ -422,6 +499,7 @@ fn d3dDropBuffer(*DevState s, *BufferObj o) unsafe {
     d3dDropStorage(x);
     release(x[0].buf);
     release(x[0].args);
+    release(x[0].ia);
     if !mem.isNull(x[0].data) { free(x[0].data); }
     free(o[0].be);
 }
@@ -447,8 +525,7 @@ fn d3dArgs(*DevState s, *D3D11 d, *u32 w) : *u8 unsafe {
         let d3d11.UpdateSubresourceFn up = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UPDATESUBRESOURCE);
         up(d[0].ctx, x[0].args, 0, mem.null<d3d11.Box>(), x[0].data, 0, 0);
     } else {
-        let d3d11.CopyResourceFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYRESOURCE);
-        cp(d[0].ctx, x[0].args, x[0].buf);
+        d3dCopyHead(d, x[0].args, o, x[0].size);
     }
     x[0].args
 }
@@ -472,20 +549,36 @@ fn d3dStorage(*DevState s, *D3D11 d, *BufferObj o, int stride, str who) : *D3D11
     if x[0].stride != 0 {
         panic("gfx: {who} reads a storage buffer with {stride}-byte elements; D3D11 made it for {x[0].stride}-byte ones (one element type per storage buffer on D3D11)");
     }
-    if x[0].size % stride != 0 { panic("gfx: a {x[0].size}-byte storage buffer is not a whole number of {who}'s {stride}-byte elements"); }
+    // a vertex or index buffer's size need not be whole elements: its
+    // structured buffer is rounded up (the copy to the buffer draws read
+    // takes its size)
+    if !o[0].storage && x[0].size % stride != 0 { panic("gfx: a {x[0].size}-byte storage buffer is not a whole number of {who}'s {stride}-byte elements"); }
+    let bytes = (x[0].size + stride - 1) / stride * stride;
     let dynamic = o[0].dynamic;
     // DYNAMIC (CPU write) and SHADER_RESOURCE, or DEFAULT with UNORDERED_ACCESS too; BUFFER_STRUCTURED
     var desc = d3d11.BufferDesc {
-        byteWidth: u32.wrap(x[0].size), usage: u32(dynamic ? d3d11.USAGE_DYNAMIC : d3d11.USAGE_DEFAULT),
+        byteWidth: u32.wrap(bytes), usage: u32(dynamic ? d3d11.USAGE_DYNAMIC : d3d11.USAGE_DEFAULT),
         bindFlags: u32(dynamic ? d3d11.BIND_SHADER_RESOURCE : d3d11.BIND_SHADER_RESOURCE | d3d11.BIND_UNORDERED_ACCESS),
         cpuAccessFlags: u32(dynamic ? d3d11.CPU_ACCESS_WRITE : 0), miscFlags: u32(d3d11.RESOURCE_MISC_BUFFER_STRUCTURED), structureByteStride: u32.wrap(stride),
     };
-    var init = d3d11.SubresourceData { sysMem: x[0].data, sysMemPitch: 0, sysMemSlicePitch: 0 };
+    var padded = mem.null<u8>();
+    if bytes != x[0].size {
+        padded = calloc(bytes, 1);
+        mem.copy(padded, x[0].data, x[0].size);
+    }
+    var init = d3d11.SubresourceData { sysMem: mem.isNull(padded) ? x[0].data : padded, sysMemPitch: 0, sysMemSlicePitch: 0 };
     var b = mem.null<u8>();
     let d3d11.CreateBufferFn cb = com(d[0].device, d3d11.ID3D11DEVICE_CREATEBUFFER);
     let h = cb(d[0].device, mem.addr(desc), mem.addr(init), mem.addr(b));
-    if h < 0 { panic("gfx: CreateBuffer (structured, {x[0].size} bytes of {stride}) failed ({hr(h)})"); }
-    let count = u32.wrap(x[0].size / stride);
+    if h < 0 { panic("gfx: CreateBuffer (structured, {bytes} bytes of {stride}) failed ({hr(h)})"); }
+    if !mem.isNull(padded) && !mem.isNull(x[0].ia) {
+        // D3D11 copies a structured buffer in whole elements: the buffer
+        // draws read is made as large (it holds data until a dispatch)
+        release(x[0].ia);
+        x[0].ia = d3dIaBuffer(d, o[0].usage, bytes, padded).expect("gfx: a D3D11 vertex or index buffer with storage");
+    }
+    if !mem.isNull(padded) { free(padded); }
+    let count = u32.wrap(bytes / stride);
     var vd = d3d11.ShaderResourceViewDesc.buffer(0, int(count));
     let d3d11.CreateShaderResourceViewFn sv = com(d[0].device, d3d11.ID3D11DEVICE_CREATESHADERRESOURCEVIEW);
     let h2 = sv(d[0].device, b, mem.addr(vd), mem.addr(x[0].srv));
@@ -524,8 +617,7 @@ fn d3dReadBuffer(*DevState s, *BufferObj o) : List<u8> ! GfxError unsafe {
     let h = cb(d[0].device, mem.addr(desc), mem.null<d3d11.SubresourceData>(), mem.addr(st));
     if h < 0 { return GfxError.Failed("CreateBuffer (staging) failed ({hr(h)})"); }
     defer release(st);
-    let d3d11.CopyResourceFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYRESOURCE);
-    cp(d[0].ctx, st, x[0].buf);
+    d3dCopyHead(d, st, o, x[0].size);
     var m = d3d11.MappedSubresource { data: mem.null<u8>(), rowPitch: 0, depthPitch: 0 };
     let d3d11.MapFn map = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_MAP);
     let r = map(d[0].ctx, st, 0, u32(d3d11.MAP_READ), 0, mem.addr(m));
@@ -819,7 +911,7 @@ fn d3dReadBufferAsync(*DevState s, ref ReadbackObj rb, *BufferObj o, int offset,
     }
     var box = d3d11.Box { left: u32.wrap(offset), top: 0, front: 0, right: u32.wrap(offset + n), bottom: 1, back: 1 };
     let d3d11.CopySubresourceRegionFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYSUBRESOURCEREGION);
-    cp(d[0].ctx, x[0].staging, 0, 0, 0, 0, b[0].buf, 0, mem.addr(box));
+    cp(d[0].ctx, x[0].staging, 0, 0, 0, 0, d3dIa(o[0].be), 0, mem.addr(box));
 }
 
 // d3dReadbackReady maps the staging resource without waiting
@@ -1193,6 +1285,7 @@ fn d3dEnd(*DevState s, *PassRec rec) unsafe {
 fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) unsafe {
     let ctx = d[0].ctx;
     let compute = rec[0].compute;
+    d[0].nwritten = 0;
     let w = rec[0].width;
     let h = rec[0].height;
     let d3d11.RsSetViewportsFn sv = com(ctx, d3d11.ID3D11DEVICECONTEXT_RSSETVIEWPORTS);
@@ -1276,10 +1369,12 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
                 i += 5;
             } else if op == OP_DISPATCH {
                 dispatch(ctx, words[i + 1], words[i + 2], words[i + 3]);
+                d3dCopyWritten(d);
                 i += 4;
             } else if op == OP_DISPATCH_INDIRECT {
                 let d3d11.IndirectFn di = com(ctx, d3d11.ID3D11DEVICECONTEXT_DISPATCHINDIRECT);
                 di(ctx, args, words[i + 2]);
+                d3dCopyWritten(d);
                 i += 3;
             } else if op == OP_DRAW_INDIRECT && (words[i] & 256) == 0 {
                 let d3d11.IndirectFn dr = com(ctx, d3d11.ID3D11DEVICECONTEXT_DRAWINSTANCEDINDIRECT);
@@ -1291,7 +1386,7 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
                     let ib = s[0].buffers.get(bo[0].index.id);
                     if mem.isNull(ib) { panic("gfx: bindings use a destroyed index buffer"); }
                     let d3d11.IaSetIndexBufferFn sib = com(ctx, d3d11.ID3D11DEVICECONTEXT_IASETINDEXBUFFER);
-                    sib(ctx, mem.cast<D3D11Buf>(ib[0].be)[0].buf, p[0].indexFormat, u32.wrap(bo[0].indexOffset));
+                    sib(ctx, d3dIa(ib[0].be), p[0].indexFormat, u32.wrap(bo[0].indexOffset));
                     ibDirty = false;
                 }
                 if op == OP_DRAW_INDIRECT {
@@ -1416,7 +1511,7 @@ fn d3dBindVertexBuffers(*DevState s, *D3D11 d, *D3D11Pipe p, *BindingsObj bo) un
     for k in 0..n {
         let b = s[0].buffers.get(bo[0].vertex[k].id);
         if mem.isNull(b) { panic("gfx: bindings use a destroyed vertex buffer"); }
-        bufs[k] = mem.cast<D3D11Buf>(b[0].be)[0].buf;
+        bufs[k] = d3dIa(b[0].be);
         strides[k] = p[0].strides[k];
         offs[k] = u32.wrap(bo[0].vertexOffsets[k]);
     }
@@ -1434,6 +1529,7 @@ fn d3dBindTextures(*DevState s, *D3D11 d, *PipelineObj po, *BindingsObj bo) unsa
         var [8]*u8 nulls;
         let d3d11.CsSetUnorderedAccessViewsFn su = com(ctx, d3d11.ID3D11DEVICECONTEXT_CSSETUNORDEREDACCESSVIEWS);
         su(ctx, 0, 8, mem.cast<*u8>(mem.addr(nulls)), mem.null<u32>());
+        d[0].nwritten = 0;
     }
     for stage in 0..po[0].stageCount() {
         let code = po[0].stageCode(stage);
@@ -1472,6 +1568,11 @@ fn d3dBindTextures(*DevState s, *D3D11 d, *PipelineObj po, *BindingsObj bo) unsa
                     var uav = x[0].uav;
                     let d3d11.CsSetUnorderedAccessViewsFn su = com(ctx, d3d11.ID3D11DEVICECONTEXT_CSSETUNORDEREDACCESSVIEWS);
                     su(ctx, u32.wrap(b.hlsl), 1, mem.addr(uav), mem.null<u32>());
+                    // a vertex or index buffer: its draws read a copy, made after each dispatch
+                    if !mem.isNull(x[0].ia) && !mem.isNull(uav) && d[0].nwritten < 16 {
+                        d[0].written[d[0].nwritten] = mem.cast<u8>(x);
+                        d[0].nwritten += 1;
+                    }
                 } else {
                     var srv = x[0].srv;
                     let d3d11.SetSlotsFn set = com(ctx, srvSlot);
