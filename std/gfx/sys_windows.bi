@@ -147,3 +147,21 @@ fn sysQueryInit(*DevState s) : void ! GfxError unsafe {
 fn sysQueryPoll(*DevState s) unsafe {
     match s[0].backend { Vulkan => vkQueryPoll(s), D3D12 => d12QueryPoll(s), _ => d3dQueryPoll(s) }
 }
+fn sysImportBuffer(*DevState s, ref BufferObj o, Slice<u8> host) : void ! GfxError unsafe {
+    match s[0].backend {
+        Vulkan => vkImportBuffer(s, ref o, host),
+        _ => GfxError.Unavailable("{s[0].backend} does not import host memory; Vulkan does"),
+    }
+}
+fn sysHostImport(*DevState s) : HostImport unsafe {
+    match s[0].backend {
+        Vulkan => vkHostImport(s),
+        // D3D12 could through OpenExistingHeapFromAddress; std.gfx does not yet
+        _ => HostImport { supported: false, why: "{s[0].backend} does not import host memory; Vulkan does", alignment: 0, maxSize: 0 },
+    }
+}
+fn sysStorageLimits(*DevState s) : StorageLimits unsafe {
+    // D3D12 binds storage buffers as root views at an address: 16-byte steps
+    // keep them aligned for every element type
+    match s[0].backend { Vulkan => vkStorageLimits(s), D3D12 => StorageLimits { offsetAlignment: 16, maxRange: 0 }, _ => StorageLimits { offsetAlignment: 16, maxRange: 0 } }
+}

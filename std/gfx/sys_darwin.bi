@@ -42,6 +42,7 @@ const MTL_FRAMES = 2;
 const MTL_PARALLEL_DRAWS = 1024;
 
 @cname("rename") extern c fn crename(*u8 from, *u8 to) : i32;
+@cname("getpagesize") extern c fn cGetpagesize() : i32;
 
 struct CGSize { f64 w; f64 h; }
 struct MTLClearColor { f64 r; f64 g; f64 b; f64 a; }
@@ -552,9 +553,37 @@ fn sysUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
     b[0].active = next;
 }
 
+// sysImportBuffer makes a buffer over host memory with
+// newBufferWithBytesNoCopy (page-aligned start and length), which the GPU
+// reads in place.
+fn sysImportBuffer(*DevState s, ref BufferObj o, Slice<u8> host) : void ! GfxError unsafe {
+    let m = mtlState(s);
+    let buf = objc.send<extern c fn(*u8, *u8, *u8, u64, u64, *u8) : *u8>()(m[0].device,
+        objc.sel("newBufferWithBytesNoCopy:length:options:deallocator:"), mem.cast<u8>(host.data()), u64(host.len()), 0, mem.null<u8>());
+    if mem.isNull(buf) { return GfxError.Failed("importBuffer: newBufferWithBytesNoCopy of {host.len()} bytes failed"); }
+    let b = mem.cast<MtlBuf>(calloc(1, sizeof(MtlBuf)));
+    b[0].copies[0] = MtlMem { buf: buf, map: mem.cast<u8>(host.data()), size: host.len() };
+    o.be = mem.cast<u8>(b);
+}
+
+fn sysHostImport(*DevState s) : HostImport unsafe {
+    let m = mtlState(s);
+    let most = objc.send<extern c fn(*u8, *u8) : u64>()(m[0].device, objc.sel("maxBufferLength"));
+    HostImport { supported: true, why: "", alignment: int(cGetpagesize()), maxSize: int(most) }
+}
+
+fn sysStorageLimits(*DevState s) : StorageLimits { StorageLimits { offsetAlignment: 16, maxRange: 0 } }
+
 fn sysDropBuffer(*DevState s, *BufferObj o) unsafe {
     let m = mtlState(s);
     let b = mem.cast<MtlBuf>(o[0].be);
+    if o[0].imported && mem.isNull(m[0].drawable) {
+        // the program unmaps the memory once destroyBuffer returns
+        mtlFinish(m);
+        objc.call(b[0].copies[0].buf, "release");
+        free(o[0].be);
+        return;
+    }
     mtlDoomObj(m, b[0].copies[0].buf);
     mtlDoomObj(m, b[0].copies[1].buf);
     mtlDoomFree(m, o[0].be);
@@ -1314,7 +1343,7 @@ fn mtlBindTextures(*DevState s, *u8 enc, MtlSel sl, *PipelineObj po, *BindingsOb
                 let sb = storageBuffer(s, bo, nstore, b.kind == ShaderBindingKind.Storage, code.name);
                 let x = mem.cast<MtlBuf>(sb[0].be);
                 let sel = compute ? sl.setComputeBuffer : stage == 0 ? sl.setVertexBuffer : sl.setFragmentBuffer;
-                setBuf(enc, sel, x[0].copies[x[0].active].buf, 0, u64(int(b.metal)));
+                setBuf(enc, sel, x[0].copies[x[0].active].buf, u64(bo[0].storageOffsets[nstore]), u64(int(b.metal)));
                 nstore += 1;
             }
         }

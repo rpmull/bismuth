@@ -304,6 +304,44 @@ struct VkMemoryAllocateInfo {
     u32 typeIndex;
 }
 
+// VK_EXT_external_memory_host: importing host memory as device memory.
+const VK_HOST_ALLOCATION = 128;      // VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT
+
+struct VkExternalMemoryBufferCreateInfo {
+    i32 sType;           // 1000072001
+    *u8 next;
+    u32 handleTypes;
+}
+
+struct VkImportMemoryHostPointerInfo {
+    i32 sType;           // 1000178000
+    *u8 next;
+    i32 handleType;
+    *u8 hostPointer;
+}
+
+struct VkHostPointerProps {
+    i32 sType;           // 1000178001
+    *u8 next;
+    u32 memoryTypeBits;
+}
+
+// VkPhysicalDeviceExternalMemoryHostPropertiesEXT, then
+// VkPhysicalDeviceMaintenance3Properties, chained under
+// VkPhysicalDeviceProperties2.
+struct VkHostImportProps {
+    i32 sType;           // 1000178002
+    *u8 next;
+    u64 minImportedHostPointerAlignment;
+}
+
+struct VkMaintenance3Props {
+    i32 sType;           // 1000168000
+    *u8 next;
+    u32 maxPerSetDescriptors;
+    u64 maxMemoryAllocationSize;
+}
+
 struct VkImageCreateInfo {
     i32 sType;
     *u8 next;
@@ -1015,6 +1053,16 @@ struct Vk {
     u64 pipelineCache;
     str pipelineCachePath;
     bool pipelineCacheDirty;
+
+    // buffers over host memory (VK_EXT_external_memory_host), and the
+    // storage binding limits
+    extern c fn(*u8, i32, *u8, *VkHostPointerProps) : i32 getHostPointerProps;
+    bool hostImport;        // the extension is on
+    int  hostWhy;           // why it is not: 1 no extension, 2 no vkGetPhysicalDeviceProperties2, 3 no vkGetMemoryHostPointerPropertiesEXT
+    u64  hostAlign;         // minImportedHostPointerAlignment
+    u64  maxAlloc;          // maxMemoryAllocationSize
+    u64  storageAlign;      // limits.minStorageBufferOffsetAlignment
+    u32  maxStorageRange;   // limits.maxStorageBufferRange
 }
 
 fn vkNull<T>() : T unsafe { core.bitcast<T>(mem.null<u8>()) }
@@ -1289,10 +1337,12 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     }
     v[0].maxAnisotropy = mem.cast<f32>(mem.offset(props, 568))[0];     // limits.maxSamplerAnisotropy
 
+    let hostExt = vkProbeHostImport(v, props);
+
     // the device and its queue, with dynamic rendering on
     var f32 prio = 1.0;
     var qci = VkDeviceQueueCreateInfo { sType: 2, next: none, flags: 0, family: bestFamily, count: 1, priorities: mem.addr(prio) };
-    var [2]*u8 dexts;
+    var [3]*u8 dexts;
     var u32 ndext = 0;
     if !headless {
         dexts[0] = "VK_KHR_swapchain".cstr();
@@ -1300,6 +1350,10 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     }
     if bestNeedsExt {
         dexts[int(ndext)] = "VK_KHR_dynamic_rendering".cstr();
+        ndext += 1;
+    }
+    if hostExt {
+        dexts[int(ndext)] = "VK_EXT_external_memory_host".cstr();
         ndext += 1;
     }
     var dyn = VkDynamicRenderingFeatures { sType: 1000044003, next: none, dynamicRendering: 1 };
@@ -1314,6 +1368,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     v[0].device = dev;
     vkLoadDevice(v, headless, ref missing);
     if missing != "" { return GfxError.Unavailable("Vulkan device lacks {missing}"); }
+    if hostExt { vkLoadHostImport(v); }
     var q = none;
     v[0].getDeviceQueue(dev, bestFamily, 0, mem.addr(q));
     v[0].queue = q;
@@ -1453,6 +1508,45 @@ fn vkLoadDevice(*Vk v, bool headless, ref str missing) unsafe {
     v[0].cmdExecuteCommands = vkDev(v, "vkCmdExecuteCommands", ref missing);
     // last: vkDestroy takes it as the sign of a complete table
     v[0].cmdCopyImageToBuffer = vkDev(v, "vkCmdCopyImageToBuffer", ref missing);
+}
+
+// vkProbeHostImport reads the storage binding limits from the device's
+// properties (props), and whether it imports host memory and with what
+// alignment and size; it reports whether to enable
+// VK_EXT_external_memory_host.
+fn vkProbeHostImport(*Vk v, *u8 props) : bool unsafe {
+    v[0].storageAlign = mem.cast<u64>(mem.offset(props, 624))[0];          // limits.minStorageBufferOffsetAlignment
+    v[0].maxStorageRange = mem.cast<u32>(mem.offset(props, 324))[0];       // limits.maxStorageBufferRange
+    v[0].maxAlloc = 0;
+    if !vkHasExt(v, v[0].physical, "VK_EXT_external_memory_host") {
+        v[0].hostWhy = 1;
+        return false;
+    }
+    var miss = "";
+    let extern c fn(*u8, *u8) props2 = vkInst(v, v[0].instance, "vkGetPhysicalDeviceProperties2", ref miss);
+    if miss != "" {
+        v[0].hostWhy = 2;
+        return false;
+    }
+    var m3 = VkMaintenance3Props { sType: 1000168000, next: mem.null<u8>(), maxPerSetDescriptors: 0, maxMemoryAllocationSize: 0 };
+    var hp = VkHostImportProps { sType: 1000178002, next: mem.cast<u8>(mem.addr(m3)), minImportedHostPointerAlignment: 0 };
+    let p2 = calloc(1, 1024);         // VkPhysicalDeviceProperties2: sType, next, then the properties
+    defer free(p2);
+    mem.cast<i32>(p2)[0] = 1000059001;
+    mem.cast<*u8>(mem.offset(p2, 8))[0] = mem.cast<u8>(mem.addr(hp));
+    props2(v[0].physical, p2);
+    v[0].hostAlign = hp.minImportedHostPointerAlignment < 1 ? 4096 : hp.minImportedHostPointerAlignment;
+    v[0].maxAlloc = m3.maxMemoryAllocationSize;
+    true
+}
+
+// vkLoadHostImport looks up vkGetMemoryHostPointerPropertiesEXT once the
+// device has the extension on.
+fn vkLoadHostImport(*Vk v) unsafe {
+    var miss = "";
+    v[0].getHostPointerProps = vkDev(v, "vkGetMemoryHostPointerPropertiesEXT", ref miss);
+    v[0].hostImport = miss == "";
+    if miss != "" { v[0].hostWhy = 3; }
 }
 
 // vkFindFamily returns a queue family of pd with graphics that presents to
@@ -2116,6 +2210,70 @@ fn vkBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError unsa
     o.be = mem.cast<u8>(b);
 }
 
+fn vkHostImport(*DevState s) : HostImport unsafe {
+    let v = vkState(s);
+    let why = match v[0].hostWhy {
+        1 => "the Vulkan device has no VK_EXT_external_memory_host",
+        2 => "Vulkan lacks vkGetPhysicalDeviceProperties2",
+        _ => "the Vulkan device lacks vkGetMemoryHostPointerPropertiesEXT",
+    };
+    HostImport { supported: v[0].hostImport, why: v[0].hostImport ? "" : why, alignment: int(v[0].hostAlign), maxSize: int(v[0].maxAlloc) }
+}
+
+fn vkStorageLimits(*DevState s) : StorageLimits unsafe {
+    let v = vkState(s);
+    StorageLimits { offsetAlignment: v[0].storageAlign < 1 ? 1 : int(v[0].storageAlign), maxRange: int(v[0].maxStorageRange) }
+}
+
+// vkImportBuffer makes a buffer over host memory: device memory imported
+// from the host pointer (VkImportMemoryHostPointerInfoEXT), of a memory
+// type the pointer allows, bound to a buffer made for that handle type.
+fn vkImportBuffer(*DevState s, ref BufferObj o, Slice<u8> host) : void ! GfxError unsafe {
+    let v = vkState(s);
+    let dev = v[0].device;
+    let none = mem.null<u8>();
+    let ptr = mem.cast<u8>(host.data());
+    var hp = VkHostPointerProps { sType: 1000178001, next: none, memoryTypeBits: 0 };
+    let rp = v[0].getHostPointerProps(dev, VK_HOST_ALLOCATION, ptr, mem.addr(hp));
+    if rp != 0 || hp.memoryTypeBits == 0 {
+        return GfxError.Failed("importBuffer: the driver cannot import this memory (vkGetMemoryHostPointerPropertiesEXT: VkResult {rp}, memory types {hp.memoryTypeBits})");
+    }
+    var ext = VkExternalMemoryBufferCreateInfo { sType: 1000072001, next: none, handleTypes: VK_HOST_ALLOCATION };
+    var ci = VkBufferCreateInfo {
+        sType: 12, next: mem.cast<u8>(mem.addr(ext)), flags: 0, size: u64(o.size), usage: vkBufUsage(o), sharingMode: 0, familyCount: 0, families: mem.null<u32>(),
+    };
+    var u64 b = 0;
+    vkCheck(v[0].createBuffer(dev, mem.addr(ci), none, mem.addr(b)), "vkCreateBuffer (imported)")?;
+    var req = VkMemoryRequirements { size: 0, alignment: 0, typeBits: 0 };
+    v[0].getBufferMemoryRequirements(dev, b, mem.addr(req));
+    // of the types both allow, a device-local one (an integrated GPU's),
+    // else any
+    let bits = req.typeBits & hp.memoryTypeBits;
+    var t = vkMemType(v, bits, 1);
+    if t < 0 { t = vkMemType(v, bits, 0); }
+    if t < 0 || int(req.size) > host.len() {
+        v[0].destroyBuffer(dev, b, none);
+        return GfxError.Failed("importBuffer: no memory type serves both the buffer and the imported memory (buffer {req.typeBits}, memory {hp.memoryTypeBits}, {req.size} bytes needed)");
+    }
+    var imp = VkImportMemoryHostPointerInfo { sType: 1000178000, next: none, handleType: VK_HOST_ALLOCATION, hostPointer: ptr };
+    var ai = VkMemoryAllocateInfo { sType: 5, next: mem.cast<u8>(mem.addr(imp)), size: u64(host.len()), typeIndex: u32.wrap(t) };
+    var u64 m = 0;
+    let r = v[0].allocateMemory(dev, mem.addr(ai), none, mem.addr(m));
+    if r != 0 {
+        v[0].destroyBuffer(dev, b, none);
+        return GfxError.Failed("importBuffer: the driver refused to import {host.len()} bytes of host memory (vkAllocateMemory: VkResult {r}); RADV imports only anonymous memory the process may write, not file mappings or read-only pages");
+    }
+    let rb = v[0].bindBufferMemory(dev, b, m, 0);
+    if rb != 0 {
+        v[0].destroyBuffer(dev, b, none);
+        v[0].freeMemory(dev, m, none);
+        return GfxError.Failed("vkBindBufferMemory (imported) failed (VkResult {rb})");
+    }
+    let x = mem.cast<VkBufObj>(calloc(1, sizeof(VkBufObj)));
+    x[0].copies[0] = VkMem { buf: b, mem: m, map: mem.null<u8>(), size: o.size, alloc: VkAlloc { mem: 0, offset: 0, block: mem.null<VkBlock>(), size: 0 } };
+    o.be = mem.cast<u8>(x);
+}
+
 fn vkUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
     let v = vkState(s);
     vkFrame(v);
@@ -2136,6 +2294,18 @@ fn vkUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
 fn vkDropBuffer(*DevState s, *BufferObj o) unsafe {
     let v = vkState(s);
     let b = mem.cast<VkBufObj>(o[0].be);
+    if o[0].imported && !v[0].acquired {
+        // the program unmaps the memory once destroyBuffer returns: wait
+        // for the GPU and free the import now
+        match vkFinish(s) {
+            Ok => {},
+            Err(e) => eprint("gfx: waiting for the GPU before freeing an imported buffer: {e}"),
+        }
+        v[0].destroyBuffer(v[0].device, b[0].copies[0].buf, mem.null<u8>());
+        v[0].freeMemory(v[0].device, b[0].copies[0].mem, mem.null<u8>());
+        free(o[0].be);
+        return;
+    }
     vkDoomMem(v, b[0].copies[0]);
     vkDoomMem(v, b[0].copies[1]);
     vkDoom(v, DOOM_FREE, core.bitcast<u64>(o[0].be), 0);
@@ -2993,7 +3163,9 @@ fn vkMakeSets(*DevState s, *Vk v, *PipelineObj po, *VkLayout p, *BindingsObj bo,
                     kind = 7;
                     let sb = storageBuffer(s, bo, nstore, b.kind == ShaderBindingKind.Storage, code.name);
                     let vb = mem.cast<VkBufObj>(sb[0].be);
-                    bufs[n] = VkDescriptorBufferInfo { buffer: vb[0].copies[vb[0].active].buf, offset: 0, range: VK_WHOLE };
+                    let off = mem.isNull(bo) ? 0 : bo[0].storageOffsets[nstore];
+                    let size = mem.isNull(bo) ? 0 : bo[0].storageSizes[nstore];
+                    bufs[n] = VkDescriptorBufferInfo { buffer: vb[0].copies[vb[0].active].buf, offset: u64(off), range: size == 0 ? VK_WHOLE : u64(size) };
                     nstore += 1;
                 },
             }
