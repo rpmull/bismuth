@@ -145,7 +145,9 @@ struct Incoming {
 }
 
 // ForwardSpec is a remote forward: asked for (client) or listening
-// (server, where cancelling task, which serves the listener, ends it).
+// (server, where cancelling task, which serves the listener, ends it;
+// joinTasks takes task out, so the Core never holds the last handle to a
+// running serveForward, #688).
 struct ForwardSpec {
     str addr;
     int port;
@@ -285,7 +287,9 @@ fn coreRetain(*Core c) unsafe { core.atomicAdd(mem.addr(c[0].refs), 1); }
 
 // coreRelease drops a handle; the last one closes the connection, waits
 // for its reader and frees the state. Handles are never held by the
-// reader itself, so this never waits for the task it runs on.
+// reader itself, so this never waits for the task it runs on. A server's
+// tasks (its forwards' among them) were joined by serveConn before it let
+// its handle go, so a pump dropping the last handle joins none (#688).
 fn coreRelease(*Core c) unsafe {
     if core.atomicAdd(mem.addr(c[0].refs), -1) != 1 { return; }
     shutdown(c, DISCONNECT_BY_APPLICATION, "closed");
@@ -297,7 +301,10 @@ fn coreRelease(*Core c) unsafe {
 }
 
 // joinTasks cancels and waits for the reader and the tasks the
-// connection started.
+// connection started. It takes every handle the Core holds to them, the
+// forwards' copies too, so dropping them here is what waits: a handle
+// left in the Core would be dropped only when the Core is freed, maybe by
+// one of that task's own pumps, which would then wait for itself (#688).
 fn joinTasks(*Core c) unsafe {
     core.syncLock(c[0].sync);
     let r = c[0].reader;
@@ -306,6 +313,13 @@ fn joinTasks(*Core c) unsafe {
     while c[0].tasks.len() > 0 {
         let t = ref c[0].tasks.pop();
         if t != null { ref ts.push(t); }
+    }
+    var i = 0;
+    while i < c[0].forwards.len() {
+        let ft = c[0].forwards[i].task;
+        c[0].forwards[i].task = null;
+        if ft != null { ref ts.push(ft); }
+        i += 1;
     }
     core.syncUnlock(c[0].sync);
     if r != null {

@@ -60,7 +60,10 @@ for f in samples/*.bi tests/run/*.bi; do
     fail=$((fail + 1))
     echo "FAIL  $f: exit $rc"
     head -20 "$got.err"
-    head -20 "$got"
+    # the end of its output, which says where it stopped
+    lines=$(wc -l <"$got")
+    if [ "$lines" -gt 20 ]; then echo "... the last 20 of $lines lines of output:"; fi
+    tail -n 20 "$got"
   fi
   rm -f "$got" "$got.err"
 done

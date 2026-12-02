@@ -41,6 +41,16 @@ struct B {
     util.StrMap specs;      // "fi:binds" -> its specialized shader function
 }
 
+// hasAttr reports whether fd carries @name.
+fn hasAttr(view checker.Checker c, int fd, view str name) : bool {
+    var i = 0;
+    while i < c.tr.count2(fd) {
+        if c.tr.s[c.tr.kid2(fd, i)] == name { return true; }
+        i += 1;
+    }
+    false
+}
+
 // stageOf reads a function's stage attribute: the stage (-1 for none);
 // workgroup sizes in wg, the attribute node in attr.
 fn stageOf(view checker.Checker c, int fd, ref List<int> wg, ref int attr) : int {
@@ -508,6 +518,7 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
     let fd = c.fiDecl[fi];
     let st = b.m.stage;
     let main = ref c.sh.newFunc(c.tr.s[fd]);
+    c.sh.fnPrecise[main] = hasAttr(c, fd, "precise");
     b.m.main = main;
     var varyings = false;
     var nUniforms = 0;
@@ -858,6 +869,7 @@ fn helperBound(ref checker.Checker c, ref B b, int fi, int p, view List<int> bin
     b.bad = false;
     b.why = "";
     let f = ref c.sh.newFunc(displayName(c, fi));
+    c.sh.fnPrecise[f] = hasAttr(c, fd, "precise");
     // bound parameters name the stage's variable while this body is built
     var List<int> boundSyms = List<int>();
     var List<int> boundPrev = List<int>();
@@ -1825,6 +1837,7 @@ fn call(ref checker.Checker c, ref B b, int cl) : int {
             let xt = ref c.sh.exprType(x);
             return ref c.sh.builtin(op, a, xt);
         }
+        if bn == "core.bitcast" { return bitcast(ref c, ref b, cl, fin[0]); }
         errf(ref c, ref b, cl, "{bn} is not available in shader code");
     } else if ck == checker.CK_STRUCTCTOR {
         return expr(ref c, ref b, fin[0]);
@@ -1840,6 +1853,25 @@ fn call(ref checker.Checker c, ref B b, int cl) : int {
         errf(ref c, ref b, cl, "this call is not available in shader code");
     }
     bad0(ref c)
+}
+
+// bitcast is core.bitcast<T>(x) in shader code: x's bits as T, both
+// scalars of one width other than bool (f32, i32 and u32; f16, i16 and
+// u16; i8 and u8), as OpBitcast, asfloat/asint/asuint and as_type.
+fn bitcast(ref checker.Checker c, ref B b, int cl, int arg) : int {
+    let x = expr(ref c, ref b, arg);
+    let to = typ(ref c, ref b, c.nRef[cl], cl);
+    let xt = ref c.sh.exprType(x);
+    if to < 0 || xt < 0 { return x; }
+    let scalars = c.sh.tKind[to] == sir.TK_SCALAR && c.sh.tKind[xt] == sir.TK_SCALAR && to != sir.TBOOL && xt != sir.TBOOL;
+    if !scalars || sir.scBits(c.sh.scalarOf(to)) != sir.scBits(c.sh.scalarOf(xt)) {
+        errf(ref c, ref b, cl, "core.bitcast<{c.typeStr(c.nRef[cl])}>({c.sh.typeStr(xt)}): shader code reinterprets a number as another of the same width (f32, i32 and u32; f16, i16 and u16; i8 and u8)");
+        return x;
+    }
+    if xt == to { return x; }
+    var a = List<int>();
+    ref a.push(x);
+    bi(ref c, sir.B_BITCAST, to, a)
 }
 
 fn callInstModes(ref checker.Checker c, ref B b, int fi, int recv, view List<int> args, view List<int> modes, int p) : int {

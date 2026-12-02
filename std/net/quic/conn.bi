@@ -526,6 +526,15 @@ impl Core {
     }
 
     fn idleTimeoutNs(view self) : int {
+        let t = self.idleLimitNs();
+        t == 0 ? 1000000000 * 3600 * 24 * 365 : t
+    }
+
+    // idleLimitNs is the idle timeout in effect (0: none): the smaller of
+    // both sides', the handshake timeout until the handshake is done, and
+    // never shorter than three probe timeouts (RFC 9000 10.1), so a slow
+    // RTT sample lengthens it.
+    fn idleLimitNs(view self) : int {
         var t = self.idleNs;
         if self.havePeerParams && self.peer.maxIdleTimeout > 0 {
             let p = self.peer.maxIdleTimeout * 1000000;
@@ -537,7 +546,7 @@ impl Core {
         }
         // never shorter than three probe timeouts
         if t > 0 { t = max(t, 3 * self.ptoBase()); }
-        t == 0 ? 1000000000 * 3600 * 24 * 365 : t
+        t
     }
 
     // processHeld retries the packets that waited for keys.

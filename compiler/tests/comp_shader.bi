@@ -44,6 +44,7 @@ fn program(view str name) : str {
     if name == "builtins" { return prog_builtins(); }
     if name == "subset" { return prog_subset(); }
     if name == "compute" { return prog_compute(); }
+    if name == "precise" { return prog_precise(); }
     prog_instanced()
 }
 
@@ -79,7 +80,7 @@ fn strOf(view List<u8> b) : str {
 fn TestShaderOutputsValidate(ref t.T tt) {
     let spirvVal = h.lookPath("spirv-val");
     let glslang = h.lookPath("glslangValidator");
-    for name in ["builtins", "instanced", "subset", "compute"] {
+    for name in ["builtins", "instanced", "subset", "compute", "precise"] {
         var st = t.newT("{tt.name}/{name}");
         validate(ref st, name, spirvVal, glslang);
         for e in st.errors { ref tt.errorf("{st.name}: {e}"); }
@@ -245,6 +246,76 @@ fn TestShaderInterface(ref t.T tt) {
     }
     let fm = sub.c.shOuts[fi].m;
     if fm.bSet[1] != 1 || fm.bKind[1] != sir.BIND_TEXTURE { ref tt.errorf("fragment texture binding set {fm.bSet[1]} kind {fm.bKind[1]}"); }
+}
+
+// spvWords is a SPIR-V module's words.
+fn spvWords(view List<u8> b) : List<int> {
+    var w = List<int>();
+    var i = 0;
+    while i + 3 < b.len() {
+        ref w.push(int(b[i]) | (int(b[i + 1]) << 8) | (int(b[i + 2]) << 16) | (int(b[i + 3]) << 24));
+        i += 4;
+    }
+    w
+}
+
+// floatMath counts a SPIR-V module's float arithmetic results (FAdd, FSub,
+// FMul, FDiv) and how many of them are decorated NoContraction, and its
+// OpBitcasts: [arith, noContraction, bitcasts].
+fn floatMath(view List<u8> spv) : List<int> {
+    let w = spvWords(spv);
+    var noc = List<int>();
+    var res = List<int>();
+    var casts = 0;
+    var i = 5;
+    while i < w.len() {
+        let n = w[i] >> 16;
+        let op = w[i] & 65535;
+        if n == 0 { break; }
+        if op == 71 && n >= 3 && w[i + 2] == 42 { ref noc.push(w[i + 1]); }
+        if op == 129 || op == 131 || op == 133 || op == 136 { ref res.push(w[i + 2]); }
+        if op == 124 { casts += 1; }
+        i += n;
+    }
+    var hit = 0;
+    for r in res {
+        if noc.contains(r) { hit += 1; }
+    }
+    [res.len(), hit, casts]
+}
+
+// @precise (issue 696): its float arithmetic is NoContraction in SPIR-V,
+// precise temporaries in HLSL, contraction off in MSL; a @precise helper
+// is precise in a plain stage, a @precise stage makes its helpers precise;
+// core.bitcast is OpBitcast, asuint/asint/asfloat and as_type.
+fn TestShaderPrecise(ref t.T tt) {
+    let outs = compileShaders(ref tt, prog_precise());
+    if !outs.ok { return; }
+    let List<str> names = ["keys", "dist", "plain"];
+    for name in names {
+        let i = outs.get(name);
+        if i < 0 {
+            ref tt.errorf("no stage {name}");
+            continue;
+        }
+        let o = outs.c.shOuts[i];
+        let f = floatMath(o.spirv);
+        if name == "keys" {
+            // madBits (precise): a multiply and an add; keys' own scale is not
+            if f[0] != 3 || f[1] != 2 { ref tt.errorf("keys: {f[1]} of {f[0]} float results NoContraction, want 2 of 3"); }
+            if !o.hlsl.contains("precise float") || !o.hlsl.contains("asuint(") { ref tt.errorf("keys HLSL:\n{o.hlsl}"); }
+            if !o.msl.contains("#pragma clang fp contract(off)") || !o.msl.contains("as_type<uint>") { ref tt.errorf("keys MSL:\n{o.msl}"); }
+        } else if name == "dist" {
+            // a @precise stage: its own arithmetic and its helper's
+            if f[0] == 0 || f[1] != f[0] { ref tt.errorf("dist: {f[1]} of {f[0]} float results NoContraction, want all"); }
+            if f[2] < 3 { ref tt.errorf("dist: {f[2]} OpBitcasts, want 3 or more"); }
+            if !o.hlsl.contains("asfloat(") || !o.hlsl.contains("asint(") { ref tt.errorf("dist HLSL:\n{o.hlsl}"); }
+            if countByte(o.msl, 35) < 3 { ref tt.errorf("dist MSL: want the pragma in both functions:\n{o.msl}"); }
+        } else {
+            if f[0] == 0 || f[1] != 0 { ref tt.errorf("plain: {f[1]} of {f[0]} float results NoContraction, want none"); }
+            if o.hlsl.contains("precise") || o.msl.contains("#pragma clang fp") { ref tt.errorf("plain: precise output in a plain stage"); }
+        }
+    }
 }
 
 // Go's Config.Precompile is a callback run for each stage after it
@@ -453,6 +524,37 @@ fn tiles(@localIndex i32 li, Slice<f16> a, Slice<f16> b, MutSlice<f32> c, Slice<
     ha.store(hc, 0, 16, CoopLayout.ColMajor);
     let ii = IAcc.zero().mulAdd(IA.load(ia, 0, 16, CoopLayout.RowMajor), IB.load(ib, 0, 16, CoopLayout.RowMajor));
     ii.store(ic, 0, 16, CoopLayout.RowMajor);
+\}
+fn main() \{\}"
+}
+
+// prog_precise: @precise helpers and stages, and core.bitcast.
+fn prog_precise() : str {
+    "struct P \{ i32 n; f32 k; u32 pad0; u32 pad1; \}
+@precise
+fn madBits(vec4 v) : u32 \{ core.bitcast<u32>(v.x * v.y + v.z) \}
+fn sq(f32 d) : f32 \{ d * d \}
+@compute(64)
+fn keys(@globalId ivec3 id, @uniform P p, Slice<vec4> xs, MutSlice<u32> out, MutSlice<f32> fo) \{
+    let i = int(id.x);
+    if i < int(p.n) \{
+        out[i] = madBits(xs[i]);
+        fo[i] = xs[i].w * p.k;
+    \}
+\}
+@compute(64)
+@precise
+fn dist(@globalId ivec3 id, Slice<vec4> xs, MutSlice<f32> out, MutSlice<i32> io) \{
+    let i = int(id.x);
+    let v = xs[i];
+    let d = (v.x * v.y + v.z * v.w + v.x) - v.y / 3.0;
+    out[i] = core.bitcast<f32>(core.bitcast<u32>(sq(d)) ^ 2147483648u32);
+    io[i] = core.bitcast<i32>(d);
+\}
+@compute(64)
+fn plain(@globalId ivec3 id, Slice<vec4> xs, MutSlice<f32> out) \{
+    let v = xs[int(id.x)];
+    out[int(id.x)] = v.x * v.y + v.z;
 \}
 fn main() \{\}"
 }
