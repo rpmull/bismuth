@@ -21,6 +21,8 @@ fn getValue(float f) : float { return f * 2.0; }
 
 ## Lexical basics
 
+A source file is UTF-8 text. A leading byte order mark (EF BB BF, as some Windows editors write) is skipped, and positions on the first line count from the character after it.
+
 Every statement ends in `;`. Newlines and indentation never change meaning, so any statement can be written on one line or split across many.
 
 ```bismuth
