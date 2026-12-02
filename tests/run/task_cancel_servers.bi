@@ -136,8 +136,7 @@ fn sshDirect() : void ! ssh.SshError {
     stops("ssh, a direct-tcpip channel open", server, log);
 }
 
-// a remote forward (serveForward) waiting for connections (cancelling one
-// with a connection open can hang: #688)
+// a remote forward (serveForward) waiting for connections
 fn sshForward() : void ! ssh.SshError {
     let log = Chan<str>.new(16);
     let l = net.tcpListen("127.0.0.1:0").expect("listen");
@@ -146,6 +145,21 @@ fn sshForward() : void ! ssh.SshError {
     let port = await c.requestRemoteForward("127.0.0.1", 0)?;
     log.send("the forward listens");
     stops("ssh, a remote forward listening", server, log);
+}
+
+// a remote forward with one connection open, its pump running: the Core
+// held serveForward's handle, and a pump freeing it joined serveForward
+// from inside serveForward's own pumps, a wait on itself (#688)
+fn sshForwardConnected() : void ! ssh.SshError {
+    let log = Chan<str>.new(16);
+    let l = net.tcpListen("127.0.0.1:0").expect("listen");
+    let server = spawn ssh.serve(l, sshConfig());
+    let c = await sshClient(l.port())?;
+    let port = await c.requestRemoteForward("127.0.0.1", 0)?;
+    let s = (await net.tcpConnect("127.0.0.1:{port}")).expect("connect");
+    let fwd = await c.acceptForwarded(5.s)?;
+    log.send("a forwarded connection is open");
+    stops("ssh, a remote forward with a connection open", server, log);
 }
 
 // ------------------------------------------------------- std.net.ssh.sftp
@@ -173,5 +187,6 @@ fn main() {
     sshAuthSleeping().expect("ssh auth");
     sshDirect().expect("ssh direct-tcpip");
     sshForward().expect("ssh forward");
+    sshForwardConnected().expect("ssh forward connected");
     sftpIdle().expect("sftp");
 }
