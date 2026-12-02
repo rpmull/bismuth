@@ -19,3 +19,9 @@ fn isAbs(str path) : bool {
 }
 
 fn pathListSep() : str { ";" }
+
+// gpuLock is the GPU test lock of rt_sys_unix.bi, which only the Linux
+// hosts that run release and ci jobs side by side need: none on Windows.
+fn gpuLock() : i32 { i32(-1) }
+
+fn gpuUnlock(i32 lock) {}

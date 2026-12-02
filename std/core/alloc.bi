@@ -54,9 +54,13 @@
 // most every HEAP_TRIM_NS) gives back to the system the dirty pages that
 // were already free at the one before (heapDecommit: madvise, or
 // VirtualFree's MEM_DECOMMIT, committed again when taken), and unmaps
-// the heap's empty segments but one. That reserve is for a busy thread:
-// a heap keeps at most HEAP_DIRTY_MAX dirty pages, past which a run freed
-// goes back to the system at once, and a heap whose thread has waited a
+// the heap's empty segments but one. That reserve is for a busy thread,
+// and the busy threads share it: a heap keeps at most heapDirtyCap dirty
+// pages, HEAP_DIRTY_BUDGET split among the heaps whose threads run (from
+// HEAP_DIRTY_MAX for one down to HEAP_DIRTY_MIN), past which a run freed
+// goes back to the system at once, so what the heaps hold free does not
+// grow with the number of threads (one per core in the job pool and the
+// scheduler) that allocate at once; and a heap whose thread has waited a
 // whole HEAP_TRIM_NS is drained, every dirty page and empty current page
 // given back. A scheduler worker drains its own heap when it has looked
 // for work that long (findWork; in the poller too, which it leaves within
@@ -97,7 +101,9 @@ const HEAP_HUGE_KEEP_NS = 1000000000;   // a cached huge block unused this long 
 const HEAP_TRIM_NS = 100000000;     // a heap is trimmed about this often, and decommits at most this often
 const HEAP_IDLE_TRIM_NS = 1000000000; // the monitor trims an idle heap at most this often
 const HEAP_COLLECT = 64;            // full pages per bin a trim looks at (in turn)
-const HEAP_DIRTY_MAX = 64;          // free pages a busy heap keeps committed (4 MiB: four of the largest runs)
+const HEAP_DIRTY_MAX = 64;          // free pages a busy heap keeps committed when it is the only one (4 MiB: four of the largest runs)
+const HEAP_DIRTY_MIN = 16;          // and at least, however many are busy (1 MiB: one large run, or two medium ones)
+const HEAP_DIRTY_BUDGET = 128;      // shared among the busy heaps (8 MiB): heapDirtyCap
 const HEAP_TRIM_RELEASES = 64;      // runs a thread frees between looks at the clock
 const HEAP_SPARSE = 4;              // a page with at most 1/this of its blocks out is mostly free
 
@@ -164,6 +170,7 @@ struct HeapGlobals {
     *Heap all;         // every heap made (linked by nextAll; never shrinks)
     int made;          // heaps in all (on the all list): BismuthAllocator.heapsMade
     int live;          // heaps threads hold, not in the pool: BismuthAllocator.heapsInUse
+    int active;        // atomic: heaps ACTIVE, whose threads run (may allocate): heapDirtyCap
     int hugeLock;      // spin lock for the huge block cache
     int hugeBytes;     // bytes in the cached huge blocks (their usable sizes)
     [8]*HeapSeg huge;  // the cache (HEAP_HUGE_CACHE slots; null when empty)
@@ -326,8 +333,9 @@ struct BismuthAllocator {
     }
 
     // dirtyBytes is the memory of the free pages all heaps keep committed
-    // for reuse: at most HEAP_DIRTY_MAX pages (4 MiB) in a busy thread's
-    // heap, none for long in a waiting one's. A statistic, as heapsInUse.
+    // for reuse: in a busy thread's heap at most its share of 8 MiB, 4 MiB
+    // when it runs alone and 1 MiB each when eight or more do
+    // (heapDirtyCap); none for long in a waiting one's. A statistic, as heapsInUse.
     fn dirtyBytes() : int unsafe {
         let g = heapGlobals();
         heapLock(g);
@@ -428,6 +436,7 @@ priv fn heapGet() : *Heap unsafe {
         }
         n[0].nextAll = g[0].all;
         g[0].all = n;
+        core.atomicAdd(mem.addr(g[0].active), 1);
         core.atomicStore(mem.addr(g[0].made), g[0].made + 1);
         core.atomicAdd(mem.addr(g[0].segBytes), HEAP_PAGE_SIZE);
         heapUnlock(g);
@@ -443,7 +452,10 @@ priv fn heapTake(*Heap h) unsafe {
     let st = mem.addr(h[0].state);
     loop {
         if core.atomicLoad(st) == HEAP_ACTIVE { return; }
-        if core.atomicCas(st, HEAP_IDLE, HEAP_ACTIVE) { return; }
+        if core.atomicCas(st, HEAP_IDLE, HEAP_ACTIVE) {
+            core.atomicAdd(mem.addr(heapGlobals()[0].active), 1);
+            return;
+        }
         sysYield();
     }
 }
@@ -457,7 +469,10 @@ fn heapIdle() unsafe {
     let h = heapPeek();
     if mem.isNull(h) { return; }
     core.atomicStore(mem.addr(h[0].idleSeq), h[0].idleSeq + 1);
+    // only its thread makes it leave ACTIVE; idle already: nothing to do
+    if core.atomicLoad(mem.addr(h[0].state)) != HEAP_ACTIVE { return; }
     core.atomicStore(mem.addr(h[0].state), HEAP_IDLE);
+    core.atomicAdd(mem.addr(heapGlobals()[0].active), -1);
 }
 
 // heapBusy ends heapIdle (waiting while another thread holds the heap).
@@ -485,6 +500,9 @@ export c fn bicHeapThreadExit(*u8 p) unsafe {
     // a thread that ended between heapIdle and heapBusy: its heap back
     // from whoever holds it first
     let st = mem.addr(h[0].state);
+    // a thread that ends allocates no more: no longer counted as active
+    // (a heap taken back from idle never was)
+    if core.atomicLoad(st) == HEAP_ACTIVE { core.atomicAdd(mem.addr(heapGlobals()[0].active), -1); }
     var tries = 0;
     while core.atomicLoad(st) != HEAP_ACTIVE && !core.atomicCas(st, HEAP_IDLE, HEAP_ACTIVE) {
         tries += 1;
@@ -1391,10 +1409,24 @@ priv fn heapRunAlloc(*Heap h, int np) : *HeapPage unsafe {
     }
 }
 
+// heapDirtyCap is how many dirty pages a busy heap may keep:
+// HEAP_DIRTY_BUDGET split among the heaps whose threads run now, at most
+// HEAP_DIRTY_MAX and at least HEAP_DIRTY_MIN. A thread that runs alone
+// (a program's main thread between parallel fors) keeps HEAP_DIRTY_MAX;
+// eight at work keep HEAP_DIRTY_MIN each, not eight times
+// HEAP_DIRTY_MAX. Read where a run is freed, not a block.
+priv fn heapDirtyCap() : int unsafe {
+    let a = core.atomicLoad(mem.addr(heapGlobals()[0].active));
+    if a <= 1 { return HEAP_DIRTY_MAX; }
+    let c = HEAP_DIRTY_BUDGET / a;
+    if c > HEAP_DIRTY_MAX { return HEAP_DIRTY_MAX; }
+    c < HEAP_DIRTY_MIN ? HEAP_DIRTY_MIN : c
+}
+
 // heapRunFree gives back a run of h's, on h's thread or one holding h:
 // its pages stay committed, dirty, for the heap to take again until a
-// decommit finds them still free (or a drain), unless h has
-// HEAP_DIRTY_MAX dirty pages already. With tick (a block freed, not a
+// decommit finds them still free (or a drain), unless h has its share of
+// dirty pages (heapDirtyCap) already. With tick (a block freed, not a
 // trim), every HEAP_TRIM_RELEASES runs it looks whether a trim (or only a
 // decommit) is due, so a thread that is never trimmed otherwise, such as a
 // program's main thread, still takes back the blocks others freed into its
@@ -1416,7 +1448,7 @@ priv fn heapRunFree(*Heap h, *HeapSeg seg, *HeapPage pg, bool tick) unsafe {
         pg[0].holes[1] = 0;
         pg[0].dropped = 0;
     }
-    if core.atomicLoad(mem.addr(h[0].dirty)) < HEAP_DIRTY_MAX {
+    if core.atomicLoad(mem.addr(h[0].dirty)) < heapDirtyCap() {
         core.atomicAdd(mem.addr(h[0].dirty), np);
         heapRunRelease(seg, pg, true);
     } else {
@@ -1438,12 +1470,12 @@ priv fn heapRunFree(*Heap h, *HeapSeg seg, *HeapPage pg, bool tick) unsafe {
 
 // heapRunDrop gives back a large block's run from a thread other than its
 // heap's: dirty, as heapRunFree does, while that heap's thread runs and
-// has fewer than HEAP_DIRTY_MAX dirty pages; else discarded at once, as
+// has fewer dirty pages than its share (heapDirtyCap); else discarded at once, as
 // a heap whose thread waits or ended (idle or held) keeps none.
 priv fn heapRunDrop(*HeapSeg seg, *HeapPage pg) unsafe {
     let h = seg[0].heap;
     let np = pg[0].pages;
-    if core.atomicLoad(mem.addr(h[0].state)) == HEAP_ACTIVE && core.atomicLoad(mem.addr(h[0].dirty)) < HEAP_DIRTY_MAX {
+    if core.atomicLoad(mem.addr(h[0].state)) == HEAP_ACTIVE && core.atomicLoad(mem.addr(h[0].dirty)) < heapDirtyCap() {
         core.atomicAdd(mem.addr(h[0].dirty), np);
         heapRunRelease(seg, pg, true);
         return;
