@@ -86,8 +86,14 @@ fn sleepRaw(int ns) unsafe {
     nanosleep(mem.cast<u8>(mem.addr(ts)), mem.null<u8>());
 }
 
+// cpuCount is how many CPUs this process may run on: the online ones,
+// fewer when its affinity mask allows fewer (taskset, cpusets: Linux;
+// cpuAffinityCount), so a pinned program starts as many workers as it
+// has cores.
 fn cpuCount() : int {
     let n = sysconf(SC_NPROCESSORS_ONLN);
+    let a = cpuAffinityCount();
+    if a > 0 && (n <= 0 || a < n) { return a; }
     n > 0 ? n : 1
 }
 
