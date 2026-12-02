@@ -396,6 +396,7 @@ fn main() {
     if !c.hasErrors() { ref c.checkAll(); }
     if cmd == "ts" { os.exit(tsMain(ref c, file, fl.out, tty)); }
     if !c.hasErrors() { sbuild.checkShaders(ref c); }
+    if cmd == "shader" && !c.hasErrors() { sbuild.checkPackageLimits(ref c, fl.entry); }
     // --interp runs with the C library's heap
     if !interpret { c.allocOpt = fl.allocator; }
     if !c.hasErrors() && !interpret { ccall.checkAllocator(ref c); }
