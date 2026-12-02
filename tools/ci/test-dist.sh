@@ -4,7 +4,9 @@
 # program with it: natively built executables on Linux x64 and arm64 (bic's
 # default there is arm64 code), Windows and macOS (arm64 code on Apple
 # Silicon, x86-64 on Intel). Programs run in the default profile, then
-# with --debug, -Os and --allocator=bismuth.
+# with --debug, -Os and --allocator=bismuth. CHECK_PROGRAMS_ONLY=<regex>
+# narrows each run to the programs whose path it matches
+# (tools/ci/check-programs.sh).
 #
 #   tools/ci/test-dist.sh dist [platform]
 #
