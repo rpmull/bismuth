@@ -26,6 +26,35 @@ struct ShaderCode {
     [16]ShaderVertexAttr attrs;
     i32 bindingCount;                      // uniform blocks, textures, samplers, storage buffers
     [16]ShaderBinding bindings;
+    str spirvPlain;      // compute: the SPIR-V with packed int8 dot products as plain integer code, for devices without shaderIntegerDotProduct; "" when the stage has none
+    u32 features;        // what the stage needs of the device beyond Vulkan 1.1: ShaderFeature bits (needs())
+    i32 subgroupSize;    // compute: the subgroup size it asks for (@compute(.., subgroupSize: n)); 0 for any
+    i32 workgroupBytes;  // compute: the bytes of its @workgroup memory
+}
+
+// ShaderFeature is something a stage needs of the device beyond what
+// every Vulkan 1.1 device has (ShaderCode.features, gfx's
+// computeFeatures() says what a device has): f16 values, 8- and 16-bit
+// integer values, 8- and 16-bit values in storage buffers, subgroup
+// operations of each class (basic: size, ids and elect; vote: all, any;
+// arithmetic: reductions and scans; ballot: ballot, broadcast; shuffle),
+// subgroup operations on f16 and 8- and 16-bit values, packed int8 dot
+// products and workgroup memory.
+enum ShaderFeature {
+    Float16, Int8, Int16, Storage8, Storage16, Subgroup, SubgroupVote, SubgroupArithmetic, SubgroupBallot,
+    SubgroupShuffle, SubgroupExtendedTypes, IntDot, WorkgroupMemory,
+}
+
+impl ShaderFeature {
+    // bit is the feature's bit in ShaderCode.features.
+    fn bit(self) : u32 {
+        let n = match self {
+            Float16 => 0, Int8 => 1, Int16 => 2, Storage8 => 3, Storage16 => 4, Subgroup => 5, SubgroupVote => 6,
+            SubgroupArithmetic => 7, SubgroupBallot => 8, SubgroupShuffle => 9, SubgroupExtendedTypes => 10, IntDot => 11,
+            WorkgroupMemory => 13,
+        };
+        1u32 << u32(n)
+    }
 }
 
 enum ShaderStage { Vertex, Fragment, Compute }
@@ -146,6 +175,9 @@ impl ShaderBinding {
 }
 
 impl ShaderCode {
+    // needs says whether the stage needs a feature of the device.
+    fn needs(view self, ShaderFeature f) : bool { (self.features & f.bit()) != 0 }
+
     // binding returns the binding of the kind's slot, or null.
     fn binding(view self, ShaderBindingKind kind, int slot) : ShaderBinding? {
         for i in 0..int(self.bindingCount) {
@@ -554,6 +586,125 @@ impl vec4 {
     fn step(self, vec4 x) : vec4 { vec4(step(self.x, x.x), step(self.y, x.y), step(self.z, x.z), step(self.w, x.w)) }
 }
 
+// ---------------------------------------------------------------- f16
+
+// f16 is an IEEE 754 half-precision float: 1 sign bit, 5 exponent bits,
+// 10 fraction bits, to about 3 decimal digits from 6e-8 to 65504. Shader
+// code reads and writes it in storage buffers (Slice<f16>) and workgroup
+// memory and computes with it, on devices with shaderFloat16 (gfx's
+// computeFeatures().float16). On the CPU each operation is computed in f32
+// and rounded to the nearest f16, which gives the GPU's correctly rounded
+// results. Build one with f16(x) from an f32, or f16.fromBits.
+struct f16 {
+    u16 bits;
+
+    fn new(f32 x) : f16 { f16 { bits: halfBits(x) } }
+    fn fromBits(u16 bits) : f16 { f16 { bits: bits } }
+    fn toBits(self) : u16 { self.bits }
+    fn toF32(self) : f32 { halfValue(self.bits) }
+    fn opAdd(self, f16 o) : f16 { f16(self.toF32() + o.toF32()) }
+    fn opSub(self, f16 o) : f16 { f16(self.toF32() - o.toF32()) }
+    fn opMul(self, f16 o) : f16 { f16(self.toF32() * o.toF32()) }
+    fn opDiv(self, f16 o) : f16 { f16(self.toF32() / o.toF32()) }
+    fn opNeg(self) : f16 { f16 { bits: self.bits ^ 32768u16 } }
+    fn opCmp(self, f16 o) : int {
+        let a = self.toF32();
+        let b = o.toF32();
+        a < b ? -1 : a > b ? 1 : 0
+    }
+    fn min(self, f16 o) : f16 { o.toF32() < self.toF32() ? o : self }
+    fn max(self, f16 o) : f16 { o.toF32() > self.toF32() ? o : self }
+    fn abs(self) : f16 { f16 { bits: self.bits & 32767u16 } }
+
+    fn format(view self, ref StrBuf b, str spec) { core.fmt(ref b, self.toF32(), spec); }
+}
+
+// halfBits rounds x to the nearest f16 (ties to even): its bits.
+fn halfBits(f32 x) : u16 {
+    let w = int(core.bitcast<u32>(x));
+    let sign = (w >> 16) & 32768;
+    let exp = (w >> 23) & 255;
+    var mant = w & 8388607;
+    if exp == 255 { return u16(sign | 31744 | (mant != 0 ? 512 : 0)); }
+    let e = exp - 112;          // rebias 127 -> 15
+    if e >= 31 { return u16(sign | 31744); }
+    if e <= 0 {
+        if e < -10 { return u16(sign); }
+        mant = mant | 8388608;
+        let shift = 14 - e;
+        var h = mant >> shift;
+        let rest = mant & ((1 << shift) - 1);
+        let half = 1 << (shift - 1);
+        if rest > half || (rest == half && (h & 1) != 0) { h += 1; }
+        return u16(sign | h);
+    }
+    var h = (e << 10) | (mant >> 13);
+    let rest = mant & 8191;
+    if rest > 4096 || (rest == 4096 && (h & 1) != 0) { h += 1; }
+    u16(sign | h)
+}
+
+// halfValue is the f32 of an f16's bits (exact).
+fn halfValue(u16 bits) : f32 {
+    let x = int(bits);
+    let sign = (x & 32768) << 16;
+    let exp = (x >> 10) & 31;
+    let mant = x & 1023;
+    if exp == 0 {
+        let v = f32(mant) * 5.9604645e-8;      // 2^-24
+        return sign != 0 ? -v : v;
+    }
+    if exp == 31 { return core.bitcast<f32>(u32.wrap(sign | 2139095040 | (mant << 13))); }
+    core.bitcast<f32>(u32.wrap(sign | ((exp + 112) << 23) | (mant << 13)))
+}
+
+// packHalf2x16 packs v's x and y as two f16s, x in the low 16 bits.
+fn packHalf2x16(vec2 v) : u32 { u32(halfBits(v.x)) | (u32(halfBits(v.y)) << 16) }
+
+// unpackHalf2x16 is packHalf2x16's inverse.
+fn unpackHalf2x16(u32 p) : vec2 { vec2(halfValue(u16(p & 65535u32)), halfValue(u16(p >> 16))) }
+
+// ---------------------------------------------------------------- packed int8 dot products
+
+// dot4I8Packed is the dot product of a and b as four signed 8-bit
+// integers each (byte k is bits 8k..8k+7): OpSDotKHR, one instruction on
+// GPUs with integerDotProduct4x8BitPackedSignedAccelerated (RDNA3's
+// v_dot4_i32_iu8), plain integer code elsewhere.
+fn dot4I8Packed(u32 a, u32 b) : i32 {
+    var r = 0;
+    for k in 0..4 { r += sbyte(a, k) * sbyte(b, k); }
+    i32(r)
+}
+
+// dot4U8Packed is the dot product of four unsigned bytes each.
+fn dot4U8Packed(u32 a, u32 b) : u32 {
+    var r = 0;
+    for k in 0..4 { r += ubyte(a, k) * ubyte(b, k); }
+    u32(r)
+}
+
+// dot4I8U8Packed is the dot product of a's four signed bytes and b's
+// four unsigned ones.
+fn dot4I8U8Packed(u32 a, u32 b) : i32 {
+    var r = 0;
+    for k in 0..4 { r += sbyte(a, k) * ubyte(b, k); }
+    i32(r)
+}
+
+// The Sat forms add the dot product to acc, clamped to the result type's
+// range (OpSDotAccSatKHR); acc + dot4I8Packed(a, b) wraps instead, and is
+// what a GEMM accumulates.
+fn dot4I8PackedSat(u32 a, u32 b, i32 acc) : i32 { i32.clamp(int(acc) + int(dot4I8Packed(a, b))) }
+fn dot4U8PackedSat(u32 a, u32 b, u32 acc) : u32 { u32.clamp(int(acc) + int(dot4U8Packed(a, b))) }
+fn dot4I8U8PackedSat(u32 a, u32 b, i32 acc) : i32 { i32.clamp(int(acc) + int(dot4I8U8Packed(a, b))) }
+
+fn sbyte(u32 x, int k) : int {
+    let b = int((x >> u32(8 * k)) & 255u32);
+    b >= 128 ? b - 256 : b
+}
+
+fn ubyte(u32 x, int k) : int { int((x >> u32(8 * k)) & 255u32) }
+
 // ---------------------------------------------------------------- compute stages on the CPU
 
 // Invocation is one invocation of a compute dispatch on the CPU: what its
@@ -795,3 +946,271 @@ fn storageBarrier() { workgroupBarrier(); }
 // do nothing there.
 fn workgroupMemoryBarrier() {}
 fn storageMemoryBarrier() {}
+
+// ---------------------------------------------------------------- subgroups
+
+// A subgroup is the invocations a GPU runs in lockstep (a wave on AMD,
+// a warp on NVIDIA, a SIMD-group on Apple): subgroupSize() of them,
+// consecutive by localIndex, 32 or 64 on RDNA (@compute(.., subgroupSize:
+// n) asks for one), 32 on NVIDIA. Its operations exchange values between
+// those invocations without workgroup memory or barriers. Each one must
+// be reached by every running invocation of the subgroup (subgroup-uniform
+// control flow). Compute stages only; on Vulkan 1.1 with the device's
+// subgroupSupportedOperations (gfx's computeFeatures()), on Metal through
+// SIMD-group functions, not on Direct3D's shader model 5.0. f16 and 8- and
+// 16-bit values need shaderSubgroupExtendedTypes.
+
+// subgroupSize is the invocations in a subgroup.
+fn subgroupSize() : i32 unsafe { i32(cpuCurrent("subgroupSize")[0].sg) }
+
+// subgroupInvocationId is this invocation's lane in its subgroup, 0 to subgroupSize() - 1.
+fn subgroupInvocationId() : i32 unsafe {
+    let st = cpuCurrent("subgroupInvocationId");
+    i32(st[0].current % st[0].sg)
+}
+
+// subgroupId is this invocation's subgroup in the workgroup.
+fn subgroupId() : i32 unsafe {
+    let st = cpuCurrent("subgroupId");
+    i32(st[0].current / st[0].sg)
+}
+
+// numSubgroups is the subgroups in a workgroup.
+fn numSubgroups() : i32 unsafe {
+    let st = cpuCurrent("numSubgroups");
+    i32((st[0].n + st[0].sg - 1) / st[0].sg)
+}
+
+// cpuSwap gives x to this invocation's subgroup and waits until every
+// running invocation of the subgroup has given its value; then cpuLane
+// reads them.
+fn cpuSwap<T>(T x, str name) : *CpuDispatch unsafe {
+    let st = cpuCurrent(name);
+    let i = st[0].current;
+    let bank = st[0].rounds[i / st[0].sg] % 2;
+    var v = x;
+    let p = mem.cast<u8>(mem.addr(v));
+    var slot = mem.take(st[0].slots[bank * st[0].n + i]);
+    ref slot.clear();
+    for k in 0..sizeof(T) { ref slot.push(p[k]); }
+    st[0].slots[bank * st[0].n + i] = slot;
+    st[0].state[i] = CPU_SUBGROUP;
+    cpuCoYield();
+    st
+}
+
+// cpuLanes is the range of invocations of the running invocation's subgroup.
+fn cpuLanes(*CpuDispatch st) : (int, int) unsafe {
+    let lo = st[0].current / st[0].sg * st[0].sg;
+    let hi = lo + st[0].sg;
+    (lo, hi < st[0].n ? hi : st[0].n)
+}
+
+// cpuTook says whether invocation j took part in the operation just done.
+fn cpuTook(*CpuDispatch st, int j) : bool unsafe {
+    let bank = (st[0].rounds[st[0].current / st[0].sg] + 1) % 2;
+    st[0].took[bank * st[0].n + j]
+}
+
+// cpuLane is the value invocation j gave the operation just done.
+fn cpuLane<T>(*CpuDispatch st, int j) : T unsafe {
+    let bank = (st[0].rounds[st[0].current / st[0].sg] + 1) % 2;
+    var T v;
+    let p = mem.cast<u8>(mem.addr(v));
+    let slot = st[0].slots[bank * st[0].n + j];
+    for k in 0..sizeof(T) { p[k] = slot[k]; }
+    v
+}
+
+// subgroupAdd is the sum of x over the subgroup's invocations (i32, u32,
+// f32, f16, vec2-vec4; the 8- and 16-bit integers). Float sums are added
+// in an order of the GPU's own, so their last bits may differ from the
+// CPU's, which adds in lane order.
+fn subgroupAdd<T>(T x) : T unsafe {
+    let st = cpuSwap(x, "subgroupAdd");
+    let (lo, hi) = cpuLanes(st);
+    var T r;
+    var first = true;
+    for j in lo..hi {
+        if !cpuTook(st, j) { continue; }
+        let v = cpuLane<T>(st, j);
+        if first { r = v; first = false; } else { r = r + v; }
+    }
+    r
+}
+
+// subgroupMin and subgroupMax are the smallest and largest x in the subgroup.
+fn subgroupMin<T>(T x) : T unsafe {
+    let st = cpuSwap(x, "subgroupMin");
+    let (lo, hi) = cpuLanes(st);
+    var r = x;
+    for j in lo..hi {
+        if cpuTook(st, j) { r = r.min(cpuLane<T>(st, j)); }
+    }
+    r
+}
+
+fn subgroupMax<T>(T x) : T unsafe {
+    let st = cpuSwap(x, "subgroupMax");
+    let (lo, hi) = cpuLanes(st);
+    var r = x;
+    for j in lo..hi {
+        if cpuTook(st, j) { r = r.max(cpuLane<T>(st, j)); }
+    }
+    r
+}
+
+// subgroupAnd, subgroupOr and subgroupXor combine an integer's bits over the subgroup.
+fn subgroupAnd<T>(T x) : T unsafe {
+    let st = cpuSwap(x, "subgroupAnd");
+    let (lo, hi) = cpuLanes(st);
+    var r = x;
+    for j in lo..hi {
+        if cpuTook(st, j) { r = r & cpuLane<T>(st, j); }
+    }
+    r
+}
+
+fn subgroupOr<T>(T x) : T unsafe {
+    let st = cpuSwap(x, "subgroupOr");
+    let (lo, hi) = cpuLanes(st);
+    var r = x;
+    for j in lo..hi {
+        if cpuTook(st, j) { r = r | cpuLane<T>(st, j); }
+    }
+    r
+}
+
+fn subgroupXor<T>(T x) : T unsafe {
+    let st = cpuSwap(x, "subgroupXor");
+    let (lo, hi) = cpuLanes(st);
+    var T r;
+    for j in lo..hi {
+        if cpuTook(st, j) { r = r ^ cpuLane<T>(st, j); }
+    }
+    r
+}
+
+// subgroupInclusiveAdd is the sum of x over the lanes up to and
+// including this one; subgroupExclusiveAdd over the lanes before it (0
+// for the first): a prefix sum, for compacting a subgroup's results.
+fn subgroupInclusiveAdd<T>(T x) : T unsafe {
+    let st = cpuSwap(x, "subgroupInclusiveAdd");
+    let (lo, hi) = cpuLanes(st);
+    var T r;
+    var first = true;
+    for j in lo..st[0].current + 1 {
+        if !cpuTook(st, j) { continue; }
+        let v = cpuLane<T>(st, j);
+        if first { r = v; first = false; } else { r = r + v; }
+    }
+    r
+}
+
+fn subgroupExclusiveAdd<T>(T x) : T unsafe {
+    let st = cpuSwap(x, "subgroupExclusiveAdd");
+    let (lo, hi) = cpuLanes(st);
+    var T r;
+    var first = true;
+    for j in lo..st[0].current {
+        if !cpuTook(st, j) { continue; }
+        let v = cpuLane<T>(st, j);
+        if first { r = v; first = false; } else { r = r + v; }
+    }
+    r
+}
+
+// subgroupBroadcast is lane's x (the same lane in every invocation);
+// subgroupBroadcastFirst the lowest running lane's.
+fn subgroupBroadcast<T>(T x, i32 lane) : T unsafe {
+    let st = cpuSwap(x, "subgroupBroadcast");
+    let (lo, hi) = cpuLanes(st);
+    let j = lo + int(lane);
+    var T r;
+    if j < hi && cpuTook(st, j) { r = cpuLane<T>(st, j); }
+    r
+}
+
+fn subgroupBroadcastFirst<T>(T x) : T unsafe {
+    let st = cpuSwap(x, "subgroupBroadcastFirst");
+    let (lo, hi) = cpuLanes(st);
+    for j in lo..hi {
+        if cpuTook(st, j) { return cpuLane<T>(st, j); }
+    }
+    x
+}
+
+// subgroupShuffle is the x of the given lane (any lane, a different one
+// per invocation); subgroupShuffleXor the x of lane (this lane ^ mask),
+// the butterfly a reduction by hand or a transpose takes.
+fn subgroupShuffle<T>(T x, i32 lane) : T unsafe {
+    let st = cpuSwap(x, "subgroupShuffle");
+    let (lo, hi) = cpuLanes(st);
+    let j = lo + int(lane);
+    var T r;
+    if j >= lo && j < hi && cpuTook(st, j) { r = cpuLane<T>(st, j); }
+    r
+}
+
+fn subgroupShuffleXor<T>(T x, i32 mask) : T unsafe {
+    let st = cpuSwap(x, "subgroupShuffleXor");
+    let (lo, hi) = cpuLanes(st);
+    let j = lo + ((st[0].current - lo) ^ int(mask));
+    var T r;
+    if j >= lo && j < hi && cpuTook(st, j) { r = cpuLane<T>(st, j); }
+    r
+}
+
+// subgroupBallot is a bit per lane, set where b is true: lane k is bit k
+// % 32 of word k / 32. subgroupBallotCount counts those lanes,
+// subgroupAll says whether b is true in every lane and subgroupAny in any.
+fn subgroupBallot(bool b) : [4]u32 unsafe {
+    let st = cpuSwap(b, "subgroupBallot");
+    let (lo, hi) = cpuLanes(st);
+    var [4]u32 r;
+    for j in lo..hi {
+        if cpuTook(st, j) && cpuLane<bool>(st, j) {
+            let k = j - lo;
+            r[k / 32] = r[k / 32] | (1u32 << u32(k % 32));
+        }
+    }
+    r
+}
+
+fn subgroupBallotCount(bool b) : i32 unsafe {
+    let st = cpuSwap(b, "subgroupBallotCount");
+    let (lo, hi) = cpuLanes(st);
+    var n = 0;
+    for j in lo..hi {
+        if cpuTook(st, j) && cpuLane<bool>(st, j) { n += 1; }
+    }
+    i32(n)
+}
+
+fn subgroupAll(bool b) : bool unsafe {
+    let st = cpuSwap(b, "subgroupAll");
+    let (lo, hi) = cpuLanes(st);
+    for j in lo..hi {
+        if cpuTook(st, j) && !cpuLane<bool>(st, j) { return false; }
+    }
+    true
+}
+
+fn subgroupAny(bool b) : bool unsafe {
+    let st = cpuSwap(b, "subgroupAny");
+    let (lo, hi) = cpuLanes(st);
+    for j in lo..hi {
+        if cpuTook(st, j) && cpuLane<bool>(st, j) { return true; }
+    }
+    false
+}
+
+// subgroupElect is true in exactly one running lane: the lowest.
+fn subgroupElect() : bool unsafe {
+    let st = cpuSwap(true, "subgroupElect");
+    let (lo, hi) = cpuLanes(st);
+    for j in lo..hi {
+        if cpuTook(st, j) { return j == st[0].current; }
+    }
+    false
+}

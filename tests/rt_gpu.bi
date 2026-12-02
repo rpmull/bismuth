@@ -583,3 +583,52 @@ fn testWorkgroupGPU(ref rt.Ctx c, ref rt.T t) {
     if red == null { return; }
     ref t.log("tiled GEMM and workgroup reduction agree on the CPU, in the interpreter and on the GPU");
 }
+
+// testSubgroupGPU runs tests/gpu/subgroup.bi's subgroup operations and its
+// 8- and 16-bit, f16 and packed dot product stage three ways, the last
+// also from its plain-integer SPIR-V (devices without
+// shaderIntegerDotProduct), and checks that they agree.
+fn testSubgroupGPU(ref rt.Ctx c, ref rt.T t) {
+    let dir = rt.tempDir(ref c);
+    if bic(c, ref t, ["shader", "--no-lint", "-o", dir, "subgroup.bi"]) == null { return; }
+    let h = harness(ref c, ref t, dir, "vkcompute");
+    if h == null { return; }
+    let scan = threeWays(ref c, ref t, h, dir, "subgroup.bi", ["scan"], ["sgScan.spv"], "sgScan_main", "3",
+        ["s:768:zero:i", "s:768:zero:i", "s:24:zero:i"], [], f64(0));
+    if scan == null { return; }
+    for b in scan {
+        if b.key != "binding 1:" { continue; }
+        for v in b.vals {
+            if v != f64(1) {
+                ref t.errorf("sgScan: a subgroup operation disagrees with another (chk {v})");
+                break;
+            }
+        }
+    }
+    let small = threeWays(ref c, ref t, h, dir, "subgroup.bi", ["small", dir], ["smallTypes.spv", "smallTypes.plain.spv"], "smallTypes_main", "3",
+        ["b:{dir}/words.bin:n", "b:{dir}/bytes.bin:n", "b:{dir}/bytes.bin:n", "b:{dir}/halves.bin:n", "s:640:zero:i", "s:80:zero:h",
+         "s:160:zero:u", "s:160:zero:u", "s:160:zero:f", "s:160:zero:u"], [], 1e-6);
+    if small == null { return; }
+    ref t.log("subgroup operations, 8- and 16-bit types, f16 and dot products agree on the CPU, in the interpreter and on the GPU");
+}
+
+// testGfxComputeGPU runs tests/gpu/gfxcompute.bi on a headless device:
+// computeFeatures, and pipelines with workgroup memory, subgroup
+// operations, 8- and 16-bit types and dot products (where the device has
+// them) through std.gfx, each printing ok or FAIL.
+fn testGfxComputeGPU(ref rt.Ctx c, ref rt.T t) {
+    let r = gfxRun(c, ref t, "gfxcompute.bi", []);
+    if r == null { return; }
+    let out = r.out;
+    if out.startsWith("skip:") {
+        ref t.skip(out.trim());
+        return;
+    }
+    ref t.log(r.err.trim());
+    var checks = 0;
+    for line in out.split("\n") {
+        if line.startsWith("FAIL ") { ref t.errorf(line); }
+        if line.startsWith("ok ") { checks += 1; }
+    }
+    if checks < 6 { ref t.errorf("{checks} checks passed, want 6 or more:\n{out}"); }
+}

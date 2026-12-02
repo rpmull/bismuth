@@ -974,6 +974,7 @@ struct Vk {
     *u8 queue;
     u32 family;
     u32 apiVersion;
+    *u8 compute;            // its compute features (*VkCompute, vulkan_compute.bi)
     [1024]u8 memProps;      // VkPhysicalDeviceMemoryProperties
     u64 surface;
     u64 swapchain;
@@ -1288,6 +1289,8 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
         v[0].features[f] = have[f];
     }
     v[0].maxAnisotropy = mem.cast<f32>(mem.offset(props, 568))[0];     // limits.maxSamplerAnisotropy
+    let vc = vkComputeInit(v, props);
+    v[0].compute = mem.cast<u8>(vc);
 
     // the device and its queue, with dynamic rendering on
     var f32 prio = 1.0;
@@ -1304,7 +1307,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     }
     var dyn = VkDynamicRenderingFeatures { sType: 1000044003, next: none, dynamicRendering: 1 };
     var dci = VkDeviceCreateInfo {
-        sType: 3, next: mem.cast<u8>(mem.addr(dyn)), flags: 0, queueInfoCount: 1, queueInfos: mem.addr(qci),
+        sType: 3, next: vkComputeChain(vc, mem.cast<u8>(mem.addr(dyn))), flags: 0, queueInfoCount: 1, queueInfos: mem.addr(qci),
         layerCount: 0, layers: mem.null<*u8>(), extensionCount: ndext, extensions: mem.cast<*u8>(mem.addr(dexts)),
         features: mem.cast<u8>(mem.addr(v[0].features)),
     };
@@ -2600,7 +2603,8 @@ fn vkDropSampler(*DevState s, *SamplerObj o) unsafe {
 
 fn vkShader(*DevState s, ref ShaderObj o) : void ! GfxError unsafe {
     let v = vkState(s);
-    let code = o.code.spirv;
+    // without SPV_KHR_integer_dot_product: the module with plain integer code
+    let code = o.code.spirvPlain.len() > 0 && !vkIntDot(v) ? o.code.spirvPlain : o.code.spirv;
     if code.len() == 0 || code.len() % 4 != 0 { return GfxError.Invalid("{o.code.name} has no SPIR-V"); }
     // the module's words, aligned
     let words = mem.cast<u32>(calloc(code.len() / 4, 4));
@@ -2746,10 +2750,15 @@ fn vkComputePipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     let cso = s[0].shaders.get(o.vs.id);
     let entry = cz(o.desc.vertex.entry);
     defer free(entry);
+    // the subgroup size the stage asks for (VkPipelineShaderStageRequiredSubgroupSizeCreateInfo)
+    let sg = int(o.desc.vertex.subgroupSize);
+    var rss = VkRequiredSubgroupSize { sType: 1000225001, next: none, size: u32(sg < 0 ? 0 : sg) };
+    let sgNext = sg > 0 ? mem.cast<u8>(mem.addr(rss)) : none;
     var ci = VkComputePipelineCreateInfo {
         sType: 29, next: none, flags: 0,
         stage: VkPipelineShaderStageCreateInfo {
-            sType: 18, next: none, flags: 0, stage: 32, module: mem.cast<VkShaderObj>(cso[0].be)[0].module, name: entry, specialization: none,
+            sType: 18, next: sgNext, flags: vkSubgroupFlags(v, sg, int(o.desc.vertex.groupX)), stage: 32,
+            module: mem.cast<VkShaderObj>(cso[0].be)[0].module, name: entry, specialization: none,
         },
         layout: p[0].lay[0].layout, basePipeline: 0, basePipelineIndex: -1,
     };
@@ -3699,6 +3708,7 @@ fn vkDestroy(*Vk v) unsafe {
         if v[0].surface != 0 && fnOk(v[0].destroySurface) { v[0].destroySurface(v[0].instance, v[0].surface, none); }
         if fnOk(v[0].destroyInstance) { v[0].destroyInstance(v[0].instance, none); }
     }
+    if !mem.isNull(v[0].compute) { free(v[0].compute); }
     // the loader stays loaded: drivers may keep threads running
     mem.drop(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 0);
     mem.drop(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 1);

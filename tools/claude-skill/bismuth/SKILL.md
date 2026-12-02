@@ -1,6 +1,6 @@
 ---
 name: bismuth
-description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen), write GPU shaders (@vertex, @fragment, @compute with workgroup memory), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
+description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
 ---
 
 # Bismuth
@@ -654,18 +654,24 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
   `var [16]vec4 r;` starts zeroed.
 - Compute stages (docs/shaders.md §2, Compute): `@workgroup(n) MutSlice<T>`
   parameters are memory the workgroup shares (no binding);
-  `workgroupBarrier()` waits for the workgroup. On the CPU a stage with
-  barriers runs under `cpuDispatch(groups, size, inv => ...)`, never by
-  calling it per invocation.
+  `workgroupBarrier()`; subgroup built-ins (`subgroupAdd(x)`,
+  `subgroupShuffleXor(x, m)`, `subgroupBallotCount(b)`, ...);
+  `i8`/`u8`/`i16`/`u16` and `f16` (a prelude struct: `f16(1.5)`,
+  `h.toF32()`) in buffers and values; `dot4I8Packed(u32, u32) : i32`;
+  `@compute(64, subgroupSize: 32)`. On the CPU a stage with barriers or
+  subgroups runs under `cpuDispatch(groups, size, inv => ...)`,
+  never by calling it per invocation; on the GPU, `dev.computeFeatures()`
+  says what the device has and `computePipeline` refuses what it lacks.
 
 ```bismuth
 @compute(64)
 fn sums(@localIndex i32 li, @groupId ivec3 gid, Slice<f32> xs, MutSlice<f32> out, @workgroup(64) MutSlice<f32> part) {
-    part[int(li)] = xs[int(gid.x) * 64 + int(li)];
+    let s = subgroupAdd(xs[int(gid.x) * 64 + int(li)]);
+    if subgroupElect() { part[int(subgroupId())] = s; }
     workgroupBarrier();
     if li == 0 {
         var t = 0.0;
-        for k in 0..64 { t += part[k]; }
+        for k in 0..int(numSubgroups()) { t += part[k]; }
         out[int(gid.x)] = t;
     }
 }

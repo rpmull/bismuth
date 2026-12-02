@@ -3,8 +3,11 @@
 // error: shader readOnly: @workgroup tile: workgroup memory is a MutSlice<T> (@workgroup(8) MutSlice<f32> tile), not Slice<f32>
 // error: shader tooBig: @workgroup b: the stage's workgroup memory is 131072 bytes; GPUs give a workgroup at most 64 KB
 // error: shader fragBarrier: workgroupBarrier() works with the other invocations of a workgroup; it is only available in a compute stage, not a fragment stage
+// error: @compute: subgroupSize is a power of two from 4 to 128 (32 and 64 on AMD, 32 on NVIDIA), got 24
 // error: @compute: a workgroup has at most 1024 invocations, got 2048
+// error: shader halfUniform: uniform block U: field h: f16 can't be in a uniform block
 struct Out { @position vec4 pos; vec4 color; }
+struct U { f16 h; u16 pad; u32 x; }
 
 @fragment
 fn frag(Out o, @workgroup(8) MutSlice<f32> tile) : vec4 { o.color }
@@ -24,7 +27,13 @@ fn fragBarrier(Out o) : vec4 {
     o.color
 }
 
+@compute(32, subgroupSize: 24)
+fn oddSize(@localIndex i32 li, MutSlice<f32> out) { out[0] = 1.0; }
+
 @compute(64, 32)
 fn tooMany(@localIndex i32 li, MutSlice<f32> out) { out[0] = 1.0; }
+
+@compute(1)
+fn halfUniform(@uniform U u, MutSlice<u32> out) { out[0] = u.x; }
 
 fn main() {}

@@ -3612,5 +3612,9 @@ fn shaderCode(ref lower.Lower L, int call, view List<int> finals) : lower.Lval {
         shSetInt(ref L, p, es, "hlsl", m.bHLSL[bi]);
         i += 1;
     }
+    shSetStr(ref L, tmp, st, "spirvPlain", bytesStr(o.spirvPlain));
+    shSetInt(ref L, tmp, st, "features", o.features);
+    shSetInt(ref L, tmp, st, "subgroupSize", m.subgroupSize);
+    shSetInt(ref L, tmp, st, "workgroupBytes", m.wgBytes);
     lower.lv(tmp, true, true)
 }

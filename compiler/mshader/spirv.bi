@@ -6,6 +6,7 @@
 import util;
 import mshader.sir;
 
+const OP_EXTENSION = 10;
 const OP_NAME = 5;
 const OP_MEMBERNAME = 6;
 const OP_EXTINSTIMPORT = 11;
@@ -63,6 +64,40 @@ const OP_CONVERTFTOU = 109;
 const OP_CONVERTFTOS = 110;
 const OP_CONVERTSTOF = 111;
 const OP_CONVERTUTOF = 112;
+const OP_UCONVERT = 113;
+const OP_SCONVERT = 114;
+const OP_FCONVERT = 115;
+const OP_BITFIELDSEXTRACT = 202;
+const OP_BITFIELDUEXTRACT = 203;
+const OP_CONTROLBARRIER = 224;
+const OP_MEMORYBARRIER = 225;
+const OP_GNU_ELECT = 333;
+const OP_GNU_ALL = 334;
+const OP_GNU_ANY = 335;
+const OP_GNU_BROADCAST = 337;
+const OP_GNU_BROADCASTFIRST = 338;
+const OP_GNU_BALLOT = 339;
+const OP_GNU_BALLOTBITCOUNT = 342;
+const OP_GNU_SHUFFLE = 345;
+const OP_GNU_SHUFFLEXOR = 346;
+const OP_GNU_IADD = 349;
+const OP_GNU_FADD = 350;
+const OP_GNU_SMIN = 353;
+const OP_GNU_UMIN = 354;
+const OP_GNU_FMIN = 355;
+const OP_GNU_SMAX = 356;
+const OP_GNU_UMAX = 357;
+const OP_GNU_FMAX = 358;
+const OP_GNU_AND = 359;
+const OP_GNU_OR = 360;
+const OP_GNU_XOR = 361;
+const OP_SDOT = 4450;
+const OP_UDOT = 4451;
+const OP_SUDOT = 4452;
+const OP_SDOTACCSAT = 4453;
+const OP_UDOTACCSAT = 4454;
+const OP_SUDOTACCSAT = 4455;
+
 const OP_BITCAST = 124;
 const OP_SNEGATE = 126;
 const OP_FNEGATE = 127;
@@ -115,8 +150,6 @@ const OP_NOT = 200;
 const OP_DPDX = 207;
 const OP_DPDY = 208;
 const OP_FWIDTH = 209;
-const OP_CONTROLBARRIER = 224;
-const OP_MEMORYBARRIER = 225;
 const OP_ATOMICIADD = 234;
 const OP_PHI = 245;
 const OP_LOOPMERGE = 246;
@@ -158,6 +191,10 @@ const BI_WORKGROUPID = 26;
 const BI_LOCALINVOCATIONID = 27;
 const BI_GLOBALINVOCATIONID = 28;
 const BI_LOCALINVOCATIONIDX = 29;
+const BI_SUBGROUPSIZE = 36;
+const BI_NUMSUBGROUPS = 38;
+const BI_SUBGROUPID = 40;
+const BI_SUBGROUPLOCALID = 41;
 const BI_VERTEXINDEX = 42;
 const BI_INSTANCEINDEX = 43;
 
@@ -199,6 +236,38 @@ const GLSL_DISTANCE = 67;
 const GLSL_CROSS = 68;
 const GLSL_NORMALIZE = 69;
 const GLSL_REFLECT = 71;
+const GLSL_PACKHALF2X16 = 58;
+const GLSL_UNPACKHALF2X16 = 62;
+
+// capabilities beyond Shader
+const CAP_FLOAT16 = 9;
+const CAP_INT16 = 22;
+const CAP_INT8 = 39;
+const CAP_GNU = 61;
+const CAP_GNU_VOTE = 62;
+const CAP_GNU_ARITH = 63;
+const CAP_GNU_BALLOT = 64;
+const CAP_GNU_SHUFFLE = 65;
+const CAP_STORAGE16 = 4433;
+const CAP_STORAGE8 = 4448;
+const CAP_DOT_PACKED = 6018;
+const CAP_DOT = 6019;
+
+// features: what a stage needs of the device beyond Vulkan 1.1, as
+// ShaderCode.features (ShaderFeature's bits)
+const FEAT_FLOAT16 = 1;
+const FEAT_INT8 = 2;
+const FEAT_INT16 = 4;
+const FEAT_STORAGE8 = 8;
+const FEAT_STORAGE16 = 16;
+const FEAT_SUBGROUP = 32;
+const FEAT_SUBGROUP_VOTE = 64;
+const FEAT_SUBGROUP_ARITH = 128;
+const FEAT_SUBGROUP_BALLOT = 256;
+const FEAT_SUBGROUP_SHUFFLE = 512;
+const FEAT_SUBGROUP_EXTENDED = 1024;
+const FEAT_INT_DOT = 2048;
+const FEAT_WORKGROUP = 8192;   // (4096 is ShaderFeature's next)
 
 // words appends one instruction: its word count and opcode, then args.
 fn wop(ref List<int> w, int code, view List<int> args) {
@@ -264,6 +333,11 @@ struct Spv {
     sir.Module m;
     int next;
     List<int> caps;
+    List<int> exts;
+    util.StrMap extSet;
+    int features;            // FEAT_* bits
+    bool noDot;              // packed dot products as plain integer code (no SPV_KHR_integer_dot_product)
+    util.IntMap sgVars;      // subgroup built-in -> its Input variable
     List<int> header;
     List<int> entry;
     List<int> modes;
@@ -303,8 +377,21 @@ struct Spv {
 // emitSPIRV compiles m to a SPIR-V 1.3 module for Vulkan; the error, if
 // any, is in errOut (and the result is empty).
 fn emitSPIRV(ref sir.Sh h, view sir.Module m, ref str errOut) : List<u8> {
+    var info = SpvInfo { features: 0 };
+    emitSPIRVWith(ref h, m, false, ref info, ref errOut)
+}
+
+// SpvInfo is what emitting a module found: the features it needs.
+struct SpvInfo {
+    int features;
+}
+
+// emitSPIRVWith compiles m, with packed dot products as plain integer code
+// when noDot is set, and reports what it needs in info.
+fn emitSPIRVWith(ref sir.Sh h, view sir.Module m, bool noDot, ref SpvInfo info, ref str errOut) : List<u8> {
     var s = Spv {
-        h: h, m: m, next: 1, caps: List<int>(), header: List<int>(), entry: List<int>(), modes: List<int>(), debug: List<int>(),
+        h: h, m: m, next: 1, caps: List<int>(), exts: List<int>(), extSet: util.StrMap.new(), features: 0, noDot: noDot,
+        sgVars: util.IntMap.new(), header: List<int>(), entry: List<int>(), modes: List<int>(), debug: List<int>(),
         annot: List<int>(), types: List<int>(), funcs: List<int>(), glsl: 0, typeIDs: util.StrMap.new(), consts: util.StrMap.new(),
         funcIDs: util.IntMap.new(), ifaces: List<int>(), capSet: util.IntMap.new(), blocks: util.IntMap.new(),
         code: List<int>(), vars: List<int>(), cur: 0, dead: false, ret: sir.TVOID, main: false, loopMerge: List<int>(),
@@ -334,6 +421,7 @@ fn emitSPIRV(ref sir.Sh h, view sir.Module m, ref str errOut) : List<u8> {
         wop(ref s.modes, OP_EXECUTIONMODE, cat(l3(mainID, 17, m.wg0), l2(m.wg1, m.wg2)));
     }
     h = s.h;
+    info.features = s.features;
     if s.err != "" {
         errOut = s.err;
         return List<u8>();
@@ -345,6 +433,7 @@ fn emitSPIRV(ref sir.Sh h, view sir.Module m, ref str errOut) : List<u8> {
     ref all.push(s.next);
     ref all.push(0);
     for w in s.caps { ref all.push(w); }
+    for w in s.exts { ref all.push(w); }
     for w in s.header { ref all.push(w); }
     for w in s.entry { ref all.push(w); }
     for w in s.modes { ref all.push(w); }
@@ -378,6 +467,15 @@ fn capability(ref Spv s, int c) {
     }
 }
 
+// extension declares a SPIR-V extension once.
+fn extension(ref Spv s, view str n) {
+    if s.extSet.get(n) >= 0 { return; }
+    ref s.extSet.put(n, 1);
+    wop(ref s.exts, OP_EXTENSION, strWords(n));
+}
+
+fn feature(ref Spv s, int f) { s.features = s.features | f; }
+
 fn name(ref Spv s, int i, view str n) { wop(ref s.debug, OP_NAME, cat(l1(i), strWords(n))); }
 
 fn memberName(ref Spv s, int i, int m, view str n) { wop(ref s.debug, OP_MEMBERNAME, cat(l2(i, m), strWords(n))); }
@@ -396,6 +494,21 @@ fn typ(ref Spv s, int t) : int {
         if sc == sir.BOOL { return simpleType(ref s, "bool", OP_TYPEBOOL, List<int>()); }
         if sc == sir.INT { return simpleType(ref s, "int", OP_TYPEINT, l2(32, 1)); }
         if sc == sir.UINT { return simpleType(ref s, "uint", OP_TYPEINT, l2(32, 0)); }
+        if sc == sir.I8 || sc == sir.U8 {
+            capability(ref s, CAP_INT8);
+            feature(ref s, FEAT_INT8);
+            return simpleType(ref s, "int8/{sc}", OP_TYPEINT, l2(8, sc == sir.I8 ? 1 : 0));
+        }
+        if sc == sir.I16 || sc == sir.U16 {
+            capability(ref s, CAP_INT16);
+            feature(ref s, FEAT_INT16);
+            return simpleType(ref s, "int16/{sc}", OP_TYPEINT, l2(16, sc == sir.I16 ? 1 : 0));
+        }
+        if sc == sir.HALF {
+            capability(ref s, CAP_FLOAT16);
+            feature(ref s, FEAT_FLOAT16);
+            return simpleType(ref s, "half", OP_TYPEFLOAT, l1(16));
+        }
         return simpleType(ref s, "float", OP_TYPEFLOAT, l1(32));
     }
     if k == sir.TK_VECTOR {
@@ -772,6 +885,7 @@ fn entryInputs(ref Spv s) {
             bind(ref s, g, pi);
             setPtr(ref s, v, sp(g, SC_UNIFORMCONSTANT, vt, false));
         } else if k == sir.P_STORAGE {
+            storageAccess(ref s, s.h.tElem[vt]);
             let el = layoutTyp(ref s, s.h.tElem[vt]);
             let key = "rt{el}/{s.h.tStride[vt]}";
             var arr = s.typeIDs.get(key);
@@ -862,6 +976,7 @@ fn stageGlobals(ref Spv s) {
             ref s.stageIdx.put(v, s.stagePtr.len());
             ref s.stagePtr.push(sp(g, SC_UNIFORM, vt, true));
         } else if k == sir.P_STORAGE {
+            storageAccess(ref s, s.h.tElem[vt]);
             let el = layoutTyp(ref s, s.h.tElem[vt]);
             let key = "rt{el}/{s.h.tStride[vt]}";
             var arr = s.typeIDs.get(key);
@@ -886,10 +1001,43 @@ fn stageGlobals(ref Spv s) {
             let at = ref s.h.arr(s.h.tElem[vt], s.h.tN[vt], s.h.tStride[vt]);
             let tt = typ(ref s, at);
             let g = global(ref s, tt, SC_WORKGROUP, sir.sanitize(s.h.vName[v]));
+            feature(ref s, FEAT_WORKGROUP);
             ref s.stageIdx.put(v, s.stagePtr.len());
             ref s.stagePtr.push(sp(g, SC_WORKGROUP, vt, false));
         }
         pi += 1;
+    }
+}
+
+// smallWidths says which of 8-bit (1) and 16-bit (2) types t holds.
+fn smallWidths(view sir.Sh h, int t) : int {
+    let k = h.tKind[t];
+    if k == sir.TK_SCALAR || k == sir.TK_VECTOR {
+        let b = sir.scBits(h.tSc[t]);
+        return b == 8 ? 1 : b == 16 ? 2 : 0;
+    }
+    if k == sir.TK_ARRAY { return smallWidths(h, h.tElem[t]); }
+    if k == sir.TK_STRUCT {
+        var r = 0;
+        for f in h.tFields[t] { r = r | smallWidths(h, h.fdType[f]); }
+        return r;
+    }
+    0
+}
+
+// storageAccess declares what a storage buffer of t needs to hold 8- and
+// 16-bit values (SPV_KHR_8bit_storage, SPV_KHR_16bit_storage).
+fn storageAccess(ref Spv s, int t) {
+    let w = smallWidths(s.h, t);
+    if (w & 1) != 0 {
+        capability(ref s, CAP_STORAGE8);
+        extension(ref s, "SPV_KHR_8bit_storage");
+        feature(ref s, FEAT_STORAGE8);
+    }
+    if (w & 2) != 0 {
+        capability(ref s, CAP_STORAGE16);
+        extension(ref s, "SPV_KHR_16bit_storage");
+        feature(ref s, FEAT_STORAGE16);
     }
 }
 
@@ -1211,7 +1359,7 @@ fn expr(ref Spv s, int e) : int {
         let t = ref s.h.exprType(e);
         let op = s.h.eOp[e];
         if op == "-" {
-            if sc == sir.TFLOAT { return value(ref s, OP_FNEGATE, t, l1(x)); }
+            if sir.scFloat(sc) { return value(ref s, OP_FNEGATE, t, l1(x)); }
             return value(ref s, OP_SNEGATE, t, l1(x));
         }
         if op == "!" { return value(ref s, OP_LOGICALNOT, t, l1(x)); }
@@ -1336,8 +1484,8 @@ fn binary(ref Spv s, int e) : int {
         if s.h.tKind[rt] == sir.TK_VECTOR { return value(ref s, OP_MATRIXTIMESVECTOR, t, l2(l, r)); }
         return value(ref s, OP_MATRIXTIMESMATRIX, t, l2(l, r));
     }
-    let f = sc == sir.TFLOAT;
-    let sg = sc == sir.TINT;
+    let f = sir.scFloat(sc);
+    let sg = sir.scSigned(sc);
     let bl = sc == sir.TBOOL;
     var code = 0;
     if op == "+" { code = if f { OP_FADD } else { OP_IADD }; }
@@ -1368,7 +1516,7 @@ fn convert(ref Spv s, int x, int from, int to) : int {
     let ts = s.h.scalarOf(to);
     if fs == ts { return x; }
     if ts == sir.TBOOL {
-        let code = if fs == sir.TFLOAT { OP_FUNORDNOTEQUAL } else { OP_INOTEQUAL };
+        let code = if sir.scFloat(fs) { OP_FUNORDNOTEQUAL } else { OP_INOTEQUAL };
         let z = zeroOf(ref s, from);
         return value(ref s, code, to, l2(x, z));
     }
@@ -1377,11 +1525,28 @@ fn convert(ref Spv s, int x, int from, int to) : int {
         let zero = zeroOf(ref s, to);
         return value(ref s, OP_SELECT, to, l3(x, one, zero));
     }
-    if fs == sir.TFLOAT && ts == sir.TINT { return value(ref s, OP_CONVERTFTOS, to, l1(x)); }
-    if fs == sir.TFLOAT && ts == sir.TUINT { return value(ref s, OP_CONVERTFTOU, to, l1(x)); }
-    if fs == sir.TINT && ts == sir.TFLOAT { return value(ref s, OP_CONVERTSTOF, to, l1(x)); }
-    if fs == sir.TUINT && ts == sir.TFLOAT { return value(ref s, OP_CONVERTUTOF, to, l1(x)); }
-    value(ref s, OP_BITCAST, to, l1(x))
+    let ff = sir.scFloat(fs);
+    let tf = sir.scFloat(ts);
+    if ff && tf { return value(ref s, OP_FCONVERT, to, l1(x)); }
+    if ff { return value(ref s, sir.scSigned(ts) ? OP_CONVERTFTOS : OP_CONVERTFTOU, to, l1(x)); }
+    if tf { return value(ref s, sir.scSigned(fs) ? OP_CONVERTSTOF : OP_CONVERTUTOF, to, l1(x)); }
+    // integers: change the width keeping the source's sign (sign- or zero-extending), then reinterpret
+    let fb = sir.scBits(fs);
+    let tb = sir.scBits(ts);
+    var v = x;
+    if fb != tb {
+        let mid = sir.scSigned(fs) ? intOfWidth(tb, true) : intOfWidth(tb, false);
+        v = value(ref s, sir.scSigned(fs) ? OP_SCONVERT : OP_UCONVERT, mid, l1(x));
+        if mid == ts { return v; }
+    }
+    value(ref s, OP_BITCAST, to, l1(v))
+}
+
+// intOfWidth is the integer scalar type of the width and signedness.
+fn intOfWidth(int bits, bool signed) : int {
+    if bits == 8 { return signed ? sir.TI8 : sir.TU8; }
+    if bits == 16 { return signed ? sir.TI16 : sir.TU16; }
+    signed ? sir.TINT : sir.TUINT
 }
 
 fn splat(ref Spv s, int t, int c) : int {
@@ -1405,6 +1570,7 @@ fn zeroOf(ref Spv s, int t) : int {
 
 fn oneOf(ref Spv s, int t) : int {
     let sc = s.h.scalarOf(t);
+    if sc == sir.THALF { return splat(ref s, t, constant(ref s, sir.THALF, 15360)); }
     if sc == sir.TFLOAT {
         let c = constFloat(ref s, 1.0);
         return splat(ref s, t, c);
@@ -1428,6 +1594,14 @@ fn glslOf(int b) : int {
 fn builtin(ref Spv s, int e) : int {
     let op = s.h.eI[e];
     if op >= sir.B_WGBARRIER && op <= sir.B_STORAGEMEMBARRIER { return barrier(ref s, op); }
+    if op >= sir.B_SGSIZE && op <= sir.B_SGELECT { return subgroup(ref s, e); }
+    if op >= sir.B_DOT4I8 && op <= sir.B_DOT4SU8SAT { return dot4(ref s, e); }
+    if op == sir.B_PACKHALF2 { return ext(ref s, sir.TUINT, GLSL_PACKHALF2X16, exprs(ref s, s.h.eArgs[e])); }
+    if op == sir.B_UNPACKHALF2 {
+        let v2 = ref s.h.vec(sir.FLOAT, 2);
+        return ext(ref s, v2, GLSL_UNPACKHALF2X16, exprs(ref s, s.h.eArgs[e]));
+    }
+    if op == sir.B_BITCAST { return value(ref s, OP_BITCAST, s.h.eT[e], l1(expr(ref s, s.h.eArgs[e][0]))); }
     if op == sir.B_SAMPLE || op == sir.B_SAMPLELEVEL || op == sir.B_LOAD || op == sir.B_TEXSIZE || op == sir.B_SAMPLECMP || op == sir.B_SAMPLECMPLZ {
         return texture(ref s, e);
     }
@@ -1452,13 +1626,15 @@ fn builtin(ref Spv s, int e) : int {
         sc = s.h.scalarOf(at);
     }
     let t = s.h.eT[e];
+    let fl = sir.scFloat(sc);
+    let sg = sir.scSigned(sc);
     if op == sir.B_ABS {
-        if sc == sir.TUINT { return args[0]; }
-        return ext(ref s, t, if sc == sir.TFLOAT { GLSL_FABS } else { GLSL_SABS }, args);
+        if sir.scUnsigned(sc) { return args[0]; }
+        return ext(ref s, t, if fl { GLSL_FABS } else { GLSL_SABS }, args);
     }
-    if op == sir.B_MIN { return ext(ref s, t, if sc == sir.TFLOAT { GLSL_FMIN } else if sc == sir.TINT { GLSL_SMIN } else { GLSL_UMIN }, args); }
-    if op == sir.B_MAX { return ext(ref s, t, if sc == sir.TFLOAT { GLSL_FMAX } else if sc == sir.TINT { GLSL_SMAX } else { GLSL_UMAX }, args); }
-    if op == sir.B_CLAMP { return ext(ref s, t, if sc == sir.TFLOAT { GLSL_FCLAMP } else if sc == sir.TINT { GLSL_SCLAMP } else { GLSL_UCLAMP }, args); }
+    if op == sir.B_MIN { return ext(ref s, t, if fl { GLSL_FMIN } else if sg { GLSL_SMIN } else { GLSL_UMIN }, args); }
+    if op == sir.B_MAX { return ext(ref s, t, if fl { GLSL_FMAX } else if sg { GLSL_SMAX } else { GLSL_UMAX }, args); }
+    if op == sir.B_CLAMP { return ext(ref s, t, if fl { GLSL_FCLAMP } else if sg { GLSL_SCLAMP } else { GLSL_UCLAMP }, args); }
     if op == sir.B_DOT { return value(ref s, OP_DOT, t, args); }
     if op == sir.B_TRANSPOSE { return value(ref s, OP_TRANSPOSE, t, args); }
     if op == sir.B_DDX { return value(ref s, OP_DPDX, t, args); }
@@ -1582,6 +1758,8 @@ fn texture(ref Spv s, int e) : int {
     value(ref s, OP_IMAGESAMPLEEXPLICIT, t, l4(si, uv, 2, lod))
 }
 
+// ---------------------------------------------------------------- compute
+
 // barrier emits a control barrier (all invocations of the workgroup wait)
 // or a memory barrier, over workgroup memory, or storage buffers and
 // workgroup memory.
@@ -1598,4 +1776,145 @@ fn barrier(ref Spv s, int op) : int {
         emit(ref s, OP_MEMORYBARRIER, l2(dev, constInt(ref s, sir.TUINT, 328)));
     }
     0
+}
+
+// sgVar is the Input variable of a subgroup built-in (a u32).
+fn sgVar(ref Spv s, int b, view str n) : int {
+    let have = s.sgVars.get(b);
+    if have >= 0 { return have; }
+    let g = builtinVar(ref s, sir.TUINT, SC_INPUT, b, n);
+    ref s.sgVars.put(b, g);
+    g
+}
+
+fn subgroup(ref Spv s, int e) : int {
+    let op = s.h.eI[e];
+    let as = s.h.eArgs[e];
+    capability(ref s, CAP_GNU);
+    feature(ref s, FEAT_SUBGROUP);
+    if op >= sir.B_SGSIZE && op <= sir.B_NUMSG {
+        let b = match op {
+            53 => BI_SUBGROUPSIZE, 54 => BI_SUBGROUPLOCALID, 55 => BI_SUBGROUPID, _ => BI_NUMSUBGROUPS,
+        };
+        let g = sgVar(ref s, b, sir.builtinName(op));
+        let ld = value(ref s, OP_LOAD, sir.TUINT, l1(g));
+        return value(ref s, OP_BITCAST, sir.TINT, l1(ld));
+    }
+    let scope = constInt(ref s, sir.TUINT, 3);    // Subgroup
+    if op == sir.B_SGELECT { return value(ref s, OP_GNU_ELECT, sir.TBOOL, l1(scope)); }
+    let x = expr(ref s, as[0]);
+    if op == sir.B_SGALL || op == sir.B_SGANY {
+        capability(ref s, CAP_GNU_VOTE);
+        feature(ref s, FEAT_SUBGROUP_VOTE);
+        return value(ref s, op == sir.B_SGALL ? OP_GNU_ALL : OP_GNU_ANY, sir.TBOOL, l2(scope, x));
+    }
+    if op == sir.B_SGBALLOT || op == sir.B_SGBALLOTCOUNT {
+        capability(ref s, CAP_GNU_BALLOT);
+        feature(ref s, FEAT_SUBGROUP_BALLOT);
+        let u4 = ref s.h.vec(sir.UINT, 4);
+        let bal = value(ref s, OP_GNU_BALLOT, u4, l2(scope, x));
+        if op == sir.B_SGBALLOTCOUNT {
+            let n = value(ref s, OP_GNU_BALLOTBITCOUNT, sir.TUINT, l3(scope, 0, bal));
+            return value(ref s, OP_BITCAST, sir.TINT, l1(n));
+        }
+        var ws = List<int>();
+        for i in 0..4 { ref ws.push(value(ref s, OP_COMPOSITEEXTRACT, sir.TUINT, l2(bal, i))); }
+        return value(ref s, OP_COMPOSITECONSTRUCT, s.h.eT[e], ws);
+    }
+    let xt = ref s.h.exprType(as[0]);
+    let sc = s.h.scalarOf(xt);
+    if sir.scBits(sc) < 32 { feature(ref s, FEAT_SUBGROUP_EXTENDED); }
+    if op == sir.B_SGBCASTFIRST {
+        capability(ref s, CAP_GNU_BALLOT);
+        feature(ref s, FEAT_SUBGROUP_BALLOT);
+        return value(ref s, OP_GNU_BROADCASTFIRST, xt, l2(scope, x));
+    }
+    if op == sir.B_SGBCAST && s.h.eKind[as[1]] == sir.E_CONST {
+        // a constant lane (SPIR-V 1.3 takes no other in OpGroupNonUniformBroadcast)
+        capability(ref s, CAP_GNU_BALLOT);
+        feature(ref s, FEAT_SUBGROUP_BALLOT);
+        let lane = constInt(ref s, sir.TUINT, s.h.eBits[as[1]]);
+        return value(ref s, OP_GNU_BROADCAST, xt, l3(scope, x, lane));
+    }
+    if op == sir.B_SGBCAST || op == sir.B_SGSHUFFLE || op == sir.B_SGSHUFFLEXOR {
+        capability(ref s, CAP_GNU_SHUFFLE);
+        feature(ref s, FEAT_SUBGROUP_SHUFFLE);
+        let lane = expr(ref s, as[1]);
+        let lu = value(ref s, OP_BITCAST, sir.TUINT, l1(lane));
+        return value(ref s, op == sir.B_SGSHUFFLEXOR ? OP_GNU_SHUFFLEXOR : OP_GNU_SHUFFLE, xt, l3(scope, x, lu));
+    }
+    // reductions and scans
+    capability(ref s, CAP_GNU_ARITH);
+    feature(ref s, FEAT_SUBGROUP_ARITH);
+    let f = sir.scFloat(sc);
+    let sg = sir.scSigned(sc);
+    let code = match op {
+        57 => f ? OP_GNU_FADD : OP_GNU_IADD,
+        58 => f ? OP_GNU_FMIN : sg ? OP_GNU_SMIN : OP_GNU_UMIN,
+        59 => f ? OP_GNU_FMAX : sg ? OP_GNU_SMAX : OP_GNU_UMAX,
+        60 => OP_GNU_AND,
+        61 => OP_GNU_OR,
+        62 => OP_GNU_XOR,
+        _ => f ? OP_GNU_FADD : OP_GNU_IADD,
+    };
+    let gop = op == sir.B_SGINCADD ? 1 : op == sir.B_SGEXCADD ? 2 : 0;    // Reduce, InclusiveScan, ExclusiveScan
+    value(ref s, code, xt, l3(scope, gop, x))
+}
+
+// dot4 is a dot product of two u32s, each four 8-bit integers: signed,
+// unsigned, or signed by unsigned, with a saturating accumulate in the
+// Sat forms. Without SPV_KHR_integer_dot_product (noDot) it is plain
+// integer code: the bytes extracted, multiplied and added.
+fn dot4(ref Spv s, int e) : int {
+    let op = s.h.eI[e];
+    let as = s.h.eArgs[e];
+    let t = s.h.eT[e];
+    let args = exprs(ref s, as);
+    let sat = op >= sir.B_DOT4I8SAT;
+    let kind = (op - sir.B_DOT4I8) % 3;     // 0 signed, 1 unsigned, 2 signed by unsigned
+    feature(ref s, FEAT_INT_DOT);
+    if !s.noDot {
+        capability(ref s, CAP_DOT);
+        capability(ref s, CAP_DOT_PACKED);
+        extension(ref s, "SPV_KHR_integer_dot_product");
+        var code = if kind == 0 { OP_SDOT } else if kind == 1 { OP_UDOT } else { OP_SUDOT };
+        if sat {
+            code += 3;
+            return value(ref s, code, t, l4(args[0], args[1], args[2], 0));
+        }
+        return value(ref s, code, t, l3(args[0], args[1], 0));
+    }
+    let signed = t == sir.TINT;
+    var a = args[0];
+    var b = args[1];
+    if signed {
+        a = value(ref s, OP_BITCAST, t, l1(a));
+        b = value(ref s, OP_BITCAST, t, l1(b));
+    }
+    let eight = constInt(ref s, sir.TINT, 8);
+    var sum = constInt(ref s, t, 0);
+    for k in 0..4 {
+        let off = constInt(ref s, sir.TINT, 8 * k);
+        let ea = value(ref s, kind != 1 ? OP_BITFIELDSEXTRACT : OP_BITFIELDUEXTRACT, t, l3(a, off, eight));
+        let eb = value(ref s, kind == 0 ? OP_BITFIELDSEXTRACT : OP_BITFIELDUEXTRACT, t, l3(b, off, eight));
+        let pr = value(ref s, OP_IMUL, t, l2(ea, eb));
+        sum = value(ref s, OP_IADD, t, l2(sum, pr));
+    }
+    if !sat { return sum; }
+    // acc + sum, clamped to the type's range
+    let acc = args[2];
+    let r = value(ref s, OP_IADD, t, l2(acc, sum));
+    if !signed {
+        let ov = value(ref s, OP_ULESSTHAN, sir.TBOOL, l2(r, acc));
+        return value(ref s, OP_SELECT, t, l3(ov, constInt(ref s, t, -1), r));
+    }
+    let z = constInt(ref s, t, 0);
+    let pos = value(ref s, OP_SGREATERTHAN, sir.TBOOL, l2(sum, z));
+    let lt = value(ref s, OP_SLESSTHAN, sir.TBOOL, l2(r, acc));
+    let up = value(ref s, OP_LOGICALAND, sir.TBOOL, l2(pos, lt));
+    let neg = value(ref s, OP_SLESSTHAN, sir.TBOOL, l2(sum, z));
+    let gt = value(ref s, OP_SGREATERTHAN, sir.TBOOL, l2(r, acc));
+    let down = value(ref s, OP_LOGICALAND, sir.TBOOL, l2(neg, gt));
+    let r1 = value(ref s, OP_SELECT, t, l3(up, constInt(ref s, t, 2147483647), r));
+    value(ref s, OP_SELECT, t, l3(down, constInt(ref s, t, -2147483648), r1))
 }

@@ -110,6 +110,13 @@ fn validate(ref t.T tt, view str name, view str spirvVal, view str glslang) {
             let r = h.runArgv([spirvVal, "--target-env", "vulkan1.1", spv]);
             if !r.ok || r.code != 0 { ref tt.errorf("{m.name}: spirv-val: exit {r.code}\n{r.out}{r.err}"); }
         }
+        if o.spirvPlain.len() > 0 && spirvVal != "" {
+            let plain = "{dir}/{m.name}.plain.spv";
+            h.writeFile(plain, strOf(o.spirvPlain));
+            let r = h.runArgv([spirvVal, "--target-env", "vulkan1.1", plain]);
+            if !r.ok || r.code != 0 { ref tt.errorf("{m.name}: spirv-val (plain): exit {r.code}\n{r.out}{r.err}"); }
+            if strOf(o.spirvPlain).contains("SPV_KHR_integer_dot_product") { ref tt.errorf("{m.name}: the plain SPIR-V uses SPV_KHR_integer_dot_product"); }
+        }
         if glslang != "" && !hlslStub {
             let hl = "{dir}/{m.name}.hlsl";
             h.writeFile(hl, o.hlsl);
@@ -374,9 +381,12 @@ fn instFs(Out o) : vec4 \{ (o.flags & 1u32) != 0u32 ? o.color : vec4(o.color.xyz
 fn main() \{\}"
 }
 
-// prog_compute: workgroup memory and barriers, in SPIR-V, HLSL and MSL.
+// prog_compute: workgroup memory and barriers (HLSL and MSL too), subgroup
+// operations, 8- and 16-bit types, f16 and packed dot products (plain
+// SPIR-V too).
 fn prog_compute() : str {
     "struct P \{ i32 n; u32 pad0; u32 pad1; u32 pad2; \}
+struct Pair \{ f16 h; u8 a; i8 b; \}
 fn tileSum(MutSlice<f32> t, i32 i) : f32 \{ t[int(i)] + t[int(i) + 1] \}
 @compute(64)
 fn shared(@localIndex i32 li, @uniform P p, Slice<f32> xs, MutSlice<f32> out, @workgroup(64) MutSlice<f32> t, @workgroup(4) MutSlice<u32> c, @workgroup(8) MutSlice<vec4> v) \{
@@ -388,6 +398,41 @@ fn shared(@localIndex i32 li, @uniform P p, Slice<f32> xs, MutSlice<f32> out, @w
     workgroupMemoryBarrier();
     storageMemoryBarrier();
     if li < 63 \{ out[int(li)] = tileSum(t, li) + f32(k) + v[0].x; \}
+\}
+@compute(64, subgroupSize: 32)
+fn waves(@localIndex i32 li, Slice<u32> w, MutSlice<i32> out, MutSlice<f32> fo, MutSlice<u32> bo) \{
+    let x = li * 3 - 7;
+    let f = f32(li) * 0.5;
+    var r = subgroupAdd(x) + subgroupMin(x) + subgroupMax(x) + subgroupInclusiveAdd(x) + subgroupExclusiveAdd(x);
+    r = r + subgroupBroadcast(x, 3) + subgroupBroadcast(x, li & 1) + subgroupBroadcastFirst(x) + subgroupShuffle(x, li ^ 5) + subgroupShuffleXor(x, 2);
+    r = r + subgroupBallotCount(x > 0) + subgroupSize() + subgroupInvocationId() + subgroupId() + numSubgroups();
+    r = r + (subgroupAll(x > -100) ? 1 : 0) + (subgroupAny(x > 100) ? 1 : 0) + (subgroupElect() ? 1 : 0);
+    r = r + subgroupAnd(x) + subgroupOr(x) + subgroupXor(x);
+    let bal = subgroupBallot(x > 0);
+    out[int(li)] = r + i32(bal[0] & 255u32);
+    fo[int(li)] = subgroupAdd(f) + subgroupMax(vec2(f, -f)).y;
+    bo[int(li)] = dot4U8Packed(w[int(li)], w[0]) + dot4U8PackedSat(w[1], w[2], 7u32);
+\}
+@compute(16)
+fn narrow(@globalId ivec3 id, Slice<u8> a, Slice<i8> b, Slice<u16> c, Slice<i16> d, Slice<f16> e, Slice<Pair> pairs, MutSlice<i32> out, MutSlice<f16> ho, MutSlice<u8> bo, MutSlice<Pair> po, Slice<u32> w) \{
+    let i = int(id.x);
+    let s = a[i] + u8(2) - (a[i] >> 1u8);
+    let t = b[i] * -2i8;
+    let q = u16(s) * c[i] + u16(t & 3i8);
+    let r = i16(t) - d[i];
+    let h = e[i] * f16(0.5) + f16(f32(r)) - pairs[i].h.abs() + f16.fromBits(c[i]);
+    out[i] = i32(q) + i32(r) + i32(pairs[i].a) + i32(pairs[i].b) + i32(h.toF32()) + i32(h.toBits()) + dot4I8Packed(w[i], w[i + 1]) + dot4I8U8Packed(w[i], w[0]) + dot4I8PackedSat(w[i], w[0], 5i32);
+    ho[i] = h.max(e[0]).min(f16(4.0));
+    bo[i] = s ^ u8(i);
+    po[i] = Pair \{ h: -h, a: s, b: t \};
+    let p = packHalf2x16(vec2(h.toF32(), 1.0));
+    out[i + 16] = i32(p) + i32(unpackHalf2x16(p).y);
+\}
+@compute(8)
+fn dots(@globalId ivec3 id, Slice<u32> w, MutSlice<i32> out, MutSlice<u32> uo) \{
+    let i = int(id.x);
+    out[i] = dot4I8Packed(w[i], w[i + 1]) + dot4I8U8Packed(w[i], w[0]) + dot4I8PackedSat(w[i], w[0], 5i32) + dot4I8U8PackedSat(w[1], w[i], -5i32);
+    uo[i] = dot4U8Packed(w[i], w[2]) + dot4U8PackedSat(w[i], w[3], 4000000000u32) + packHalf2x16(unpackHalf2x16(w[i]) * 0.5);
 \}
 fn main() \{\}"
 }

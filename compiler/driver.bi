@@ -654,6 +654,10 @@ fn shaderMain(view checker.Checker c, view str dir0, view str entry) : int {
         ref exts.push("bishader");
         if !writeOut("{base}.spv", o.spirv) { return 1; }
         ref exts.push("spv");
+        if o.spirvPlain.len() > 0 {
+            if !writeOut("{base}.plain.spv", o.spirvPlain) { return 1; }
+            ref exts.push("plain.spv");
+        }
         if !writeOut("{base}.metal", o.msl.bytes()) { return 1; }
         ref exts.push("metal");
         if !writeOut("{base}.hlsl", o.hlsl.bytes()) { return 1; }
@@ -713,7 +717,7 @@ fn putBytes(ref List<u8> b, view List<u8> s) {
 fn shaderPackage(view sir.Out o) : List<u8> {
     var b = List<u8>();
     for x in "BISHADER".bytes() { ref b.push(x); }
-    putI32(ref b, 1);
+    putI32(ref b, 2);
     putI32(ref b, o.m.stage);
     putBytes(ref b, o.m.name.bytes());
     putBytes(ref b, o.m.entryName().bytes());
@@ -752,6 +756,11 @@ fn shaderPackage(view sir.Out o) : List<u8> {
         putI32(ref b, o.m.bMetal[x]);
         putI32(ref b, o.m.bHLSL[x]);
     }
+    // version 2: what the stage needs of the device
+    putBytes(ref b, o.spirvPlain);
+    putI32(ref b, o.features);
+    putI32(ref b, o.m.subgroupSize);
+    putI32(ref b, o.m.wgBytes);
     b
 }
 

@@ -25,7 +25,7 @@ fn parseShader(view str data) : ShaderCode ! str {
     if data.len() < 12 || data.sub(0, 8) != "BISHADER" { return "not a shader package"; }
     r.at = 8;
     let version = ref r.int()?;
-    if version != 1 { return "shader package version {version}; this std.gfx reads version 1"; }
+    if version != 1 && version != 2 { return "shader package version {version}; this std.gfx reads versions 1 and 2"; }
     let stage = match ref r.int()? {
         0 => ShaderStage.Vertex,
         1 => ShaderStage.Fragment,
@@ -75,6 +75,17 @@ fn parseShader(view str data) : ShaderCode ! str {
         let metal = i32(ref r.int()?);
         binds[i] = ShaderBinding { kind: kind, slot: slot, size: size, set: set, binding: binding, metal: metal, hlsl: i32(ref r.int()?) };
     }
+    // version 2: what the stage needs of the device
+    var plain = "";
+    var u32 features = 0;
+    var i32 sgSize = 0;
+    var i32 wgBytes = 0;
+    if version >= 2 {
+        plain = ref r.str()?;
+        features = u32.wrap(ref r.int()?);
+        sgSize = i32(ref r.int()?);
+        wgBytes = i32(ref r.int()?);
+    }
     if r.at != data.len() { return "{data.len() - r.at} bytes after the package"; }
     ShaderCode {
         stage: stage, name: name, entry: entry, spirv: spirv, msl: msl, hlsl: hlsl, dxbc: dxbc, metallib: metallib,
@@ -82,6 +93,7 @@ fn parseShader(view str data) : ShaderCode ! str {
         bufferCount: i32(nbuf), buffers: bufs,
         attrCount: i32(nattr), attrs: attrs,
         bindingCount: i32(nbind), bindings: binds,
+        spirvPlain: plain, features: features, subgroupSize: sgSize, workgroupBytes: wgBytes,
     }
 }
 

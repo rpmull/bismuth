@@ -66,11 +66,18 @@ fn stageOf(view checker.Checker c, int fd, ref List<int> wg, ref int attr) : int
             ref wg.push(1);
             ref wg.push(1);
             ref wg.push(1);
+            ref wg.push(0);     // a required subgroup size (subgroupSize: n), 0 for any
             var j = 0;
+            var pos = 0;
             while j < c.tr.count(a) {
-                if j < 3 {
-                    let x = c.tr.kid(a, j);
-                    wg[j] = if c.tr.kind[x] == ast.N_INT { c.tr.a[x] } else { 0 };
+                let x = c.tr.kid(a, j);
+                if c.tr.kind[x] == ast.N_FIELDINIT {
+                    let v = c.tr.a[x];
+                    let n = if v >= 0 && c.tr.kind[v] == ast.N_INT { c.tr.a[v] } else { -1 };
+                    wg[3] = if c.tr.s[x] == "subgroupSize" { n } else { -2 };
+                } else if pos < 3 {
+                    wg[pos] = if c.tr.kind[x] == ast.N_INT { c.tr.a[x] } else { 0 };
+                    pos += 1;
                 }
                 j += 1;
             }
@@ -130,7 +137,8 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
         ref c.errf(fd, "@{sn}: a shader stage can't be unsafe");
     }
     if st == sir.COMPUTE {
-        for n in wg {
+        for k in 0..3 {
+            let n = wg[k];
             if n < 1 || n > 1024 {
                 ref c.errf(a, "@compute: workgroup sizes are 1 to 1024, got {wg[0]}, {wg[1]}, {wg[2]}");
                 break;
@@ -138,6 +146,12 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
         }
         if wg[0] * wg[1] * wg[2] > 1024 {
             ref c.errf(a, "@compute: a workgroup has at most 1024 invocations, got {wg[0] * wg[1] * wg[2]}");
+        }
+        let sg = wg[3];
+        if sg == -2 {
+            ref c.errf(a, "@compute takes the workgroup size and subgroupSize: n (@compute(64, subgroupSize: 32))");
+        } else if sg != 0 && (sg < 4 || sg > 128 || (sg & (sg - 1)) != 0) {
+            ref c.errf(a, "@compute: subgroupSize is a power of two from 4 to 128 (32 and 64 on AMD, 32 on NVIDIA), got {sg}");
         }
     }
     if c.errors > errs { return -1; }
@@ -151,13 +165,20 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
     }
     slayout.assignBindings(c.sh, ref b.m);
     var err = "";
-    let spv = spirv.emitSPIRV(ref c.sh, b.m, ref err);
+    var info = spirv.SpvInfo { features: 0 };
+    let spv = spirv.emitSPIRVWith(ref c.sh, b.m, false, ref info, ref err);
+    var plain = List<u8>();
+    if err == "" && (info.features & spirv.FEAT_INT_DOT) != 0 {
+        var info2 = spirv.SpvInfo { features: 0 };
+        plain = spirv.emitSPIRVWith(ref c.sh, b.m, true, ref info2, ref err);
+    }
     var msl = "";
     var hlsl = "";
     if err == "" {
-        msl = stext.emitMSL(ref c.sh, b.m, ref err);
         // a backend that lacks what the stage needs gets a stub saying so
-        let hlslWhy = stext.unsupported(0, b.m.wgBytes, true);
+        let mslWhy = stext.unsupported(info.features, b.m.wgBytes, false);
+        msl = mslWhy != "" ? stext.stub(b.m, false, mslWhy) : stext.emitMSL(ref c.sh, b.m, ref err);
+        let hlslWhy = stext.unsupported(info.features, b.m.wgBytes, true);
         if err == "" { hlsl = hlslWhy != "" ? stext.stub(b.m, true, hlslWhy) : stext.emitHLSL(ref c.sh, b.m, ref err); }
     }
     if err != "" {
@@ -165,7 +186,7 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
         return -1;
     }
     var o = sir.Out {
-        m: b.m, spirv: spv, msl: msl, hlsl: hlsl, dxbc: List<u8>(), metallib: List<u8>(), bufStride: List<int>(),
+        m: b.m, spirv: spv, spirvPlain: plain, features: info.features, msl: msl, hlsl: hlsl, dxbc: List<u8>(), metallib: List<u8>(), bufStride: List<int>(),
         bufInstance: List<bool>(), attrLocation: List<int>(), attrBuffer: List<int>(), attrOffset: List<int>(), attrFormat: List<int>(),
     };
     if st == sir.VERTEX {
@@ -183,8 +204,10 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
 }
 
 fn newB(int st, str name, view List<int> wg, int fi, util.IntMap noAlias) : B {
+    var m = sir.newModule(st, name, wg[0], wg[1], wg[2]);
+    if wg.len() > 3 && wg[3] > 0 { m.subgroupSize = wg[3]; }
     B {
-        m: sir.newModule(st, name, wg[0], wg[1], wg[2]), entry: fi, funcs: util.IntMap.new(), building: util.IntMap.new(),
+        m: m, entry: fi, funcs: util.IntMap.new(), building: util.IntMap.new(),
         structs: util.IntMap.new(), vars: util.IntMap.new(), nvar: 0, curFn: -1, fi: -1, out: List<int>(), quiet: 0, why: "",
         bad: false, lines: util.StrMap.new(), stageVar: util.IntMap.new(), mutated: util.IntMap.new(), noAlias: noAlias,
         specs: util.StrMap.new(),
@@ -276,7 +299,7 @@ fn isCore(view checker.Checker c, int t, view str names) : bool {
     n != "" && " {names} ".contains(" {n} ")
 }
 
-const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D DepthTexture2D TextureCube Texture2DArray StorageImage2D Sampler SamplerCmp Rgba8";
+const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D DepthTexture2D TextureCube Texture2DArray StorageImage2D Sampler SamplerCmp Rgba8 f16";
 const RESOURCES = "Texture2D DepthTexture2D TextureCube Texture2DArray StorageImage2D Sampler SamplerCmp";
 
 fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
@@ -287,10 +310,12 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         if t == types.K_I32 || t == types.K_I64 || t == types.K_UINT { return sir.TINT; }
         if t == types.K_U32 || t == types.K_U64 { return sir.TUINT; }
         if t == types.K_F32 || t == types.K_UFLOAT { return sir.TFLOAT; }
+        if t == types.K_I8 { return sir.TI8; }
+        if t == types.K_U8 { return sir.TU8; }
+        if t == types.K_I16 { return sir.TI16; }
+        if t == types.K_U16 { return sir.TU16; }
         if t == types.K_F64 {
             errf(ref c, ref b, p, "f64 is not available on the GPU (Metal has no doubles); use f32");
-        } else if t == types.K_I8 || t == types.K_I16 || t == types.K_U8 || t == types.K_U16 {
-            errf(ref c, ref b, p, "{c.typeStr(t)} is not available in shader code; use i32 or u32");
         } else if t == types.K_CHAR {
             errf(ref c, ref b, p, "char is not available in shader code");
         } else if t == types.K_STR {
@@ -312,6 +337,7 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         if cn == "Sampler" { return sir.TSAMPLER; }
         if cn == "SamplerCmp" { return sir.TSAMPLERCMP; }
         if cn == "Rgba8" { return ref c.sh.vec(sir.FLOAT, 4); }
+        if cn == "f16" { return sir.THALF; }
         if cn == "StorageImage2D" { return storageImageType(ref c, ref b, t, p); }
         if ccall.sliceElem(c, t) >= 0 {
             errf(ref c, ref b, p, "a Slice<T> is a storage buffer: a helper takes the stage's own Slice parameter (pass it as it is), nothing else");
@@ -657,7 +683,7 @@ fn workgroupParam(ref checker.Checker c, ref B b, int prm, int sym, int t) {
     let sz = ref c.sizeOf(et);
     b.m.wgBytes += n * sz;
     if b.m.wgBytes > 65536 {
-        errf(ref c, ref b, prm, "@workgroup {pname}: the stage's workgroup memory is {b.m.wgBytes} bytes; GPUs give a workgroup at most 64 KB (32 KB on Direct3D and Metal; Vulkan says each device's: maxComputeSharedMemorySize)");
+        errf(ref c, ref b, prm, "@workgroup {pname}: the stage's workgroup memory is {b.m.wgBytes} bytes; GPUs give a workgroup at most 64 KB (32 KB on Direct3D and Metal, and each device says its own: gfx's computeFeatures().maxWorkgroupBytes)");
     }
     let bt = ref c.sh.wgBuffer(el, sz, n);
     let v = newVar(ref c, ref b, pname, bt);
@@ -1557,6 +1583,10 @@ fn structLit(ref checker.Checker c, ref B b, int v) : int {
         errf(ref c, ref b, v, "build a mat4 with mat4.identity(), mat4.new(d) or an array literal of 16 floats");
         return bad0(ref c);
     }
+    if isCore(c, st, "f16") {
+        errf(ref c, ref b, v, "build an f16 with f16(x) or f16.fromBits(bits) in shader code");
+        return bad0(ref c);
+    }
     if isCore(c, st, "{RESOURCES} Rgba8") {
         errf(ref c, ref b, v, "{c.typeStr(st)} values come from the stage's parameters in shader code");
         return bad0(ref c);
@@ -2028,6 +2058,7 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
         if name == "toVec4" { return xs[0]; }
         return -1;
     }
+    if selfName == "f16" { return halfIntrinsic(ref c, ref b, name, xs, p); }
     if selfName == "Texture2D" {
         let v4 = ref c.sh.vec(sir.FLOAT, 4);
         if name == "sample" {
@@ -2150,6 +2181,12 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
 
 fn none() : List<int> { List<int>() }
 
+fn one(int a) : List<int> {
+    var r = List<int>();
+    ref r.push(a);
+    r
+}
+
 // needCompute reports name() outside a compute stage; false after the error.
 fn needCompute(ref checker.Checker c, ref B b, view str name, int p) : bool {
     if b.m.stage == sir.COMPUTE { return true; }
@@ -2157,15 +2194,78 @@ fn needCompute(ref checker.Checker c, ref B b, view str name, int p) : bool {
     false
 }
 
-// computeIntrinsic maps the prelude's compute built-ins (barriers): the
-// shader expression, -1 for none of them (-2 after an error).
+// computeIntrinsic maps the prelude's compute built-ins (barriers,
+// subgroup operations, packed dot products, half packing): the shader
+// expression, -1 for none of them (-2 after an error).
 fn computeIntrinsic(ref checker.Checker c, ref B b, int fi, view str name, view List<int> xs, int p) : int {
-    let op = match name {
+    var op = match name {
         "workgroupBarrier" => sir.B_WGBARRIER, "storageBarrier" => sir.B_STORAGEBARRIER,
         "workgroupMemoryBarrier" => sir.B_WGMEMBARRIER, "storageMemoryBarrier" => sir.B_STORAGEMEMBARRIER,
+        "subgroupSize" => sir.B_SGSIZE, "subgroupInvocationId" => sir.B_SGINVID, "subgroupId" => sir.B_SGID,
+        "numSubgroups" => sir.B_NUMSG, "subgroupAdd" => sir.B_SGADD, "subgroupMin" => sir.B_SGMIN, "subgroupMax" => sir.B_SGMAX,
+        "subgroupAnd" => sir.B_SGAND, "subgroupOr" => sir.B_SGOR, "subgroupXor" => sir.B_SGXOR,
+        "subgroupInclusiveAdd" => sir.B_SGINCADD, "subgroupExclusiveAdd" => sir.B_SGEXCADD,
+        "subgroupBroadcast" => sir.B_SGBCAST, "subgroupBroadcastFirst" => sir.B_SGBCASTFIRST,
+        "subgroupShuffle" => sir.B_SGSHUFFLE, "subgroupShuffleXor" => sir.B_SGSHUFFLEXOR, "subgroupBallot" => sir.B_SGBALLOT,
+        "subgroupBallotCount" => sir.B_SGBALLOTCOUNT, "subgroupAll" => sir.B_SGALL, "subgroupAny" => sir.B_SGANY,
+        "subgroupElect" => sir.B_SGELECT, "dot4I8Packed" => sir.B_DOT4I8, "dot4U8Packed" => sir.B_DOT4U8,
+        "dot4I8U8Packed" => sir.B_DOT4SU8, "dot4I8PackedSat" => sir.B_DOT4I8SAT, "dot4U8PackedSat" => sir.B_DOT4U8SAT,
+        "dot4I8U8PackedSat" => sir.B_DOT4SU8SAT, "packHalf2x16" => sir.B_PACKHALF2, "unpackHalf2x16" => sir.B_UNPACKHALF2,
         _ => -1,
     };
     if op < 0 { return -1; }
+    let rt = typ(ref c, ref b, c.fiRet[fi], p);
+    if op >= sir.B_DOT4I8 && op <= sir.B_UNPACKHALF2 { return bi(ref c, op, rt, xs); }
     if !needCompute(ref c, ref b, name, p) { return -2; }
-    bi(ref c, op, sir.TVOID, none())
+    if op <= sir.B_STORAGEMEMBARRIER || (op >= sir.B_SGSIZE && op <= sir.B_NUMSG) || op == sir.B_SGELECT {
+        return bi(ref c, op, rt, none());
+    }
+    if op == sir.B_SGBALLOT || op == sir.B_SGBALLOTCOUNT || op == sir.B_SGALL || op == sir.B_SGANY { return bi(ref c, op, rt, xs); }
+    // the operations on a value of the stage's own: a number or a vector of numbers
+    let xt = ref c.sh.exprType(xs[0]);
+    let xk = c.sh.tKind[xt];
+    let sc = c.sh.scalarOf(xt);
+    let arith = op >= sir.B_SGADD && op <= sir.B_SGEXCADD;
+    if (xk != sir.TK_SCALAR && xk != sir.TK_VECTOR) || (arith && sc == sir.TBOOL) {
+        errf(ref c, ref b, p, "{name} takes a number or a vector of numbers, not {c.sh.typeStr(xt)}");
+        return -2;
+    }
+    if (op == sir.B_SGAND || op == sir.B_SGOR || op == sir.B_SGXOR) && !sir.scInt(sc) {
+        errf(ref c, ref b, p, "{name} takes integers or vectors of integers, not {c.sh.typeStr(xt)}");
+        return -2;
+    }
+    bi(ref c, op, xt, xs)
+}
+
+// halfIntrinsic maps f16's methods to the GPU's 16-bit float.
+fn halfIntrinsic(ref checker.Checker c, ref B b, view str name, view List<int> xs, int p) : int {
+    if name == "new" {
+        let xt = ref c.sh.exprType(xs[0]);
+        if c.sh.tKind[xt] != sir.TK_SCALAR { return -1; }
+        return ref c.sh.convert(sir.THALF, xs[0]);
+    }
+    if name == "toF32" { return ref c.sh.convert(sir.TFLOAT, xs[0]); }
+    if name == "fromBits" { return bi(ref c, sir.B_BITCAST, sir.THALF, xs); }
+    if name == "toBits" { return bi(ref c, sir.B_BITCAST, sir.TU16, xs); }
+    if name == "opAdd" { return ref c.sh.binary("+", xs[0], xs[1]); }
+    if name == "opSub" { return ref c.sh.binary("-", xs[0], xs[1]); }
+    if name == "opMul" { return ref c.sh.binary("*", xs[0], xs[1]); }
+    if name == "opDiv" { return ref c.sh.binary("/", xs[0], xs[1]); }
+    if name == "opNeg" { return ref c.sh.unary("-", xs[0]); }
+    if name == "opCmp" {
+        // -1, 0 or 1, as the CPU's
+        let lt = ref c.sh.binary("<", xs[0], xs[1]);
+        let gt = ref c.sh.binary(">", xs[0], xs[1]);
+        let m1 = ref c.sh.cnst(sir.TINT, -1);
+        let z = ref c.sh.cnst(sir.TINT, 0);
+        let p1 = ref c.sh.cnst(sir.TINT, 1);
+        let g = ref c.sh.select(gt, p1, z);
+        return ref c.sh.select(lt, m1, g);
+    }
+    if name == "min" || name == "max" || name == "abs" {
+        let op = if name == "min" { sir.B_MIN } else if name == "max" { sir.B_MAX } else { sir.B_ABS };
+        return bi(ref c, op, sir.THALF, xs);
+    }
+    errf(ref c, ref b, p, "f16.{name} is not available in shader code");
+    -2
 }

@@ -23,11 +23,27 @@ fn stageName(int s) : str {
     }
 }
 
-// scalar kinds
+// scalar kinds (a scalar's kind is also its type id)
 const BOOL = 0;
 const INT = 1;
 const UINT = 2;
 const FLOAT = 3;
+const I8 = 12;
+const U8 = 13;
+const I16 = 14;
+const U16 = 15;
+const HALF = 16;
+
+// scFloat, scSigned and scUnsigned sort scalar kinds; scBits is a kind's width.
+fn scFloat(int sc) : bool { sc == FLOAT || sc == HALF }
+fn scSigned(int sc) : bool { sc == INT || sc == I8 || sc == I16 }
+fn scUnsigned(int sc) : bool { sc == UINT || sc == U8 || sc == U16 }
+fn scInt(int sc) : bool { scSigned(sc) || scUnsigned(sc) }
+fn scBits(int sc) : int {
+    if sc == I8 || sc == U8 { return 8; }
+    if sc == I16 || sc == U16 || sc == HALF { return 16; }
+    32
+}
 
 // type kinds
 const TK_SCALAR = 0;
@@ -54,6 +70,11 @@ const TDEPTHTEX = 8;     // DepthTexture2D: a TK_TEXTURE of variant TEX_DEPTH
 const TSAMPLERCMP = 9;   // SamplerCmp: a TK_SAMPLER of variant SMP_COMPARE
 const TTEXCUBE = 10;     // TextureCube: a TK_TEXTURE of variant TEX_CUBE
 const TTEXARRAY = 11;    // Texture2DArray: a TK_TEXTURE of variant TEX_ARRAY
+const TI8 = 12;          // the 8- and 16-bit scalars (their kinds are these ids)
+const TU8 = 13;
+const TI16 = 14;
+const TU16 = 15;
+const THALF = 16;
 
 // texture variants: tN of a TK_TEXTURE type (and ShaderBinding.size of
 // a texture binding: ShaderTextureKind)
@@ -148,13 +169,51 @@ const B_WGBARRIER = 49;
 const B_STORAGEBARRIER = 50;
 const B_WGMEMBARRIER = 51;
 const B_STORAGEMEMBARRIER = 52;
-
-// hasEffect reports whether a built-in writes memory or waits for other
+// subgroups: size, this invocation's lane, this subgroup's index in the
+// workgroup and the workgroup's subgroups; reductions, scans, broadcasts,
+// shuffles and votes
+const B_SGSIZE = 53;
+const B_SGINVID = 54;
+const B_SGID = 55;
+const B_NUMSG = 56;
+const B_SGADD = 57;
+const B_SGMIN = 58;
+const B_SGMAX = 59;
+const B_SGAND = 60;
+const B_SGOR = 61;
+const B_SGXOR = 62;
+const B_SGINCADD = 63;
+const B_SGEXCADD = 64;
+const B_SGBCAST = 65;
+const B_SGBCASTFIRST = 66;
+const B_SGSHUFFLE = 67;
+const B_SGSHUFFLEXOR = 68;
+const B_SGBALLOT = 69;      // [4]u32
+const B_SGBALLOTCOUNT = 70;
+const B_SGALL = 71;
+const B_SGANY = 72;
+const B_SGELECT = 73;
+// packed 4x8-bit dot products of two u32s: signed, unsigned, signed by
+// unsigned, then the saturating accumulate forms (a third argument)
+const B_DOT4I8 = 74;
+const B_DOT4U8 = 75;
+const B_DOT4SU8 = 76;
+const B_DOT4I8SAT = 77;
+const B_DOT4U8SAT = 78;
+const B_DOT4SU8SAT = 79;
+const B_PACKHALF2 = 80;     // vec2 -> u32 (two f16)
+const B_UNPACKHALF2 = 81;   // u32 -> vec2
+const B_BITCAST = 82;       // the same bits as eT (f16 <-> u16)
+// hasEffect reports whether a built-in writes memory or works with other
 // invocations: it is evaluated where it is written, once, even when its
 // value is unused.
 fn hasEffect(int b) : bool {
     b == B_IMGSTORE || b == B_IMGATOMICADD || b == B_BUFATOMICADD || (b >= B_WGBARRIER && b <= B_STORAGEMEMBARRIER)
+        || (b >= B_SGADD && b <= B_SGELECT)
 }
+
+// isSubgroupOp reports whether a built-in exchanges values within the subgroup.
+fn isSubgroupOp(int b) : bool { b >= B_SGADD && b <= B_SGELECT }
 
 fn builtinName(int b) : str {
     match b {
@@ -166,7 +225,13 @@ fn builtinName(int b) : str {
         36 => "textureSize", 37 => "ddx", 38 => "ddy", 39 => "fwidth", 40 => "all", 41 => "any", 42 => "sampleCompare",
         43 => "sampleCompareLevelZero", 44 => "imageLoad", 45 => "imageStore", 46 => "imageSize", 47 => "imageAtomicAdd",
         48 => "atomicAdd", 49 => "workgroupBarrier", 50 => "storageBarrier", 51 => "workgroupMemoryBarrier",
-        _ => "storageMemoryBarrier",
+        52 => "storageMemoryBarrier", 53 => "subgroupSize", 54 => "subgroupInvocationId", 55 => "subgroupId",
+        56 => "numSubgroups", 57 => "subgroupAdd", 58 => "subgroupMin", 59 => "subgroupMax", 60 => "subgroupAnd",
+        61 => "subgroupOr", 62 => "subgroupXor", 63 => "subgroupInclusiveAdd", 64 => "subgroupExclusiveAdd",
+        65 => "subgroupBroadcast", 66 => "subgroupBroadcastFirst", 67 => "subgroupShuffle", 68 => "subgroupShuffleXor",
+        69 => "subgroupBallot", 70 => "subgroupBallotCount", 71 => "subgroupAll", 72 => "subgroupAny", 73 => "subgroupElect",
+        74 => "dot4I8Packed", 75 => "dot4U8Packed", 76 => "dot4I8U8Packed", 77 => "dot4I8PackedSat", 78 => "dot4U8PackedSat",
+        79 => "dot4I8U8PackedSat", 80 => "packHalf2x16", 81 => "unpackHalf2x16", _ => "bitcast",
     }
 }
 
@@ -628,6 +693,11 @@ fn scalarStr(int k) : str {
         0 => "bool",
         1 => "i32",
         2 => "u32",
+        12 => "i8",
+        13 => "u8",
+        14 => "i16",
+        15 => "u16",
+        16 => "f16",
         _ => "f32",
     }
 }
@@ -665,6 +735,13 @@ fn newSh() : Sh {
     s.tN[cube] = TEX_CUBE;
     let arr = ref s.addType(TK_TEXTURE);
     s.tN[arr] = TEX_ARRAY;
+    // the 8- and 16-bit scalars, ids I8..HALF
+    var w = I8;
+    while w <= HALF {
+        let t = ref s.addType(TK_SCALAR);
+        s.tSc[t] = w;
+        w += 1;
+    }
     s
 }
 
@@ -692,6 +769,7 @@ struct Module {
     int wg0;
     int wg1;
     int wg2;
+    int subgroupSize;       // a required subgroup size (@compute(..., subgroupSize: n)), 0 for any
     int wgBytes;            // the bytes of its @workgroup buffers
     List<int> funcs;
     int main;
@@ -748,7 +826,7 @@ struct Module {
 
 fn newModule(int stage, str name, int w0, int w1, int w2) : Module {
     Module {
-        stage: stage, name: name, wg0: w0, wg1: w1, wg2: w2, wgBytes: 0, funcs: List<int>(), main: -1,
+        stage: stage, name: name, wg0: w0, wg1: w1, wg2: w2, subgroupSize: 0, wgBytes: 0, funcs: List<int>(), main: -1,
         pKind: List<int>(), pVar: List<int>(), pSlot: List<int>(), pInstance: List<bool>(), pBuiltin: List<int>(), pAlias: List<bool>(),
         bKind: List<int>(), bSlot: List<int>(), bSize: List<int>(), bSet: List<int>(), bBinding: List<int>(),
         bMetal: List<int>(), bHLSL: List<int>(), out: TVOID,
@@ -800,6 +878,8 @@ fn builtinVarType(ref Sh s, int b) : int {
 struct Out {
     Module m;
     List<u8> spirv;
+    List<u8> spirvPlain;    // the SPIR-V without SPV_KHR_integer_dot_product, when the stage uses dot products
+    int features;           // ShaderFeature bits: what the stage needs of the device
     str msl;
     str hlsl;
     List<u8> dxbc;
