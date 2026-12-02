@@ -810,6 +810,99 @@ completed value, Direct3D 11 maps the staging resource with
 `MAP_FLAG_DO_NOT_WAIT`, and Metal reads the command buffer's `status`.
 
 
+### Buffers over host memory (#672)
+
+A buffer made with `dev.buffer` holds a copy of its data. A program
+that already has the bytes in memory, such as a model's weights mapped
+from a file, keeps them twice that way, and on an integrated GPU (which
+shares the system's RAM) both copies cost RAM. `dev.importBuffer` makes a
+buffer over the program's own memory instead: the GPU reads it where it
+is, and writes it there when the import is writable.
+
+| Call | What it does |
+|---|---|
+| `dev.hostImport() : HostImport { supported, why, alignment, maxSize }` | whether this device imports host memory (`why` says what is missing when not), the alignment of an import's start address and length (Vulkan's `minImportedHostPointerAlignment`, the page size on RADV and lavapipe), and the largest import (`maxMemoryAllocationSize`: 4 GB on RADV, 2 GB on lavapipe) |
+| `dev.importBuffer(ImportDesc { memory, usage, storage, indirect, writable }) : Buffer ! GfxError` | a buffer over `memory` (a `Slice<u8>`), of any usage (`.Storage` by default). Shaders only read it (`Slice<T>`) unless `writable` is set; a stage that writes one made without it panics. `readBuffer`, `readBufferAsync`, vertex, index and indirect use work as on any buffer; `update` does not (it is not dynamic) |
+| `HostImport.span(offset, size) : HostSpan { start, size, offset }` | the aligned range of memory around `size` bytes at `offset` from an aligned base (a page-aligned mapping): import `start` for `size` bytes and bind the bytes at `offset` in it |
+| `BindingsDesc.storageOffsets`, `BindingsDesc.storageSizes` | a storage buffer bound from a byte offset (a multiple of `StorageLimits.offsetAlignment`), for so many bytes (0: the rest of the buffer), on any buffer. A binding covers at most `StorageLimits.maxRange` bytes (4 GB less one on RADV, 128 MB on lavapipe; `bindings` refuses more, so bind a large buffer in parts). Direct3D 11 binds whole buffers only and refuses offsets and sizes; dynamic buffers bind whole |
+| `dev.storageLimits() : StorageLimits { offsetAlignment, maxRange }` | the device's limits on those offsets and sizes (`minStorageBufferOffsetAlignment`, `maxStorageBufferRange`; `maxRange` 0 where the API states none) |
+
+The memory belongs to the program, which keeps it mapped and unchanged
+for the buffer's life: it changes the bytes only where the GPU has
+finished with them (after a `readBuffer`, or once the frames that read
+them are done), and unmaps or frees them only after `destroyBuffer`
+returns. An imported buffer's `destroyBuffer` waits for the GPU and
+frees the import before it returns, except between a pass into the
+window and `commit()`, where the import goes once that frame has finished
+on the GPU (`close()` frees everything).
+
+Errors say which case it is. `GfxError.Unavailable` (with
+`hostImport().why`): the backend or device cannot import at all.
+`GfxError.Invalid`: the memory is not aligned, or larger than `maxSize`.
+`GfxError.Failed`: the driver refused this memory. There is no copying
+fallback behind `importBuffer`; a program that wants one makes a
+`dev.buffer` with the data itself.
+
+What drivers import differs. RADV (Mesa's AMD driver, such as the Radeon
+780M) imports only anonymous memory the process may write: memory from
+`mmap(MAP_ANONYMOUS | MAP_PRIVATE)` with `PROT_READ | PROT_WRITE`, or
+from the heap. It refuses a file mapping, read-only or not, shared or
+private, and anonymous memory made read-only (the kernel's `userptr`
+takes anonymous pages only), and it has no
+`VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT`.
+lavapipe imports all of them, file mappings included. So to give a GPU a
+file's bytes without a second copy, a program tries the mapping first and
+falls back to anonymous memory it reads the file into:
+
+```bismuth
+// tensor: size bytes at offset off of the file; m: the file mapped
+// read-only at a page-aligned address
+let hi = dev.hostImport();
+let sp = hi.span(off, size);
+var buf = dev.importBuffer({ memory: Slice<u8>.fromRaw(mem.offset(m, sp.start), sp.size) });
+if buf.isErr() {
+    // RADV: anonymous memory, read from the file (pread), then imported
+    let anon = mapAnon(sp.size);
+    readAt(path, anon, sp.size, sp.start);
+    buf = dev.importBuffer({ memory: Slice<u8>.fromRaw(anon, sp.size) });
+}
+let b = dev.bindings({ storage: [buf?, out], storageOffsets: [sp.offset], storageSizes: [size] })?;
+```
+
+The anonymous copy is then the only one resident: the file's pages in
+the page cache can be dropped (`posix_fadvise(POSIX_FADV_DONTNEED)`) and
+are reclaimable anyway, and `MADV_HUGEPAGE` works on it as on any
+anonymous memory. The offset the bytes are bound at must be a multiple of
+`storageLimits().offsetAlignment` (4 on RADV, 16 on lavapipe); GGUF
+tensors, 32-byte aligned in their file, are. Large models import one
+tensor (or one layer's tensors) at a time: each import is at most
+`maxSize`, each binding at most `maxRange`.
+
+`tests/gpu/hostmem.bi` checks imports on a headless device (run by
+`TestHostMemGPU`). With `HOSTMEM_FILE=<path>` it measures instead. On
+mulab-02's Radeon 780M (RADV, Mesa 25.0.7), 4096 MB of a GGUF file in 16
+pieces of 256 MB at unaligned offsets, refused as a mapping and imported
+from anonymous memory, checksummed on the GPU in 80 ms with the CPU's
+results: the process's anonymous memory grew by the 4096 MB it read and
+not again when the GPU took it (VmRSS 4157 MB, `MemAvailable` down 4.3
+GB, the GPU's GTT use up by the imports, which are those same pages),
+while `dev.buffer` with one piece's bytes took another 256 MB of VRAM
+and a 256 MB staging buffer.
+
+How the backends do it: Vulkan enables `VK_EXT_external_memory_host`
+where the device has it, asks `vkGetMemoryHostPointerPropertiesEXT` which
+memory types can hold the pointer, and allocates device memory with
+`VkImportMemoryHostPointerInfoEXT`
+(`VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT`) bound to a
+buffer made with `VkExternalMemoryBufferCreateInfo`; storage bindings at
+offsets are the descriptors' `offset` and `range`. Metal makes the buffer
+with `newBufferWithBytesNoCopy:length:options:deallocator:` (page-aligned,
+up to `maxBufferLength`; untested, as the rest of Metal) and binds at an
+offset with the encoders' buffer offsets. Direct3D 12 binds storage
+buffers at an offset by adding it to the root view's address (in 16-byte
+steps), and does not import (`OpenExistingHeapFromAddress` could);
+Direct3D 11 neither imports nor binds at offsets.
+
 ### Backends
 
 | OS | Backend | Status |

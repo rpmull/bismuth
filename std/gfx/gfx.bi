@@ -266,6 +266,62 @@ struct BufferDesc {
     bool        indirect = false;     // holds draw or dispatch arguments (DrawArgs, DrawIndexedArgs, DispatchArgs) for enc.drawIndirect ...
 }
 
+// ImportDesc describes a buffer made over host memory the program already
+// holds (dev.importBuffer), instead of a copy of it: the GPU reads (and
+// with writable, writes) that memory itself. memory's start and length are
+// multiples of HostImport.alignment (HostImport.span finds the aligned
+// range around some bytes), and it stays mapped and unchanged for the
+// buffer's life, until destroyBuffer returns (or close()).
+struct ImportDesc {
+    Slice<u8>   memory;
+    BufferUsage usage = BufferUsage.Storage;
+    bool        storage = false;      // a vertex or index buffer that shaders also bind as a storage buffer
+    bool        indirect = false;     // holds draw or dispatch arguments
+    bool        writable = false;     // shaders may write it (a MutSlice parameter): the memory must be writable; else they only read it
+}
+
+// HostImport says whether this device makes buffers over host memory
+// (dev.importBuffer) and what that memory must be. Vulkan devices with
+// VK_EXT_external_memory_host can; other backends and devices cannot (why
+// says what is missing).
+struct HostImport {
+    bool supported;
+    str  why;            // when not supported
+    int  alignment;      // an import's start address and length are multiples of this (minImportedHostPointerAlignment)
+    int  maxSize;        // the largest import in bytes (maxMemoryAllocationSize)
+}
+
+// HostSpan is the aligned range of host memory to import around some
+// bytes (HostImport.span): start and size in the same terms as the bytes'
+// offset, and offset, where the bytes begin inside it.
+struct HostSpan {
+    int start;
+    int size;
+    int offset;
+}
+
+impl HostImport {
+    // span is the smallest aligned range around size bytes at offset, an
+    // offset from an aligned base (a page-aligned mapping of a file, say):
+    // import base + start for size bytes, and bind the bytes at offset
+    // (BindingsDesc.storageOffsets). The range may reach past the bytes up
+    // to the next multiple of alignment; that memory must be mapped too
+    // (a file mapping's last page is).
+    fn span(view self, int offset, int size) : HostSpan {
+        let a = self.alignment < 1 ? 1 : self.alignment;
+        let start = offset / a * a;
+        let end = (offset + size + a - 1) / a * a;
+        HostSpan { start: start, size: end - start, offset: offset - start }
+    }
+}
+
+// StorageLimits are a device's limits on binding storage buffers
+// (BindingsDesc.storageOffsets and storageSizes).
+struct StorageLimits {
+    int offsetAlignment;   // a storage binding's offset is a multiple of this (minStorageBufferOffsetAlignment)
+    int maxRange;          // the most bytes one storage binding covers (maxStorageBufferRange); 0: no limit known
+}
+
 // DrawArgs are the arguments of one enc.drawIndirect draw, as a buffer
 // holds them (the same layout on every API).
 struct DrawArgs {
@@ -450,6 +506,8 @@ struct BindingsDesc {
     List<Image>   images = List<Image>();
     List<Sampler> samplers = List<Sampler>();
     List<Buffer>  storage = List<Buffer>();
+    List<int>     storageOffsets = List<int>();  // bytes, per storage buffer: where the binding starts in it (multiples of StorageLimits.offsetAlignment); missing ones are 0
+    List<int>     storageSizes = List<int>();    // bytes, per storage buffer: how much it covers; missing ones and 0 are the rest of the buffer
 }
 
 // PassDesc describes a pass: into a render target image (color), or
@@ -577,6 +635,8 @@ struct BufferObj {
     bool indirect;       // draws and dispatches read their arguments from it
     int  frameUpdated;   // the frame its last update() wrote
     *u8  be;
+    bool imported = false;   // dev.importBuffer: over the program's memory
+    bool writable = true;    // shaders may write it (an import without ImportDesc.writable may not)
 }
 
 struct ImageObj {
@@ -711,6 +771,8 @@ struct BindingsObj {
     [16]Sampler samplers;
     int        nstorage;
     [16]Buffer storage;
+    [16]int    storageOffsets;   // bytes into each storage buffer
+    [16]int    storageSizes;     // bytes each covers; 0: the rest of it
     *u8        be;
 }
 
@@ -1355,6 +1417,43 @@ impl Device {
         Buffer { id: ref s[0].buffers.add(o) }
     }
 
+    // importBuffer makes a buffer over host memory the program holds, with
+    // no copy: the GPU reads it where it is (an integrated GPU, or over PCIe
+    // for a discrete one). The memory's start and length are multiples of
+    // hostImport().alignment, and it stays mapped and unchanged until
+    // destroyBuffer returns; the program changes it only where the GPU has
+    // finished with it. Unavailable where the device cannot import at all
+    // (hostImport().supported is false); Failed when the driver refuses this
+    // memory: RADV imports only anonymous memory the process may write, not
+    // a file mapping or read-only pages (docs/graphics.md, Buffers over host
+    // memory).
+    fn importBuffer(view self, ImportDesc d) : Buffer ! GfxError unsafe {
+        let s = self.p;
+        let hi = sysHostImport(s);
+        if !hi.supported { return GfxError.Unavailable(hi.why); }
+        let size = d.memory.len();
+        let addr = core.bitcast<int>(d.memory.data());
+        if size <= 0 { return GfxError.Invalid("importBuffer: no memory"); }
+        if addr % hi.alignment != 0 || size % hi.alignment != 0 {
+            return GfxError.Invalid("importBuffer: the memory's start and length ({size} bytes) are multiples of {hi.alignment} bytes (HostImport.alignment; HostImport.span finds that range)");
+        }
+        if hi.maxSize > 0 && size > hi.maxSize { return GfxError.Invalid("importBuffer: {size} bytes is more than this device imports at once ({hi.maxSize}, HostImport.maxSize)"); }
+        var o = BufferObj {
+            usage: d.usage, size: size, dynamic: false, storage: d.storage, indirect: d.indirect, frameUpdated: -1, be: mem.null<u8>(),
+            imported: true, writable: d.writable,
+        };
+        sysImportBuffer(s, ref o, d.memory)?;
+        Buffer { id: ref s[0].buffers.add(o) }
+    }
+
+    // hostImport says whether importBuffer works on this device and what
+    // memory it takes.
+    fn hostImport(view self) : HostImport unsafe { sysHostImport(self.p) }
+
+    // storageLimits are this device's limits on storage bindings' offsets
+    // and sizes (BindingsDesc.storageOffsets, storageSizes).
+    fn storageLimits(view self) : StorageLimits unsafe { sysStorageLimits(self.p) }
+
     fn image(view self, ImageDesc d) : Image ! GfxError unsafe {
         let s = self.p;
         if d.width <= 0 || d.height <= 0 { return GfxError.Invalid("an image needs a size, got {d.width}x{d.height}"); }
@@ -1537,10 +1636,12 @@ impl Device {
         var [16]Image imgs;
         var [16]Sampler smps;
         var [16]Buffer sbs;
+        var [16]int sofs;
+        var [16]int ssizes;
         var o = BindingsObj {
             nvertex: d.vertex.len(), vertex: vbs, vertexOffsets: vofs, index: d.index, indexOffset: d.indexOffset,
             nimages: d.images.len(), images: imgs, nsamplers: d.samplers.len(), samplers: smps,
-            nstorage: d.storage.len(), storage: sbs, be: mem.null<u8>(),
+            nstorage: d.storage.len(), storage: sbs, storageOffsets: sofs, storageSizes: ssizes, be: mem.null<u8>(),
         };
         for i in 0..d.vertex.len() {
             let b = s[0].buffers.get(d.vertex[i].id);
@@ -1565,6 +1666,25 @@ impl Device {
             if mem.isNull(b) { return GfxError.Invalid("bindings: storage buffer {i} is destroyed or not set"); }
             if !isStorage(b[0]) { return GfxError.Invalid("bindings: buffer {i} is not a storage buffer (BufferUsage.Storage, or BufferDesc.storage)"); }
             o.storage[i] = d.storage[i];
+            let off = i < d.storageOffsets.len() ? d.storageOffsets[i] : 0;
+            let size = i < d.storageSizes.len() ? d.storageSizes[i] : 0;
+            let lim = sysStorageLimits(s);
+            let range = size == 0 ? b[0].size - off : size;
+            if lim.maxRange > 0 && range > lim.maxRange && !b[0].dynamic {
+                return GfxError.Invalid("bindings: storage buffer {i}'s binding covers {range} bytes, more than this device's {lim.maxRange} (StorageLimits.maxRange); bind part of it with storageOffsets and storageSizes");
+            }
+            if off == 0 && size == 0 { continue; }
+            if off < 0 || size < 0 || off >= b[0].size || off + size > b[0].size {
+                return GfxError.Invalid("bindings: storage buffer {i}'s range ({size} bytes at {off}) is not inside its {b[0].size} bytes");
+            }
+            if off % lim.offsetAlignment != 0 {
+                return GfxError.Invalid("bindings: storage buffer {i}'s offset {off} is not a multiple of {lim.offsetAlignment} (StorageLimits.offsetAlignment)");
+            }
+            if size % 4 != 0 { return GfxError.Invalid("bindings: storage buffer {i}'s size {size} is not a multiple of 4 bytes"); }
+            if b[0].dynamic { return GfxError.Invalid("bindings: storage buffer {i} is dynamic, and dynamic buffers bind whole"); }
+            if s[0].backend == Backend.D3D11 { return GfxError.Invalid("bindings: D3D11 binds whole storage buffers (no storageOffsets or storageSizes)"); }
+            o.storageOffsets[i] = off;
+            o.storageSizes[i] = size;
         }
         for i in 0..d.samplers.len() {
             if mem.isNull(s[0].samplers.get(d.samplers[i].id)) { return GfxError.Invalid("bindings: sampler {i} is destroyed or not set"); }
@@ -1821,6 +1941,10 @@ impl Device {
     }
 
     // destroy* free an object once the frames in flight are done with it.
+    // An imported buffer (importBuffer) is freed before destroyBuffer
+    // returns, waiting for the GPU, so its memory may be unmapped then;
+    // destroyed between a pass into the window and commit(), it is freed
+    // once that frame has finished on the GPU instead.
     fn destroyBuffer(view self, Buffer b) unsafe {
         let s = self.p;
         let o = s[0].buffers.get(b.id);
@@ -2348,6 +2472,7 @@ fn storageBuffer(*DevState s, *BindingsObj bo, int index, bool write, str who) :
     let b = s[0].buffers.get(bo[0].storage[index].id);
     if mem.isNull(b) { panic("gfx: bindings use a destroyed storage buffer"); }
     if write && b[0].dynamic { panic("gfx: {who} writes storage buffer {index}, which is dynamic (read-only to shaders)"); }
+    if write && !b[0].writable { panic("gfx: {who} writes storage buffer {index}, imported without ImportDesc.writable (read-only to shaders)"); }
     b
 }
 
@@ -2359,9 +2484,11 @@ fn noBindings() : BindingsObj unsafe {
     var [16]Image imgs;
     var [16]Sampler smps;
     var [16]Buffer sbs;
+    var [16]int sofs;
+    var [16]int ssizes;
     BindingsObj {
         nvertex: 0, vertex: vbs, vertexOffsets: vofs, index: Buffer {}, indexOffset: 0, nimages: 0, images: imgs, nsamplers: 0, samplers: smps,
-        nstorage: 0, storage: sbs, be: mem.null<u8>(),
+        nstorage: 0, storage: sbs, storageOffsets: sofs, storageSizes: ssizes, be: mem.null<u8>(),
     }
 }
 

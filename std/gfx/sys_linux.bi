@@ -88,3 +88,6 @@ fn sysDropPipeline(*DevState s, *PipelineObj o) { vkDropPipeline(s, o) }
 fn sysDropBindings(*DevState s, *BindingsObj o) { vkDropBindings(s, o) }
 fn sysQueryInit(*DevState s) : void ! GfxError { vkQueryInit(s) }
 fn sysQueryPoll(*DevState s) { vkQueryPoll(s) }
+fn sysImportBuffer(*DevState s, ref BufferObj o, Slice<u8> host) : void ! GfxError { vkImportBuffer(s, ref o, host) }
+fn sysHostImport(*DevState s) : HostImport { vkHostImport(s) }
+fn sysStorageLimits(*DevState s) : StorageLimits { vkStorageLimits(s) }

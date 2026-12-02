@@ -652,6 +652,26 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
   (`Slice<T>`) are read in place, also in helpers the stage passes them to
   as they are (`walk(u, k)`, `sum(words, k)`): no copy per pixel. A local
   `var [16]vec4 r;` starts zeroed.
+- `std.gfx` buffers copy their data. `dev.importBuffer({ memory: bytes })`
+  makes one over the program's own memory instead (Vulkan with
+  `VK_EXT_external_memory_host`; elsewhere `GfxError.Unavailable`): start
+  and length multiples of `dev.hostImport().alignment`, kept mapped and
+  unchanged until `destroyBuffer` returns, read-only to shaders unless
+  `writable: true`. RADV imports only anonymous writable memory, not file
+  mappings (`GfxError.Failed`: read the file into anonymous memory and
+  import that). `hostImport().span(offset, size)` is the aligned range
+  around unaligned bytes; `BindingsDesc.storageOffsets`/`storageSizes`
+  bind part of a storage buffer (limits: `dev.storageLimits()`).
+
+```bismuth
+import std.gfx;
+
+// pages: page-aligned memory the program keeps while the buffer lives
+fn tensor(gfx.Device dev, Slice<u8> pages, int off, int size, gfx.Buffer out) : gfx.Bindings ! gfx.GfxError {
+    let buf = dev.importBuffer({ memory: pages })?;    // no copy
+    dev.bindings({ storage: [buf, out], storageOffsets: [off], storageSizes: [size] })
+}
+```
 - `core.includeStr("file.txt")` is a file's text, read at compile time
   (path relative to the source file); it can initialise a `const`.
 - Attributes: `@ts` (TypeScript declarations), `@serde(...)` (JSON/YAML
