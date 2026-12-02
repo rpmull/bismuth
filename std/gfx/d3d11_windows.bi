@@ -59,6 +59,7 @@ struct D3D11 {
     [2]*u8 disjoint;       // with Options.timing: a disjoint query and two timestamps per frame in flight
     [4]*u8 stamps;
     [2]bool timed;
+    bool stampDue;         // the frame's first timestamp waits for its first pass
     [2]**u8 occQueries;    // occlusion queries: MAX_QUERY_BEGINS per frame in flight, each made on its first begin
     [2]QueryUses occ;      // each frame slot's begins
     [16]*u8 written;       // the D3D11Bufs of BufferDesc.storage buffers the bound compute bindings write
@@ -248,14 +249,30 @@ fn d3dSetup(*DevState s, *D3D11 d) : void ! GfxError unsafe {
     if !s[0].headless { d3dTarget(s, d)?; }
 }
 
-// d3dStartTiming opens the GPU timing of the frame now starting.
+// d3dStartTiming opens the GPU timing of the frame now starting; its
+// first timestamp waits for the frame's first pass (d3dStamp).
 fn d3dStartTiming(*D3D11 d) unsafe {
     if mem.isNull(d[0].disjoint[0]) { return; }
     let f = d[0].slot;
     let d3d11.SetObjectFn begin = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_BEGIN);
     begin(d[0].ctx, d[0].disjoint[f]);
+    d[0].stampDue = true;
+}
+
+// d3dStamp writes the frame's first timestamp, before its first pass (or
+// at the commit of a frame with none). Written when the frame started, it
+// ran as soon as the GPU finished the frame before whenever the driver
+// flushed the immediate context ahead of the passes, so a CPU-bound
+// frame's time held the GPU's wait for them: its CPU time (cobalt's crowd,
+// #682: 19.7 ms, of which the passes took 14.4). Vulkan's and Direct3D 12's
+// timestamps are in the frame's command list, submitted at commit, and
+// leave that wait out as this does. Updates and copies outside passes
+// that run before the first pass are not counted.
+fn d3dStamp(*D3D11 d) unsafe {
+    if !d[0].stampDue { return; }
+    d[0].stampDue = false;
     let d3d11.SetObjectFn end = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_END);
-    end(d[0].ctx, d[0].stamps[f * 2]);
+    end(d[0].ctx, d[0].stamps[d[0].slot * 2]);
 }
 
 // d3dReadTiming reads slot f's frame time once the GPU is done with it.
@@ -1207,6 +1224,7 @@ fn d3dBegin(*DevState s, ref PassRec rec) : bool unsafe {
 fn d3dEnd(*DevState s, *PassRec rec) unsafe {
     let d = d3d11State(s);
     let ctx = d[0].ctx;
+    d3dStamp(d);
     let desc = rec[0].desc;
     // unbind textures first: a target may have been sampled, or a storage
     // buffer read by an earlier stage may be written now
@@ -1613,6 +1631,7 @@ fn d3dCommit(*DevState s) unsafe {
     let f = d[0].slot;
     let d3d11.SetObjectFn end = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_END);
     if !mem.isNull(d[0].disjoint[0]) {
+        d3dStamp(d);
         end(d[0].ctx, d[0].stamps[f * 2 + 1]);
         end(d[0].ctx, d[0].disjoint[f]);
         d[0].timed[f] = true;
