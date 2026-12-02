@@ -1,6 +1,6 @@
 ---
 name: bismuth
-description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16, cooperative matrices), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
+description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16, cooperative matrices, core.bitcast, @precise), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
 ---
 
 # Bismuth
@@ -655,6 +655,12 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
   (`Slice<T>`) are read in place, also in helpers the stage passes them to
   as they are (`walk(u, k)`, `sum(words, k)`): no copy per pixel. A local
   `var [16]vec4 r;` starts zeroed.
+- `core.bitcast<u32>(f)` / `core.bitcast<f32>(u)` (also `i32`) reinterpret
+  bits between numbers of one width, the same on the CPU and in shaders
+  (no `asuint`/`floatBitsToUint`). GPUs fuse `a * b + c` and reorder float
+  math; `@precise` on a fn (or a stage, covering what it calls) stops that,
+  so its float results match the CPU's bit for bit:
+  `@precise fn key(vec4 v) : u32 { core.bitcast<u32>(v.x * v.y + v.z) }`.
 - Compute stages (docs/shaders.md §2, Compute): `@workgroup(n) MutSlice<T>`
   parameters are memory the workgroup shares (no binding);
   `workgroupBarrier()`; subgroup built-ins (`subgroupAdd(x)`,

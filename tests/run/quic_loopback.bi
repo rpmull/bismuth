@@ -148,12 +148,17 @@ async fn keyServer(quic.Endpoint ep) : str ! quic.QuicError {
     "server: {n} streams echoed, key updates {c.stats().keyUpdates}"
 }
 
+// idleServer times its connection's idle timeout: 300 ms, or three probe
+// timeouts when those are longer (RFC 9000 10.1), as one slow RTT sample
+// on a loaded machine makes them (a first sample of s gives 9 s + 75 ms),
+// so the wait has room for that and the check allows it.
 async fn idleServer(quic.Endpoint ep) : str ! quic.QuicError {
     let c = await ep.accept(10.s)?;
     let t0 = core.nowNanos();
-    let e = await c.closed(10.s)?;
+    let e = await c.closed(30.s)?;
     let ms = (core.nowNanos() - t0) / 1000000;
-    "server: {e.message()} after {ms >= 250 && ms < 3000 ? "about 300 ms" : "{ms} ms"}"
+    let limit = max(c.stats().idleTimeout.nanos / 1000000, 300);
+    "server: {e.message()} after {ms >= 250 && ms < limit + 2700 ? "about 300 ms" : "{ms} ms (idle timeout {limit} ms)"}"
 }
 
 async fn failServer(quic.Endpoint ep) : str {
@@ -301,7 +306,9 @@ fn main() : void ! quic.QuicError unsafe {
     var idleClient = client;
     idleClient.transport.idleTimeout = 300.ms;
     let c6 = await quic.connect("127.0.0.1:{ep5.port()}", idleClient)?;
-    let e6 = await c6.closed(5.s)?;
+    // the idle timeout is at least three probe timeouts, which a loaded
+    // machine's RTT samples can stretch past 5 s: room for that
+    let e6 = await c6.closed(30.s)?;
     print("client: {e6.message()}");
     print((await is).or("server failed"));
 

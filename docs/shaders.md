@@ -152,7 +152,8 @@ included; fixed arrays `[N]T`; plain enums; `const`s; `let`/`var`,
 assignment and compound assignment; `if`/`else` (as statements and values),
 `?:`, `&&`/`||` (lazy), `while`, `for` over ranges and fixed arrays,
 `break`, `continue`, `return`; struct and array literals; numeric
-conversions (`f32(i)`); operator methods (`opAdd`, ...) and ordinary
+conversions (`f32(i)`) and bit reinterpretation (`core.bitcast<u32>(f)`);
+`@precise` functions; operator methods (`opAdd`, ...) and ordinary
 methods taking `self` or `view self`; calls of other non-stage functions;
 `discard()` in fragment stages; `sizeof`/`offsetof`.
 
@@ -169,8 +170,10 @@ uniform block).
 **What differs from the CPU**: `int` wraps at 32 bits on the GPU and at
 64 on the CPU (32-bit types wrap the same on both); an out-of-range array
 or buffer index or a failed conversion panics on the CPU (with checks on)
-and is undefined on the GPU; float results differ in the last bits (and
-transcendental functions more, depending on the driver); `discard()`
+and is undefined on the GPU; float results differ in the last bits, since
+drivers fuse a multiply and an add into one rounding and reorder sums,
+unless the function is `@precise` (below), and transcendental functions
+differ more, depending on the driver; `discard()`
 panics on the CPU; `ddx`, `ddy` and `fwidth` are 0 on the CPU, which has
 no neighbouring pixels.
 
@@ -258,6 +261,45 @@ prelude's `std/core/shader.bi` adds, with CPU implementations:
   as two f16s in a word and back, in every stage and on every backend
   (GLSL.std.450's PackHalf2x16, HLSL's `f32tof16`, MSL's `half2`), for
   halving the bytes of float data without the f16 type.
+- `core.bitcast<T>(x)`: x's bits as another number of the same width,
+  the same on the CPU and the GPU: `f32` to `u32` or `i32` and back
+  (`f16` to `u16` or `i16`, `i8` to `u8`). A float sort key or a hash of
+  a float is `core.bitcast<u32>(f)`. SPIR-V: `OpBitcast`; HLSL: `asuint`,
+  `asint`, `asfloat`; MSL: `as_type<T>`. Other widths, vectors and `bool`
+  are errors in shader code.
+
+### Precise float arithmetic: `@precise`
+
+GPU drivers may fuse `a * b + c` into one fused multiply-add (one
+rounding instead of two) and reorder float sums, so a stage's float
+results can differ from the CPU's in the last bit. Bismuth's CPU code never
+does either: each `+ - * /` on `f32` rounds on its own, in the order
+written. A function marked `@precise` gets that on the GPU too, so
+results compare bit for bit with the CPU's (for `+ - * /` and the
+operators of vectors and `mat4` built from them; transcendental functions
+like `sin` and `sqrt` still depend on the driver):
+
+```bismuth
+// the bits of v.x * v.y + v.z, each operation rounded: equal on the CPU and the GPU
+@precise
+fn sortKey(vec4 v) : u32 { core.bitcast<u32>(v.x * v.y + v.z) }
+
+@compute(64)
+fn keys(@globalId ivec3 id, Slice<vec4> xs, MutSlice<u32> out) {
+    let i = int(id.x);
+    out[i] = sortKey(xs[i]);
+}
+```
+
+`@precise` on a helper makes that function precise in every stage that
+calls it; `@precise` on a stage makes the stage and every function it
+calls precise. SPIR-V: each float arithmetic result in it is decorated
+`NoContraction`; HLSL: each is computed into a `precise` temporary; MSL:
+the function starts with `#pragma clang fp contract(off)`, and std.gfx
+(and bic's precompiled Metal library) compile a stage containing that
+pragma without fast math. On the CPU it changes nothing. It can cost some
+speed where the driver would have fused, so mark only the code whose bits
+must match.
 
 ### Compute: workgroup memory, subgroups, small types, dot products, cooperative matrices
 
@@ -446,7 +488,8 @@ workgroup memory up to 32 KB, the barriers and the dot products; not 8-
 or 16-bit types, f16, subgroups or cooperative matrices. Metal has all
 but cooperative matrices. `ShaderCode.features` says what a stage needs
 (`code.needs(ShaderFeature.Subgroup)`), with `workgroupBytes`,
-`subgroupSize` and `coops` (the multiplies), and std.gfx's
+`subgroupSize` and `coops` (the distinct shapes it multiplies, each once
+however many `mulAdd` calls use it; at most four), and std.gfx's
 `computePipeline` compares them with `computeFeatures()`: a device that
 lacks something gets `GfxError.Unavailable("compute stage gemm needs
 subgroups of 32 (it has 8 to 8), which Vulkan on llvmpipe lacks; pick
@@ -514,7 +557,7 @@ struct ShaderCode {
     u32 features;           // ShaderFeature bits: what it needs of the device (needs(f))
     i32 subgroupSize;       // compute: the subgroup size it asks for; 0 for any
     i32 workgroupBytes;     // compute: its @workgroup memory
-    i32 coopCount; [4]ShaderCoopShape coops;          // m, n, k and the A, B, C element types it multiplies
+    i32 coopCount; [4]ShaderCoopShape coops;          // the distinct shapes it multiplies: m, n, k and the A, B, C element types
 }
 ```
 
