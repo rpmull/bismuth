@@ -19,7 +19,11 @@
 // matrices). VKCOMPUTE_SUBGROUP=n asks for subgroups of n invocations;
 // VKCOMPUTE_REPEAT=n times n more dispatches and prints the milliseconds
 // each took to stderr; VKCOMPUTE_INFO=1 prints the device to stderr;
-// VKCOMPUTE_NEED=coop exits 77 on a device without cooperative matrices.
+// VKCOMPUTE_NEED=coop exits 77 on a device without cooperative matrices,
+// VKCOMPUTE_NEED=coop:MxNxK:A:B:C (types f16 f32 i8 u8 i16 u16 i32 u32,
+// C the accumulator's and the result's) on one that doesn't multiply
+// that shape and those types (devices differ: RDNA3 multiplies i8 16x16x16,
+// NVIDIA 16x16x32).
 //
 // Exit status 77 means no Vulkan device (the test skips).
 #include <dlfcn.h>
@@ -90,6 +94,45 @@ static float halfToFloat(uint16_t h) {
 	return f;
 }
 
+// coopNames are the VkComponentTypeKHRs' names, in order.
+static const char *coopNames[] = {"f16", "f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"};
+
+// coopType is the VkComponentTypeKHR of a type name, or -1.
+static int coopType(const char *t) {
+	for (int i = 0; i < 11; i++) {
+		if (strcmp(t, coopNames[i]) == 0) return i;
+	}
+	return -1;
+}
+
+static const char *coopName(uint32_t t) { return t < 11 ? coopNames[t] : "?"; }
+
+// coopShape reports whether the device multiplies need's shape and types
+// (coop:MxNxK:A:B:C) in a subgroup; it lists what it does run when not.
+static int coopShape(VkHandle pd, const char *need, const char *device) {
+	unsigned m, n, k;
+	char ta[8], tb[8], tc[8];
+	if (sscanf(need, "coop:%ux%ux%u:%7[^:]:%7[^:]:%7s", &m, &n, &k, ta, tb, tc) != 6) return 1;
+	int a = coopType(ta), b = coopType(tb), c = coopType(tc);
+	if (a < 0 || b < 0 || c < 0) { fprintf(stderr, "VKCOMPUTE_NEED=%s: unknown type\n", need); exit(2); }
+	typedef struct { int32_t sType; void *next; uint32_t m, n, k, a, b, c, result, sat, scope; } CoopProps;
+	FN(vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR, VkHandle, uint32_t *, CoopProps *);
+	if (!vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR) return 0;
+	uint32_t np = 0;
+	vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(pd, &np, 0);
+	CoopProps *ps = calloc(np ? np : 1, sizeof(CoopProps));
+	for (uint32_t i = 0; i < np; i++) ps[i].sType = 1000506001;
+	vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(pd, &np, ps);
+	for (uint32_t i = 0; i < np; i++) {
+		CoopProps p = ps[i];
+		if (p.scope == 3 && p.m == m && p.n == n && p.k == k && p.a == (uint32_t)a && p.b == (uint32_t)b && p.c == (uint32_t)c && p.result == (uint32_t)c) return 1;
+	}
+	fprintf(stderr, "%s multiplies no %ux%ux%u %s by %s into %s cooperative matrix; it runs", device, m, n, k, ta, tb, tc);
+	for (uint32_t i = 0; i < np; i++) fprintf(stderr, " %ux%ux%u:%s:%s:%s", ps[i].m, ps[i].n, ps[i].k, coopName(ps[i].a), coopName(ps[i].b), coopName(ps[i].c));
+	fprintf(stderr, "\n");
+	return 0;
+}
+
 static double nowMs(void) {
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
@@ -140,9 +183,13 @@ int main(int argc, char **argv) {
 	VFN(vkGetPhysicalDeviceFeatures2, VkHandle, void *);
 	vkGetPhysicalDeviceFeatures2(pd, &f2);
 	f13.b[12] = 0;      // dynamicRendering: no need
-	if (getenv("VKCOMPUTE_NEED") && strcmp(getenv("VKCOMPUTE_NEED"), "coop") == 0 && !(coop && fcm.b[0])) {
-		fprintf(stderr, "%s has no cooperative matrices\n", (char *)props + 20);
-		return 77;
+	const char *need = getenv("VKCOMPUTE_NEED");
+	if (need && strncmp(need, "coop", 4) == 0) {
+		if (!(coop && fcm.b[0])) {
+			fprintf(stderr, "%s has no cooperative matrices\n", (char *)props + 20);
+			return 77;
+		}
+		if (!coopShape(pd, need, (char *)props + 20)) return 77;
 	}
 	const char *exts[1] = {"VK_KHR_cooperative_matrix"};
 	DevInfo di = {3, &f2, 0, 1, &qi, 0, 0, (uint32_t)coop, exts, 0};
@@ -180,7 +227,7 @@ int main(int argc, char **argv) {
 	// buffers
 	int nb = argc - 4;
 	SetBinding sb[32];
-	VkND bufs[32];
+	VkND bufs[32], mems[32];
 	void *maps[32];
 	uint64_t sizes[32];
 	char kinds[32];
@@ -224,6 +271,7 @@ int main(int argc, char **argv) {
 		AllocInfo ai = {5, 0, mr.size, type};
 		VkND mem;
 		CHECK(vkAllocateMemory(dev, &ai, 0, &mem));
+		mems[i] = mem;
 		CHECK(vkBindBufferMemory(dev, bufs[i], mem, 0));
 		CHECK(vkMapMemory(dev, mem, 0, mr.size, 0, &maps[i]));
 		memset(maps[i], 0, n);
@@ -331,5 +379,31 @@ int main(int argc, char **argv) {
 			else printf("%.9g\n", ((float *)maps[i])[k]);
 		}
 	}
+	fflush(stdout);
+	// everything destroyed before exit: NVIDIA's driver threads otherwise
+	// still run while the process unloads it, and crash it (SIGSEGV) once
+	// in a few runs, after the output
+	VFN(vkDestroyCommandPool, VkHandle, VkND, const void *);
+	vkDestroyCommandPool(dev, cmdPool, 0);
+	VFN(vkDestroyDescriptorPool, VkHandle, VkND, const void *);
+	vkDestroyDescriptorPool(dev, pool, 0);
+	VFN(vkDestroyPipeline, VkHandle, VkND, const void *);
+	vkDestroyPipeline(dev, pipeline, 0);
+	VFN(vkDestroyPipelineLayout, VkHandle, VkND, const void *);
+	vkDestroyPipelineLayout(dev, layout, 0);
+	VFN(vkDestroyDescriptorSetLayout, VkHandle, VkND, const void *);
+	vkDestroyDescriptorSetLayout(dev, setLayout, 0);
+	VFN(vkDestroyShaderModule, VkHandle, VkND, const void *);
+	vkDestroyShaderModule(dev, module, 0);
+	VFN(vkDestroyBuffer, VkHandle, VkND, const void *);
+	VFN(vkFreeMemory, VkHandle, VkND, const void *);
+	for (int i = 0; i < nb; i++) {
+		vkDestroyBuffer(dev, bufs[i], 0);
+		vkFreeMemory(dev, mems[i], 0);
+	}
+	VFN(vkDestroyDevice, VkHandle, const void *);
+	vkDestroyDevice(dev, 0);
+	VFN(vkDestroyInstance, VkHandle, const void *);
+	vkDestroyInstance(inst, 0);
 	return 0;
 }

@@ -429,7 +429,9 @@ fn tile(@groupId ivec3 gid, @uniform Dims d, Slice<f16> a, Slice<f16> b, MutSlic
 Which multiplies a device runs is its own:
 `gfx.computeFeatures().coopShapes` lists them, and a pipeline whose stage
 multiplies another shape or types is refused with the list (RDNA3 under
-RADV: 16x16x16 of f16 into f16 or f32, and of i8/u8 into i32/u32). The
+RADV: 16x16x16 of f16 into f16 or f32, and of i8/u8 into i32/u32; NVIDIA
+Ampere: 16x16x16, 16x8x16 and 16x8x8 of f16, but int8 only as 16x16x32
+and 16x8x32, so a portable int8 kernel comes in more than one shape). The
 element order of `get`/`with` is the device's own too: use them for what
 treats every element alike (scaling, an activation, a clamp). A stage
 with cooperative matrices is Vulkan only: its HLSL and MSL are stubs
