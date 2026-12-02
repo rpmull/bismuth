@@ -1,7 +1,7 @@
 // The Vulkan side of compute.bi: the features compute stages use, read
 // with vkGetPhysicalDeviceFeatures2 and Properties2 and turned on at
 // vkCreateDevice where the device has them (Vulkan 1.1, 1.2 and 1.3
-// features), and what computeFeatures()
+// features, VK_KHR_cooperative_matrix), and what computeFeatures()
 // reports from them.
 
 const VK_FEATURE_SHADER_INT16 = 41;
@@ -15,17 +15,21 @@ struct VkFeat {
 }
 
 // VkCompute is a device's compute features: the structs it was queried
-// and created with.
+// and created with, and its cooperative matrix shapes.
 struct VkCompute {
     VkFeat f11;             // VkPhysicalDeviceVulkan11Features
     VkFeat f12;             // ...12Features
     VkFeat f13;             // ...13Features (a Vulkan 1.3 device)
+    VkFeat fcm;             // VkPhysicalDeviceCooperativeMatrixFeaturesKHR
     VkFeat p11;             // VkPhysicalDeviceVulkan11Properties
     VkFeat p13;             // ...13Properties
     bool v13;
+    bool coopExt;           // VK_KHR_cooperative_matrix is enabled
     u32 int16;
     u32 sharedBytes;        // limits.maxComputeSharedMemorySize
     u32 invocations;        // limits.maxComputeWorkGroupInvocations
+    int nshapes;
+    [448]u32 shapes;        // 32 VkCooperativeMatrixPropertiesKHR, 14 words each
 }
 
 // VkRequiredSubgroupSize is VkPipelineShaderStageRequiredSubgroupSizeCreateInfo.
@@ -55,6 +59,7 @@ fn vkComputeInit(*Vk v, *u8 props) : *VkCompute unsafe {
     let extern c fn(*u8, *u8) getFeatures2 = vkInst(v, v[0].instance, "vkGetPhysicalDeviceFeatures2", ref miss);
     let extern c fn(*u8, *u8) getProps2 = vkInst(v, v[0].instance, "vkGetPhysicalDeviceProperties2", ref miss);
     if miss != "" { return c; }
+    c[0].coopExt = vkHasExt(v, pd, "VK_KHR_cooperative_matrix");
     // features
     var VkFeat f2;
     f2.sType = 1000059000;
@@ -63,11 +68,18 @@ fn vkComputeInit(*Vk v, *u8 props) : *VkCompute unsafe {
     c[0].f11.next = mem.cast<u8>(mem.addr(c[0].f12));
     c[0].f12.sType = 51;
     c[0].f13.sType = 53;
-    if c[0].v13 { c[0].f12.next = mem.cast<u8>(mem.addr(c[0].f13)); }
+    c[0].fcm.sType = 1000506000;
+    var last = mem.addr(c[0].f12);
+    if c[0].v13 {
+        last[0].next = mem.cast<u8>(mem.addr(c[0].f13));
+        last = mem.addr(c[0].f13);
+    }
+    if c[0].coopExt { last[0].next = mem.cast<u8>(mem.addr(c[0].fcm)); }
     getFeatures2(pd, mem.cast<u8>(mem.addr(f2)));
     // the device's core features: shaderInt16 too
     v[0].features[VK_FEATURE_SHADER_INT16] = f2.b[VK_FEATURE_SHADER_INT16];
     c[0].int16 = v[0].features[VK_FEATURE_SHADER_INT16];
+    if c[0].fcm.b[0] == 0 { c[0].coopExt = false; }
     // properties: subgroups, sizes, dot products
     var VkProps2 p2;
     p2.sType = 1000059001;
@@ -76,6 +88,18 @@ fn vkComputeInit(*Vk v, *u8 props) : *VkCompute unsafe {
     c[0].p13.sType = 54;
     if c[0].v13 { c[0].p11.next = mem.cast<u8>(mem.addr(c[0].p13)); }
     getProps2(pd, mem.cast<u8>(mem.addr(p2)));
+    // cooperative matrix shapes
+    if c[0].coopExt {
+        let extern c fn(*u8, *u32, *u8) : i32 shapes = vkInst(v, v[0].instance, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR", ref miss);
+        if miss == "" {
+            var u32 n = 0;
+            shapes(pd, mem.addr(n), mem.null<u8>());
+            if n > 32 { n = 32; }
+            for i in 0..int(n) { c[0].shapes[i * 14] = 1000506001; }
+            shapes(pd, mem.addr(n), mem.cast<u8>(mem.addr(c[0].shapes)));
+            c[0].nshapes = int(n);
+        }
+    }
     c
 }
 
@@ -109,12 +133,17 @@ fn vkComputeChain(*VkCompute c, *u8 dyn) : *u8 unsafe {
         for k in [VK13_SIZE_CONTROL, VK13_FULL_SUBGROUPS, VK13_INT_DOT] { c[0].f13.b[k] = f13[k]; }
         c[0].f13.b[VK13_DYNAMIC_RENDERING] = 1;
         c[0].f12.next = mem.cast<u8>(mem.addr(c[0].f13));
-        c[0].f13.next = mem.null<u8>();
+        c[0].f13.next = c[0].coopExt ? mem.cast<u8>(mem.addr(c[0].fcm)) : mem.null<u8>();
     } else {
         // dynamic rendering through its extension struct, ahead of the rest
-        c[0].f12.next = mem.null<u8>();
+        c[0].f12.next = c[0].coopExt ? mem.cast<u8>(mem.addr(c[0].fcm)) : mem.null<u8>();
         mem.cast<VkFeat>(dyn)[0].next = head;
         head = dyn;
+    }
+    if c[0].coopExt {
+        c[0].fcm.b = [0; 64];
+        c[0].fcm.b[0] = 1;
+        c[0].fcm.next = mem.null<u8>();
     }
     head
 }
@@ -135,6 +164,20 @@ fn vkSubgroupFlags(*Vk v, int n, int groupX) : u32 unsafe {
     2
 }
 
+fn vkScalar(u32 t) : ShaderScalar? {
+    match int(t) {
+        0 => ShaderScalar.F16,
+        1 => ShaderScalar.F32,
+        3 => ShaderScalar.I8,
+        4 => ShaderScalar.I16,
+        5 => ShaderScalar.I32,
+        7 => ShaderScalar.U8,
+        8 => ShaderScalar.U16,
+        9 => ShaderScalar.U32,
+        _ => null,
+    }
+}
+
 fn vkComputeFeatures(*DevState s) : ComputeFeatures unsafe {
     let v = vkState(s);
     let c = mem.cast<VkCompute>(v[0].compute);
@@ -148,7 +191,7 @@ fn vkComputeFeatures(*DevState s) : ComputeFeatures unsafe {
         subgroupVote: compute && (ops & 2) != 0, subgroupArithmetic: compute && (ops & 4) != 0,
         subgroupBallot: compute && (ops & 8) != 0, subgroupShuffle: compute && (ops & 16) != 0,
         subgroupExtendedTypes: compute && c[0].f12.b[VK12_SUBGROUP_EXTENDED] != 0,
-        intDot: vkIntDot(v),
+        intDot: vkIntDot(v), coopMatrix: c[0].coopExt,
         maxWorkgroupBytes: int(c[0].sharedBytes), maxWorkgroupInvocations: int(c[0].invocations),
     };
     f.minSubgroupSize = f.subgroupSize;
@@ -159,6 +202,18 @@ fn vkComputeFeatures(*DevState s) : ComputeFeatures unsafe {
             f.subgroupSizeControl = true;
             f.minSubgroupSize = int(c[0].p13.b[0]);
             f.maxSubgroupSize = int(c[0].p13.b[1]);
+        }
+    }
+    for i in 0..c[0].nshapes {
+        let w = c[0].shapes;
+        let o = i * 14 + 4;
+        // MSize, NSize, KSize, AType, BType, CType, ResultType, saturatingAccumulation, scope (3: subgroup)
+        if w[o + 8] != 3 || w[o + 7] != 0 || w[o + 5] != w[o + 6] { continue; }
+        let a = vkScalar(w[o + 3]);
+        let b = vkScalar(w[o + 4]);
+        let cc = vkScalar(w[o + 5]);
+        if a != null && b != null && cc != null {
+            ref f.coopShapes.push(CoopShape { m: int(w[o]), n: int(w[o + 1]), k: int(w[o + 2]), a: a, b: b, c: cc });
         }
     }
     f

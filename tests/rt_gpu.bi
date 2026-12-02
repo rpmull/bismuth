@@ -612,10 +612,29 @@ fn testSubgroupGPU(ref rt.Ctx c, ref rt.T t) {
     ref t.log("subgroup operations, 8- and 16-bit types, f16 and dot products agree on the CPU, in the interpreter and on the GPU");
 }
 
+// testCoopMatrixGPU runs tests/gpu/coopmat.bi's f16 and int8 cooperative
+// matrix GEMMs three ways; the GPU half skips without
+// VK_KHR_cooperative_matrix (lavapipe has none).
+fn testCoopMatrixGPU(ref rt.Ctx c, ref rt.T t) {
+    let dir = rt.tempDir(ref c);
+    if bic(c, ref t, ["shader", "--no-lint", "-o", dir, "coopmat.bi"]) == null { return; }
+    let h = harness(ref c, ref t, dir, "vkcompute");
+    if h == null { return; }
+    let d = dimsFile(ref t, dir, "gemm.dims", 32, 48, 64);
+    let List<str> env = ["VKCOMPUTE_NEED=coop", "VKCOMPUTE_SUBGROUP=32"];
+    let f = threeWays(ref c, ref t, h, dir, "coopmat.bi", ["f16", dir], ["gemmF16.spv"], "gemmF16_main", "3x2",
+        ["u:{d}", "b:{dir}/a16.bin:n", "b:{dir}/b16.bin:n", "s:{32 * 48 * 4}:zero:f"], env, 1e-5);
+    if f == null { return; }
+    let i = threeWays(ref c, ref t, h, dir, "coopmat.bi", ["i8", dir], ["gemmI8.spv"], "gemmI8_main", "3x2",
+        ["u:{d}", "b:{dir}/a8.bin:n", "b:{dir}/b8.bin:n", "s:{32 * 48 * 4}:zero:i"], env, f64(0));
+    if i == null { return; }
+    ref t.log("f16 and int8 cooperative matrix GEMMs agree on the CPU, in the interpreter and on the GPU");
+}
+
 // testGfxComputeGPU runs tests/gpu/gfxcompute.bi on a headless device:
 // computeFeatures, and pipelines with workgroup memory, subgroup
-// operations, 8- and 16-bit types and dot products (where the device has
-// them) through std.gfx, each printing ok or FAIL.
+// operations, 8- and 16-bit types, dot products and cooperative matrices
+// (where the device has them) through std.gfx, each printing ok or FAIL.
 fn testGfxComputeGPU(ref rt.Ctx c, ref rt.T t) {
     let r = gfxRun(c, ref t, "gfxcompute.bi", []);
     if r == null { return; }

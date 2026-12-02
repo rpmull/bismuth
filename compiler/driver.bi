@@ -761,6 +761,12 @@ fn shaderPackage(view sir.Out o) : List<u8> {
     putI32(ref b, o.features);
     putI32(ref b, o.m.subgroupSize);
     putI32(ref b, o.m.wgBytes);
+    putI32(ref b, o.coops.len() / 6);
+    var k = 0;
+    while k < o.coops.len() {
+        for j in 0..6 { putI32(ref b, j < 3 ? o.coops[k + j] : sir.coopScalar(o.coops[k + j])); }
+        k += 6;
+    }
     b
 }
 

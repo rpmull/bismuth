@@ -67,6 +67,7 @@ const OP_CONVERTUTOF = 112;
 const OP_UCONVERT = 113;
 const OP_SCONVERT = 114;
 const OP_FCONVERT = 115;
+const OP_MATRIXTIMESSCALAR = 143;
 const OP_BITFIELDSEXTRACT = 202;
 const OP_BITFIELDUEXTRACT = 203;
 const OP_CONTROLBARRIER = 224;
@@ -97,7 +98,11 @@ const OP_SUDOT = 4452;
 const OP_SDOTACCSAT = 4453;
 const OP_UDOTACCSAT = 4454;
 const OP_SUDOTACCSAT = 4455;
-
+const OP_TYPECOOPMAT = 4456;
+const OP_COOPLOAD = 4457;
+const OP_COOPSTORE = 4458;
+const OP_COOPMULADD = 4459;
+const OP_COOPLENGTH = 4460;
 const OP_BITCAST = 124;
 const OP_SNEGATE = 126;
 const OP_FNEGATE = 127;
@@ -252,6 +257,7 @@ const CAP_STORAGE16 = 4433;
 const CAP_STORAGE8 = 4448;
 const CAP_DOT_PACKED = 6018;
 const CAP_DOT = 6019;
+const CAP_COOPMAT = 6022;
 
 // features: what a stage needs of the device beyond Vulkan 1.1, as
 // ShaderCode.features (ShaderFeature's bits)
@@ -267,7 +273,8 @@ const FEAT_SUBGROUP_BALLOT = 256;
 const FEAT_SUBGROUP_SHUFFLE = 512;
 const FEAT_SUBGROUP_EXTENDED = 1024;
 const FEAT_INT_DOT = 2048;
-const FEAT_WORKGROUP = 8192;   // (4096 is ShaderFeature's next)
+const FEAT_COOPMAT = 4096;
+const FEAT_WORKGROUP = 8192;
 
 // words appends one instruction: its word count and opcode, then args.
 fn wop(ref List<int> w, int code, view List<int> args) {
@@ -337,6 +344,7 @@ struct Spv {
     util.StrMap extSet;
     int features;            // FEAT_* bits
     bool noDot;              // packed dot products as plain integer code (no SPV_KHR_integer_dot_product)
+    List<int> coops;         // cooperative mulAdd shapes: m, n, k and the A, B and C scalars, 6 per shape
     util.IntMap sgVars;      // subgroup built-in -> its Input variable
     List<int> header;
     List<int> entry;
@@ -377,13 +385,15 @@ struct Spv {
 // emitSPIRV compiles m to a SPIR-V 1.3 module for Vulkan; the error, if
 // any, is in errOut (and the result is empty).
 fn emitSPIRV(ref sir.Sh h, view sir.Module m, ref str errOut) : List<u8> {
-    var info = SpvInfo { features: 0 };
+    var info = SpvInfo { features: 0, coops: List<int>() };
     emitSPIRVWith(ref h, m, false, ref info, ref errOut)
 }
 
-// SpvInfo is what emitting a module found: the features it needs.
+// SpvInfo is what emitting a module found: the features it needs and the
+// cooperative matrix shapes it multiplies.
 struct SpvInfo {
     int features;
+    List<int> coops;
 }
 
 // emitSPIRVWith compiles m, with packed dot products as plain integer code
@@ -391,7 +401,7 @@ struct SpvInfo {
 fn emitSPIRVWith(ref sir.Sh h, view sir.Module m, bool noDot, ref SpvInfo info, ref str errOut) : List<u8> {
     var s = Spv {
         h: h, m: m, next: 1, caps: List<int>(), exts: List<int>(), extSet: util.StrMap.new(), features: 0, noDot: noDot,
-        sgVars: util.IntMap.new(), header: List<int>(), entry: List<int>(), modes: List<int>(), debug: List<int>(),
+        coops: List<int>(), sgVars: util.IntMap.new(), header: List<int>(), entry: List<int>(), modes: List<int>(), debug: List<int>(),
         annot: List<int>(), types: List<int>(), funcs: List<int>(), glsl: 0, typeIDs: util.StrMap.new(), consts: util.StrMap.new(),
         funcIDs: util.IntMap.new(), ifaces: List<int>(), capSet: util.IntMap.new(), blocks: util.IntMap.new(),
         code: List<int>(), vars: List<int>(), cur: 0, dead: false, ret: sir.TVOID, main: false, loopMerge: List<int>(),
@@ -422,6 +432,7 @@ fn emitSPIRVWith(ref sir.Sh h, view sir.Module m, bool noDot, ref SpvInfo info, 
     }
     h = s.h;
     info.features = s.features;
+    info.coops = s.coops;
     if s.err != "" {
         errOut = s.err;
         return List<u8>();
@@ -560,6 +571,17 @@ fn typ(ref Spv s, int t) : int {
         return simpleType(ref s, "image2d", OP_TYPEIMAGE, cat(l4(f, 1, 0, 0), l3(0, 1, 0)));
     }
     if k == sir.TK_SAMPLER { return simpleType(ref s, "sampler", OP_TYPESAMPLER, List<int>()); }
+    if k == sir.TK_COOPMAT {
+        let e = typ(ref s, s.h.tElem[t]);
+        let scope = constInt(ref s, sir.TUINT, 3);   // Subgroup
+        let rows = constInt(ref s, sir.TUINT, s.h.tN[t]);
+        let cols = constInt(ref s, sir.TUINT, s.h.tStride[t]);
+        let use = constInt(ref s, sir.TUINT, s.h.tUse[t]);
+        capability(ref s, CAP_COOPMAT);
+        extension(ref s, "SPV_KHR_cooperative_matrix");
+        feature(ref s, FEAT_COOPMAT);
+        return simpleType(ref s, "coop{t}", OP_TYPECOOPMAT, cat(l3(e, scope, rows), l2(cols, use)));
+    }
     if k == sir.TK_IMAGE {
         // a storage image: Sampled 2, format R32ui or R32f for one
         // component (what atomics need), Unknown for vec4 (written only:
@@ -1515,6 +1537,12 @@ fn convert(ref Spv s, int x, int from, int to) : int {
     let fs = s.h.scalarOf(from);
     let ts = s.h.scalarOf(to);
     if fs == ts { return x; }
+    if s.h.tKind[to] == sir.TK_COOPMAT {
+        // a matrix's elements, converted one by one
+        let code = if sir.scFloat(fs) && sir.scFloat(ts) { OP_FCONVERT } else if sir.scFloat(fs) { sir.scSigned(ts) ? OP_CONVERTFTOS : OP_CONVERTFTOU }
+            else if sir.scFloat(ts) { sir.scSigned(fs) ? OP_CONVERTSTOF : OP_CONVERTUTOF } else if sir.scSigned(fs) { OP_SCONVERT } else { OP_UCONVERT };
+        return value(ref s, code, to, l1(x));
+    }
     if ts == sir.TBOOL {
         let code = if sir.scFloat(fs) { OP_FUNORDNOTEQUAL } else { OP_INOTEQUAL };
         let z = zeroOf(ref s, from);
@@ -1596,6 +1624,7 @@ fn builtin(ref Spv s, int e) : int {
     if op >= sir.B_WGBARRIER && op <= sir.B_STORAGEMEMBARRIER { return barrier(ref s, op); }
     if op >= sir.B_SGSIZE && op <= sir.B_SGELECT { return subgroup(ref s, e); }
     if op >= sir.B_DOT4I8 && op <= sir.B_DOT4SU8SAT { return dot4(ref s, e); }
+    if op >= sir.B_COOPLOAD && op <= sir.B_COOPCONVERT { return coopOp(ref s, e); }
     if op == sir.B_PACKHALF2 { return ext(ref s, sir.TUINT, GLSL_PACKHALF2X16, exprs(ref s, s.h.eArgs[e])); }
     if op == sir.B_UNPACKHALF2 {
         let v2 = ref s.h.vec(sir.FLOAT, 2);
@@ -1917,4 +1946,73 @@ fn dot4(ref Spv s, int e) : int {
     let down = value(ref s, OP_LOGICALAND, sir.TBOOL, l2(neg, gt));
     let r1 = value(ref s, OP_SELECT, t, l3(up, constInt(ref s, t, 2147483647), r));
     value(ref s, OP_SELECT, t, l3(down, constInt(ref s, t, -2147483648), r1))
+}
+
+// coopOp is a cooperative matrix operation (SPV_KHR_cooperative_matrix).
+fn coopOp(ref Spv s, int e) : int {
+    let op = s.h.eI[e];
+    let as = s.h.eArgs[e];
+    let t = s.h.eT[e];
+    if op == sir.B_COOPLOAD {
+        let p = place(ref s, as[0]);
+        let stride = expr(ref s, as[1]);
+        let layout = constInt(ref s, sir.TUINT, s.h.eBits[as[2]]);
+        return value(ref s, OP_COOPLOAD, t, l3(p.id, layout, stride));
+    }
+    if op == sir.B_COOPSTORE {
+        let m = expr(ref s, as[0]);
+        let p = place(ref s, as[1]);
+        let stride = expr(ref s, as[2]);
+        let layout = constInt(ref s, sir.TUINT, s.h.eBits[as[3]]);
+        emit(ref s, OP_COOPSTORE, l4(p.id, m, layout, stride));
+        return 0;
+    }
+    if op == sir.B_COOPMULADD {
+        let at = ref s.h.exprType(as[0]);
+        let bt = ref s.h.exprType(as[1]);
+        let args = exprs(ref s, as);
+        var ops = 0;
+        if sir.scSigned(s.h.tElem[at]) { ops = ops | 1; }
+        if sir.scSigned(s.h.tElem[bt]) { ops = ops | 2; }
+        if sir.scSigned(s.h.tElem[t]) { ops = ops | 12; }
+        ref s.coops.append([s.h.tN[t], s.h.tStride[t], s.h.tStride[at], s.h.tElem[at], s.h.tElem[bt], s.h.tElem[t]]);
+        var w = l3(args[0], args[1], args[2]);
+        if ops != 0 { ref w.push(ops); }
+        return value(ref s, OP_COOPMULADD, t, w);
+    }
+    if op == sir.B_COOPLEN {
+        let mt = ref s.h.exprType(as[0]);
+        let n = value(ref s, OP_COOPLENGTH, sir.TUINT, l1(typ(ref s, mt)));
+        return value(ref s, OP_BITCAST, sir.TINT, l1(n));
+    }
+    if op == sir.B_COOPGET || op == sir.B_COOPSET {
+        // an element: through a variable holding the matrix
+        let mt = ref s.h.exprType(as[0]);
+        let m = expr(ref s, as[0]);
+        let tmp = localVar(ref s, typ(ref s, mt), "");
+        emit(ref s, OP_STORE, l2(tmp, m));
+        let i = expr(ref s, as[1]);
+        let et = s.h.tElem[mt];
+        let pt = ptrType(ref s, SC_FUNCTION, typ(ref s, et));
+        let ep = valueT(ref s, OP_ACCESSCHAIN, pt, l2(tmp, i));
+        if op == sir.B_COOPGET { return value(ref s, OP_LOAD, et, l1(ep)); }
+        let v = expr(ref s, as[2]);
+        emit(ref s, OP_STORE, l2(ep, v));
+        return value(ref s, OP_LOAD, mt, l1(tmp));
+    }
+    if op == sir.B_COOPFILL {
+        let v = expr(ref s, as[0]);
+        return value(ref s, OP_COMPOSITECONSTRUCT, t, l1(v));
+    }
+    if op == sir.B_COOPSCALE {
+        let m = expr(ref s, as[0]);
+        let k = expr(ref s, as[1]);
+        if sir.scFloat(s.h.tElem[t]) { return value(ref s, OP_MATRIXTIMESSCALAR, t, l2(m, k)); }
+        let km = value(ref s, OP_COMPOSITECONSTRUCT, t, l1(k));
+        return value(ref s, OP_IMUL, t, l2(m, km));
+    }
+    // B_COOPCONVERT
+    let from = ref s.h.exprType(as[0]);
+    let x = expr(ref s, as[0]);
+    convert(ref s, x, from, t)
 }

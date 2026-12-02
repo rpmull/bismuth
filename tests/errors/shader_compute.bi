@@ -5,6 +5,8 @@
 // error: shader fragBarrier: workgroupBarrier() works with the other invocations of a workgroup; it is only available in a compute stage, not a fragment stage
 // error: @compute: subgroupSize is a power of two from 4 to 128 (32 and 64 on AMD, 32 on NVIDIA), got 24
 // error: @compute: a workgroup has at most 1024 invocations, got 2048
+// error: shader badShape: mulAdd: A is 16x16, B 8x16 and the accumulator 16x16; they must be MxK, KxN and MxN
+// error: shader badLayout: load: the layout is a constant (CoopLayout.RowMajor or ColMajor)
 // error: shader halfUniform: uniform block U: field h: f16 can't be in a uniform block
 struct Out { @position vec4 pos; vec4 color; }
 struct U { f16 h; u16 pad; u32 x; }
@@ -32,6 +34,18 @@ fn oddSize(@localIndex i32 li, MutSlice<f32> out) { out[0] = 1.0; }
 
 @compute(64, 32)
 fn tooMany(@localIndex i32 li, MutSlice<f32> out) { out[0] = 1.0; }
+
+@compute(32)
+fn badShape(Slice<f16> a, MutSlice<f32> c) {
+    let acc = CoopMatAcc<f32, [16][16]f32>.zero().mulAdd(CoopMatA<f16, [16][16]f16>.load(a, 0, 16, CoopLayout.RowMajor), CoopMatB<f16, [8][16]f16>.load(a, 0, 16, CoopLayout.RowMajor));
+    acc.store(c, 0, 16, CoopLayout.RowMajor);
+}
+
+@compute(32)
+fn badLayout(@localIndex i32 li, Slice<f16> a, MutSlice<f16> c) {
+    let l = li > 0 ? CoopLayout.RowMajor : CoopLayout.ColMajor;
+    CoopMatA<f16, [16][16]f16>.load(a, 0, 16, l).store(c, 0, 16, CoopLayout.RowMajor);
+}
 
 @compute(1)
 fn halfUniform(@uniform U u, MutSlice<u32> out) { out[0] = u.x; }

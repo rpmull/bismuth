@@ -56,6 +56,7 @@ const TK_SAMPLER = 6;
 const TK_BUFFER = 7;
 const TK_VOID = 8;
 const TK_IMAGE = 9;      // StorageImage2D<T>: tSc the texel's scalar kind, tN its components (1 or 4)
+const TK_COOPMAT = 10;   // CoopMatA/B/Acc<E, [R][C]E>: tElem the element scalar, tN rows, tStride columns, tUse the use
 
 // fixed type ids
 const TBOOL = 0;
@@ -75,6 +76,11 @@ const TU8 = 13;
 const TI16 = 14;
 const TU16 = 15;
 const THALF = 16;
+
+// cooperative matrix uses: tUse of a TK_COOPMAT type (the SPIR-V MatrixUse)
+const USE_A = 0;
+const USE_B = 1;
+const USE_ACC = 2;
 
 // texture variants: tN of a TK_TEXTURE type (and ShaderBinding.size of
 // a texture binding: ShaderTextureKind)
@@ -204,12 +210,26 @@ const B_DOT4SU8SAT = 79;
 const B_PACKHALF2 = 80;     // vec2 -> u32 (two f16)
 const B_UNPACKHALF2 = 81;   // u32 -> vec2
 const B_BITCAST = 82;       // the same bits as eT (f16 <-> u16)
+// cooperative matrices: load(element place, stride, layout const),
+// store(matrix, element place, stride, layout const) (void), mulAdd(a, b,
+// c), length, get(m, i), set(m, i, v) (a new matrix), fill(v), scale(m,
+// s), convert(m) (to eT)
+const B_COOPLOAD = 83;
+const B_COOPSTORE = 84;
+const B_COOPMULADD = 85;
+const B_COOPLEN = 86;
+const B_COOPGET = 87;
+const B_COOPSET = 88;
+const B_COOPFILL = 89;
+const B_COOPSCALE = 90;
+const B_COOPCONVERT = 91;
+
 // hasEffect reports whether a built-in writes memory or works with other
 // invocations: it is evaluated where it is written, once, even when its
 // value is unused.
 fn hasEffect(int b) : bool {
     b == B_IMGSTORE || b == B_IMGATOMICADD || b == B_BUFATOMICADD || (b >= B_WGBARRIER && b <= B_STORAGEMEMBARRIER)
-        || (b >= B_SGADD && b <= B_SGELECT)
+        || (b >= B_SGADD && b <= B_SGELECT) || b == B_COOPSTORE || b == B_COOPLOAD || b == B_COOPMULADD
 }
 
 // isSubgroupOp reports whether a built-in exchanges values within the subgroup.
@@ -231,7 +251,9 @@ fn builtinName(int b) : str {
         65 => "subgroupBroadcast", 66 => "subgroupBroadcastFirst", 67 => "subgroupShuffle", 68 => "subgroupShuffleXor",
         69 => "subgroupBallot", 70 => "subgroupBallotCount", 71 => "subgroupAll", 72 => "subgroupAny", 73 => "subgroupElect",
         74 => "dot4I8Packed", 75 => "dot4U8Packed", 76 => "dot4I8U8Packed", 77 => "dot4I8PackedSat", 78 => "dot4U8PackedSat",
-        79 => "dot4I8U8PackedSat", 80 => "packHalf2x16", 81 => "unpackHalf2x16", _ => "bitcast",
+        79 => "dot4I8U8PackedSat", 80 => "packHalf2x16", 81 => "unpackHalf2x16", 82 => "bitcast", 83 => "CoopMat.load",
+        84 => "CoopMat.store", 85 => "coopMulAdd", 86 => "CoopMat.len", 87 => "CoopMat.get", 88 => "CoopMat.with",
+        89 => "CoopMat.fill", 90 => "CoopMat.scale", _ => "CoopMat.convert",
     }
 }
 
@@ -286,6 +308,7 @@ struct Sh {
     List<int> tStride;      // array or buffer stride
     List<bool> tRO;         // read-only buffer
     List<bool> tWG;         // a workgroup buffer (tN elements) rather than a storage buffer
+    List<int> tUse;         // a cooperative matrix's use (USE_A, USE_B, USE_ACC)
     List<str> tName;        // struct
     List<List<int>> tFields;
     List<int> tSize;
@@ -339,6 +362,7 @@ struct Sh {
         ref self.tStride.push(0);
         ref self.tRO.push(false);
         ref self.tWG.push(false);
+        ref self.tUse.push(0);
         ref self.tName.push("");
         ref self.tFields.push(List<int>());
         ref self.tSize.push(0);
@@ -414,6 +438,21 @@ struct Sh {
         t
     }
 
+    // coop returns the interned cooperative matrix type of rows x cols
+    // elements of scalar type e and the use.
+    fn coop(ref self, int e, int rows, int cols, int use) : int {
+        let key = "coop{e}/{rows}/{cols}/{use}";
+        let have = self.arrays.get(key);
+        if have >= 0 { return have; }
+        let t = ref self.addType(TK_COOPMAT);
+        self.tElem[t] = e;
+        self.tN[t] = rows;
+        self.tStride[t] = cols;
+        self.tUse[t] = use;
+        ref self.arrays.put(key, t);
+        t
+    }
+
     fn addField(ref self, int st, str name, int t, int offset, int format) : int {
         let f = self.fdName.len();
         ref self.fdName.push(name);
@@ -441,6 +480,11 @@ struct Sh {
         if k == TK_TEXTURE { return texName(self.tN[t]); }
         if k == TK_SAMPLER { return self.tN[t] == SMP_COMPARE ? "SamplerCmp" : "Sampler"; }
         if k == TK_BUFFER { return "Slice<{self.typeStr(self.tElem[t])}>"; }
+        if k == TK_COOPMAT {
+            let u = match self.tUse[t] { 0 => "CoopMatA", 1 => "CoopMatB", _ => "CoopMatAcc" };
+            let e = self.typeStr(self.tElem[t]);
+            return "{u}<{e}, [{self.tN[t]}][{self.tStride[t]}]{e}>";
+        }
         if k == TK_IMAGE {
             let e = self.tN[t] == 4 ? "vec4" : scalarStr(self.tSc[t]);
             return "StorageImage2D<{e}>";
@@ -463,6 +507,7 @@ struct Sh {
         if k == TK_SCALAR { return t; }
         if k == TK_VECTOR { return self.tSc[t]; }
         if k == TK_MATRIX { return TFLOAT; }
+        if k == TK_COOPMAT { return self.tElem[t]; }
         -1
     }
 
@@ -705,7 +750,7 @@ fn scalarStr(int k) : str {
 fn newSh() : Sh {
     var s = Sh {
         tKind: List<int>(), tSc: List<int>(), tElem: List<int>(), tN: List<int>(), tStride: List<int>(), tRO: List<bool>(),
-        tWG: List<bool>(),
+        tWG: List<bool>(), tUse: List<int>(),
         tName: List<str>(), tFields: List<List<int>>(), tSize: List<int>(), tAlign: List<int>(),
         vecs: util.IntMap.new(), arrays: util.StrMap.new(),
         fdName: List<str>(), fdType: List<int>(), fdOffset: List<int>(), fdPosition: List<bool>(), fdDepth: List<bool>(),
@@ -743,6 +788,13 @@ fn newSh() : Sh {
         w += 1;
     }
     s
+}
+
+// coopScalar is a scalar type's ShaderScalar (a cooperative matrix's elements).
+fn coopScalar(int sc) : int {
+    match sc {
+        16 => 0, 3 => 1, 12 => 2, 13 => 3, 14 => 4, 15 => 5, 1 => 6, _ => 7,
+    }
 }
 
 // texelKind is a storage image's ShaderTexel (ShaderBinding.size of its
@@ -880,6 +932,7 @@ struct Out {
     List<u8> spirv;
     List<u8> spirvPlain;    // the SPIR-V without SPV_KHR_integer_dot_product, when the stage uses dot products
     int features;           // ShaderFeature bits: what the stage needs of the device
+    List<int> coops;        // its cooperative matrix mulAdd shapes: m, n, k and the A, B, C scalars, 6 per shape
     str msl;
     str hlsl;
     List<u8> dxbc;

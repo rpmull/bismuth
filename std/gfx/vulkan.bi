@@ -1295,7 +1295,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     // the device and its queue, with dynamic rendering on
     var f32 prio = 1.0;
     var qci = VkDeviceQueueCreateInfo { sType: 2, next: none, flags: 0, family: bestFamily, count: 1, priorities: mem.addr(prio) };
-    var [2]*u8 dexts;
+    var [3]*u8 dexts;
     var u32 ndext = 0;
     if !headless {
         dexts[0] = "VK_KHR_swapchain".cstr();
@@ -1303,6 +1303,10 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     }
     if bestNeedsExt {
         dexts[int(ndext)] = "VK_KHR_dynamic_rendering".cstr();
+        ndext += 1;
+    }
+    if vc[0].coopExt {
+        dexts[int(ndext)] = "VK_KHR_cooperative_matrix".cstr();
         ndext += 1;
     }
     var dyn = VkDynamicRenderingFeatures { sType: 1000044003, next: none, dynamicRendering: 1 };

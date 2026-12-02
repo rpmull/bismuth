@@ -1,6 +1,6 @@
 ---
 name: bismuth
-description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
+description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16, cooperative matrices), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
 ---
 
 # Bismuth
@@ -658,8 +658,10 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
   `subgroupShuffleXor(x, m)`, `subgroupBallotCount(b)`, ...);
   `i8`/`u8`/`i16`/`u16` and `f16` (a prelude struct: `f16(1.5)`,
   `h.toF32()`) in buffers and values; `dot4I8Packed(u32, u32) : i32`;
-  `@compute(64, subgroupSize: 32)`. On the CPU a stage with barriers or
-  subgroups runs under `cpuDispatch(groups, size, inv => ...)`,
+  cooperative matrices `CoopMatA<E, [rows][cols]E>`, `CoopMatB`,
+  `CoopMatAcc` (`load`, `acc.mulAdd(a, b)`, `store`);
+  `@compute(64, subgroupSize: 32)`. On the CPU a stage with barriers,
+  subgroups or matrices runs under `cpuDispatch(groups, size, inv => ...)`,
   never by calling it per invocation; on the GPU, `dev.computeFeatures()`
   says what the device has and `computePipeline` refuses what it lacks.
 

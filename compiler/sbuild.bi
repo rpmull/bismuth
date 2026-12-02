@@ -165,11 +165,11 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
     }
     slayout.assignBindings(c.sh, ref b.m);
     var err = "";
-    var info = spirv.SpvInfo { features: 0 };
+    var info = spirv.SpvInfo { features: 0, coops: List<int>() };
     let spv = spirv.emitSPIRVWith(ref c.sh, b.m, false, ref info, ref err);
     var plain = List<u8>();
     if err == "" && (info.features & spirv.FEAT_INT_DOT) != 0 {
-        var info2 = spirv.SpvInfo { features: 0 };
+        var info2 = spirv.SpvInfo { features: 0, coops: List<int>() };
         plain = spirv.emitSPIRVWith(ref c.sh, b.m, true, ref info2, ref err);
     }
     var msl = "";
@@ -186,7 +186,7 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
         return -1;
     }
     var o = sir.Out {
-        m: b.m, spirv: spv, spirvPlain: plain, features: info.features, msl: msl, hlsl: hlsl, dxbc: List<u8>(), metallib: List<u8>(), bufStride: List<int>(),
+        m: b.m, spirv: spv, spirvPlain: plain, features: info.features, coops: info.coops, msl: msl, hlsl: hlsl, dxbc: List<u8>(), metallib: List<u8>(), bufStride: List<int>(),
         bufInstance: List<bool>(), attrLocation: List<int>(), attrBuffer: List<int>(), attrOffset: List<int>(), attrFormat: List<int>(),
     };
     if st == sir.VERTEX {
@@ -299,7 +299,7 @@ fn isCore(view checker.Checker c, int t, view str names) : bool {
     n != "" && " {names} ".contains(" {n} ")
 }
 
-const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D DepthTexture2D TextureCube Texture2DArray StorageImage2D Sampler SamplerCmp Rgba8 f16";
+const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D DepthTexture2D TextureCube Texture2DArray StorageImage2D Sampler SamplerCmp Rgba8 f16 CoopMatA CoopMatB CoopMatAcc";
 const RESOURCES = "Texture2D DepthTexture2D TextureCube Texture2DArray StorageImage2D Sampler SamplerCmp";
 
 fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
@@ -338,6 +338,7 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         if cn == "SamplerCmp" { return sir.TSAMPLERCMP; }
         if cn == "Rgba8" { return ref c.sh.vec(sir.FLOAT, 4); }
         if cn == "f16" { return sir.THALF; }
+        if cn == "CoopMatA" || cn == "CoopMatB" || cn == "CoopMatAcc" { return coopType(ref c, ref b, t, p); }
         if cn == "StorageImage2D" { return storageImageType(ref c, ref b, t, p); }
         if ccall.sliceElem(c, t) >= 0 {
             errf(ref c, ref b, p, "a Slice<T> is a storage buffer: a helper takes the stage's own Slice parameter (pass it as it is), nothing else");
@@ -380,6 +381,34 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         errf(ref c, ref b, p, "{c.typeStr(t)} is not available in shader code");
     }
     sir.TINT
+}
+
+// coopType is the shader type of a CoopMatA<E, S>, CoopMatB<E, S> or
+// CoopMatAcc<E, S>: S is [rows][columns]E, E a number type of 8, 16 or 32 bits.
+fn coopType(ref checker.Checker c, ref B b, int t, int p) : int {
+    let cn = coreStruct(c, t);
+    let use = if cn == "CoopMatA" { sir.USE_A } else if cn == "CoopMatB" { sir.USE_B } else { sir.USE_ACC };
+    if c.ty.ll[t] != 2 {
+        errf(ref c, ref b, p, "{cn}<E, S> takes the element type and the shape as [rows][columns]E");
+        return sir.TINT;
+    }
+    let et = c.ty.listAt(t, 0);
+    let st = c.ty.listAt(t, 1);
+    var rows = 0;
+    var cols = 0;
+    if c.ty.kind[st] == types.T_ARRAY && c.ty.kind[c.ty.elem[st]] == types.T_ARRAY && c.ty.elem[c.ty.elem[st]] == et {
+        rows = c.ty.n[st];
+        cols = c.ty.n[c.ty.elem[st]];
+    } else {
+        errf(ref c, ref b, p, "{c.typeStr(t)}: the shape is [rows][columns] of the element type, as in {cn}<f16, [16][16]f16>");
+        return sir.TINT;
+    }
+    let e = typ(ref c, ref b, et, p);
+    if c.sh.tKind[e] != sir.TK_SCALAR || e == sir.TBOOL {
+        errf(ref c, ref b, p, "{c.typeStr(t)}: a cooperative matrix holds numbers (f16, f32, i8, u8, i16, u16, i32, u32)");
+        return sir.TINT;
+    }
+    ref c.sh.coop(e, rows, cols, use)
 }
 
 // storageImageType is the shader type of a StorageImage2D<T>: texels of
@@ -1587,7 +1616,7 @@ fn structLit(ref checker.Checker c, ref B b, int v) : int {
         errf(ref c, ref b, v, "build an f16 with f16(x) or f16.fromBits(bits) in shader code");
         return bad0(ref c);
     }
-    if isCore(c, st, "{RESOURCES} Rgba8") {
+    if isCore(c, st, "{RESOURCES} Rgba8 CoopMatA CoopMatB CoopMatAcc") {
         errf(ref c, ref b, v, "{c.typeStr(st)} values come from the stage's parameters in shader code");
         return bad0(ref c);
     }
@@ -2059,6 +2088,9 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
         return -1;
     }
     if selfName == "f16" { return halfIntrinsic(ref c, ref b, name, xs, p); }
+    if selfName == "CoopMatA" || selfName == "CoopMatB" || selfName == "CoopMatAcc" {
+        return coopIntrinsic(ref c, ref b, fi, name, xs, p);
+    }
     if selfName == "Texture2D" {
         let v4 = ref c.sh.vec(sir.FLOAT, 4);
         if name == "sample" {
@@ -2267,5 +2299,100 @@ fn halfIntrinsic(ref checker.Checker c, ref B b, view str name, view List<int> x
         return bi(ref c, op, sir.THALF, xs);
     }
     errf(ref c, ref b, p, "f16.{name} is not available in shader code");
+    -2
+}
+
+// coopPlace is the element place a cooperative matrix load or store
+// starts at: element offset of a stage's storage buffer or workgroup
+// buffer (-1 after an error).
+fn coopPlace(ref checker.Checker c, ref B b, int buf, int off, int et, view str what, int p) : int {
+    if c.sh.eKind[buf] != sir.E_REF || c.sh.tKind[c.sh.vT[c.sh.eVar[buf]]] != sir.TK_BUFFER {
+        errf(ref c, ref b, p, "{what} takes one of the stage's storage buffers or @workgroup buffers, passed as it is");
+        return -1;
+    }
+    let v = c.sh.eVar[buf];
+    if c.sh.tElem[c.sh.vT[v]] != et {
+        errf(ref c, ref b, p, "{what}: {c.sh.vName[v]} holds {c.sh.typeStr(c.sh.tElem[c.sh.vT[v]])}, the matrix {c.sh.typeStr(et)}");
+        return -1;
+    }
+    ref c.sh.bufElem(v, off)
+}
+
+// coopIntrinsic maps CoopMatA, CoopMatB and CoopMatAcc's methods to the
+// cooperative matrix instructions.
+fn coopIntrinsic(ref checker.Checker c, ref B b, int fi, view str name, view List<int> xs, int p) : int {
+    if !needCompute(ref c, ref b, "cooperative matrices: {name}", p) { return -2; }
+    let mt = typ(ref c, ref b, c.fiSelf[fi], p);
+    if c.sh.tKind[mt] != sir.TK_COOPMAT { return -2; }
+    let et = c.sh.tElem[mt];
+    if name == "load" {
+        let pl = coopPlace(ref c, ref b, xs[0], xs[1], et, "{c.sh.typeStr(mt)}.load", p);
+        if pl < 0 { return -2; }
+        if c.sh.eKind[xs[3]] != sir.E_CONST {
+            errf(ref c, ref b, p, "load: the layout is a constant (CoopLayout.RowMajor or ColMajor)");
+            return -2;
+        }
+        var a = one(pl);
+        ref a.push(xs[2]);
+        ref a.push(xs[3]);
+        return bi(ref c, sir.B_COOPLOAD, mt, a);
+    }
+    if name == "store" {
+        let pl = coopPlace(ref c, ref b, xs[1], xs[2], et, "{c.sh.typeStr(mt)}.store", p);
+        if pl < 0 { return -2; }
+        let bv = c.sh.eVar[xs[1]];
+        if c.sh.tRO[c.sh.vT[bv]] {
+            errf(ref c, ref b, p, "store writes {c.sh.vName[bv]}, which is read-only here: take it as a MutSlice<T>");
+            return -2;
+        }
+        if c.sh.eKind[xs[4]] != sir.E_CONST {
+            errf(ref c, ref b, p, "store: the layout is a constant (CoopLayout.RowMajor or ColMajor)");
+            return -2;
+        }
+        var a = two(xs[0], pl);
+        ref a.push(xs[3]);
+        ref a.push(xs[4]);
+        return bi(ref c, sir.B_COOPSTORE, sir.TVOID, a);
+    }
+    if name == "zero" {
+        let z = ref c.sh.cnst(et, 0);
+        return bi(ref c, sir.B_COOPFILL, mt, one(z));
+    }
+    if name == "fill" { return bi(ref c, sir.B_COOPFILL, mt, xs); }
+    if name == "len" { return bi(ref c, sir.B_COOPLEN, sir.TINT, xs); }
+    if name == "get" { return bi(ref c, sir.B_COOPGET, et, xs); }
+    if name == "with" { return bi(ref c, sir.B_COOPSET, mt, xs); }
+    if name == "scale" { return bi(ref c, sir.B_COOPSCALE, mt, xs); }
+    if name == "opAdd" { return ref c.sh.binary("+", xs[0], xs[1]); }
+    if name == "opSub" { return ref c.sh.binary("-", xs[0], xs[1]); }
+    if name == "opMul" { return ref c.sh.binary("*", xs[0], xs[1]); }
+    if name == "opDiv" { return ref c.sh.binary("/", xs[0], xs[1]); }
+    if name == "opNeg" { return ref c.sh.unary("-", xs[0]); }
+    if name == "convert" {
+        let from = ref c.sh.exprType(xs[0]);
+        if c.sh.tKind[from] != sir.TK_COOPMAT || c.sh.tN[from] != c.sh.tN[mt] || c.sh.tStride[from] != c.sh.tStride[mt] || c.sh.tUse[from] != c.sh.tUse[mt] {
+            errf(ref c, ref b, p, "convert changes the element type of a matrix of the same shape and use; {c.sh.typeStr(from)} is not one");
+            return -2;
+        }
+        return bi(ref c, sir.B_COOPCONVERT, mt, xs);
+    }
+    if name == "mulAdd" && c.sh.tUse[mt] == sir.USE_ACC {
+        // acc.mulAdd(a, b): a * b + acc
+        let at = ref c.sh.exprType(xs[1]);
+        let bt = ref c.sh.exprType(xs[2]);
+        if c.sh.tN[at] != c.sh.tN[mt] || c.sh.tStride[bt] != c.sh.tStride[mt] || c.sh.tStride[at] != c.sh.tN[bt] {
+            errf(ref c, ref b, p, "mulAdd: A is {c.sh.tN[at]}x{c.sh.tStride[at]}, B {c.sh.tN[bt]}x{c.sh.tStride[bt]} and the accumulator {c.sh.tN[mt]}x{c.sh.tStride[mt]}; they must be MxK, KxN and MxN");
+            return -2;
+        }
+        let ai = sir.scFloat(c.sh.tElem[at]);
+        if ai != sir.scFloat(c.sh.tElem[bt]) || ai != sir.scFloat(et) {
+            errf(ref c, ref b, p, "mulAdd: A, B and the accumulator are all floats or all integers");
+            return -2;
+        }
+        var a = two(xs[1], xs[2]);
+        ref a.push(xs[0]);
+        return bi(ref c, sir.B_COOPMULADD, mt, a);
+    }
+    errf(ref c, ref b, p, "{c.sh.typeStr(mt)}.{name} is not available in shader code");
     -2
 }

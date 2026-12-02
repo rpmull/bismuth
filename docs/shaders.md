@@ -259,12 +259,12 @@ prelude's `std/core/shader.bi` adds, with CPU implementations:
   (GLSL.std.450's PackHalf2x16, HLSL's `f32tof16`, MSL's `half2`), for
   halving the bytes of float data without the f16 type.
 
-### Compute: workgroup memory, subgroups, small types, dot products
+### Compute: workgroup memory, subgroups, small types, dot products, cooperative matrices
 
 Compute stages have what a GEMM or a reduction needs to run near a GPU's
-speed (issues #669 and #670): memory a workgroup shares and barriers,
-subgroup operations, 8- and 16-bit types and packed int8 dot products.
-They are written as the rest of the subset is, and
+speed (issues #669, #670 and #671): memory a workgroup shares and barriers,
+subgroup operations, 8- and 16-bit types, packed int8 dot products and
+cooperative matrices. They are written as the rest of the subset is, and
 run on the CPU too, through `cpuDispatch` (below), natively and in the IR
 interpreter.
 
@@ -297,7 +297,8 @@ fn gemm(@localId ivec3 lid, @groupId ivec3 gid, @uniform Dims d, Slice<f32> a, S
 **Workgroup memory** is a parameter, `@workgroup(n) MutSlice<T>`: n
 elements of T (numbers, vectors, mat4 or structs of them) that the
 invocations of one workgroup share, indexed (`tile[i]`), passed to helpers
-as it is, and read by `atomicAdd`. It has no binding and no buffer: the GPU makes one per workgroup,
+as it is, and read by `atomicAdd` and cooperative matrix loads and
+stores. It has no binding and no buffer: the GPU makes one per workgroup,
 uninitialized. A parameter rather than a module-level variable because
 that is how a stage says where everything comes from, and because MSL
 wants threadgroup memory declared in the kernel and passed down. SPIR-V:
@@ -348,7 +349,7 @@ and its kin passed to every function; f16 and 8- and 16-bit values need
 the device adds in. `@compute(64, subgroupSize: 32)` asks for subgroups of
 32 (a power of two from 4 to 128): Vulkan's required subgroup size
 (`VK_EXT_subgroup_size_control`, core in 1.3: RDNA runs compute as wave64
-unless asked), with full subgroups
+unless asked, and cooperative matrices want wave32), with full subgroups
 where the workgroup's width is a multiple of it. A device that can't is
 refused at pipeline creation.
 
@@ -358,7 +359,7 @@ refused at pipeline creation.
 `abs`; on the CPU each operation rounds through f32, which gives the GPU's
 correctly rounded results) as values, and in storage buffers
 (`Slice<u8>`, `MutSlice<f16>`, structs with them, at the CPU layout),
-and workgroup memory. Arithmetic wraps at the type's
+workgroup memory and cooperative matrices. Arithmetic wraps at the type's
 width on both sides; conversions between widths sign- or zero-extend from
 the source's type and wrap (the CPU checks them, as everywhere).
 SPIR-V: `Int8`, `Int16`, `Float16`, and `StorageBuffer8BitAccess` /
@@ -389,16 +390,61 @@ writes the stage with plain integer code, the bytes extracted with
 std.gfx takes that one there. HLSL and MSL are that plain code
 (`dot4add_i8packed` is shader model 6.4).
 
+**Cooperative matrices** are tiles a subgroup holds and multiplies together
+on the GPU's matrix units (RDNA3's WMMA, NVIDIA's tensor cores, Intel's
+XMX), `VK_KHR_cooperative_matrix`. Three prelude types, each an element
+type E and a shape S = `[rows][columns]E`:
+
+```bismuth
+type TileA = CoopMatA<f16, [16][16]f16>;    // the left operand, M x K
+type TileB = CoopMatB<f16, [16][16]f16>;    // the right one, K x N
+type Acc = CoopMatAcc<f32, [16][16]f32>;    // the accumulator, M x N
+
+@compute(32, subgroupSize: 32)
+fn tile(@groupId ivec3 gid, @uniform Dims d, Slice<f16> a, Slice<f16> b, MutSlice<f32> c) {
+    let row = int(gid.y) * 16;
+    let col = int(gid.x) * 16;
+    var acc = Acc.zero();
+    var k = 0;
+    while k < int(d.k) {
+        let ta = TileA.load(a, row * int(d.k) + k, int(d.k), CoopLayout.RowMajor);
+        let tb = TileB.load(b, k * int(d.n) + col, int(d.n), CoopLayout.RowMajor);
+        acc = acc.mulAdd(ta, tb);                       // ta * tb + acc
+        k += 16;
+    }
+    acc.store(c, row * int(d.n) + col, int(d.n), CoopLayout.RowMajor);
+}
+```
+
+| Method | Is | SPIR-V |
+|---|---|---|
+| `T.load(buf, offset, stride, layout)` | the matrix from a storage buffer or a `@workgroup` buffer of E: element (r, c) at offset + r * stride + c (`CoopLayout.RowMajor`) or offset + c * stride + r (`ColMajor`, a constant) | `OpCooperativeMatrixLoadKHR` |
+| `m.store(buf, offset, stride, layout)` | writes it back the same way (a `MutSlice`) | `OpCooperativeMatrixStoreKHR` |
+| `acc.mulAdd(a, b)` | a * b + acc, a new accumulator: floats (f16, f32) or integers (8- to 32-bit; signed ones read as signed) | `OpCooperativeMatrixMulAddKHR` |
+| `T.zero()`, `T.fill(v)` | every element 0, or v | `OpCompositeConstruct` |
+| `m + o`, `m - o`, `m * o` (element by element), `-m`, `m.scale(s)` | arithmetic | `OpFAdd`, ..., `OpMatrixTimesScalar` |
+| `T.convert(m)` | m's elements converted to E, the same shape and use | `OpFConvert`, `OpSConvert`, ... |
+| `m.len()`, `m.get(i)`, `m.with(i, v)` | this invocation's share of the elements, one of them, the matrix with it replaced | `OpCooperativeMatrixLengthKHR`, an access chain |
+
+Which multiplies a device runs is its own:
+`gfx.computeFeatures().coopShapes` lists them, and a pipeline whose stage
+multiplies another shape or types is refused with the list (RDNA3 under
+RADV: 16x16x16 of f16 into f16 or f32, and of i8/u8 into i32/u32). The
+element order of `get`/`with` is the device's own too: use them for what
+treats every element alike (scaling, an activation, a clamp). A stage
+with cooperative matrices is Vulkan only: its HLSL and MSL are stubs
+(MSL's `simdgroup_matrix` is 8x8 only: later, if there is a need).
+
 **Backends.** A stage whose features a backend lacks still compiles: that
 backend's text is a stub, `#error "shader gemm uses subgroup operations,
 which Direct3D's shader model 5.0 lacks ...: it runs on Vulkan, not
 Direct3D"`, so loading it there fails saying why (and bic's precompile on
 Windows warns), while the others run it. Direct3D (shader model 5.0) has
 workgroup memory up to 32 KB, the barriers and the dot products; not 8-
-or 16-bit types, f16 or subgroups. Metal has them all.
-`ShaderCode.features` says what a stage needs
+or 16-bit types, f16, subgroups or cooperative matrices. Metal has all
+but cooperative matrices. `ShaderCode.features` says what a stage needs
 (`code.needs(ShaderFeature.Subgroup)`), with `workgroupBytes`,
-and `subgroupSize`, and std.gfx's
+`subgroupSize` and `coops` (the multiplies), and std.gfx's
 `computePipeline` compares them with `computeFeatures()`: a device that
 lacks something gets `GfxError.Unavailable("compute stage gemm needs
 subgroups of 32 (it has 8 to 8), which Vulkan on llvmpipe lacks; pick
@@ -427,12 +473,16 @@ same results. Workgroups run one after another, so one list serves as a
 `@workgroup` buffer for all (pass one of at least n elements). Subgroups
 are `subgroupSize` consecutive invocations; operations in control flow
 only some lanes take (a GPU's partial subgroups) are not modeled.
-Barriers and subgroup operations outside `cpuDispatch` panic,
+Cooperative matrices are held whole by each invocation, each owning
+`len()` consecutive elements row-major by lane (what `get`, `with` and
+`store` touch); `mulAdd` gathers the subgroup's elements first. Barriers,
+subgroup operations and cooperative matrices outside `cpuDispatch` panic,
 saying so. One dispatch runs at a time in a process.
 
 These differ from the GPU: integer and f16 results are the same; f32
-sums (a subgroup's) in the last bits, as the device adds in an order of
-its own; and a race a GPU might run either way runs one way here.
+sums (a subgroup's, a matrix multiply's) in the last bits, as the device
+adds in an order of its own (RADV's 16x16x16 f16 multiply rounds its f32
+sums too); and a race a GPU might run either way runs one way here.
 
 ## 3. Getting the code into a program: `core.shader`
 
@@ -462,6 +512,7 @@ struct ShaderCode {
     u32 features;           // ShaderFeature bits: what it needs of the device (needs(f))
     i32 subgroupSize;       // compute: the subgroup size it asks for; 0 for any
     i32 workgroupBytes;     // compute: its @workgroup memory
+    i32 coopCount; [4]ShaderCoopShape coops;          // m, n, k and the A, B, C element types it multiplies
 }
 ```
 
@@ -527,8 +578,9 @@ its bytes; the workgroup size; then the vertex buffers (stride, instance),
 attributes (location, buffer, offset, format) and bindings (kind, slot,
 size, set, binding, metal, hlsl), each a u32 count and i32s, with
 `ShaderCode`'s enum values; then (version 2) the plain SPIR-V, the
-features, the subgroup size and the workgroup bytes. std.gfx reads
-versions 1 and 2.
+features, the subgroup size, the workgroup bytes and the cooperative
+matrix shapes (a count, then m, n, k, a, b, c). std.gfx reads versions 1
+and 2.
 
 ### In the renderer (#16)
 
@@ -568,15 +620,16 @@ let pip = dev.pipeline({ vertex: core.shader(gfx.spriteVs), fragment: core.shade
   `BindingsDesc.storage`; its storage images (`StorageImage2D<T>`) read
   `BindingsDesc.images`, counted with its textures. Its `@workgroup`
   parameters take no binding. `computePipeline` first checks the stage's
-  `features`, `workgroupBytes` and `subgroupSize` against
+  `features`, `workgroupBytes`, `subgroupSize` and `coops` against
   `dev.computeFeatures()` (§2, Compute); on Vulkan it creates the module
   from `spirvPlain` where the device lacks `shaderIntegerDotProduct`, and
   asks for the stage's subgroup size (`VkPipelineShaderStageRequiredSubgroupSizeCreateInfo`,
   with `REQUIRE_FULL_SUBGROUPS` where the workgroup's width allows).
   Opening a Vulkan device turns on the compute features it has: 8- and
   16-bit storage, `shaderFloat16`, `shaderInt8`, `shaderInt16`,
-  `shaderSubgroupExtendedTypes`, subgroup size control and
-  `shaderIntegerDotProduct` (the 1.3 ones on Vulkan 1.3 devices).
+  `shaderSubgroupExtendedTypes`, subgroup size control,
+  `shaderIntegerDotProduct` and, with `VK_KHR_cooperative_matrix`,
+  `cooperativeMatrix` (the 1.3 ones on Vulkan 1.3 devices).
 
 The built-in shaders are in `std/gfx/shaders.bi`: `colorVs`/`colorFs`
 (`ColorVertex` = `vec3 pos; vec4 color`, uniform `Transform { mat4 mvp }`),
@@ -641,8 +694,9 @@ are compared: `tests/gpu/compute.bi`, and with `cpuDispatch`
 `workgroup.bi` (a tiled GEMM and a workgroup reduction), `subgroup.bi`
 (subgroup operations checked against each other and a workgroup prefix
 sum from subgroup scans, whose results don't depend on the subgroup size;
-8- and 16-bit types, f16 and dot products, also from `.plain.spv`), run
-on lavapipe and on
+8- and 16-bit types, f16 and dot products, also from `.plain.spv`) and
+`coopmat.bi` (f16 and int8 cooperative matrix GEMMs, from workgroup memory
+too; skipped without `VK_KHR_cooperative_matrix`), run on lavapipe and on
 the Radeon 780M (RADV); `gfxcompute.bi` does the same through std.gfx,
 with its feature checks; and std.gfx's color and GUI shaders draw the same triangles
 in a software rasterizer that calls them as functions and through Vulkan
@@ -665,6 +719,7 @@ same tests (`tools/ci/check-gui.sh`); the MSL is compiled by Xcode's
 - Push constants / root constants for small per-draw data.
 - DXIL (SM 6) through dxc, when std.gfx needs SM 6 features: wave
   intrinsics, 16-bit types and `dot4add_i8packed` on Direct3D.
-- f16 vectors (`f16x2` math, `half4`), and subgroup operations in
-  fragment stages.
+- f16 vectors (`f16x2` math, `half4`), MSL's `simdgroup_matrix` for
+  cooperative matrices on Metal, and subgroup operations in fragment
+  stages.
 - Specialization constants (pipeline-time `const`s).

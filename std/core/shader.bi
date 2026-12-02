@@ -30,6 +30,8 @@ struct ShaderCode {
     u32 features;        // what the stage needs of the device beyond Vulkan 1.1: ShaderFeature bits (needs())
     i32 subgroupSize;    // compute: the subgroup size it asks for (@compute(.., subgroupSize: n)); 0 for any
     i32 workgroupBytes;  // compute: the bytes of its @workgroup memory
+    i32 coopCount;       // compute: the cooperative matrix shapes it multiplies (mulAdd)
+    [4]ShaderCoopShape coops;
 }
 
 // ShaderFeature is something a stage needs of the device beyond what
@@ -39,10 +41,10 @@ struct ShaderCode {
 // operations of each class (basic: size, ids and elect; vote: all, any;
 // arithmetic: reductions and scans; ballot: ballot, broadcast; shuffle),
 // subgroup operations on f16 and 8- and 16-bit values, packed int8 dot
-// products and workgroup memory.
+// products, cooperative matrices and workgroup memory.
 enum ShaderFeature {
     Float16, Int8, Int16, Storage8, Storage16, Subgroup, SubgroupVote, SubgroupArithmetic, SubgroupBallot,
-    SubgroupShuffle, SubgroupExtendedTypes, IntDot, WorkgroupMemory,
+    SubgroupShuffle, SubgroupExtendedTypes, IntDot, CoopMatrix, WorkgroupMemory,
 }
 
 impl ShaderFeature {
@@ -51,10 +53,24 @@ impl ShaderFeature {
         let n = match self {
             Float16 => 0, Int8 => 1, Int16 => 2, Storage8 => 3, Storage16 => 4, Subgroup => 5, SubgroupVote => 6,
             SubgroupArithmetic => 7, SubgroupBallot => 8, SubgroupShuffle => 9, SubgroupExtendedTypes => 10, IntDot => 11,
-            WorkgroupMemory => 13,
+            CoopMatrix => 12, WorkgroupMemory => 13,
         };
         1u32 << u32(n)
     }
+}
+
+// ShaderScalar is a cooperative matrix's element type.
+enum ShaderScalar { F16, F32, I8, U8, I16, U16, I32, U32 }
+
+// ShaderCoopShape is a cooperative matrix multiply a stage does: A is m x
+// k elements of a, B k x n of b, the accumulator m x n of c.
+struct ShaderCoopShape {
+    i32 m;
+    i32 n;
+    i32 k;
+    ShaderScalar a;
+    ShaderScalar b;
+    ShaderScalar c;
 }
 
 enum ShaderStage { Vertex, Fragment, Compute }
@@ -1213,4 +1229,320 @@ fn subgroupElect() : bool unsafe {
         if cpuTook(st, j) { return j == st[0].current; }
     }
     false
+}
+
+// ---------------------------------------------------------------- cooperative matrices
+
+// Cooperative matrices are matrix tiles a subgroup holds and multiplies
+// together on the GPU's matrix units (RDNA3's WMMA, NVIDIA's tensor
+// cores, Intel's XMX): VK_KHR_cooperative_matrix, Vulkan only. A matrix
+// is spread over the subgroup's invocations, so every operation on one
+// is done by the whole subgroup together (subgroup-uniform control flow).
+//
+// CoopMatA<E, S> is the left operand of a multiply (M x K), CoopMatB<E, S>
+// the right (K x N), CoopMatAcc<E, S> the accumulator (M x N). E is the
+// element type (f16, f32, i8, u8, i16, u16, i32, u32) and S the shape,
+// [rows][columns]E:
+//
+//     type TileA = CoopMatA<f16, [16][16]f16>;
+//     type TileB = CoopMatB<f16, [16][16]f16>;
+//     type Acc = CoopMatAcc<f32, [16][16]f32>;
+//
+//     var acc = Acc.zero();
+//     for k in 0..kTiles {
+//         let a = TileA.load(tileA, k * 16, 256, CoopLayout.RowMajor);   // a @workgroup buffer or a storage buffer
+//         let b = TileB.load(weights, k * 16 * n + col, n, CoopLayout.RowMajor);
+//         acc = acc.mulAdd(a, b);                                          // a * b + acc
+//     }
+//     acc.store(out, row * n + col, n, CoopLayout.RowMajor);
+//
+// Which shapes and types a device multiplies is its own (gfx's
+// computeFeatures().coopShapes: 16x16x16 of f16 into f16 or f32 and of
+// i8/u8 into i32 on RDNA3); a pipeline that needs another is refused.
+// Element access (len, get, with) reaches this invocation's share of
+// the elements in an order of the device's own: use it for operations
+// that treat every element alike (scaling, an activation, a conversion).
+// On the CPU (cpuDispatch) each invocation holds the whole matrix and
+// owns len() consecutive elements of it by lane, row-major; mulAdd
+// gathers the subgroup's elements first.
+
+enum CoopLayout { RowMajor, ColMajor }
+
+struct CoopMatA<E, S> { S m; }
+struct CoopMatB<E, S> { S m; }
+struct CoopMatAcc<E, S> { S m; }
+
+impl<E, S> CoopMatA<E, S> {
+    // load reads the matrix from buf, element (r, c) at offset + r * stride
+    // + c (RowMajor) or offset + c * stride + r (ColMajor).
+    fn load(Slice<E> buf, int offset, int stride, CoopLayout layout) : CoopMatA<E, S> {
+        var S m;
+        coopRead(ref m, buf, offset, stride, layout);
+        CoopMatA<E, S> { m: m }
+    }
+    fn zero() : CoopMatA<E, S> { var S m; CoopMatA<E, S> { m: m } }
+    fn fill(E v) : CoopMatA<E, S> {
+        var S m;
+        coopFill(ref m, v);
+        CoopMatA<E, S> { m: m }
+    }
+    fn store(view self, MutSlice<E> buf, int offset, int stride, CoopLayout layout) { coopWrite(self.m, buf, offset, stride, layout); }
+    fn len(view self) : int { coopLen(self.m) }
+    fn get(view self, int i) : E { coopGet(self.m, i) }
+    fn with(view self, int i, E v) : CoopMatA<E, S> { CoopMatA<E, S> { m: coopWith(self.m, i, v) } }
+    fn scale(view self, E s) : CoopMatA<E, S> { CoopMatA<E, S> { m: coopScale(self.m, s) } }
+    fn opAdd(self, CoopMatA<E, S> o) : CoopMatA<E, S> { CoopMatA<E, S> { m: coopAdd(self.m, o.m) } }
+    fn opSub(self, CoopMatA<E, S> o) : CoopMatA<E, S> { CoopMatA<E, S> { m: coopSub(self.m, o.m) } }
+    fn opMul(self, CoopMatA<E, S> o) : CoopMatA<E, S> { CoopMatA<E, S> { m: coopMul(self.m, o.m) } }
+    fn opNeg(self) : CoopMatA<E, S> { CoopMatA<E, S> { m: coopNeg(self.m) } }
+    // convert is m with each element converted to E (the same shape and use).
+    fn convert<F, T>(CoopMatA<F, T> m) : CoopMatA<E, S> {
+        var S r;
+        coopConvert(ref r, m.m);
+        CoopMatA<E, S> { m: r }
+    }
+}
+
+impl<E, S> CoopMatB<E, S> {
+    fn load(Slice<E> buf, int offset, int stride, CoopLayout layout) : CoopMatB<E, S> {
+        var S m;
+        coopRead(ref m, buf, offset, stride, layout);
+        CoopMatB<E, S> { m: m }
+    }
+    fn zero() : CoopMatB<E, S> { var S m; CoopMatB<E, S> { m: m } }
+    fn fill(E v) : CoopMatB<E, S> {
+        var S m;
+        coopFill(ref m, v);
+        CoopMatB<E, S> { m: m }
+    }
+    fn store(view self, MutSlice<E> buf, int offset, int stride, CoopLayout layout) { coopWrite(self.m, buf, offset, stride, layout); }
+    fn len(view self) : int { coopLen(self.m) }
+    fn get(view self, int i) : E { coopGet(self.m, i) }
+    fn with(view self, int i, E v) : CoopMatB<E, S> { CoopMatB<E, S> { m: coopWith(self.m, i, v) } }
+    fn scale(view self, E s) : CoopMatB<E, S> { CoopMatB<E, S> { m: coopScale(self.m, s) } }
+    fn opAdd(self, CoopMatB<E, S> o) : CoopMatB<E, S> { CoopMatB<E, S> { m: coopAdd(self.m, o.m) } }
+    fn opSub(self, CoopMatB<E, S> o) : CoopMatB<E, S> { CoopMatB<E, S> { m: coopSub(self.m, o.m) } }
+    fn opMul(self, CoopMatB<E, S> o) : CoopMatB<E, S> { CoopMatB<E, S> { m: coopMul(self.m, o.m) } }
+    fn opNeg(self) : CoopMatB<E, S> { CoopMatB<E, S> { m: coopNeg(self.m) } }
+    fn convert<F, T>(CoopMatB<F, T> m) : CoopMatB<E, S> {
+        var S r;
+        coopConvert(ref r, m.m);
+        CoopMatB<E, S> { m: r }
+    }
+}
+
+impl<E, S> CoopMatAcc<E, S> {
+    fn load(Slice<E> buf, int offset, int stride, CoopLayout layout) : CoopMatAcc<E, S> {
+        var S m;
+        coopRead(ref m, buf, offset, stride, layout);
+        CoopMatAcc<E, S> { m: m }
+    }
+    fn zero() : CoopMatAcc<E, S> { var S m; CoopMatAcc<E, S> { m: m } }
+    fn fill(E v) : CoopMatAcc<E, S> {
+        var S m;
+        coopFill(ref m, v);
+        CoopMatAcc<E, S> { m: m }
+    }
+    fn store(view self, MutSlice<E> buf, int offset, int stride, CoopLayout layout) { coopWrite(self.m, buf, offset, stride, layout); }
+    fn len(view self) : int { coopLen(self.m) }
+    fn get(view self, int i) : E { coopGet(self.m, i) }
+    fn with(view self, int i, E v) : CoopMatAcc<E, S> { CoopMatAcc<E, S> { m: coopWith(self.m, i, v) } }
+    fn scale(view self, E s) : CoopMatAcc<E, S> { CoopMatAcc<E, S> { m: coopScale(self.m, s) } }
+    fn opAdd(self, CoopMatAcc<E, S> o) : CoopMatAcc<E, S> { CoopMatAcc<E, S> { m: coopAdd(self.m, o.m) } }
+    fn opSub(self, CoopMatAcc<E, S> o) : CoopMatAcc<E, S> { CoopMatAcc<E, S> { m: coopSub(self.m, o.m) } }
+    fn opMul(self, CoopMatAcc<E, S> o) : CoopMatAcc<E, S> { CoopMatAcc<E, S> { m: coopMul(self.m, o.m) } }
+    fn opNeg(self) : CoopMatAcc<E, S> { CoopMatAcc<E, S> { m: coopNeg(self.m) } }
+    fn convert<F, T>(CoopMatAcc<F, T> m) : CoopMatAcc<E, S> {
+        var S r;
+        coopConvert(ref r, m.m);
+        CoopMatAcc<E, S> { m: r }
+    }
+
+    // mulAdd is a * b + self: A is M x K, B K x N and the accumulator M x
+    // N. Floats (f16 or f32 into f16 or f32) or integers (8- to 32-bit
+    // into i32 or u32); signed elements are read as signed.
+    fn mulAdd<EA, SA, EB, SB>(view self, CoopMatA<EA, SA> a, CoopMatB<EB, SB> b) : CoopMatAcc<E, S> unsafe {
+        // the subgroup's elements: each lane's own share of each matrix
+        let st = cpuSwap(CoopTriple<SA, SB, S> { a: a.m, b: b.m, c: self.m }, "mulAdd");
+        let (lo, hi) = cpuLanes(st);
+        var full = CoopTriple<SA, SB, S> { a: a.m, b: b.m, c: self.m };
+        for j in lo..hi {
+            if !cpuTook(st, j) { continue; }
+            let t = cpuLane<CoopTriple<SA, SB, S>>(st, j);
+            coopTake(ref full.a, t.a, j - lo, hi - lo);
+            coopTake(ref full.b, t.b, j - lo, hi - lo);
+            coopTake(ref full.c, t.c, j - lo, hi - lo);
+        }
+        var S r;
+        let m = r.len;
+        let n = r[0].len;
+        let kk = full.a[0].len;
+        for i in 0..m {
+            for j in 0..n {
+                var acc = full.c[i][j].coopWide();
+                for k in 0..kk { acc = acc + full.a[i][k].coopWide() * full.b[k][j].coopWide(); }
+                r[i][j] = r[i][j].coopNarrow(acc);
+            }
+        }
+        CoopMatAcc<E, S> { m: r }
+    }
+}
+
+struct CoopTriple<A, B, C> {
+    A a;
+    B b;
+    C c;
+}
+
+// coopShare is the elements (first, count) a lane of the running
+// dispatch owns in a matrix of rows x cols: count consecutive ones,
+// row-major, by lane.
+fn coopShare(int rows, int cols) : (int, int) unsafe {
+    let st = cpuCurrent("cooperative matrix");
+    let n = rows * cols;
+    if n % st[0].sg != 0 { panic("cooperative matrix: {rows}x{cols} elements don't divide among a subgroup of {st[0].sg}"); }
+    let k = n / st[0].sg;
+    (st[0].current % st[0].sg * k, k)
+}
+
+fn coopTake<S>(ref S m, view S from, int lane, int lanes) {
+    let rows = m.len;
+    let cols = m[0].len;
+    let k = rows * cols / lanes;
+    for f in lane * k..(lane + 1) * k { m[f / cols][f % cols] = from[f / cols][f % cols]; }
+}
+
+fn coopRead<S, E>(ref S m, Slice<E> buf, int offset, int stride, CoopLayout layout) {
+    for r in 0..m.len {
+        for c in 0..m[0].len {
+            m[r][c] = layout == CoopLayout.RowMajor ? buf[offset + r * stride + c] : buf[offset + c * stride + r];
+        }
+    }
+}
+
+fn coopWrite<S, E>(view S m, MutSlice<E> buf, int offset, int stride, CoopLayout layout) unsafe {
+    let cols = m[0].len;
+    let (first, k) = coopShare(m.len, cols);
+    var b = buf;
+    for f in first..first + k {
+        let r = f / cols;
+        let c = f % cols;
+        if layout == CoopLayout.RowMajor { b[offset + r * stride + c] = m[r][c]; } else { b[offset + c * stride + r] = m[r][c]; }
+    }
+}
+
+fn coopFill<S, E>(ref S m, E v) {
+    for r in 0..m.len {
+        for c in 0..m[0].len { m[r][c] = v; }
+    }
+}
+
+fn coopLen<S>(view S m) : int unsafe {
+    let (first, k) = coopShare(m.len, m[0].len);
+    k
+}
+
+fn coopGet<S, E>(view S m, int i) : E unsafe {
+    let (first, k) = coopShare(m.len, m[0].len);
+    if i < 0 || i >= k { panic("cooperative matrix element {i} of {k}"); }
+    let f = first + i;
+    m[f / m[0].len][f % m[0].len]
+}
+
+fn coopWith<S, E>(S m, int i, E v) : S unsafe {
+    let (first, k) = coopShare(m.len, m[0].len);
+    if i < 0 || i >= k { panic("cooperative matrix element {i} of {k}"); }
+    let f = first + i;
+    var r = m;
+    r[f / m[0].len][f % m[0].len] = v;
+    r
+}
+
+fn coopScale<S, E>(S m, E s) : S {
+    var r = m;
+    for i in 0..m.len {
+        for j in 0..m[0].len { r[i][j] = m[i][j] * s; }
+    }
+    r
+}
+
+fn coopAdd<S>(S a, S b) : S {
+    var r = a;
+    for i in 0..a.len {
+        for j in 0..a[0].len { r[i][j] = a[i][j] + b[i][j]; }
+    }
+    r
+}
+
+fn coopSub<S>(S a, S b) : S {
+    var r = a;
+    for i in 0..a.len {
+        for j in 0..a[0].len { r[i][j] = a[i][j] - b[i][j]; }
+    }
+    r
+}
+
+fn coopMul<S>(S a, S b) : S {
+    var r = a;
+    for i in 0..a.len {
+        for j in 0..a[0].len { r[i][j] = a[i][j] * b[i][j]; }
+    }
+    r
+}
+
+fn coopNeg<S>(S a) : S {
+    var r = a;
+    for i in 0..a.len {
+        for j in 0..a[0].len { r[i][j] = -a[i][j]; }
+    }
+    r
+}
+
+fn coopConvert<S, T>(ref S r, view T m) {
+    for i in 0..r.len {
+        for j in 0..r[0].len { r[i][j] = r[i][j].coopNarrow(m[i][j].coopWide()); }
+    }
+}
+
+// coopWide widens an element for multiplying and adding (floats to f32,
+// integers to int); like.coopNarrow(v) is v as like's type, rounded, or
+// wrapped as the GPU's conversions do.
+impl f16 {
+    priv fn coopWide(self) : f32 { self.toF32() }
+    priv fn coopNarrow(self, f32 v) : f16 { f16(v) }
+}
+
+impl f32 {
+    priv fn coopWide(self) : f32 { self }
+    priv fn coopNarrow(self, f32 v) : f32 { v }
+}
+
+impl i8 {
+    priv fn coopWide(self) : int { int(self) }
+    priv fn coopNarrow(self, int v) : i8 { i8.wrap(v) }
+}
+
+impl u8 {
+    priv fn coopWide(self) : int { int(self) }
+    priv fn coopNarrow(self, int v) : u8 { u8.wrap(v) }
+}
+
+impl i16 {
+    priv fn coopWide(self) : int { int(self) }
+    priv fn coopNarrow(self, int v) : i16 { i16.wrap(v) }
+}
+
+impl u16 {
+    priv fn coopWide(self) : int { int(self) }
+    priv fn coopNarrow(self, int v) : u16 { u16.wrap(v) }
+}
+
+impl i32 {
+    priv fn coopWide(self) : int { int(self) }
+    priv fn coopNarrow(self, int v) : i32 { i32.wrap(v) }
+}
+
+impl u32 {
+    priv fn coopWide(self) : int { int(self) }
+    priv fn coopNarrow(self, int v) : u32 { u32.wrap(v) }
 }

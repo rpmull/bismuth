@@ -18,7 +18,8 @@
 // storage, subgroup size control, integer dot products, cooperative
 // matrices). VKCOMPUTE_SUBGROUP=n asks for subgroups of n invocations;
 // VKCOMPUTE_REPEAT=n times n more dispatches and prints the milliseconds
-// each took to stderr; VKCOMPUTE_INFO=1 prints the device to stderr.
+// each took to stderr; VKCOMPUTE_INFO=1 prints the device to stderr;
+// VKCOMPUTE_NEED=coop exits 77 on a device without cooperative matrices.
 //
 // Exit status 77 means no Vulkan device (the test skips).
 #include <dlfcn.h>
@@ -139,6 +140,10 @@ int main(int argc, char **argv) {
 	VFN(vkGetPhysicalDeviceFeatures2, VkHandle, void *);
 	vkGetPhysicalDeviceFeatures2(pd, &f2);
 	f13.b[12] = 0;      // dynamicRendering: no need
+	if (getenv("VKCOMPUTE_NEED") && strcmp(getenv("VKCOMPUTE_NEED"), "coop") == 0 && !(coop && fcm.b[0])) {
+		fprintf(stderr, "%s has no cooperative matrices\n", (char *)props + 20);
+		return 77;
+	}
 	const char *exts[1] = {"VK_KHR_cooperative_matrix"};
 	DevInfo di = {3, &f2, 0, 1, &qi, 0, 0, (uint32_t)coop, exts, 0};
 	if (getenv("VKCOMPUTE_INFO")) {

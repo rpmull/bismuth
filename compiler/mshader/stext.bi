@@ -36,9 +36,10 @@ fn emitMSL(ref sir.Sh h, view sir.Module m, ref str err) : str { emitText(ref h,
 // unsupported says why a backend can't run a stage that needs features
 // (ShaderFeature bits, spirv's FEAT_*) and wgBytes of workgroup memory,
 // or "" when it can: Direct3D's shader model 5.0 has no 8- or 16-bit
-// types or subgroup operations, and 32 KB of groupshared memory; MSL has
-// them all.
+// types, subgroup operations or cooperative matrices, and 32 KB of
+// groupshared memory; MSL has all but cooperative matrices.
 fn unsupported(int features, int wgBytes, bool hlsl) : str {
+    if (features & 4096) != 0 { return "cooperative matrices, which need Vulkan (VK_KHR_cooperative_matrix)"; }
     if !hlsl { return ""; }
     if (features & (32 | 64 | 128 | 256 | 512 | 1024)) != 0 { return "subgroup operations, which Direct3D's shader model 5.0 lacks (wave intrinsics are SM 6)"; }
     if (features & 1) != 0 { return "f16, which Direct3D's shader model 5.0 lacks"; }
@@ -1287,6 +1288,10 @@ fn builtin(ref TextGen g, int e) : str {
     if op == sir.B_BITCAST {
         if g.hlsl { return "asuint({args[0]})"; }
         return "as_type<{typeName(ref g, g.h.eT[e])}>({args[0]})";
+    }
+    if op >= sir.B_COOPLOAD {
+        fail(ref g, "cooperative matrices are not available in {lang(g)}");
+        return "";
     }
     let frag = g.m.stage == sir.FRAGMENT;
     if op >= sir.B_IMGLOAD && op <= sir.B_BUFATOMICADD { return storageImage(ref g, e, args); }

@@ -80,11 +80,22 @@ fn parseShader(view str data) : ShaderCode ! str {
     var u32 features = 0;
     var i32 sgSize = 0;
     var i32 wgBytes = 0;
+    var [4]ShaderCoopShape coops;
+    var ncoop = 0;
     if version >= 2 {
         plain = ref r.str()?;
         features = u32.wrap(ref r.int()?);
         sgSize = i32(ref r.int()?);
         wgBytes = i32(ref r.int()?);
+        ncoop = ref r.count(4)?;
+        for i in 0..ncoop {
+            let m = i32(ref r.int()?);
+            let n = i32(ref r.int()?);
+            let k = i32(ref r.int()?);
+            let a = scalarOf(ref r.int()?)?;
+            let b = scalarOf(ref r.int()?)?;
+            coops[i] = ShaderCoopShape { m: m, n: n, k: k, a: a, b: b, c: scalarOf(ref r.int()?)? };
+        }
     }
     if r.at != data.len() { return "{data.len() - r.at} bytes after the package"; }
     ShaderCode {
@@ -93,7 +104,21 @@ fn parseShader(view str data) : ShaderCode ! str {
         bufferCount: i32(nbuf), buffers: bufs,
         attrCount: i32(nattr), attrs: attrs,
         bindingCount: i32(nbind), bindings: binds,
-        spirvPlain: plain, features: features, subgroupSize: sgSize, workgroupBytes: wgBytes,
+        spirvPlain: plain, features: features, subgroupSize: sgSize, workgroupBytes: wgBytes, coopCount: i32(ncoop), coops: coops,
+    }
+}
+
+fn scalarOf(int n) : ShaderScalar ! str {
+    match n {
+        0 => ShaderScalar.F16,
+        1 => ShaderScalar.F32,
+        2 => ShaderScalar.I8,
+        3 => ShaderScalar.U8,
+        4 => ShaderScalar.I16,
+        5 => ShaderScalar.U16,
+        6 => ShaderScalar.I32,
+        7 => ShaderScalar.U32,
+        _ => "unknown cooperative matrix element type {n}",
     }
 }
 

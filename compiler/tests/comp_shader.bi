@@ -382,11 +382,17 @@ fn main() \{\}"
 }
 
 // prog_compute: workgroup memory and barriers (HLSL and MSL too), subgroup
-// operations, 8- and 16-bit types, f16 and packed dot products (plain
-// SPIR-V too).
+// operations, 8- and 16-bit types, f16, packed dot products (plain SPIR-V
+// too) and cooperative matrices.
 fn prog_compute() : str {
     "struct P \{ i32 n; u32 pad0; u32 pad1; u32 pad2; \}
 struct Pair \{ f16 h; u8 a; i8 b; \}
+type HA = CoopMatA<f16, [16][16]f16>;
+type HB = CoopMatB<f16, [16][16]f16>;
+type Acc = CoopMatAcc<f32, [16][16]f32>;
+type IA = CoopMatA<i8, [16][16]i8>;
+type IB = CoopMatB<u8, [16][16]u8>;
+type IAcc = CoopMatAcc<i32, [16][16]i32>;
 fn tileSum(MutSlice<f32> t, i32 i) : f32 \{ t[int(i)] + t[int(i) + 1] \}
 @compute(64)
 fn shared(@localIndex i32 li, @uniform P p, Slice<f32> xs, MutSlice<f32> out, @workgroup(64) MutSlice<f32> t, @workgroup(4) MutSlice<u32> c, @workgroup(8) MutSlice<vec4> v) \{
@@ -433,6 +439,20 @@ fn dots(@globalId ivec3 id, Slice<u32> w, MutSlice<i32> out, MutSlice<u32> uo) \
     let i = int(id.x);
     out[i] = dot4I8Packed(w[i], w[i + 1]) + dot4I8U8Packed(w[i], w[0]) + dot4I8PackedSat(w[i], w[0], 5i32) + dot4I8U8PackedSat(w[1], w[i], -5i32);
     uo[i] = dot4U8Packed(w[i], w[2]) + dot4U8PackedSat(w[i], w[3], 4000000000u32) + packHalf2x16(unpackHalf2x16(w[i]) * 0.5);
+\}
+@compute(32, subgroupSize: 32)
+fn tiles(@localIndex i32 li, Slice<f16> a, Slice<f16> b, MutSlice<f32> c, Slice<i8> ia, Slice<u8> ib, MutSlice<i32> ic, @workgroup(256) MutSlice<f16> tile, MutSlice<f16> hc) \{
+    tile[int(li)] = a[int(li)];
+    workgroupBarrier();
+    var acc = Acc.fill(1.0);
+    acc = acc.mulAdd(HA.load(tile, 0, 16, CoopLayout.RowMajor), HB.load(b, 0, 16, CoopLayout.ColMajor));
+    acc = (acc + Acc.zero()) * acc - acc.scale(0.5);
+    for e in 0..acc.len() \{ acc = acc.with(e, acc.get(e) * 2.0); \}
+    acc.store(c, 0, 16, CoopLayout.RowMajor);
+    let ha = CoopMatAcc<f16, [16][16]f16>.convert(acc);
+    ha.store(hc, 0, 16, CoopLayout.ColMajor);
+    let ii = IAcc.zero().mulAdd(IA.load(ia, 0, 16, CoopLayout.RowMajor), IB.load(ib, 0, 16, CoopLayout.RowMajor));
+    ii.store(ic, 0, 16, CoopLayout.RowMajor);
 \}
 fn main() \{\}"
 }

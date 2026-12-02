@@ -1,8 +1,8 @@
 // Compute features through std.gfx on a headless device, for
 // tests/rt_gpu.bi: what computeFeatures() reports, and pipelines with
 // workgroup memory and barriers, subgroup operations, a requested
-// subgroup size and 8- and 16-bit types with packed dot products, each
-// checked against the same stage run on the
+// subgroup size, 8- and 16-bit types with packed dot products and
+// cooperative matrices, each checked against the same stage run on the
 // CPU (cpuDispatch), or refused with a clear error where the device lacks
 // what it needs. Each check prints "ok <what>" or "FAIL <what>"; "skip:
 // <why>" when no backend opens.
@@ -64,6 +64,17 @@ fn big(@localIndex i32 li, MutSlice<f32> out, @workgroup(16384) MutSlice<f32> ti
     tile[int(li) * 256] = f32(li);
     workgroupBarrier();
     if li == 0 { out[0] = tile[63 * 256]; }
+}
+
+type HalfA = CoopMatA<f16, [16][16]f16>;
+type HalfB = CoopMatB<f16, [16][16]f16>;
+type FloatAcc = CoopMatAcc<f32, [16][16]f32>;
+
+// coop multiplies two 16x16 f16 matrices into f32.
+@compute(32, subgroupSize: 32)
+fn coop(Slice<f16> a, Slice<f16> b, MutSlice<f32> c) {
+    let acc = FloatAcc.zero().mulAdd(HalfA.load(a, 0, 16, CoopLayout.RowMajor), HalfB.load(b, 0, 16, CoopLayout.RowMajor));
+    acc.store(c, 0, 16, CoopLayout.RowMajor);
 }
 
 fn check(bool ok, str what) { print(ok ? "ok {what}" : "FAIL {what}"); }
@@ -204,5 +215,35 @@ fn main() {
         check(refused(bp, "big", "65536 bytes of workgroup memory"), "64 KB of workgroup memory is refused where the device gives {f.maxWorkgroupBytes}");
     }
 
+    // cooperative matrices
+    var ca = List<f16>();
+    var cb = List<f16>();
+    for i in 0..256 {
+        ref ca.push(f16(f32(i % 7) - 3.0));
+        ref cb.push(f16(f32(i % 5) * 0.5));
+    }
+    let cp = dev.computePipeline({ compute: core.shader(coop) });
+    let shape = ShaderCoopShape { m: 16, n: 16, k: 16, a: ShaderScalar.F16, b: ShaderScalar.F16, c: ShaderScalar.F32 };
+    if f.runs(shape) && (f.subgroupSize == 32 || f.subgroupSizeControl) {
+        let ab = dev.buffer({ usage: .Storage, data: gfx.bytes(ca) }).expect("storage buffer");
+        let bb = dev.buffer({ usage: .Storage, data: gfx.bytes(cb) }).expect("storage buffer");
+        let ob = dev.buffer({ usage: .Storage, size: 1024 }).expect("storage buffer");
+        let got5 = run(dev, cp.expect("cooperative matrix pipeline"), [ab, bb, ob], 1, 0, ob);
+        ok = true;
+        for r in 0..16 {
+            for c in 0..16 {
+                var s = 0.0;
+                for k in 0..16 { s += ca[r * 16 + k].toF32() * cb[k * 16 + c].toF32(); }
+                // RADV's results differ from the exact sums in the last bits
+                if ok && (f32At(got5, r * 16 + c) - s).abs() > 1e-5 * (1.0 + s.abs()) {
+                    print("  c[{r}][{c}] = {f32At(got5, r * 16 + c)}, want {s}");
+                    ok = false;
+                }
+            }
+        }
+        check(ok, "a 16x16x16 f16 cooperative matrix multiply matches the CPU's");
+    } else {
+        check(refused(cp, "coop", "cooperative matri"), "a cooperative matrix stage is refused where the device has none of that shape");
+    }
     dev.close();
 }
