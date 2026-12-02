@@ -382,6 +382,31 @@ fn testGfxEngineGPU(ref rt.Ctx c, ref rt.T t) {
     if checks < 97 { ref t.errorf("{checks} checks passed, want 97:\n{out}"); }
 }
 
+// testHostMemGPU runs tests/gpu/hostmem.bi on a headless device: buffers
+// over host memory (dev.importBuffer) read and written by compute stages
+// in place, storage bindings at offsets, and a read-only file mapping,
+// which the driver imports (lavapipe) or refuses with GfxError.Failed
+// (RADV). A device that cannot import must say so with
+// GfxError.Unavailable. It skips where no backend opens.
+fn testHostMemGPU(ref rt.Ctx c, ref rt.T t) {
+    let r = gfxRun(c, ref t, "hostmem.bi", []);
+    if r == null { return; }
+    let out = r.out;
+    if out.startsWith("skip:") {
+        ref t.skip(out.trim());
+        return;
+    }
+    ref t.log(r.err.trim());
+    var checks = 0;
+    for line in out.split("\n") {
+        if line.startsWith("FAIL ") { ref t.errorf(line); }
+        if line.startsWith("ok ") { checks += 1; }
+        if line.startsWith("info: ") { ref t.log(line); }
+    }
+    let want = out.contains("info: no host imports") ? 2 : 15;
+    if checks < want { ref t.errorf("{checks} checks passed, want {want}:\n{out}"); }
+}
+
 fn hexVal(u8 ch) : int {
     let x = int(ch);
     if x >= 48 && x <= 57 { return x - 48; }

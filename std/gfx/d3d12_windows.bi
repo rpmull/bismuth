@@ -2810,7 +2810,7 @@ fn d12StorageViews(*DevState s, *D12 d, *u8 list, *PipelineObj po, *D12Pipe p, *
         let b = storageBuffer(s, bo, u.index, u.write, code.name);
         let x = mem.cast<D12Buf>(b[0].be);
         if po[0].compute && !b[0].dynamic { d12BufState(d, x, u.write ? ST_UNORDERED : d12ReadOf(b[0])); }
-        let va = x[0].copies[x[0].active].va;
+        let va = x[0].copies[x[0].active].va + u64(bo[0].storageOffsets[u.index]);
         if u.write { setUav(list, u32.wrap(p[0].stParam[k]), va); } else { setSrv(list, u32.wrap(p[0].stParam[k]), va); }
     }
 }
