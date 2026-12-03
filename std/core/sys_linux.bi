@@ -36,3 +36,5 @@ fn rawUnlock(*u8 m) unsafe { pthread_mutex_unlock(m); }
 
 // BismuthAllocator maps memory with these flags
 const MAP_PRIVATE_ANON = 34;    // MAP_PRIVATE | MAP_ANONYMOUS
+// the allocator's segments ask for no transparent huge pages (issue 687)
+const MADV_NOHUGEPAGE = 15;
