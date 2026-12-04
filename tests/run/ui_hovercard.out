@@ -8,3 +8,8 @@ Moves the player forward by by.
 See the guide
 Fires onMoved
 card shown true
+own card under its anchor true, from its left true
+Label:
+warning: x is never read
+let x = 1;
+local binding

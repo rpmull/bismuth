@@ -418,34 +418,7 @@ fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) unsafe {
         ref b.write(".0");
         return;
     }
-    var u64 mant = 0;
-    var ex = 0;
-    var e2 = 0;
-    var u64 m2 = 0;
-    if is32 {
-        let fb = u64(core.bitcast<u32>(f32(a)));
-        mant = fb & 0x7fffff;
-        ex = int(fb >> 23);
-        e2 = (ex == 0 ? 1 : ex) - 127 - 23 - 2;
-        m2 = ex == 0 ? mant : mant | 0x800000;
-    } else {
-        let db = core.bitcast<u64>(a);
-        mant = db & 0xfffffffffffff;
-        ex = int(db >> 52);
-        e2 = (ex == 0 ? 1 : ex) - 1023 - 52 - 2;
-        m2 = ex == 0 ? mant : mant | 0x10000000000000;
-    }
-    var u64 digits = 0;
-    var exp10 = 0;
-    if (mant == 0 && ex > 1) || (is32 && f32Straddles(a, e2)) {
-        let r = shortestByC(a, is32, (is32 && ex == 0) ? 1 : 0);
-        digits = r.0;
-        exp10 = r.1;
-    } else {
-        let r = ryuShortest(m2, e2, ex <= 1 || mant != 0);
-        digits = r.0;
-        exp10 = r.1;
-    }
+    let (digits, exp10) = shortestDigits(a, is32);
     // the digits, then where the point goes
     var [24]u8 dbuf;
     let dp = mem.cast<u8>(mem.addr(dbuf));
@@ -492,6 +465,35 @@ fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) unsafe {
     let ae = e < 0 ? -e : e;
     if ae < 10 { ref b.writeByte(48); }
     decimalInto(u64(ae), ref b);
+}
+
+// shortestDigits is the positive finite non-zero a's fewest significant
+// digits whose correctly rounded form reads back as a (as an f32 for
+// is32), as (digits, exponent) for digits * 10^exponent: the digits
+// writeShortestFloat prints (see there for how), which std.encoding.json
+// lays out its own way.
+fn shortestDigits(f64 a, bool is32) : (u64, int) unsafe {
+    var u64 mant = 0;
+    var ex = 0;
+    var e2 = 0;
+    var u64 m2 = 0;
+    if is32 {
+        let fb = u64(core.bitcast<u32>(f32(a)));
+        mant = fb & 0x7fffff;
+        ex = int(fb >> 23);
+        e2 = (ex == 0 ? 1 : ex) - 127 - 23 - 2;
+        m2 = ex == 0 ? mant : mant | 0x800000;
+    } else {
+        let db = core.bitcast<u64>(a);
+        mant = db & 0xfffffffffffff;
+        ex = int(db >> 52);
+        e2 = (ex == 0 ? 1 : ex) - 1023 - 52 - 2;
+        m2 = ex == 0 ? mant : mant | 0x10000000000000;
+    }
+    if (mant == 0 && ex > 1) || (is32 && f32Straddles(a, e2)) {
+        return shortestByC(a, is32, (is32 && ex == 0) ? 1 : 0);
+    }
+    ryuShortest(m2, e2, ex <= 1 || mant != 0)
 }
 
 // shortestByC finds v's (positive) shortest digits with snprintf and

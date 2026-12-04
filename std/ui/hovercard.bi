@@ -11,6 +11,13 @@
 // before the first rule, after a code block (a signature's notes), is drawn
 // dim. Anything else is shown as it is.
 
+// HoverNote is a message a hover card shows above its text, beside a bar of
+// its colour: a diagnostic where the mouse rests.
+struct HoverNote {
+    str message;
+    Rgba8 color;
+}
+
 // Piece is a run of one colour; chip draws it on a tinted background.
 priv struct Piece {
     str text;
@@ -248,9 +255,9 @@ impl State {
         row + lh
     }
 
-    // hoverCard lays out the card for the marks of opts under byte at of
-    // s and opts.hoverInfo, highlight colouring its code blocks.
-    fn hoverCard(ref self, view str s, int at, view CodeOptions opts, fn(view str) : List<TextSpan> highlight) : Card {
+    // hoverCard lays out the card for notes and the Markdown text info,
+    // highlight colouring its code blocks.
+    fn hoverCard(ref self, view List<HoverNote> notes, view str info, fn(view str) : List<TextSpan> highlight) : Card {
         let t = self.theme;
         let lh = self.lineH();
         let gap = (lh * 0.5).floor();
@@ -266,8 +273,8 @@ impl State {
         let bar = max((3.0 * self.scale).floor(), 2.0);
         let indent = bar + t.padX;
         var shown = List<str>();
-        for m in opts.marks {
-            if !markCovers(s, m, at) || m.message.isEmpty() || shown.contains(m.message) { continue; }
+        for m in notes {
+            if m.message.isEmpty() || shown.contains(m.message) { continue; }
             ref shown.push(m.message);
             if shown.len() > 1 { y += (gap * 0.5).floor(); }
             let top = y;
@@ -288,7 +295,6 @@ impl State {
         }
 
         // the hover text
-        let info = opts.hoverInfo;
         if !info.trim().isEmpty() {
             if shown.len() > 0 {
                 y += gap;

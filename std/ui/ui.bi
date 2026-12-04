@@ -586,6 +586,26 @@ impl Ui {
     fn endTooltip(view self) { ref self.s.endTooltip(); }
     fn setTooltip(view self, str text) { ref self.s.setTooltip(text); }
 
+    // beginTooltipAt starts a tooltip beside anchor rather than the mouse:
+    // under it, or over it where there is no room below, so it never covers
+    // it (the word a hover is about). End it with endTooltip.
+    fn beginTooltipAt(view self, Rect anchor) { ref self.s.beginTooltipAt(anchor); }
+
+    // hoverCard draws a code area's hover card where it is laid out (in a
+    // tooltip): each note once, beside a bar of its colour (a leading
+    // `error:`-like word in that colour), then markdown, the Markdown a
+    // language server's hover sends (code blocks, `inline code`, **strong**,
+    // [links](target), --- rules, - lists, # headings), wrapped to a
+    // readable width. hoverCardWith colours its code blocks with highlight.
+    fn hoverCard(view self, List<HoverNote> notes, str markdown) {
+        let card = ref self.s.hoverCard(notes, markdown, noSpans);
+        ref self.s.drawCard(card);
+    }
+    fn hoverCardWith(view self, List<HoverNote> notes, str markdown, fn(view str) : List<TextSpan> highlight) {
+        let card = ref self.s.hoverCard(notes, markdown, highlight);
+        ref self.s.drawCard(card);
+    }
+
     // setItemTooltip shows text in a tooltip once the last item has been
     // hovered, the mouse still, for the theme's hoverDelay; beginItemTooltip
     // begins one then (end it with endTooltip) and reports whether it did.
