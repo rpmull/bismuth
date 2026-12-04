@@ -127,6 +127,25 @@ let u16 n = id;               // error: EntityId is not u16
 
 Arithmetic on a ranged value gives its base type (`hp - dmg` is an `int`). A compound assignment into a ranged variable (`hp -= dmg`) checks the result as it goes in and panics when it is out of range, as `Hp(x)` does; `List<Hp>.sum()` works the same way. A range such as `0..=4` is not a value: it is written where it is used, in a `for` loop, a match pattern or a slice.
 
+### Type aliases
+
+`type Name = T;` gives a type a second name: the two are the same type and mix freely (a distinct type is the one that doesn't). An alias may take type parameters, and each use fills them in, so `Grid<int>` below is exactly `List<List<int>>`. That is also how a module offers a generic type from another one under its own name:
+
+```bismuth
+import game.refs;
+
+type Grid<T> = List<List<T>>;
+type Pair<A, B> = (A, B);
+type Checked<T> = T ! str;
+type Ref<T> = refs.Ref<T>;    // Ref<Enemy> is refs.Ref<Enemy>
+type Cells = Grid<int>;       // a plain alias of a generic one
+
+let Grid<int> g = [[1, 2], [3]];
+let Pair<str, int> p = ("hp", 3);
+```
+
+A generic alias is used with all its type arguments (`Pair<int>` and a bare `Pair` are errors), and only a plain alias takes type parameters: a distinct or ranged type makes a new type, so a generic one is a generic struct (`struct Id<T> { u16 raw; }`). An alias may not contain itself (`type Nest<T> = List<Nest<T>>;`).
+
 ### Nullable types
 
 `T?` is either a `T` or `null`. A plain `T` can never be null. See [Errors and nulls](#errors-and-nulls).
