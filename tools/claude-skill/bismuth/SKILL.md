@@ -337,6 +337,12 @@ fn main() {
   the error are the same type (`str ! str`), a bare value is taken as the
   value and bic warns: write `.Ok(v)` or `.Err(e)`.
 - `?` only converts between error types that declare it with `from`.
+- A panic ends the program. `core.panicTrap(() => { ... })` returns its
+  message (`str?`, null when the body returned) instead, skipping the
+  abandoned frames' defers and drops; `core.panicTrapped()` says a trap is
+  set; a `--library` has its own runtime, so it hands its panics to its
+  host with `core.panicForward(hook)` (the host's `export c fn` that
+  panics). `docs/stdlib.md`, Panics.
 - `x!` unwraps a nullable or crashes (the linter flags it). Narrowing works
   for locals and copy parameters in `if x != null`, `while x != null`, the
   else of `if x == null`, and after `if x == null { return; }`.

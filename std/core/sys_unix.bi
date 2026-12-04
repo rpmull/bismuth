@@ -146,6 +146,16 @@ fn tlsReady() : bool unsafe { tlsCell()[1] != 0 }
 fn tlsGet() : *u8 unsafe { pthread_getspecific(u64.wrap(tlsCell()[0])) }
 fn tlsSet(*u8 v) unsafe { pthread_setspecific(u64.wrap(tlsCell()[0]), v); }
 
+// panicTrap's thread-local key (trapThreadKey makes it once)
+fn trapKeyNew() : int unsafe {
+    var k = 0;
+    pthread_key_create(mem.cast<u8>(mem.addr(k)), mem.null<u8>());
+    k
+}
+
+fn trapKeyGet(int key) : *u8 unsafe { pthread_getspecific(u64.wrap(key)) }
+fn trapKeySet(int key, *u8 v) unsafe { pthread_setspecific(u64.wrap(key), v); }
+
 // ---------------------------------------------------------------- BismuthAllocator
 
 @cname("mmap") extern c fn heapMmap(*u8 addr, int len, i32 prot, i32 flags, i32 fd, int off) : *u8;

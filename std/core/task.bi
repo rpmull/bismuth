@@ -314,6 +314,7 @@ struct TaskBlock {
     int recover;     // catchPanics: a panic ends the task, not the program
     fn(*u8, str) panicHook; // panicHookSet: runs on the task's stack before a panic ends it
     *u8 panicArg;    // panicHook's argument; null: none
+    *u8 trap;        // panicTrap: the innermost PanicTrap set on this task; null: none
     str panicMsg;    // set when it ended in a panic
     int lock;        // spin lock: state and waiters
     WaitQ waiters;   // tasks and threads awaiting it
@@ -402,7 +403,7 @@ fn taskSpawn(fn(*u8) run, int resultSize, fn(*u8) dropResult) : *u8 unsafe {
     schedStart();
     let t = mem.alloc<TaskBlock>(1);
     mem.write(t, 0, TaskBlock {
-        handles: 1, refs: 2, state: 0, cancelled: 0, unwind: UNWIND_NO, unwound: 0, detached: 0, recover: 0, panicHook: noPanicHook, panicArg: mem.null<u8>(), panicMsg: "", lock: 0,
+        handles: 1, refs: 2, state: 0, cancelled: 0, unwind: UNWIND_NO, unwound: 0, detached: 0, recover: 0, panicHook: noPanicHook, panicArg: mem.null<u8>(), trap: mem.null<u8>(), panicMsg: "", lock: 0,
         waiters: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() },
         fiber: mem.null<Fiber>(), run: run, dropResult: dropResult,
         result: malloc(resultSize > 0 ? resultSize : 1), resultSize: resultSize,
@@ -471,12 +472,137 @@ fn panicHookClear(bool recover) unsafe {
     t[0].recover = recover ? 1 : 0;
 }
 
-// taskPanicExit ends the current task for a panic if it catches panics,
-// after its panic hook if it has one; otherwise it returns (and the
-// program aborts). It never returns into code that could unwind, so the
-// panic functions stay ones that never return (@nounwind).
+// ---------------------------------------------------------------- panic traps
+
+// A PanicTrap is one panicTrap call's record, in its frame: the registers
+// to resume with (trapCapture's, aligned in ctxBuf for Windows' CONTEXT),
+// the trap it hides, and the message a panic leaves in it.
+struct PanicTrap {
+    *u8 prev;
+    *u8 ctx;
+    int sprung;
+    str msg;
+    [RT_TRAPBUF]u8 ctxBuf;
+}
+
+// trapThreadCell holds the thread-local key of the traps set outside a
+// task: [0] the key + 1 (0 until made), [1] the lock that makes it once.
+fn trapThreadCell() : *int unsafe { mem.cast<int>(core.static<[2]int>("rt.trapkey")) }
+
+fn trapThreadKey() : int unsafe {
+    let c = trapThreadCell();
+    let k = core.atomicLoad(c);
+    if k != 0 { return k - 1; }
+    spinLock(mem.addr(c[1]));
+    if c[0] == 0 { core.atomicStore(c, trapKeyNew() + 1); }
+    spinUnlock(mem.addr(c[1]));
+    c[0] - 1
+}
+
+// trapTop is the innermost trap of the running task, or of this thread
+// outside a task. A task's traps are its own: it may park inside one and
+// resume on another worker, whose thread's traps are not its.
+fn trapTop() : *PanicTrap unsafe {
+    let t = currentTask();
+    if !mem.isNull(t) { return mem.cast<PanicTrap>(t[0].trap); }
+    let c = trapThreadCell();
+    if core.atomicLoad(c) == 0 { return mem.null<PanicTrap>(); }
+    mem.cast<PanicTrap>(trapKeyGet(c[0] - 1))
+}
+
+fn trapSetTop(*PanicTrap p) unsafe {
+    let t = currentTask();
+    if !mem.isNull(t) {
+        t[0].trap = mem.cast<u8>(p);
+        return;
+    }
+    trapKeySet(trapThreadKey(), mem.cast<u8>(p));
+}
+
+// panicTrap runs body and returns null when it returns, or the message of
+// a panic in it: the panic jumps back here instead of ending the program
+// (or the task), from as deep as it happened, also from a library that
+// forwards its panics here (panicForward). Like catchPanics, it abandons
+// the frames between: their pending defers and drops do not run (what they
+// owned leaks) and locks they hold stay held, so state they were changing
+// may be half changed. It costs a few thread-local reads and writes and a
+// register save; panicTrapped lets code that may already run under a trap
+// skip setting its own. Traps nest: a panic goes to the innermost one,
+// which is gone once it caught one.
+@noinline
+fn panicTrap(fn() body) : str? unsafe {
+    var PanicTrap t;
+    let tp = mem.addr(t);
+    // the context's alignment (16), which a frame's slot may not have
+    let at = core.bitcast<int>(mem.addr(t.ctxBuf[0]));
+    tp[0].ctx = core.bitcast<*u8>((at + 15) & -16);
+    tp[0].prev = mem.cast<u8>(trapTop());
+    tp[0].sprung = 0;
+    trapSetTop(tp);
+    trapCapture(tp[0].ctx);
+    // read through the record: a jump back resumes here with the registers
+    // as they were at the capture
+    if tp[0].sprung == 0 {
+        body();
+        trapSetTop(mem.cast<PanicTrap>(tp[0].prev));
+        return null;
+    }
+    tp[0].msg
+}
+
+// panicTrapped reports whether a panic here would go to a panicTrap: one
+// is set on this task, or on this thread outside a task.
+fn panicTrapped() : bool unsafe { !mem.isNull(trapTop()) }
+
+// trapJump takes a panic to the innermost trap, if any (it returns when
+// there is none). The trap is gone once it caught it, so a panic after it
+// goes to the next one out.
+@nounwind
+fn trapJump(str msg) unsafe {
+    let tp = trapTop();
+    if mem.isNull(tp) { return; }
+    trapSetTop(mem.cast<PanicTrap>(tp[0].prev));
+    tp[0].msg = msg;
+    tp[0].sprung = 1;
+    trapResume(tp[0].ctx);
+}
+
+// panicForward hands this image's panics that nothing here catches (no
+// trap, no task catching them) to hook, with the message's bytes, before
+// they end the program: a library's hook is a host's export c fn that
+// panics with the text, so the host's own trap (or task) catches a panic
+// from anywhere in the library without the library setting traps. When
+// the hook returns, the panic ends the program as before. A null hook
+// stops forwarding.
+fn panicForward(extern c fn(*u8, i64) : void hook) unsafe {
+    core.atomicStore(core.static<int>("rt.panicforward"), core.bitcast<int>(hook));
+}
+
+@nounwind
+fn panicForwardCall(str msg) unsafe {
+    let bits = core.atomicLoad(core.static<int>("rt.panicforward"));
+    if bits == 0 { return; }
+    let hook = core.bitcast<extern c fn(*u8, i64) : void>(bits);
+    hook(core.strData(msg), i64(msg.len()));
+}
+
+// taskPanicExit is where every panic goes first: to the innermost
+// panicTrap, else it ends the current task if it catches panics (after
+// its panic hook if it has one), else to panicForward's hook; when none
+// takes it, it returns (and the program aborts). It never returns into
+// code that could unwind, so the panic functions stay ones that never
+// return (@nounwind).
 @nounwind
 fn taskPanicExit(str msg) unsafe {
+    trapJump(msg);
+    taskPanicCatch(msg);
+    panicForwardCall(msg);
+}
+
+// taskPanicCatch ends the current task for a panic if it catches panics,
+// after its panic hook if it has one; otherwise it returns.
+@nounwind
+fn taskPanicCatch(str msg) unsafe {
     let w = curWorker();
     if mem.isNull(w) || mem.isNull(w[0].cur) { return; }
     let t = w[0].cur[0].task;

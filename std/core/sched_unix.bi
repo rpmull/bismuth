@@ -21,6 +21,14 @@ extern c fn mincore(*u8 addr, int len, *u8 vec) : i32;
 const RT_JMPBUF = 512;   // bigger than any jmp_buf (glibc arm64: 312)
 const RT_UCONTEXT = 8192; // bigger than any ucontext_t (glibc arm64: 4560)
 const RT_GUARD = 16384;  // one guard page, of the largest page size used
+const RT_TRAPBUF = 528;  // a panicTrap's jmp_buf: RT_JMPBUF, 16-byte aligned in it
+
+// trapCapture and trapResume are panicTrap's register save and its jump
+// back: _setjmp and _longjmp, as fibers switch (bic keeps every slot of a
+// function that calls setjmp apart, as returning twice needs)
+@cname("_setjmp") extern c fn trapCapture(*u8 jb) : i32;
+
+fn trapResume(*u8 ctx) unsafe { _longjmp(ctx, 1); }
 
 // PollOs is what the Unix pollers keep per descriptor: nothing.
 struct PollOs {

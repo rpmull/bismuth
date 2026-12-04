@@ -22,6 +22,18 @@
 @link("ntdll") extern c fn NtCancelIoFileEx(*u8 file, *u8 req, *u8 iosb) : i32;
 @link("ws2_32") extern c fn WSAIoctl(u64 s, u32 code, *u8 inb, u32 inLen, *u8 outb, u32 outLen, *u32 got, *u8 ov, *u8 done) : i32;
 
+// trapCapture and trapResume are panicTrap's register save and its jump
+// back: RtlCaptureContext and RtlRestoreContext without an exception
+// record, which restore the whole CONTEXT (1232 bytes, 16-byte aligned)
+// and unwind nothing. ucrt's longjmp would unwind with the frames' SEH
+// tables instead.
+@link("ntdll") @cname("RtlCaptureContext") extern c fn trapCapture(*u8 ctx);
+@link("ntdll") extern c fn RtlRestoreContext(*u8 ctx, *u8 exceptionRecord);
+
+const RT_TRAPBUF = 1248; // CONTEXT, 16-byte aligned in it
+
+fn trapResume(*u8 ctx) unsafe { RtlRestoreContext(ctx, mem.null<u8>()); }
+
 const STATUS_PENDING = 259;
 const STATUS_CANCELLED = -1073741536;
 const IOCTL_AFD_POLL = 73764;
