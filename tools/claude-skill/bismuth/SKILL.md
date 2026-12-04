@@ -38,6 +38,8 @@ specific and usually say what to write instead.
 | `for x in xs { ref xs.push(..) }` | A loop over a collection can't grow or shrink it; collect changes, apply after |
 | `match` without all cases | Matches on enums must be exhaustive or end with `_ => ...` |
 | `if let Some(x) = ...` | Narrow with `if x != null { ... }` (x is a plain `T` inside) |
+| `ref xs.take()` to move a `List` out | Only `StrBuf` has `take()`: copy and reset, `let out = xs; xs = List<int>();` |
+| `r.mapErr(e => ...)`, `r.map(...)` on a result | Results have `or`, `orElse`, `expect`, `ok`, `err`, `isOk`, `isErr`: change an error with `match` (`Err(e) => "failed: {e}"`), or `from` and `?` |
 | `impl Trait for T`, interfaces | No traits/interfaces: generic bounds (`T: Ord`), single struct inheritance with `virtual fn`, and duck-typed generics |
 | `use`, `#include`, `from x import` | `import std.io.fs;` then `fs.readText(...)`; your own `game/world.bi` is `import game.world;` |
 | `var loop = -1;`, `var self = false;`, a variable named `ref`, `view`, `match`, `type`, `in` or `new` | These are keywords and can't name a variable or parameter: pick another name (`lb`, `isSelf`, `kind`) |
