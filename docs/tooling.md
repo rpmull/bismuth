@@ -661,6 +661,33 @@ The compiler keeps some package-level tables; `compiler.ResetState` clears
 them before each analysis so a long-running server neither grows nor mixes
 up analyses, and the server runs one analysis at a time.
 
+An edit does not check the whole program again. Each open document has a
+base: the modules its program imports that are not being edited (an
+engine's SDK, the standard library, project files nobody changed), loaded,
+checked, indexed and lowered once from a main file that only imports them
+(`eanalysis.analyzeBase`). An analysis continues a copy of the base
+(`eanalysis.analyzeOn`): it loads, checks, indexes and lowers the edited
+file and the modules that import an edited file, runs the checks that need
+every body (lambdas kept by detached tasks, state shared with tasks, changes
+through `ref` parameters, the copy advice) over the whole program, and
+lowers only the bodies the base did not. The base's modules don't import
+the edited file, so they check the same with it as without it, and the
+diagnostics are those of analyzing the whole program. Where that could
+fail, the whole program is analyzed instead: the program adds methods to a
+type of the base (an `impl` of an imported type), no longer imports a
+module of the base, or the base has an error.
+
+A file edited in the editor never stays in a base: its first edit builds the
+bases of the programs that import it again, without it. Before each use a
+base compares its files with the open documents and the disk, and is built
+again when one changed; a file created or deleted, or a changed file other
+than a `.bi` (a C header, a `core.includeStr` file), reported by
+`workspace/didChangeWatchedFiles`, drops every base. The server keeps the
+bases of the four documents analyzed last. `--log` names each base built and
+each analysis on one, with its time: for a script importing the Cobalt
+engine (324 modules), an edit is analyzed in about 0.5 s instead of 8 s.
+Diagnostics are published in position order.
+
 ### Limits
 
 - References and rename cover the analyzed program: the file and the modules
@@ -668,6 +695,9 @@ up analyses, and the server runs one analysis at a time.
   program you rename from.
 - Named arguments (`spawn(origin, count: 40)`) are not renamed with their
   parameter.
+- On a base, references and rename inside the generic functions of the
+  imported modules see the instances those modules make, not the ones only
+  the edited file asks for.
 - Hover and navigation inside std files opened from a definition are not
   supported; they show no diagnostics.
 
