@@ -335,6 +335,8 @@ struct Checker {
     // argument's node to the handle's deref function instance (argVal
     // passes the address of the value the handle holds)
     util.IntMap viewDeref = util.IntMap.new();
+    // generic aliases (type Pair<T> = ...): 1 while one expands, 0 once checked
+    util.IntMap aliasExpanding = util.IntMap.new();
     // core.includeStr calls: the call's node to the constant holding the
     // file's text
     util.IntMap includeStrs = util.IntMap.new();
@@ -2017,12 +2019,81 @@ impl Checker {
             if k == ast.N_STRUCT { return ref self.instStruct(d, args); }
             return ref self.instEnum(d, args);
         }
-        if k == ast.N_TYPEDECL { return ref self.resolveTypeDecl(sym, d); }
+        if k == ast.N_TYPEDECL {
+            if self.typeParamCount(d) > 0 { return ref self.instAlias(d, args, node); }
+            if args.len() > 0 {
+                ref self.errf(node, "{self.tr.s[d]} takes no type arguments");
+                return types.K_VOID;
+            }
+            return ref self.resolveTypeDecl(sym, d);
+        }
         types.K_VOID
+    }
+
+    // instAlias is generic alias d (type Pair<T> = (T, T);) with args for
+    // its type parameters: its definition resolved where they are bound,
+    // so Pair<int> is the very type (int, int).
+    fn instAlias(ref self, int d, view List<int> args, int node) : int {
+        let name = self.tr.s[d];
+        let want = self.typeParamCount(d);
+        if args.len() != want {
+            ref self.errf(node, "{name} expects {want} type argument(s), got {args.len()}");
+            return types.K_VOID;
+        }
+        // a distinct or ranged generic is reported once, by checkGenericAlias
+        if self.tr.f[d] == 1 || self.tr.b[d] >= 0 { return types.K_VOID; }
+        let key = "Y{d}<{types.keyOf(args)}";
+        let have = self.ty.intern.get(key);
+        if have >= 0 { return have; }
+        if self.aliasExpanding.get(d) == 1 {
+            // met again while expanding its own definition: type L<T> = List<L<T>>;
+            ref self.errf(d, "type {name} is defined in terms of itself");
+            return types.K_VOID;
+        }
+        ref self.aliasExpanding.put(d, 1);
+        let saveMod = self.mod;
+        let saveEnv = self.env;
+        let saveScope = self.scope;
+        self.mod = self.modOf(d);
+        self.env = ref self.declEnv(d, args);
+        self.scope = -1;
+        let t = ref self.resolveType(self.tr.a[d]);
+        self.mod = saveMod;
+        self.env = saveEnv;
+        self.scope = saveScope;
+        ref self.aliasExpanding.put(d, 0);
+        ref self.ty.intern.put(key, t);
+        t
+    }
+
+    // checkGenericAlias checks a generic alias's definition once, with its
+    // type parameters unbound: the names it uses, and that it is neither
+    // distinct nor ranged (those make a new type, which a generic can't).
+    fn checkGenericAlias(ref self, int d) {
+        if self.aliasExpanding.get(d) >= 0 { return; }
+        let name = self.tr.s[d];
+        if self.tr.f[d] == 1 {
+            ref self.errf(d, "a distinct type can't take type parameters: write a generic struct instead (struct {name}<...> \{ ... \})");
+            ref self.aliasExpanding.put(d, 0);
+            return;
+        }
+        if self.tr.b[d] >= 0 {
+            ref self.errf(d, "a ranged type can't take type parameters");
+            ref self.aliasExpanding.put(d, 0);
+            return;
+        }
+        var args = List<int>();
+        for n in self.typeParamNames(d) { ref args.push(ref self.ty.newTParam(n)); }
+        ref self.instAlias(d, args, d);
     }
 
     fn resolveTypeDecl(ref self, int sym, int d) : int {
         if self.syTypeVal[sym] >= 0 { return self.syTypeVal[sym]; }
+        if self.typeParamCount(d) > 0 {
+            // a generic alias is no type until its uses give the arguments
+            ref self.checkGenericAlias(d);
+            return types.K_VOID;
+        }
         if self.syTypeVal[sym] == TYPEDECL_RESOLVING {
             // met again while resolving its own definition: type T = U; type U = T;
             ref self.errf(d, "type {self.tr.s[d]} is defined in terms of itself");
