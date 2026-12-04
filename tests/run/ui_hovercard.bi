@@ -45,4 +45,25 @@ fn main() {
         }
     }
     print("card shown {found}");
+
+    // the same card from a program's own editor: beginTooltipAt and hoverCard
+    let anchor = ui.Rect.new(100.0, 40.0, 30.0, lh);
+    var t2 = tree;
+    for i in 0..3 {
+        gui.beginFrame(640, 400);
+        gui.beginTooltipAt(anchor);
+        gui.hoverCard([ui.HoverNote { message: "warning: `x` is never read", color: ui.hex(0xE5C07B, 1.0) }], "```\nlet x = 1;\n```\n\nlocal binding");
+        gui.endTooltip();
+        gui.endFrame();
+        t2 = gui.accessTree();
+    }
+    for n in t2.nodes {
+        if n.role != window.AccessRole.Tooltip { continue; }
+        print("own card under its anchor {n.y >= anchor.y + anchor.h - 0.5}, from its left {n.x <= anchor.x + 0.5}");
+        for c in n.children {
+            for m in t2.nodes {
+                if m.id == c { print("{m.role}:\n{m.name}"); }
+            }
+        }
+    }
 }
