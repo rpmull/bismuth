@@ -4,8 +4,8 @@
 #
 #   tools/ci/bootstrap.sh OUT [VERSION]
 #
-# Stage 0 is a released bic for this host: the latest release, or
-# BISMUTH_BOOT_VERSION's, downloaded from the mesh's git and checked
+# Stage 0 is a released bic for this host: the latest release whose files
+# download (one of the last five), or BISMUTH_BOOT_VERSION's, downloaded from the mesh's git and checked
 # against that release's SHA256SUMS (BISMUTH_BOOT=path uses a bic already
 # here instead). Stage 0 builds stage 1 from compiler/, stage 1 builds
 # stage 2 and stage 2 builds stage 3, which must be byte for byte stage 2:
@@ -40,19 +40,30 @@ if [ -z "$boot" ]; then
     MINGW* | MSYS* | CYGWIN*) plat=windows-x86_64 ext=zip ;;
     *) echo "bootstrap: no bic release for $(uname -s) $(uname -m)" >&2; exit 1 ;;
   esac
-  ver=${BISMUTH_BOOT_VERSION:-}
-  if [ -z "$ver" ]; then
-    # the newest release first in the list
-    ver=$(curl -fsSL "$api?limit=1" | tr ',{' '\n\n' | sed -n 's/^"tag_name":"v\([^"]*\)".*/\1/p' | head -n1)
-    [ -n "$ver" ] || { echo "bootstrap: no releases listed at $api" >&2; exit 1; }
+  # BISMUTH_BOOT_VERSION's, or the newest of the last few releases whose
+  # files download and match: a newest release whose files the forge
+  # cannot serve yet (pmh/phosphorus#1176) falls back to the one before
+  if [ -n "${BISMUTH_BOOT_VERSION:-}" ]; then
+    vers=$BISMUTH_BOOT_VERSION
+  else
+    vers=$(curl -fsSL "$api?limit=5" | tr ',{' '\n\n' | sed -n 's/^"tag_name":"v\([^"]*\)".*/\1/p')
+    [ -n "$vers" ] || { echo "bootstrap: no releases listed at $api" >&2; exit 1; }
   fi
-  pkg=bic-$ver-$plat
-  echo "stage 0: bic $ver ($pkg.$ext)"
-  curl -fsSL -o "$work/$pkg.$ext" "$dl/v$ver/$pkg.$ext"
-  curl -fsSL -o "$work/SHA256SUMS" "$dl/v$ver/SHA256SUMS"
-  want=$(awk -v f="$pkg.$ext" '$2 == f || $2 == "*" f { print $1 }' "$work/SHA256SUMS")
-  got=$(sha256 "$work/$pkg.$ext")
-  [ -n "$want" ] && [ "$want" = "$got" ] || { echo "bootstrap: $pkg.$ext does not match SHA256SUMS" >&2; exit 1; }
+  ver=
+  for v in $vers; do
+    pkg=bic-$v-$plat
+    echo "stage 0: bic $v ($pkg.$ext)"
+    if ! curl -fsSL -o "$work/$pkg.$ext" "$dl/v$v/$pkg.$ext" || ! curl -fsSL -o "$work/SHA256SUMS" "$dl/v$v/SHA256SUMS"; then
+      echo "bootstrap: cannot download bic $v" >&2
+      continue
+    fi
+    want=$(awk -v f="$pkg.$ext" '$2 == f || $2 == "*" f { print $1 }' "$work/SHA256SUMS")
+    got=$(sha256 "$work/$pkg.$ext")
+    [ -n "$want" ] && [ "$want" = "$got" ] || { echo "bootstrap: $pkg.$ext does not match SHA256SUMS" >&2; exit 1; }
+    ver=$v
+    break
+  done
+  [ -n "$ver" ] || { echo "bootstrap: no release's bic downloads: $(echo $vers)" >&2; exit 1; }
   if [ "$ext" = zip ]; then
     (cd "$work" && python3 -m zipfile -e "$pkg.$ext" .)
     boot=$work/$pkg/bic.exe
