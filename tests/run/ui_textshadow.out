@@ -1,0 +1,14 @@
+default: textShadow alpha 0, offset 1.0,1.0, blur 0.0
+off: 8 vertices, 8 white
+hard: 16 vertices, 8 shadow, 8 white
+shadow first: true, last is text: true
+shadow's offset from its glyph: 1.0,1.0
+pixels: off red 0 white 20; on red true white true
+half-alpha text: shadow alpha 128; invisible text: 12 vertices
+half-alpha shadow under half-alpha text: 64
+soft: 40 vertices, copies alpha 58, 36 faint
+zero offset: 4 vertices
+drawTextIn: true shadow, true text
+widgets: shadow glyphs 9, text glyphs 9
+pushTheme: shadow glyphs 2, text glyphs 4
+at scale 2: offset 2.0,2.0, blur 3.0

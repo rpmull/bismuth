@@ -17,6 +17,7 @@ import lexpr;
 import lcall;
 import ldebug;
 import lvirt;
+import lserde;
 
 // ---------------------------------------------------------------- frames
 
@@ -89,7 +90,10 @@ fn runActions(ref lower.Lower L, view lower.Lframe f) {
     var j = f.aPtr.len() - 1;
     while j >= 0 {
         if f.aDefer[j] >= 0 {
+            // cleanup runs to its end: no unwind checks in it
+            L.fs.noUnwind += 1;
             stmt(ref L, f.aDefer[j]);
+            L.fs.noUnwind -= 1;
         } else if !movedBefore(ref L, f.aPtr[j]) {
             lexpr.dropAt(ref L, f.aPtr[j], f.aType[j]);
         }
@@ -305,6 +309,8 @@ fn genFunc(ref lower.Lower L, int fi) {
     fs.ctx = L.c.fiCtx[fi];
     fs.ret = fret;
     fs.inst = fi;
+    // an unsafe body keeps its invariants by hand: it gets no unwind checks
+    fs.unwind = fl & ast.FN_UNSAFE == 0 && L.c.tr.kind[L.c.fiBody[fi]] != ast.N_UNSAFE;
     ref L.enterFn(fs);
     L.m.funcs[f].pos = ldebug.irPos(ref L, fd);
     L.fs.pos = L.m.funcs[f].pos;
@@ -340,6 +346,8 @@ fn genFunc(ref lower.Lower L, int fi) {
         let at = L.c.tr.kid2(fd, a);
         if L.c.tr.s[at] == "inline" { L.m.funcs[f].inlineHint = true; }
         if L.c.tr.s[at] == "noinline" { L.m.funcs[f].noInline = true; }
+        if L.c.tr.s[at] == "unwinds" { ref L.unwindRoots.put(name, 1); }
+        if L.c.tr.s[at] == "nounwind" { ref L.unwindOpaque.put(name, 1); }
         a += 1;
     }
 }
@@ -562,8 +570,7 @@ fn letStmt(ref lower.Lower L, int v) {
     let s = L.c.nSym[v];
     let slot = localSlot(ref L, s);
     if x < 0 {
-        let sz = ref L.sizeOf(L.c.syType[s]);
-        ref L.memzero(slot, sz);
+        zeroInit(ref L, slot, L.c.syType[s]);
         addDrop(ref L, slot, L.c.syType[s]);
         return;
     }
@@ -662,7 +669,9 @@ fn exprStmt(ref lower.Lower L, int e) {
         return;
     }
     if k == ast.N_UNSAFE {
+        L.fs.noUnwind += 1;
         blockInto(ref L, L.c.tr.a[e], -1);
+        L.fs.noUnwind -= 1;
         return;
     }
     if k == ast.N_SPAWN {
@@ -1063,11 +1072,122 @@ fn nullHas(ref lower.Lower L, int p, int t) : int {
 // nullMarkSome records that the nullable at p, whose value was just
 // stored, holds it.
 fn nullMarkSome(ref lower.Lower L, int p, int t) {
+    if L.c.strNullable(t) {
+        // a present str? needs a non-null data pointer; a str from zeroed
+        // memory that unsafe code made (mem.allocZeroed, mem.take) is ""
+        let d = ref L.load(ir.PTR, p);
+        let z = ref L.iconst(ir.PTR, 0);
+        let isZ = icmp(ref L, ir.PRED_EQ, d, z);
+        let e = ref L.globalAddr(ref L.strData(""));
+        ref L.store(p, ref L.emit3(ir.OP_SELECT, ir.PTR, isZ, e, d));
+        return;
+    }
     if L.c.nicheNullable(t) { return; }
     let off = nullableHasOff(ref L, t);
     let fp = ref L.ptrAdd(p, off);
     let one = ref L.iconst(ir.I1, 1);
     ref L.store(fp, one);
+}
+
+// zeroInit gives the t at p the value of a declaration without an
+// initializer: all zero bytes, but every str in it (in fields, tuples,
+// arrays and an enum's first variant, not behind a T?) is "", pointing at
+// the empty literal. A live str never has a null data pointer, so str? is
+// one str with null as the all-zero value (checker.nicheNullable).
+fn zeroInit(ref lower.Lower L, int p, int t) {
+    let s = ref L.sizeOf(t);
+    ref L.memzero(p, s);
+    if hasInlineStr(ref L, t, 0) { emptyStrs(ref L, p, t); }
+}
+
+// hasInlineStr reports whether a t holds a str in its own bytes.
+fn hasInlineStr(ref lower.Lower L, int t, int depth) : bool {
+    if t < 0 || depth > 64 { return false; }
+    if t == types.K_STR { return true; }
+    let k = L.c.ty.kind[t];
+    if k == types.T_RANGED || k == types.T_DISTINCT || k == types.T_ARRAY { return hasInlineStr(ref L, L.c.ty.elem[t], depth + 1); }
+    if k == types.T_TUPLE {
+        let es = L.c.ty.listOf(t);
+        for e in es { if hasInlineStr(ref L, e, depth + 1) { return true; } }
+        return false;
+    }
+    if k == types.T_STRUCT {
+        ref L.c.resolveStruct(t);
+        let fs = L.c.ty.structFields(t);
+        for f in fs { if hasInlineStr(ref L, L.c.ty.fType[f], depth + 1) { return true; } }
+        return false;
+    }
+    if k == types.T_ENUM {
+        let vr = firstVariant(ref L, t);
+        if vr < 0 { return false; }
+        let fs = L.c.ty.vFields[vr];
+        for f in fs { if hasInlineStr(ref L, L.c.ty.fType[f], depth + 1) { return true; } }
+    }
+    false
+}
+
+// firstVariant is the variant of a payload enum whose tag is 0, which
+// zeroed memory holds, or -1.
+fn firstVariant(ref lower.Lower L, int t) : int {
+    ref L.c.resolveEnum(t);
+    if !L.c.ty.hasPayload(t) { return -1; }
+    let vs = L.c.ty.enumVariants(t);
+    for vr in vs { if L.c.ty.vIndex[vr] == 0 { return vr; } }
+    -1
+}
+
+// emptyStrs points every str inline in the zeroed t at p at "".
+fn emptyStrs(ref lower.Lower L, int p, int t) {
+    if !hasInlineStr(ref L, t, 0) { return; }
+    if t == types.K_STR {
+        ref L.store(p, ref L.globalAddr(ref L.strData("")));
+        return;
+    }
+    let k = L.c.ty.kind[t];
+    if k == types.T_RANGED || k == types.T_DISTINCT {
+        emptyStrs(ref L, p, L.c.ty.elem[t]);
+    } else if k == types.T_TUPLE {
+        var i = 0;
+        let es = L.c.ty.listOf(t);
+        for e in es {
+            let off = ref L.tupleOffset(t, i);
+            emptyStrs(ref L, ref L.ptrAdd(p, off), e);
+            i += 1;
+        }
+    } else if k == types.T_STRUCT {
+        let fs = L.c.ty.structFields(t);
+        for f in fs {
+            let off = ref L.fieldOffset(t, f);
+            emptyStrs(ref L, ref L.ptrAdd(p, off), L.c.ty.fType[f]);
+        }
+    } else if k == types.T_ENUM {
+        let vr = firstVariant(ref L, t);
+        let fs = L.c.ty.vFields[vr];
+        var i = 0;
+        for f in fs {
+            let off = ref L.variantFieldOffset(vr, i);
+            emptyStrs(ref L, ref L.ptrAdd(p, off), L.c.ty.fType[f]);
+            i += 1;
+        }
+    } else if k == types.T_ARRAY {
+        let el = L.c.ty.elem[t];
+        let n = L.c.ty.n[t];
+        let es = ref L.sizeOf(el);
+        if n <= 8 {
+            var i = 0;
+            while i < n {
+                emptyStrs(ref L, ref L.ptrAdd(p, i * es), el);
+                i += 1;
+            }
+            return;
+        }
+        let iv = lserde.countStart(ref L, ref L.i64(n));
+        let head = L.out1;
+        let i = ref L.load(ir.I64, iv);
+        let off = ref L.emit2(ir.OP_MUL, ir.I64, i, ref L.i64(es));
+        emptyStrs(ref L, ref L.emit2(ir.OP_PTRADD, ir.PTR, p, off), el);
+        lserde.countEnd(ref L, iv, i, head);
+    }
 }
 
 // ---------------------------------------------------------------- parallel for
@@ -1471,8 +1591,7 @@ fn reduceIdentity(ref lower.Lower L, int r, int acc, int init) {
             ref L.store(acc, z);
             return;
         }
-        let s = ref L.sizeOf(t);
-        ref L.memzero(acc, s);
+        zeroInit(ref L, acc, t);
         return;
     }
     if op == "*" {

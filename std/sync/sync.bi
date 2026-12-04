@@ -3,13 +3,15 @@
 // Semaphore, RwLock, Watch, Broadcast, CancelToken, WaitGroup and Barrier.
 //
 // Each is a handle: copies (clone) share the same object. Every wait parks
-// a task (or blocks a thread outside one), and waits that can end early
-// return false or null when the waiting task is cancelled or the wait
-// times out.
+// a task (or blocks a thread outside one). A cancelled task unwinds at a
+// wait it would block in (running its defers and drops), except the locks
+// (RwLock) and Barrier, which wait on; a wait with a timeout returns false
+// or null when it times out.
 
 // wait parks the caller on q until woken, deadline (0: none) or, when
-// cancellable, cancellation. lock is held on entry and released, and not
-// held on return. Returns the core.WAKE_ reason.
+// cancellable, cancellation, which starts unwinding the task. lock is held
+// on entry and released, and not held on return. Returns the core.WAKE_
+// reason.
 fn wait(*int lock, *WaitQ q, int deadline, bool cancellable) : int unsafe {
     var Parker p;
     var Waiter w;
@@ -23,6 +25,7 @@ fn wait(*int lock, *WaitQ q, int deadline, bool cancellable) : int unsafe {
         spinUnlock(lock);
     }
     parkerDone(mem.addr(p));
+    if r == core.WAKE_CANCEL && cancellable { core.taskUnwind(); }
     r
 }
 
@@ -168,7 +171,7 @@ impl Notify {
         !stopped(wait(mem.addr(b[0].lock), mem.addr(b[0].q), deadline, true))
     }
 
-    // wait waits to be notified; false if the task was cancelled.
+    // wait waits to be notified (a cancelled task unwinds).
     fn wait(view self) : bool { self.waitUntil(0) }
     fn waitTimeout(view self, Duration d) : bool { self.waitUntil(deadlineOf(d)) }
 
@@ -290,6 +293,7 @@ impl Semaphore {
             if w.granted { b[0].permits += n; }
             semWakeReady(b);
             spinUnlock(mem.addr(b[0].lock));
+            if r == core.WAKE_CANCEL { core.taskUnwind(); }
             return false;
         }
         if w.granted {
@@ -301,7 +305,7 @@ impl Semaphore {
     }
 
     // acquire takes n permits, waiting for them; false if the semaphore
-    // was closed or the task cancelled.
+    // was closed. A cancelled task that would wait unwinds, taking none.
     fn acquire(view self, int n = 1) : bool { self.acquireUntil(n, 0, true) }
     fn acquireTimeout(view self, int n, Duration d) : bool { self.acquireUntil(n, deadlineOf(d), true) }
     fn tryAcquire(view self, int n = 1) : bool { self.acquireUntil(n, 0, false) }
@@ -318,8 +322,8 @@ impl Semaphore {
     // could be had.
     fn with(view self, fn() f) : bool {
         if !self.acquire(1) { return false; }
+        defer self.release(1);
         f();
-        self.release(1);
         true
     }
 
@@ -563,7 +567,7 @@ impl<T> Watcher<T> {
 
     // changed waits until the value differs from the one last seen (or
     // returns at once if it already does) and marks it seen; false when
-    // the watch closed or the task was cancelled.
+    // the watch closed (a cancelled task unwinds).
     fn changed(ref self) : bool { ref self.changedUntil(0) }
     fn changedTimeout(ref self, Duration d) : bool { ref self.changedUntil(deadlineOf(d)) }
 
@@ -698,8 +702,8 @@ impl<T> Subscriber<T> {
         }
     }
 
-    // recv waits for the next value; null once closed and caught up (or
-    // when the task is cancelled).
+    // recv waits for the next value; null once closed and caught up (a
+    // cancelled task unwinds).
     fn recv(ref self) : T? { ref self.recvUntil(0, true) }
     fn recvTimeout(ref self, Duration d) : T? { ref self.recvUntil(deadlineOf(d), true) }
     fn tryRecv(ref self) : T? { ref self.recvUntil(0, false) }
@@ -796,8 +800,8 @@ impl CancelToken {
         }
     }
 
-    // cancelled waits until the token is cancelled; false if the waiting
-    // task was cancelled first.
+    // cancelled waits until the token is cancelled (true; a waiting task
+    // that is cancelled first unwinds).
     async fn cancelled(view self) : bool { self.waitUntil(0) }
 
     // cancelledTimeout is cancelled giving up after d (false then).
@@ -878,7 +882,8 @@ impl WaitGroup {
         }
     }
 
-    // wait waits until the count is back to zero; false if cancelled.
+    // wait waits until the count is back to zero (a cancelled task
+    // unwinds).
     fn wait(view self) : bool { self.waitUntil(0) }
     fn waitTimeout(view self, Duration d) : bool { self.waitUntil(deadlineOf(d)) }
 

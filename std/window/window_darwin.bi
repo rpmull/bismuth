@@ -221,6 +221,18 @@ fn sysPump(*State s) unsafe {
     objc.poolPop(pool);
 }
 
+// sysWait: nextEventMatchingMask until [NSDate dateWithTimeIntervalSinceNow:]
+// without dequeuing it, so the next pump reads it as usual
+fn sysWait(*State s, int ms) unsafe {
+    let pool = objc.poolPush();
+    let next = objc.send<extern c fn(*u8, *u8, u64, *u8, *u8, i8) : *u8>();
+    let since = objc.send<extern c fn(*u8, *u8, f64) : *u8>();
+    let until = since(objc.cls("NSDate"), objc.sel("dateWithTimeIntervalSinceNow:"), f64(ms) / 1000.0);
+    next(s[0].sys.app, objc.sel("nextEventMatchingMask:untilDate:inMode:dequeue:"), 18446744073709551615, until,
+        s[0].sys.runLoopMode, 0);
+    objc.poolPop(pool);
+}
+
 // sysSetBorderColor: a macOS window's frame has no border colour to set.
 fn sysSetBorderColor(*State s, BorderColor c) : bool { false }
 

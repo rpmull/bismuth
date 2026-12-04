@@ -88,7 +88,7 @@ struct ModeInfo {
     u32 infoType = 0;
     u32 id = 0;
     Luid adapter = Luid {};
-    [6]u64 data = [0, 0, 0, 0, 0, 0];
+    [6]u64 data = [0; 6];
 
     fn isSource(view self) : bool { int(self.infoType) == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE }
 

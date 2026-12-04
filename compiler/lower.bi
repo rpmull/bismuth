@@ -34,6 +34,7 @@ import lstmt;
 import lserde;
 import lvirt;
 import ldebug;
+import lunwind;
 
 // frame kinds
 const FR_FN = 0;
@@ -104,13 +105,18 @@ struct Lfn {
     // slot dies at the move instead of at the end of its scope (#507)
     List<int> movedP;
     List<int> movedB;
+    // unwind: calls get the check that unwinds a cancelled task (lunwind):
+    // a function whose body is not unsafe; noUnwind > 0 inside unsafe
+    // blocks and cleanup code, which get none
+    bool unwind;
+    int noUnwind;
 }
 
 fn newLfn(int fnIdx, int b, int allocaAt) : Lfn {
     Lfn {
         fi: fnIdx, b: b, ctx: -1, ret: types.K_VOID, sret: -1, env: -1, frames: List<Lframe>(), locals: util.IntMap.new(), bind: util.IntMap.new(),
         allocaAt: allocaAt, inst: -1, isMain: false, pos: 0, orphan: List<bool>(), tail: -1,
-        movedP: List<int>(), movedB: List<int>(),
+        movedP: List<int>(), movedB: List<int>(), unwind: false, noUnwind: 0,
     }
 }
 
@@ -197,6 +203,19 @@ struct Lower {
     bool hfaOk;
     bool ecFloat0;
     bool ecFloat1;
+
+    // the unwind checks (lunwind.after): each one's function, block, call,
+    // slow block and four values (address, load, zero, compare)
+    List<int> ucF = List<int>();
+    List<int> ucB = List<int>();
+    List<int> ucCall = List<int>();
+    List<int> ucSlow = List<int>();
+    List<int> ucVals = List<int>();
+    // functions marked @unwinds (std's taskUnwind) and @nounwind
+    util.StrMap unwindRoots = util.StrMap.new();
+    util.StrMap unwindOpaque = util.StrMap.new();
+    int unwindEnterFi = -1;
+    int unwindLeaveFi = -1;
 }
 
 // newLower takes the checker over (c is left empty); callers take it
@@ -1031,6 +1050,7 @@ impl Lower {
             ref self.genEntry(mainFi);
         }
         ref self.drainQueues();
+        lunwind.prune(ref self);
         ref self.markThreadedIfExported();
         for l in self.c.links { ref self.m.libs.push(l); }
     }

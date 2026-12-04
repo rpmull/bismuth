@@ -275,9 +275,8 @@ fn aesRounds(*u64 q, *u64 sk, int rounds) unsafe {
 
 // aesSubWord applies the S-box to the four bytes of x.
 fn aesSubWord(u32 x) : u32 unsafe {
-    var [8]u64 st;
+    var [8]u64 st = [0; 8];
     let q = mem.cast<u64>(mem.addr(st));
-    for i in 0..8 { q[i] = 0; }
     q[0] = u64(x);
     aesOrtho(q);
     aesSbox(q);

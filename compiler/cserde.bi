@@ -553,7 +553,7 @@ fn checkSerdeType(ref checker.Checker c, int t, int rw, bool dec, int p, ref uti
         return;
     }
     if k == types.T_NULLABLE {
-        if c.nicheNullable(t) {
+        if c.ptrNullable(t) {
             ref c.errf(p, "{c.typeStr(t)} cannot be serialized");
             return;
         }

@@ -98,6 +98,32 @@ impl State {
         i.clicked
     }
 
+    // radioButton is one choice of several (ImGui's RadioButton): a round
+    // box, filled while active; true when clicked.
+    fn radioButton(ref self, view str label, bool active) : bool {
+        let id = self.id(label);
+        let text = shown(label);
+        let t = self.theme;
+        let fh = self.frameH();
+        let tw = text.isEmpty() ? 0.0 : (ref self.textW(text)) + t.padX;
+        let r = ref self.place(fh + tw, fh);
+        let i = ref self.behave(id, r);
+        let an = ref self.accessItem(id, window.AccessRole.CheckBox, text, r);
+        if an >= 0 {
+            self.anodes[an].checked = active;
+            self.anodes[an].actions = [window.AccessAction.Press];
+        }
+        if self.visible(r) {
+            let c = vec2(r.x + fh * 0.5, r.y + fh * 0.5);
+            let radius = fh * 0.5 - 0.5;
+            ref self.fillCircle(c, radius, i.held && i.hovered ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg));
+            if t.frameBorderSize > 0.0 { ref self.strokeCircle(c, radius, t.frameBorder, t.frameBorderSize); }
+            if active { ref self.fillCircle(c, max(radius - (fh * 0.25).floor(), 1.0), t.check); }
+            if !text.isEmpty() { ref self.drawText(r.x + fh + t.padX, r.y + t.padY, text, t.text); }
+        }
+        i.clicked
+    }
+
     // ---------------------------------------------------------------- images
 
     // image places a w x h item showing texture (see drawImage), with a

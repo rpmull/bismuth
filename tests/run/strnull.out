@@ -1,0 +1,28 @@
+sizes: str 24 str? 24 Label? 24 Person 56 (str, str?) 48
+a null true, e null false, h null false
+null empty greeting other bye
+len via ?.: -1 0 2
+??: [dflt] [] [hi]
+format: null "" hi "hi"
+narrowed: NOW SET 7
+cleared: true
+eq: true true false false true true
+built: false hello false false false 0
+find: none longer
+bare: note null true, label [], pair.1 null true, words ["", "", ""]
+zeroed str wraps present: true true empty
+tag Tag.Named("") present true
+cstr of a zeroed str is not null: true
+kept after wipe: true []
+allocZeroed str wraps present: true []
+ann: a null false
+bob: (none) null true
+cy:  null false
+people [Person { name: "ann", nick: "a", age: 0 }, Person { name: "bob", nick: null, age: 0 }, Person { name: "cy", nick: "", age: 0 }]
+list ["one", null, "", "two", null] nulls 2 copy eq true popped null
+map get a alpha n null e  missing null
+nullable keys: 1 2 3 len 3
+json [{"name":"ann","nick":"a","age":0},{"name":"bob","nick":null,"age":0},{"name":"cy","nick":"","age":0}]
+json round trip equal true, nulls 1
+missing nick is null true
+wire round trip equal true

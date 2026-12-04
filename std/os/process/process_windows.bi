@@ -17,6 +17,9 @@
 @link("kernel32") extern c fn GetEnvironmentStringsW() : *u16;
 @link("kernel32") extern c fn FreeEnvironmentStringsW(*u16 block) : i32;
 @link("kernel32") extern c fn GetFileAttributesW(*u16 name) : u32;
+@link("kernel32") extern c fn GetEnvironmentVariableW(*u16 name, *u16 buf, u32 size) : u32;
+
+const FILE_ATTRIBUTE_DIRECTORY = 16;
 @link("kernel32") extern c fn MultiByteToWideChar(u32 cp, u32 flags, *u8 src, i32 n, *u16 dst, i32 cap) : i32;
 @link("kernel32") extern c fn WideCharToMultiByte(u32 cp, u32 flags, *u16 src, i32 n, *u8 dst, i32 cap, *u8 deflt, *i32 used) : i32;
 @link("kernel32") extern c fn InitializeProcThreadAttributeList(*u8 list, u32 count, u32 flags, *u64 size) : i32;
@@ -139,6 +142,65 @@ fn commandLine(view List<str> argv) : str {
         unsafe { quoteArg(ref b, a); }
     }
     ref b.take()
+}
+
+// envVar is this process's environment variable name, or null.
+fn envVar(view str name) : str? unsafe {
+    let n = wide(name);
+    defer mem.free(n);
+    let size = GetEnvironmentVariableW(n, mem.null<u16>(), 0);
+    if size == 0 { return null; }
+    let buf = mem.alloc<u16>(int(size));
+    defer mem.free(buf);
+    let got = GetEnvironmentVariableW(n, buf, size);
+    if got == 0 || got >= size { return null; }
+    narrow(buf, int(got))
+}
+
+// isFile reports whether path names a file (not a directory).
+fn isFile(view str path) : bool unsafe {
+    let w = wide(path);
+    defer mem.free(w);
+    let a = GetFileAttributesW(w);
+    a != u32.wrap(-1) && (a & FILE_ATTRIBUTE_DIRECTORY) == 0
+}
+
+// lookPath finds a program named without a path as Go's exec.LookPath
+// does on Windows: in the child's PATH (opts.env's, else this process's),
+// as name.com, then name.exe, or as given when it already ends in .com or
+// .exe. CreateProcess's own search (a null application name) looks in
+// this program's folder, the current folder and System32 before PATH,
+// and only in this process's PATH, so a CI step whose PATH put Git's bin
+// first still got System32's bash.exe, the WSL launcher (#650). null
+// leaves the search to CreateProcess: a name with a path, or one no PATH
+// entry holds (System32's programs still start when PATH lacks them).
+fn lookPath(view str name, view Options opts) : str? unsafe {
+    if name.isEmpty() || name.contains("/") || name.contains("\\") || name.contains(":") { return null; }
+    var str? search = null;
+    if !opts.clearEnv { search = envVar("PATH"); }
+    for e in opts.env {
+        if e.name.toUpper() == "PATH" { search = e.value; }
+    }
+    if search == null { return null; }
+    let lower = name.toLower();
+    var List<str> names = [];
+    if lower.endsWith(".exe") || lower.endsWith(".com") {
+        ref names.push(name);
+    } else {
+        ref names.push("{name}.com");
+        ref names.push("{name}.exe");
+    }
+    for entry in search.split(";") {
+        var dir = entry.trim();
+        if dir.len() >= 2 && dir.startsWith("\"") && dir.endsWith("\"") { dir = dir.sub(1, dir.len() - 1); }
+        if dir.isEmpty() { continue; }
+        let sep = dir.endsWith("\\") || dir.endsWith("/") ? "" : "\\";
+        for n in names {
+            let cand = "{dir}{sep}{n}";
+            if isFile(cand) { return cand; }
+        }
+    }
+    null
 }
 
 fn upperName(view str entry) : str {
@@ -271,12 +333,7 @@ fn spawnWith(view List<str> argv, view Options opts, ref Proc c, ref [3]int hs) 
 
     // STARTUPINFOEXW: STARTUPINFOW (104 bytes; dwFlags at 60, the std
     // handles at 80, 88, 96) then the attribute list
-    var [14]int si;
-    var k = 0;
-    while k < 14 {
-        si[k] = 0;
-        k += 1;
-    }
+    var si = [0; 14];
     let sip = mem.cast<u8>(mem.addr(si));
     mem.cast<u32>(mem.offset(sip, 60))[0] = STARTF_USESTDHANDLES;
     si[10] = hs[0];
@@ -326,10 +383,13 @@ fn spawnWith(view List<str> argv, view Options opts, ref Proc c, ref [3]int hs) 
     defer mem.free(cwd);
     let env = envBlock(opts);
     defer mem.free(env);
+    let found = lookPath(argv[0], opts);
+    let app = found != null ? wide(found) : mem.null<u16>();
+    defer mem.free(app);
 
     // PROCESS_INFORMATION: hProcess, hThread, dwProcessId, dwThreadId
     var [3]int pi;
-    let ok = CreateProcessW(mem.null<u16>(), cmd, mem.null<u8>(), mem.null<u8>(), count > 0 ? 1 : 0, flags,
+    let ok = CreateProcessW(app, cmd, mem.null<u8>(), mem.null<u8>(), count > 0 ? 1 : 0, flags,
         mem.cast<u8>(env), cwd, sip, mem.cast<u8>(mem.addr(pi)));
     if ok == 0 {
         let e = GetLastError();

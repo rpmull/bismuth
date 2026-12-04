@@ -76,14 +76,59 @@ impl int {
 
 // ---------------------------------------------------------------- floats
 
+// Rounding without libm: x86-64's baseline (SSE2) has no roundss/roundsd,
+// so floor, ceil, round, trunc and roundEven are computed here. For
+// 0 <= a < 2^23 (f32) or 2^52 (f64), (a + 2^k) - 2^k is a rounded to the
+// nearest integer, halves to even (the default rounding mode); the rest
+// steps by one and restores the sign (so -0.3 floors to -1.0 and truncs to
+// -0.0). Values past that, infinities and NaNs are already integral or
+// stay as they are. Bit for bit what C's floor/ceil/round/trunc/rint give.
+fn rintAbs32(f32 a) : f32 { (a + 8388608.0) - 8388608.0 }
+fn rintAbs64(f64 a) : f64 { (a + 4503599627370496.0) - 4503599627370496.0 }
+fn copySign32(f32 mag, f32 s) : f32 { core.bitcast<f32>(core.bitcast<u32>(mag) | (core.bitcast<u32>(s) & 0x80000000)) }
+fn copySign64(f64 mag, f64 s) : f64 { core.bitcast<f64>(core.bitcast<u64>(mag) | (core.bitcast<u64>(s) & 0x8000000000000000)) }
+
 impl f32 {
     fn abs(self) : f32 { core.fabs(self) }
     fn sqrt(self) : f32 { core.fsqrt(self) }
-    fn floor(self) : f32 { cfloorf(self) }
-    fn ceil(self) : f32 { cceilf(self) }
-    fn round(self) : f32 { croundf(self) }
+    fn floor(self) : f32 {
+        let a = core.fabs(self);
+        if !(a < 8388608.0) { return self; }
+        var r = rintAbs32(a);
+        if self >= 0.0 { if r > a { r -= 1.0; } } else if r < a { r += 1.0; }
+        copySign32(r, self)
+    }
+    fn ceil(self) : f32 {
+        let a = core.fabs(self);
+        if !(a < 8388608.0) { return self; }
+        var r = rintAbs32(a);
+        if self >= 0.0 { if r < a { r += 1.0; } } else if r > a { r -= 1.0; }
+        copySign32(r, self)
+    }
+    // round: halves away from zero (2.5 is 3.0, -2.5 is -3.0)
+    fn round(self) : f32 {
+        let a = core.fabs(self);
+        if !(a < 8388608.0) { return self; }
+        var r = rintAbs32(a);
+        if r > a { r -= 1.0; }
+        if a - r >= 0.5 { r += 1.0; }
+        copySign32(r, self)
+    }
+    // roundEven: halves to the even neighbour (2.5 is 2.0, 3.5 is 4.0), as
+    // C's rint and C#'s Math.Round
+    fn roundEven(self) : f32 {
+        let a = core.fabs(self);
+        if !(a < 8388608.0) { return self; }
+        copySign32(rintAbs32(a), self)
+    }
     // trunc rounds toward zero (-2.7 is -2.0), staying a float
-    fn trunc(self) : f32 { ctruncf(self) }
+    fn trunc(self) : f32 {
+        let a = core.fabs(self);
+        if !(a < 8388608.0) { return self; }
+        var r = rintAbs32(a);
+        if r > a { r -= 1.0; }
+        copySign32(r, self)
+    }
     fn pow(self, f32 e) : f32 { cpowf(self, e) }
     fn min(self, f32 o) : f32 { self < o ? self : o }
     fn max(self, f32 o) : f32 { self > o ? self : o }
@@ -98,11 +143,44 @@ impl f32 {
 impl f64 {
     fn abs(self) : f64 { core.fabs(self) }
     fn sqrt(self) : f64 { core.fsqrt(self) }
-    fn floor(self) : f64 { cfloor(self) }
-    fn ceil(self) : f64 { cceil(self) }
-    fn round(self) : f64 { cround(self) }
+    fn floor(self) : f64 {
+        let a = core.fabs(self);
+        if !(a < 4503599627370496.0) { return self; }
+        var r = rintAbs64(a);
+        if self >= 0.0 { if r > a { r -= 1.0; } } else if r < a { r += 1.0; }
+        copySign64(r, self)
+    }
+    fn ceil(self) : f64 {
+        let a = core.fabs(self);
+        if !(a < 4503599627370496.0) { return self; }
+        var r = rintAbs64(a);
+        if self >= 0.0 { if r < a { r += 1.0; } } else if r > a { r -= 1.0; }
+        copySign64(r, self)
+    }
+    // round: halves away from zero (2.5 is 3.0, -2.5 is -3.0)
+    fn round(self) : f64 {
+        let a = core.fabs(self);
+        if !(a < 4503599627370496.0) { return self; }
+        var r = rintAbs64(a);
+        if r > a { r -= 1.0; }
+        if a - r >= 0.5 { r += 1.0; }
+        copySign64(r, self)
+    }
+    // roundEven: halves to the even neighbour (2.5 is 2.0, 3.5 is 4.0), as
+    // C's rint and C#'s Math.Round
+    fn roundEven(self) : f64 {
+        let a = core.fabs(self);
+        if !(a < 4503599627370496.0) { return self; }
+        copySign64(rintAbs64(a), self)
+    }
     // trunc rounds toward zero (-2.7 is -2.0), staying a float
-    fn trunc(self) : f64 { ctrunc(self) }
+    fn trunc(self) : f64 {
+        let a = core.fabs(self);
+        if !(a < 4503599627370496.0) { return self; }
+        var r = rintAbs64(a);
+        if r > a { r -= 1.0; }
+        copySign64(r, self)
+    }
     fn pow(self, f64 e) : f64 { cpow(self, e) }
     fn min(self, f64 o) : f64 { self < o ? self : o }
     fn max(self, f64 o) : f64 { self > o ? self : o }

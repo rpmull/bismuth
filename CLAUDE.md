@@ -14,3 +14,5 @@ The language is defined in `docs/` (`spec.md`, `stdlib.md`, `tooling.md`, `compi
 - It loads into every Bismuth session: keep it dense, and move detail into `docs/`.
 
 Nothing else publishes the skill: the next release ships what `main` holds. The plugin step needs the `PLUGIN_GITHUB_TOKEN` actions secret (a GitHub token that may push to pmghartman/phosphorus-plugin); without it the release warns and leaves the plugin as it was. pmh/phosphorus's release owns that repository's README and `marketplace.json`; this one replaces only `plugins/bismuth` and its marketplace entry.
+
+Release train: yes

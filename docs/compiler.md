@@ -97,6 +97,19 @@ dispatch:
   (`List`, `Map`, `StrBuf`, `Shared` and the other `std/core` handles, whose
   all-zero value is empty or never live) or packed has no live byte and
   skips the hooks for an all-zero value.
+- **Nullables.** A `T?` is `T` and a trailing flag byte, but
+  `checker.nicheNullable` types have no flag: null is the all-zero value
+  and a nonzero first word is present (`lstmt.nullHas`). They are
+  `Shared<T>?` and `Weak<T>?` (one pointer, `ptrNullable`) and `str?` (one
+  `str`, `strNullable`, also for a distinct or ranged `str`), whose data
+  pointer is never null: literals and `strFromBytes` of no bytes point at
+  read-only text, a declaration without an initializer (and a `reduce`
+  accumulator) is zeroed by `lstmt.zeroInit`, which points every `str`
+  inline in it (fields, tuples, arrays, an enum's first variant) at `""`,
+  and wrapping a `str` into a `str?` (`nullMarkSome`) turns a null data
+  pointer that unsafe code made from zeroed memory into `""`. JSON and
+  the binary wire format read and write `str?` as before (the wire keeps
+  its flag byte); debug info describes `str?` as a `str`.
 - **Assignment** into a struct with virtual methods drops and replaces
   only the static type's part and keeps the vtable pointer, so writing a
   `Component` through a `ref Component` that holds a `Spinner` leaves a
@@ -106,6 +119,30 @@ dispatch:
 
 Bounds checks are emitted in one canonical shape (`ICmp uge i, n` → a
 no-return `panicIndex` block) so the optimizer can prove them away.
+
+### Unwinding a cancelled task (`lunwind.bi`)
+
+A cancelled task unwinds at its next wait (#382) without any unwind
+tables: std's waits call `taskUnwind` (marked `@unwinds`), which marks
+the task unwinding, and return; lowering follows each call of a Bismuth
+function or function value with a check, and when it fires the caller
+runs the cleanup of every scope it is in (the code `?` runs) and returns
+a zeroed result, so its caller checks in turn, up to the task's entry
+(`taskRun` then records that the task unwound). The check is a load of
+`rt.unwinding`, the number of tasks unwinding now, and only when that is
+not zero a call of `taskUnwindEnter`, which says whether this task is the
+one and marks it as running cleanup, so checks in its defers and drops
+(and what they call) don't fire and its waits there return at once;
+`taskUnwindLeave` ends the cleanup before the return. Functions whose
+body is `unsafe`, `unsafe` blocks, defers and glue get no checks: they run
+to their end and their caller checks. After lowering, `lunwind.prune`
+removes the checks after calls that can't leave a task unwinding: a
+function can when it calls `taskUnwind`, calls a function value or a
+virtual method, or calls a function that can, unless it is marked
+`@nounwind` (std's `taskPanicExit`, which keeps the panics no-return).
+Building bic, about 3.5% of the checks remain (about 3,000, mostly after
+closure calls); a `never` function that can unwind loses its no-return
+mark, since it returns out of its checks.
 
 ## IR (`compiler/mir`)
 
@@ -274,6 +311,15 @@ Passes that matter most for library-heavy code:
   otherwise the preheader tests it at run time and takes the scalar loop
   when lists overlap that way. Lanes compute what the scalar code did,
   so results are bit-identical (matmul: 270 → 154 ms).
+- **Loop addresses** (`loops.hoistAddresses`, after the vectorizers, at
+  `-O2`, `-O3` and `-Os`). An address `p + ((a + j) << k)` (or
+  `* k`, or unscaled) in a loop, with `p` and `a` invariant and `j` not,
+  becomes `(p + (a << k)) + (j << k)` with the first sum computed once in
+  the preheader, so `c[i * n + j]` in a loop over `j` is one register
+  plus a scaled index in the addressing mode instead of an `lea` per
+  access. A constant `a` is left to the displacement. Integers wrap, so
+  this is exact. matmul's inner loop became gcc's instruction for
+  instruction (about 22% fewer cycles on an x86-64 laptop).
 - **Virtual calls** with at most six structs behind the receiver compare
   the vtable pointer with theirs and call each method directly (see
   [Inheritance](#inheritance-and-virtual-methods-cvirtbi-lvirtbi)):
@@ -529,6 +575,36 @@ The optimizer also has type-based alias analysis behind
 guarantees that memory is never reread with a different scalar class
 outside `unsafe` punning.
 
+### bic's own heap
+
+The released bic is built with `--allocator=bismuth` (`tools/ci/package.sh`):
+std's `BismuthAllocator`, a heap per thread with no lock or atomic
+operation on the common path, builds bic about a fifth faster than the
+C library's heap. bic's optimizer
+stages and backend batches run on every core (`parallel for`), and the
+main thread frees what the workers made, so after each of them
+`compiler/memtrim_*.bi` gives the freed memory back: glibc's
+`malloc_trim`, and `BismuthAllocator.trim()`, which takes the blocks the
+main thread freed back into the waiting workers' pages and gives back the
+system pages of mostly free ones. The main thread also trims its own heap
+as it frees (#203): before that, the checker's and the optimizer's
+structures, freed on the main thread, left its pages three quarters free
+and committed, and bic peaked a sixth higher with `BismuthAllocator` than
+with the C library's heap.
+
+bic building `compiler/driver.bi` (default profile), x86-64 Windows,
+14 threads, three runs each, median (the wall times vary with the load of
+a shared machine):
+
+| bic's heap | wall | peak working set | page faults |
+|---|---|---|---|
+| C runtime's `malloc` | 24.7 s | 674 MB | 0.56 M |
+| `BismuthAllocator`, before #203 | 18.5 s | 777 MB | 0.79 M |
+| `BismuthAllocator` | 17.2 s | 649 MB | 1.22 M |
+
+The extra page faults are pages shrunk while mostly free and touched
+again when their blocks are reused.
+
 ## Optimization levels and build profiles
 
 ### Decision
@@ -774,14 +850,27 @@ Not implemented yet:
   after 10 s idle), one socket poller per process, and a monitor thread that
   hands off work queued behind a task blocking its thread and, while tasks
   wait for sockets and no worker is in the poller, polls them itself every
-  100 us. Tasks are not preempted: loops that may find their input ready
+  100 us (backing off to 1 ms while those polls find nothing). While no
+  task runs, the monitor sleeps until one does or a timer it must fire is
+  due, so an idle program does not wake the CPU on its own; outside a task
+  `sleep` waits in one-second slices. Tasks are not preempted: loops that
+  may find their input ready
   every time (the ssh reader, the SFTP server) call `core.yieldIfLong()`
   per message, which yields once the task has run 2 ms. `parallel for`
   runs on a pool of its own (`Pool` in `std/core/task.bi`, as many threads
   as the scheduler has workers), not on the scheduler's workers, with the
-  thread that reached it taking jobs too. Cancellation is cooperative: blocking std
-  operations (sleep, channels, locks, sockets) check it and wake for it.
-  The IR interpreter (`--interp`) does not run tasks.
+  thread that reached it taking jobs too. A `parallel for` of n jobs wakes
+  at most n - 1 pool threads (one ticket each; a thread that claims no job
+  goes back to sleep and is not waited for), and a thread that ran a job
+  looks for the next one for 50 us, yielding, before it sleeps, so a run
+  of small `parallel for`s close together (a frame's passes) does not wait
+  for threads to wake each time. Cancellation is cooperative: blocking std
+  operations (sleep, channels, std.sync, sockets) check it and wake for it,
+  and all but sockets then unwind the task (see Lowering).
+  The IR interpreter (`--interp`) does not run tasks; it runs
+  `cpuDispatch`'s invocations (std's `cpuCoStart`, `cpuCoResume`,
+  `cpuCoYield` and `cpuCoFinish`, whose bodies use tasks) as coroutines of
+  its own, each a stack of frames it suspends at `cpuCoYield`.
 
 Design decisions taken where the spec was open:
 

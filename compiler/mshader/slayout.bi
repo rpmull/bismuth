@@ -130,8 +130,9 @@ fn formatOf(view sir.Sh s, int t) : int {
 fn sizeAlignStd(view sir.Sh s, int t, bool std140, ref int align) : int {
     let k = s.tKind[t];
     if k == sir.TK_SCALAR {
-        align = 4;
-        return 4;
+        let n = sir.scBits(s.tSc[t]) / 8;
+        align = n;
+        return n;
     }
     if k == sir.TK_VECTOR {
         let n = s.tN[t];
@@ -162,7 +163,7 @@ fn sizeAlignStd(view sir.Sh s, int t, bool std140, ref int align) : int {
         return stride * s.tN[t];
     }
     if k == sir.TK_STRUCT {
-        var a = 4;
+        var a = std140 ? 4 : 1;
         for f in s.tFields[t] {
             var fa = 0;
             sizeAlignStd(s, s.fdType[f], std140, ref fa);
@@ -189,6 +190,9 @@ fn checkBlockLayout(view sir.Sh s, int st, bool uniform) : str {
         let k = s.tKind[ft];
         if k == sir.TK_SCALAR {
             if s.tSc[ft] == sir.BOOL { return "field {fname}: bool has no fixed size on the GPU; use u32 in {what}"; }
+            if uniform && sir.scBits(s.tSc[ft]) < 32 {
+                return "field {fname}: {s.typeStr(ft)} can't be in {what} (it takes a device feature few have); pack it into a u32, or read it from a storage buffer";
+            }
         } else if k == sir.TK_VECTOR {
             if s.tSc[ft] == sir.BOOL { return "field {fname}: bool vectors can't be in {what}"; }
         } else if k == sir.TK_MATRIX {

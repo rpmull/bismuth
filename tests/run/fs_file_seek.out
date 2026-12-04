@@ -1,0 +1,5 @@
+start 0
+seek 600
+read 4: [88, 89, 90, 91], now at 604
+back at the start: [0, 1]
+patched 9 9 9 12, size 1000

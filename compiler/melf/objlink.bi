@@ -671,9 +671,9 @@ fn stub(ref Linker l, ref elf.Program p, view str sym) : str {
 fn isLibgcc(view str s) : bool {
     if s.startsWith("__aarch64_") { return true; }
     for h in ["__divti3", "__udivti3", "__modti3", "__umodti3", "__udivmodti4", "__muloti4", "__multi3", "__popcountdi2",
-            "__popcountsi2", "__clzdi2", "__ctzdi2", "__ashlti3", "__ashrti3", "__lshrti3", "__fixunsdfti", "__fixdfti",
-            "__floattidf", "__floatuntidf", "__extendhfsf2", "__truncsfhf2", "__addtf3", "__multf3", "__divtf3", "__subtf3",
-            "__extenddftf2", "__trunctfdf2", "__fixtfsi", "__floatsitf", "__cpu_indicator_init", "__cpu_model"] {
+        "__popcountsi2", "__clzdi2", "__ctzdi2", "__ashlti3", "__ashrti3", "__lshrti3", "__fixunsdfti", "__fixdfti",
+        "__floattidf", "__floatuntidf", "__extendhfsf2", "__truncsfhf2", "__addtf3", "__multf3", "__divtf3", "__subtf3",
+        "__extenddftf2", "__trunctfdf2", "__fixtfsi", "__floatsitf", "__cpu_indicator_init", "__cpu_model"] {
         if s == h { return true; }
     }
     false

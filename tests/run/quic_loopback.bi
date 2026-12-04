@@ -34,7 +34,7 @@ fn brief(view quic.QuicError e) : str { e.message() }
 async fn echoStreams(quic.Connection c) : int ! quic.QuicError {
     var n = 0;
     loop {
-        let s = match await c.acceptStream(10.s) {
+        let s = match await c.acceptStream(60.s) {
             Ok(s) => s,
             Err(e) => { return n; },
         };
@@ -66,7 +66,7 @@ async fn echoDatagrams(quic.Connection c) : void ! quic.QuicError {
 }
 
 async fn echo(view quic.Connection c, view List<u8> data) : List<u8> ! quic.QuicError {
-    let s = await c.openStream(10.s)?;
+    let s = await c.openStream(60.s)?;
     await s.writeAll(data)?;
     await s.finish()?;
     await s.readAll()
@@ -148,12 +148,17 @@ async fn keyServer(quic.Endpoint ep) : str ! quic.QuicError {
     "server: {n} streams echoed, key updates {c.stats().keyUpdates}"
 }
 
+// idleServer times its connection's idle timeout: 300 ms, or three probe
+// timeouts when those are longer (RFC 9000 10.1), as one slow RTT sample
+// on a loaded machine makes them (a first sample of s gives 9 s + 75 ms),
+// so the wait has room for that and the check allows it.
 async fn idleServer(quic.Endpoint ep) : str ! quic.QuicError {
     let c = await ep.accept(10.s)?;
     let t0 = core.nowNanos();
-    let e = await c.closed(10.s)?;
+    let e = await c.closed(30.s)?;
     let ms = (core.nowNanos() - t0) / 1000000;
-    "server: {e.message()} after {ms >= 250 && ms < 3000 ? "about 300 ms" : "{ms} ms"}"
+    let limit = max(c.stats().idleTimeout.nanos / 1000000, 300);
+    "server: {e.message()} after {ms >= 250 && ms < limit + 2700 ? "about 300 ms" : "{ms} ms (idle timeout {limit} ms)"}"
 }
 
 async fn failServer(quic.Endpoint ep) : str {
@@ -301,7 +306,9 @@ fn main() : void ! quic.QuicError unsafe {
     var idleClient = client;
     idleClient.transport.idleTimeout = 300.ms;
     let c6 = await quic.connect("127.0.0.1:{ep5.port()}", idleClient)?;
-    let e6 = await c6.closed(5.s)?;
+    // the idle timeout is at least three probe timeouts, which a loaded
+    // machine's RTT samples can stretch past 5 s: room for that
+    let e6 = await c6.closed(30.s)?;
     print("client: {e6.message()}");
     print((await is).or("server failed"));
 
@@ -363,11 +370,17 @@ fn main() : void ! quic.QuicError unsafe {
     print(await fs);
 
     print("== through a relay that drops every 11th datagram and reorders");
-    let ep9 = quic.listen("127.0.0.1:0", { tls: scfg })?;
+    // lost Initial and Handshake packets are resent after probe timeouts,
+    // which a loaded machine's RTT samples stretch: room for that
+    var lossyOpts = quic.Options {};
+    lossyOpts.handshakeTimeout = 60.s;
+    let ep9 = quic.listen("127.0.0.1:0", { tls: scfg, transport: lossyOpts })?;
     let lossy = spawn serveEcho(ep9, 1);
     let rsock = net.udpBind("127.0.0.1:0").expect("relay");
     let relayTask = spawn relay(rsock, ep9.port());
-    let c9 = await quic.connect("127.0.0.1:{rsock.port()}", client)?;
+    var lossyClient = client;
+    lossyClient.transport.handshakeTimeout = 60.s;
+    let c9 = await quic.connect("127.0.0.1:{rsock.port()}", lossyClient)?;
     let data = pattern(1048576, 42);
     let back9 = await echo(c9, data)?;
     var small = 0;

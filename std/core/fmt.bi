@@ -619,9 +619,8 @@ fn ryuTables() : *u64 unsafe {
         while core.atomicLoad(ready) != 2 { sysYield(); }
         return t;
     }
-    var [34]u64 limbs;
+    var [34]u64 limbs = [0; 34];
     let big = mem.cast<u64>(mem.addr(limbs));
-    for k in 0..34 { big[k] = 0; }
     // 5^i, by repeated multiplication
     big[0] = 1;
     var nl = 1;
@@ -812,4 +811,273 @@ fn ryuShortest(u64 m2, int e2, bool mmShift) : (u64, int) unsafe {
         output = vr + ((vr == vm || roundUp) ? u64(1) : u64(0));
     }
     (output, e10 + removed)
+}
+
+// ---------------------------------------------------------------- Eisel-Lemire
+
+// Decimal text to the nearest f64 (ties to even) without strtod: the
+// algorithm of Eisel and Lemire (Lemire, "Number Parsing at a Gigabyte per
+// Second", SPE 2021; Mushtak and Lemire, "Fast Number Parsing Without
+// Fallback", SPE 2023) as fast_float has it. Up to 19 significant digits w
+// and the power of ten q give w * 10^q; w, normalized, times a 128-bit
+// approximation of 5^q holds the result's 53 bits and how to round them.
+// Text it does not handle (hex floats, inf, nan) and the rare product it
+// cannot decide go to strtod, so results are strtod's, only faster and the
+// same on every C library.
+
+const EL_MIN_Q = -342;
+const EL_MAX_Q = 308;
+const EL_COUNT = 651;               // EL_MAX_Q - EL_MIN_Q + 1
+
+// elTable is fast_float's table of 128-bit powers of five as (lo, hi)
+// pairs, q from EL_MIN_Q: for q >= 0 the top 128 bits of 5^q; for q < 0,
+// with z the bit length of 5^-q, the top 128 bits of
+// floor(2^b / 5^-q) + 1, b = z + 127 for q >= -27 and 2z + 128 below.
+// Worked out on first use in 32-bit limbs, as Ryu's tables are.
+fn elTable() : *u64 unsafe {
+    let t = mem.cast<u64>(core.static<[1302]u64>("rt.fmt.el"));
+    let ready = core.static<int>("rt.fmt.elReady");
+    if core.atomicLoad(ready) == 2 { return t; }
+    if !core.atomicCas(ready, 0, 1) {
+        while core.atomicLoad(ready) != 2 { sysYield(); }
+        return t;
+    }
+    // 5^q for q >= 0, by repeated multiplication (5^308 has 716 bits)
+    var [26]u64 pl = [0; 26];
+    let big = mem.cast<u64>(mem.addr(pl));
+    big[0] = 1;
+    var nl = 1;
+    for q in 0..=EL_MAX_Q {
+        elTop128(big, nl, mem.offset(t, 2 * (q - EL_MIN_Q)));
+        var u64 c = 0;
+        for k in 0..nl {
+            let y = big[k] * 5 + c;
+            big[k] = y & 0xffffffff;
+            c = y >> 32;
+        }
+        if c != 0 {
+            big[nl] = c;
+            nl += 1;
+        }
+    }
+    // floor(2^2048 / 5^n) for n = -q, by repeated division by 5
+    var [66]u64 xl = [0; 66];
+    let x = mem.cast<u64>(mem.addr(xl));
+    x[64] = 1;
+    var [66]u64 yl = [0; 66];
+    let y = mem.cast<u64>(mem.addr(yl));
+    for n in 1..=(0 - EL_MIN_Q) {
+        var u64 r = 0;
+        var k = 64;
+        while k >= 0 {
+            let v = (r << 32) | x[k];
+            x[k] = v / 5;
+            r = v % 5;
+            k -= 1;
+        }
+        let z = ryuPow5Bits(n);
+        let b = n <= 27 ? z + 127 : 2 * z + 128;
+        // y = (x >> (2048 - b)) + 1 = floor(2^b / 5^n) + 1
+        let s = 2048 - b;
+        let ws = s >> 5;
+        let bs = s & 31;
+        var ny = 0;
+        for j in 0..66 {
+            let i = j + ws;
+            var u64 w = 0;
+            if i < 65 { w = x[i] >> u64(bs); }
+            if bs != 0 && i + 1 < 65 { w = w | (x[i + 1] << u64(32 - bs)); }
+            y[j] = w & 0xffffffff;
+            if y[j] != 0 { ny = j + 1; }
+        }
+        var j = 0;
+        var u64 carry = 1;
+        while carry != 0 {
+            let v = y[j] + carry;
+            y[j] = v & 0xffffffff;
+            carry = v >> 32;
+            j += 1;
+        }
+        if j > ny { ny = j; }
+        elTop128(y, ny, mem.offset(t, 2 * (0 - n - EL_MIN_Q)));
+    }
+    core.atomicStore(ready, 2);
+    t
+}
+
+// elTop128 writes the top 128 bits of the number in nl 32-bit limbs to
+// out as (lo, hi), shifted up so the highest one bit is bit 127.
+fn elTop128(*u64 big, int nl, *u64 out) unsafe {
+    var top = big[nl - 1];
+    var bl = (nl - 1) * 32;
+    while top != 0 {
+        bl += 1;
+        top = top >> 1;
+    }
+    if bl >= 128 {
+        ryuWindow(big, nl, bl - 128, out);
+        return;
+    }
+    ryuWindow(big, nl, 0, out);
+    let sh = 128 - bl;
+    let lo = out[0];
+    let hi = out[1];
+    if sh >= 64 {
+        out[1] = lo << u64(sh - 64);
+        out[0] = 0;
+    } else {
+        out[1] = (hi << u64(sh)) | (lo >> u64(64 - sh));
+        out[0] = lo << u64(sh);
+    }
+}
+
+// eiselLemire sets out to the f64 nearest w * 10^q (w > 0), ties to even,
+// and reports whether it could tell; false only for a product too close to
+// call, which never happens for q in -27..=55.
+fn eiselLemire(u64 w, int q, ref f64 out) : bool unsafe {
+    if q < EL_MIN_Q {
+        out = 0.0;
+        return true;
+    }
+    if q > EL_MAX_Q {
+        out = core.bitcast<f64>(0x7ff0000000000000u64);
+        return true;
+    }
+    let lz = w.leadingZeros();
+    let wn = w << u64(lz);
+    let t = elTable();
+    let ti = 2 * (q - EL_MIN_Q);
+    var (hi, lo) = core.mulWide(wn, t[ti + 1]);
+    // the lower half of 5^q only matters when the bits below the 55 kept
+    // ones are all ones
+    if (hi & 0x1ff) == 0x1ff {
+        let (h2, l2) = core.mulWide(wn, t[ti]);
+        let nlo = lo + h2;
+        if nlo < h2 { hi += 1; }
+        lo = nlo;
+        if lo == 0xffffffffffffffffu64 && (q < -27 || q > 55) { return false; }
+    }
+    let upper = int(hi >> 63);
+    var mant = hi >> u64(upper + 9);
+    var p2 = (((152170 + 65536) * q) >> 16) + 63 + upper - lz + 1023;
+    if p2 <= 0 {
+        // subnormal, or zero
+        if 1 - p2 >= 64 {
+            out = 0.0;
+            return true;
+        }
+        mant = mant >> u64(1 - p2);
+        mant += mant & 1;
+        mant = mant >> 1;
+        p2 = mant < (u64(1) << 52) ? 0 : 1;
+        out = core.bitcast<f64>((u64(p2) << 52) | mant);
+        return true;
+    }
+    // exactly halfway between two f64s: round to even, not up
+    if lo <= 1 && q >= -4 && q <= 23 && (mant & 3) == 1 && (mant << u64(upper + 9)) == hi {
+        mant = mant & ~u64(1);
+    }
+    mant += mant & 1;
+    mant = mant >> 1;
+    if mant >= (u64(2) << 52) {
+        mant = u64(1) << 52;
+        p2 += 1;
+    }
+    mant = mant & ~(u64(1) << 52);
+    if p2 >= 0x7ff {
+        out = core.bitcast<f64>(0x7ff0000000000000u64);
+        return true;
+    }
+    out = core.bitcast<f64>((u64(p2) << 52) | mant);
+    true
+}
+
+// parseF64 reads the n bytes at p as a decimal number
+// ([+-]digits[.digits][(e|E)[+-]digits], with a digit before or after the
+// point) into out and reports whether it could; false means other text, or
+// a value only strtod can settle (more than 19 digits that leave it
+// between two f64s, or a product eiselLemire can't call).
+fn parseF64(*u8 p, int n, ref f64 out) : bool unsafe {
+    var i = 0;
+    var neg = false;
+    if i < n && (p[i] == 45 || p[i] == 43) {
+        neg = p[i] == 45;
+        i += 1;
+    }
+    var u64 m = 0;
+    var nd = 0;
+    var e10 = 0;
+    var truncated = false;
+    var any = false;
+    while i < n && p[i] >= 48 && p[i] <= 57 {
+        let d = u64(p[i] - 48);
+        any = true;
+        if nd < 19 {
+            if m != 0 || d != 0 {
+                m = m * 10 + d;
+                nd += 1;
+            }
+        } else {
+            e10 += 1;
+            if d != 0 { truncated = true; }
+        }
+        i += 1;
+    }
+    if i < n && p[i] == 46 {
+        i += 1;
+        while i < n && p[i] >= 48 && p[i] <= 57 {
+            let d = u64(p[i] - 48);
+            any = true;
+            if nd < 19 {
+                if m != 0 || d != 0 {
+                    m = m * 10 + d;
+                    nd += 1;
+                }
+                e10 -= 1;
+            } else if d != 0 {
+                truncated = true;
+            }
+            i += 1;
+        }
+    }
+    if !any { return false; }
+    if i < n && (p[i] == 101 || p[i] == 69) {
+        i += 1;
+        var eneg = false;
+        if i < n && (p[i] == 45 || p[i] == 43) {
+            eneg = p[i] == 45;
+            i += 1;
+        }
+        if i >= n || p[i] < 48 || p[i] > 57 { return false; }
+        var e = 0;
+        while i < n && p[i] >= 48 && p[i] <= 57 {
+            if e < 100000 { e = e * 10 + int(p[i] - 48); }
+            i += 1;
+        }
+        e10 += eneg ? 0 - e : e;
+    }
+    if i != n { return false; }
+    var f64 r = 0.0;
+    if m == 0 {
+        r = 0.0;
+    } else if !truncated && m <= 9007199254740992 && e10 >= -22 && e10 <= 22 {
+        // Clinger's fast path: both are exact f64s, one rounding
+        r = f64(m);
+        var f64 pw = 1.0;
+        var k = e10 < 0 ? 0 - e10 : e10;
+        while k > 0 {
+            pw *= 10.0;
+            k -= 1;
+        }
+        r = e10 < 0 ? r / pw : r * pw;
+    } else {
+        if !eiselLemire(m, e10, ref r) { return false; }
+        if truncated {
+            // the digits dropped put it between m and m + 1
+            var f64 r2 = 0.0;
+            if !eiselLemire(m + 1, e10, ref r2) || r2 != r { return false; }
+        }
+    }
+    out = neg ? -r : r;
+    true
 }

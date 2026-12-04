@@ -26,6 +26,8 @@ const RT_STACK = 1048576;       // a fiber's reserved stack
 const RT_FREE_STACKS = 1024;    // idle fibers kept with their stacks
 const RT_HANDOFF_NS = 10000000; // a task holding its thread this long is handed off
 const RT_POLL_STALE_NS = 100000; // the monitor polls when no worker has for this long
+const RT_VACANT_MAX_NS = 1000000; // and backs off to this while its polls find nothing
+const RT_QUIET_NS = 500000000;  // a quiet program's monitor looks this often, unless a fiber runs
 const RT_RUNNEXT_NS = 3000;      // a busy worker's woken fiber may be stolen after this long
 const RT_THREAD_SPIN_NS = 50000; // a thread spins this long for a wake before it sleeps
 const RT_WORKER_SPIN_NS = 20000; // a spinning worker with nothing to run looks this long before it sleeps
@@ -125,6 +127,7 @@ struct Sched {
     int lastPoll;     // atomic: when a worker last left the poller, ns
     Sync mon;         // the monitor's long sleep, cut short by pollerLeft
     int monLong;      // atomic: 1 while the monitor sleeps its long tick on mon
+    int monDeep;      // atomic: 1 while it sleeps through a quiet spell, which runFiber ends
     int pollUntil;    // atomic: its deadline (0: none)
     Sync idle;
     int wakes;        // guarded by idle: wake-ups for parked workers
@@ -529,6 +532,9 @@ fn runFiber(*Worker w, *Fiber f) unsafe {
     w[0].spinUntil = 0;
     if w[0].idleSince != 0 { w[0].idleSince = 0; }
     core.atomicAdd(mem.addr(w[0].tick), 1);
+    // a monitor sleeping through a quiet spell would not see f hold its
+    // thread: wake it (after the add above, which its last look reads)
+    if core.atomicLoad(mem.addr(sched()[0].monDeep)) != 0 { monitorWake(); }
     // the monitor may be giving back the stack below where f switched out
     // (fibersTrim): f runs only once it is done
     while core.atomicLoad(mem.addr(f[0].trimming)) != 0 { sysYield(); }
@@ -1508,6 +1514,9 @@ fn timerAdd(int when, *Fiber f, int gen, *int slot) unsafe {
     if first && core.atomicLoad(mem.addr(s[0].polling)) != 0 {
         let until = core.atomicLoad(mem.addr(s[0].pollUntil));
         if until == 0 || when < until { pollWake(); }
+    } else if first && core.atomicLoad(mem.addr(s[0].monDeep)) != 0 {
+        // nobody in the poller fires it: the monitor does, once awake
+        monitorWake();
     }
 }
 
@@ -1564,12 +1573,21 @@ fn runTimers() unsafe {
 
 // monitorMain fires timers when every worker is busy, and hands off the
 // work queued behind a task that has held its thread for RT_HANDOFF_NS.
+// While nothing runs it sleeps (monitorDeep): an idle program's monitor
+// woke every 10 ms, a hundred wakes a second for nothing.
 fn monitorMain(*u8 arg) : *u8 unsafe {
     let s = sched();
     var delay = 1000000;
     var fastUntil = 0;
+    var vacDelay = RT_POLL_STALE_NS;
+    var raw = false;
+    var deep = false;
     loop {
-        if delay > RT_POLL_STALE_NS {
+        if deep {
+            monitorDeep(s);
+        } else if raw {
+            sleepRaw(delay);
+        } else {
             // a long sleep that a worker leaving the poller cuts short (see
             // idleWait); a vacancy that began since the last look ends it now
             syncLock(s[0].mon);
@@ -1577,11 +1595,10 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
             if core.atomicLoad(mem.addr(s[0].polling)) != 0 || core.atomicLoad(mem.addr(s[0].ioWaiters)) == 0 { syncWaitFor(s[0].mon, delay); }
             core.atomicStore(mem.addr(s[0].monLong), 0);
             syncUnlock(s[0].mon);
-        } else {
-            sleepRaw(delay);
         }
         let now = nowNanos();
         var busy = false;
+        var running = false;
         if core.atomicLoad(mem.addr(s[0].polling)) == 0 { runTimers(); }
         // tasks wait for descriptors and no worker is in the poller (each
         // is running a task, or asleep after finding the poller taken by
@@ -1589,10 +1606,14 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
         // tasks reach the global queue, and look again soon
         let vacant = core.atomicLoad(mem.addr(s[0].polling)) == 0 && core.atomicLoad(mem.addr(s[0].ioWaiters)) > 0;
         var polled = false;
+        var found = false;
         if vacant && now - core.atomicLoad(mem.addr(s[0].lastPoll)) >= RT_POLL_STALE_NS && core.atomicCas(mem.addr(s[0].polling), 0, 1) {
+            // what it readies goes to the global queue (no worker here)
+            let before = core.atomicLoad(mem.addr(s[0].gLen));
             pollWait(0);
             pollerLeft();
             polled = true;
+            found = core.atomicLoad(mem.addr(s[0].gLen)) > before;
         }
         let n = core.atomicLoad(mem.addr(s[0].nworkers));
         // work queued anywhere, a handed-off worker's queue included: a
@@ -1605,6 +1626,8 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
             let w = workerAt(i);
             if !mem.isNull(w) {
                 let t = core.atomicLoad(mem.addr(w[0].tick));
+                // a handed-off fiber holds its thread without the monitor
+                if !mem.isNull(w[0].cur) && core.atomicLoad(mem.addr(w[0].handoff)) == 0 { running = true; }
                 if t != w[0].seenTick || mem.isNull(w[0].cur) {
                     w[0].seenTick = t;
                     w[0].tickAt = now;
@@ -1627,13 +1650,67 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
             fibersTrim();
         }
         heapMonitor(now);
-        // after a vacancy that outlasted RT_POLL_STALE_NS, keep looking often
-        // for a while: vacancies come in runs under load, and each long sleep
-        // cut short costs a wake. A fresh one (a worker just left the poller,
-        // as for every timer) gets one more look, and mostly ends before it.
-        if polled { fastUntil = now + RT_HANDOFF_NS; }
-        delay = now < fastUntil || vacant ? RT_POLL_STALE_NS : (busy ? 1000000 : 10000000);
+        // a poll that found work: keep looking often for a while, as
+        // vacancies come in runs under load and each long sleep cut short
+        // costs a wake. Polls that find nothing back off to
+        // RT_VACANT_MAX_NS: a worker busy with one long task kept the
+        // monitor polling every 100 us, at thousands of wakes a second.
+        if found {
+            fastUntil = now + RT_HANDOFF_NS;
+            vacDelay = RT_POLL_STALE_NS;
+        } else if polled {
+            vacDelay = min(vacDelay * 2, RT_VACANT_MAX_NS);
+        } else if !vacant {
+            vacDelay = RT_POLL_STALE_NS;
+        }
+        raw = now < fastUntil || vacant;
+        delay = now < fastUntil ? RT_POLL_STALE_NS : (vacant ? vacDelay : (busy ? 1000000 : 10000000));
+        // nothing for the monitor to watch but timers no worker in the
+        // poller will fire: no fiber runs or waits for a thread
+        deep = !raw && !running && core.atomicLoad(mem.addr(s[0].gLen)) == 0;
     }
+}
+
+// monitorDeep sleeps through a quiet spell, until a fiber runs
+// (monitorWake), a worker leaving the poller wakes it (idleWait), a timer
+// is due with nobody in the poller, or RT_QUIET_NS passes for the trims.
+fn monitorDeep(*Sched s) unsafe {
+    syncLock(s[0].mon);
+    core.atomicStore(mem.addr(s[0].monDeep), 1);
+    var wait = RT_QUIET_NS;
+    let next = core.atomicLoad(mem.addr(s[0].tNext));
+    if next != 0 && core.atomicLoad(mem.addr(s[0].polling)) == 0 { wait = min(wait, max(next - nowNanos(), 0)); }
+    // a fiber that began after the last look saw monDeep 0 and woke nobody
+    if wait > 0 && !monitorStirred(s) {
+        core.atomicStore(mem.addr(s[0].monLong), 1);
+        syncWaitFor(s[0].mon, wait);
+        core.atomicStore(mem.addr(s[0].monLong), 0);
+    }
+    core.atomicStore(mem.addr(s[0].monDeep), 0);
+    syncUnlock(s[0].mon);
+}
+
+// monitorStirred reports work queued, or a fiber run since the monitor's
+// last look (its tick moved past seenTick).
+fn monitorStirred(*Sched s) : bool unsafe {
+    if core.atomicLoad(mem.addr(s[0].gLen)) > 0 { return true; }
+    let n = core.atomicLoad(mem.addr(s[0].nworkers));
+    var i = 0;
+    while i < n {
+        let w = workerAt(i);
+        if !mem.isNull(w) && core.atomicLoad(mem.addr(w[0].tick)) != w[0].seenTick { return true; }
+        i += 1;
+    }
+    false
+}
+
+// monitorWake ends the monitor's quiet spell (runFiber), once.
+fn monitorWake() unsafe {
+    let s = sched();
+    if !core.atomicCas(mem.addr(s[0].monDeep), 1, 0) { return; }
+    syncLock(s[0].mon);
+    syncNotify(s[0].mon);
+    syncUnlock(s[0].mon);
 }
 
 // blocking runs f, which blocks its thread (a blocking C call, a long

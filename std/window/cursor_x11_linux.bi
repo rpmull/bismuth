@@ -52,7 +52,7 @@ fn xcurZero() : XCur unsafe {
         ready: false, ctx: n,
         load: core.bitcast<XcbCursorLoad>(n),
         ctxFree: core.bitcast<XcbCursorContextFree>(n),
-        font: 0, ids: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], edges: [0, 0, 0, 0, 0, 0, 0, 0],
+        font: 0, ids: [0; 12], edges: [0; 8],
         openFont: core.bitcast<XcbOpenFont>(n),
         glyphCursor: core.bitcast<XcbMakeCursor>(n),
         createCursor: core.bitcast<XcbMakeCursor>(n),

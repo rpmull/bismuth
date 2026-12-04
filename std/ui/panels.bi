@@ -98,8 +98,9 @@ impl State {
     }
 
     // tabItem is one tab of the bar; it reports whether it is the one
-    // shown (a click selects it; at first, the first tab is).
-    fn tabItem(ref self, view str label) : bool {
+    // shown (a click selects it; at first, the first tab is). select picks
+    // it as a click does (ImGuiTabItemFlags_SetSelected).
+    fn tabItem(ref self, view str label, bool select = false) : bool {
         let k = self.tabBars.len() - 1;
         if k < 0 { panic("ui: tabItem outside beginTabBar"); }
         let id = self.id(label);
@@ -113,7 +114,7 @@ impl State {
         self.lastItem = r;
         let i = ref self.behave(id, r);
         // a click shows the tab from the next frame, so one tab shows per frame
-        if i.clicked { ref self.tabsShown.set(bar.id, id); }
+        if i.clicked || select { ref self.tabsShown.set(bar.id, id); }
         let on = bar.selected == id || (bar.selected == 0 && bar.first == id);
         if on { bar.selectedSeen = true; }
         let an = ref self.accessItem(id, window.AccessRole.Tab, text, r);

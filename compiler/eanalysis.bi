@@ -1149,7 +1149,7 @@ impl Analysis {
             return;
         }
         if k == ast.N_PRANGE { return; }
-        if k == ast.N_RANGE || k == ast.N_TRESULT || k == ast.N_TARRAY || k == ast.N_WHILE || k == ast.N_ASSERT {
+        if k == ast.N_RANGE || k == ast.N_TRESULT || k == ast.N_TARRAY || k == ast.N_WHILE || k == ast.N_ASSERT || k == ast.N_REPEATLIT {
             ref self.walk(ref w, self.c.tr.a[n]);
             ref self.walk(ref w, self.c.tr.b[n]);
             return;

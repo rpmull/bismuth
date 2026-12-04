@@ -18,7 +18,9 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 version=$1
-out=$(realpath -m "${2:-out}")
+# absolute, without needing it to exist (macOS realpath has no -m)
+out="${2:-out}"
+case $out in /*) ;; *) out=$PWD/$out ;; esac
 src=$root/compiler
 rm -rf "$out"
 mkdir -p "$out/dist"
@@ -39,8 +41,10 @@ for t in linux:amd64:linux-x86_64 linux:arm64:linux-arm64 windows:amd64:windows-
   mkdir -p "$dir"
   flags=(--release --target "$target" --arch "$arch")
   echo "== $name"
-  # build.sh writes the generated sources (the embedded std, the version)
-  bash "$src/build.sh" "$bic" "$dir/bic$x" "$version" "${flags[@]}"
+  # build.sh writes the generated sources (the embedded std, the version);
+  # bic allocates through BismuthAllocator, which builds bic about a fifth
+  # faster than the C library's malloc at no more peak memory (#203)
+  bash "$src/build.sh" "$bic" "$dir/bic$x" "$version" "${flags[@]}" --allocator=bismuth
   (cd "$src" && "$bic" build --no-lint "${flags[@]}" -o "$dir/bils$x" bils.bi)
   (cd "$src" && "$bic" build --no-lint "${flags[@]}" -o "$dir/bimake$x" bimake.bi)
   pkg="bic-$version-$name"

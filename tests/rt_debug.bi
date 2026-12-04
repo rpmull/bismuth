@@ -176,7 +176,7 @@ fn checkDWARF(ref rt.T t, view rt_dwarf.Dwarf d) : List<LineRow>? {
         if i == null || fhi[i] <= flo[i] { ref t.errorf("no subprogram {f} with a code range"); }
     }
     for v in ["game.sum.n", "game.sum.total", "game.sum.i", "game.damage.p", "game.damage.amount",
-            "game.damage.before", "game.main.p", "game.main.d", "game.main.s", "game.main.ratio"] {
+        "game.damage.before", "game.main.p", "game.main.d", "game.main.s", "game.main.ratio"] {
         if !rt_bin.hasStr(vars, v) { ref t.errorf("no location for {v}"); }
     }
     // the rows of game.sum's loop body lie inside game.sum
@@ -380,7 +380,7 @@ fn testDebugInfoPDB(ref rt.Ctx c, ref rt.T t) {
     let s = r.out;
     let guid = rt_bin.slice(rsds, 4, 16);
     for w in ["S_LPROC32 [size = 48] `game.sum`", "S_LOCAL [size = 16] `total`", "S_DEFRANGE_REGISTER",
-            "S_PUB32", "`game.damage`", "LF_STRUCTURE", "`Player`", "Age: 1", guidString(guid).toUpper()] {
+        "S_PUB32", "`game.damage`", "LF_STRUCTURE", "`Player`", "Age: 1", guidString(guid).toUpper()] {
         if !s.contains(w) { ref t.errorf("llvm-pdbutil dump --all has no {rt.quote(w)}"); }
     }
     // line tables: game.sum's loop body
@@ -465,8 +465,8 @@ fn testDebugLLDB(ref rt.Ctx c, ref rt.T t) {
         return;
     }
     for want in ["game.sum(n=10) at game.bi:19", "total = 0\n(long) i = 0",
-            "game.sum(n=10) at game.bi:18",   // stepped to the loop's back edge
-            "total = 0\n(long) i = 1"] {
+        "game.sum(n=10) at game.bi:18",   // stepped to the loop's back edge
+        "total = 0\n(long) i = 1"] {
         if !r.out.contains(want) { ref t.errorf("lldb output has no {rt.quote(want)}:\n{r.out}"); }
     }
 }
@@ -498,15 +498,15 @@ fn testDebugGDB(ref rt.Ctx c, ref rt.T t) {
         return;
     }
     for want in ["Breakpoint 1, game.sum (n=10) at ",
-            "game.bi:19",
-            "#1  0x", "in game.main () at ",
-            "n = 10", "total = 0\ni = 0",
-            "$1 = 2\n$2 = 2",   // third time round: total = 0 + 0 + 2
-            "game.damage (p=..., amount=30) at ",
-            "$3 = 100\n$4 = 30",
-            "13\t    return before - p.hp;",
-            "$5 = 70\n$6 = 100",
-            "d = 30\ns = 90\nratio = 0.25"] {
+        "game.bi:19",
+        "#1  0x", "in game.main () at ",
+        "n = 10", "total = 0\ni = 0",
+        "$1 = 2\n$2 = 2",   // third time round: total = 0 + 0 + 2
+        "game.damage (p=..., amount=30) at ",
+        "$3 = 100\n$4 = 30",
+        "13\t    return before - p.hp;",
+        "$5 = 70\n$6 = 100",
+        "d = 30\ns = 90\nratio = 0.25"] {
         if !r.out.contains(want) { ref t.errorf("gdb output has no {rt.quote(want)}:\n{r.out}"); }
     }
 }

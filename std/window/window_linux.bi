@@ -47,6 +47,10 @@ fn sysPump(*State s) unsafe {
     if s[0].sys.wayland { wlPump(s); } else { x11Pump(s); }
 }
 
+fn sysWait(*State s, int ms) unsafe {
+    if s[0].sys.wayland { wlWait(s, ms); } else { x11Wait(s, ms); }
+}
+
 fn sysSetTitle(*State s, str title) unsafe {
     if s[0].sys.wayland { wlSetTitle(s, title); } else { x11SetTitle(s, title); }
 }

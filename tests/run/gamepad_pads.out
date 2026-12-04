@@ -1,8 +1,8 @@
 system backend known: true
-system pads: 0 []
-system events: 0
-pad 0: connected false name "" A false stick 0 rumble false
-pad -1 and 99: false false 0
+system pads: list and count agree true
+system events: one Connected per pad true
+each pad connected and named: true
+pad -1 and 99: false false 0 rumble false
 addMappings: GamepadError.BadMapping("a mapping needs a GUID and a name")
 added 2
 backend none count 0

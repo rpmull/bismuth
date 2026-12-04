@@ -235,6 +235,9 @@ fn heapOsMap(int n, int align) : *u8 unsafe {
 
 fn heapOsUnmap(*u8 p, int n) unsafe { heapVirtualFree(p, 0, u32(HEAP_MEM_RELEASE)); }
 
+// heapOsNoHuge: Windows maps large pages only when asked (MEM_LARGE_PAGES).
+fn heapOsNoHuge(*u8 p, int n) {}
+
 // heapOsDiscard tells the system the pages of n bytes at p hold nothing
 // to keep (MEM_RESET): they stay committed and usable, but are not paged
 // out or counted in the working set until written again.

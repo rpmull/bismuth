@@ -2,15 +2,28 @@
 // half of tests/gpu_test.go. It needs no Vulkan headers: the few types it
 // uses are declared here and libvulkan is loaded at run time.
 //
-//   vkcompute shader.spv entry groupsX binding...
+//   vkcompute shader.spv entry groups binding...
 //
-// Each binding is in descriptor set 0, numbered in order:
+// groups is X, XxY or XxYxZ workgroups. Each binding is in descriptor
+// set 0, numbered in order:
 //   u:FILE              a uniform buffer holding FILE's bytes
 //   s:BYTES:FILL:KIND   a storage buffer of BYTES bytes, filled with FILL
 //                       (zero, or ramp: 32-bit word k = (k % 17) * 0.25 - 2.0)
 //                       and printed after the dispatch as KIND (f: floats,
-//                       i: ints, n: not printed), one value per line, after
-//                       "binding N:"
+//                       i: ints, u: unsigned ints, h: f16s, n: not
+//                       printed), one value per line, after "binding N:"
+//   b:FILE:KIND         a storage buffer holding FILE's bytes, printed as KIND
+//
+// The device has every feature it offers on (f16, 8- and 16-bit types and
+// storage, subgroup size control, integer dot products, cooperative
+// matrices). VKCOMPUTE_SUBGROUP=n asks for subgroups of n invocations;
+// VKCOMPUTE_REPEAT=n times n more dispatches and prints the milliseconds
+// each took to stderr; VKCOMPUTE_INFO=1 prints the device to stderr;
+// VKCOMPUTE_NEED=coop exits 77 on a device without cooperative matrices,
+// VKCOMPUTE_NEED=coop:MxNxK:A:B:C (types f16 f32 i8 u8 i16 u16 i32 u32,
+// C the accumulator's and the result's) on one that doesn't multiply
+// that shape and those types (devices differ: RDNA3 multiplies i8 16x16x16,
+// NVIDIA 16x16x32).
 //
 // Exit status 77 means no Vulkan device (the test skips).
 #include <dlfcn.h>
@@ -18,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef void *VkHandle;
 typedef uint64_t VkND;
@@ -71,13 +85,67 @@ static void *readFile(const char *path, size_t *n) {
 	return p;
 }
 
+static float halfToFloat(uint16_t h) {
+	uint32_t sign = (uint32_t)(h & 0x8000) << 16, exp = (h >> 10) & 31, mant = h & 1023;
+	if (exp == 0) { float v = (float)mant * 5.9604645e-8f; return sign ? -v : v; }
+	uint32_t w = exp == 31 ? (sign | 0x7f800000 | (mant << 13)) : (sign | ((exp + 112) << 23) | (mant << 13));
+	float f;
+	memcpy(&f, &w, 4);
+	return f;
+}
+
+// coopNames are the VkComponentTypeKHRs' names, in order.
+static const char *coopNames[] = {"f16", "f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"};
+
+// coopType is the VkComponentTypeKHR of a type name, or -1.
+static int coopType(const char *t) {
+	for (int i = 0; i < 11; i++) {
+		if (strcmp(t, coopNames[i]) == 0) return i;
+	}
+	return -1;
+}
+
+static const char *coopName(uint32_t t) { return t < 11 ? coopNames[t] : "?"; }
+
+// coopShape reports whether the device multiplies need's shape and types
+// (coop:MxNxK:A:B:C) in a subgroup; it lists what it does run when not.
+static int coopShape(VkHandle pd, const char *need, const char *device) {
+	unsigned m, n, k;
+	char ta[8], tb[8], tc[8];
+	if (sscanf(need, "coop:%ux%ux%u:%7[^:]:%7[^:]:%7s", &m, &n, &k, ta, tb, tc) != 6) return 1;
+	int a = coopType(ta), b = coopType(tb), c = coopType(tc);
+	if (a < 0 || b < 0 || c < 0) { fprintf(stderr, "VKCOMPUTE_NEED=%s: unknown type\n", need); exit(2); }
+	typedef struct { int32_t sType; void *next; uint32_t m, n, k, a, b, c, result, sat, scope; } CoopProps;
+	FN(vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR, VkHandle, uint32_t *, CoopProps *);
+	if (!vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR) return 0;
+	uint32_t np = 0;
+	vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(pd, &np, 0);
+	CoopProps *ps = calloc(np ? np : 1, sizeof(CoopProps));
+	for (uint32_t i = 0; i < np; i++) ps[i].sType = 1000506001;
+	vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(pd, &np, ps);
+	for (uint32_t i = 0; i < np; i++) {
+		CoopProps p = ps[i];
+		if (p.scope == 3 && p.m == m && p.n == n && p.k == k && p.a == (uint32_t)a && p.b == (uint32_t)b && p.c == (uint32_t)c && p.result == (uint32_t)c) return 1;
+	}
+	fprintf(stderr, "%s multiplies no %ux%ux%u %s by %s into %s cooperative matrix; it runs", device, m, n, k, ta, tb, tc);
+	for (uint32_t i = 0; i < np; i++) fprintf(stderr, " %ux%ux%u:%s:%s:%s", ps[i].m, ps[i].n, ps[i].k, coopName(ps[i].a), coopName(ps[i].b), coopName(ps[i].c));
+	fprintf(stderr, "\n");
+	return 0;
+}
+
+static double nowMs(void) {
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
+}
+
 int main(int argc, char **argv) {
-	if (argc < 4) { fprintf(stderr, "usage: vkcompute shader.spv entry groupsX binding...\n"); return 2; }
+	if (argc < 4) { fprintf(stderr, "usage: vkcompute shader.spv entry groups binding...\n"); return 2; }
 	void *lib = dlopen("libvulkan.so.1", RTLD_NOW);
 	if (!lib) { fprintf(stderr, "no libvulkan: %s\n", dlerror()); return 77; }
 	gipa = (PFN_GetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr");
 	FN(vkCreateInstance, const InstInfo *, const void *, VkHandle *);
-	AppInfo app = {0, 0, "vkcompute", 1, "bic", 1, (1u << 22) | (1u << 12)};
+	AppInfo app = {0, 0, "vkcompute", 1, "bic", 1, (1u << 22) | (3u << 12)};
 	InstInfo ii = {1, 0, 0, &app, 0, 0, 0, 0};
 	if (vkCreateInstance(&ii, 0, &inst) != 0) { fprintf(stderr, "vkCreateInstance failed\n"); return 77; }
 	FN(vkEnumeratePhysicalDevices, VkHandle, uint32_t *, VkHandle *);
@@ -93,7 +161,49 @@ int main(int argc, char **argv) {
 	if (family == nqf) { fprintf(stderr, "no compute queue\n"); return 77; }
 	float prio = 1;
 	QueueInfo qi = {2, 0, 0, family, 1, &prio};
-	DevInfo di = {3, 0, 0, 1, &qi, 0, 0, 0, 0, 0};
+	// every feature the device has: Vulkan 1.1, 1.2 and 1.3 and cooperative matrices
+	uint32_t props[256];
+	VFN(vkGetPhysicalDeviceProperties, VkHandle, void *);
+	vkGetPhysicalDeviceProperties(pd, props);
+	uint32_t api = props[0];
+	FN(vkEnumerateDeviceExtensionProperties, VkHandle, const char *, uint32_t *, void *);
+	uint32_t next = 0;
+	vkEnumerateDeviceExtensionProperties(pd, 0, &next, 0);
+	char *extProps = calloc(next ? next : 1, 260);
+	vkEnumerateDeviceExtensionProperties(pd, 0, &next, extProps);
+	int coop = 0;
+	for (uint32_t k = 0; k < next; k++) {
+		if (strcmp(extProps + 260 * k, "VK_KHR_cooperative_matrix") == 0) coop = 1;
+	}
+	struct { int32_t sType; void *next; uint32_t b[64]; } f11 = {49, 0, {0}}, f12 = {51, 0, {0}}, f13 = {53, 0, {0}}, fcm = {1000506000, 0, {0}};
+	struct { int32_t sType; void *next; uint32_t f[55]; } f2 = {1000059000, &f11, {0}};
+	f11.next = &f12;
+	if (api >= ((1u << 22) | (3u << 12))) f12.next = &f13;
+	if (coop) { if (f12.next) f13.next = &fcm; else f12.next = &fcm; }
+	VFN(vkGetPhysicalDeviceFeatures2, VkHandle, void *);
+	vkGetPhysicalDeviceFeatures2(pd, &f2);
+	f13.b[12] = 0;      // dynamicRendering: no need
+	const char *need = getenv("VKCOMPUTE_NEED");
+	if (need && strncmp(need, "coop", 4) == 0) {
+		if (!(coop && fcm.b[0])) {
+			fprintf(stderr, "%s has no cooperative matrices\n", (char *)props + 20);
+			return 77;
+		}
+		if (!coopShape(pd, need, (char *)props + 20)) return 77;
+	}
+	const char *exts[1] = {"VK_KHR_cooperative_matrix"};
+	DevInfo di = {3, &f2, 0, 1, &qi, 0, 0, (uint32_t)coop, exts, 0};
+	if (getenv("VKCOMPUTE_INFO")) {
+		uint64_t q11[14] = {50}, q13[27] = {54};
+		uint32_t *p11 = (uint32_t *)q11, *p13 = (uint32_t *)q13;
+		struct { int32_t sType; void *next; uint32_t b[256]; } p2 = {1000059001, p11, {0}};
+		*(void **)(p11 + 2) = p13;
+		VFN(vkGetPhysicalDeviceProperties2, VkHandle, void *);
+		vkGetPhysicalDeviceProperties2(pd, &p2);
+		fprintf(stderr, "%s: api %u.%u, subgroup %u (%u..%u, ops 0x%x), f16 %u int8 %u storage8 %u storage16 %u, dot %u (4x8 signed accelerated %u), coop %u (feature %u), shared %u bytes\n",
+			(char *)props + 20, api >> 22, (api >> 12) & 1023, p11[16], p13[4], p13[5], p11[18], f12.b[7], f12.b[8], f12.b[2], f11.b[0],
+			f13.b[13], p13[18], coop, fcm.b[0], props[128]);
+	}
 	VkHandle dev;
 	FN(vkCreateDevice, VkHandle, const DevInfo *, const void *, VkHandle *);
 	CHECK(vkCreateDevice(pd, &di, 0, &dev));
@@ -111,12 +221,13 @@ int main(int argc, char **argv) {
 	VkND module;
 	FN(vkCreateShaderModule, VkHandle, const ModInfo *, const void *, VkND *);
 	CHECK(vkCreateShaderModule(dev, &mi, 0, &module));
-	int groups = atoi(argv[3]);
+	int groups = 1, groupsY = 1, groupsZ = 1;
+	sscanf(argv[3], "%dx%dx%d", &groups, &groupsY, &groupsZ);
 
 	// buffers
 	int nb = argc - 4;
 	SetBinding sb[32];
-	VkND bufs[32];
+	VkND bufs[32], mems[32];
 	void *maps[32];
 	uint64_t sizes[32];
 	char kinds[32];
@@ -136,6 +247,13 @@ int main(int argc, char **argv) {
 		if (uniform) {
 			init = readFile(spec + 2, &n);
 			nUniform++;
+		} else if (spec[0] == 'b') {
+			char *colon = strrchr(spec + 2, ':');
+			if (!colon) { fprintf(stderr, "bad binding %s\n", spec); return 2; }
+			kinds[i] = colon[1];
+			*colon = 0;
+			init = readFile(spec + 2, &n);
+			nStorage++;
 		} else {
 			char k = 'f';
 			if (sscanf(spec + 2, "%zu:%15[a-z]:%c", &n, fill, &k) < 2) { fprintf(stderr, "bad binding %s\n", spec); return 2; }
@@ -153,6 +271,7 @@ int main(int argc, char **argv) {
 		AllocInfo ai = {5, 0, mr.size, type};
 		VkND mem;
 		CHECK(vkAllocateMemory(dev, &ai, 0, &mem));
+		mems[i] = mem;
 		CHECK(vkBindBufferMemory(dev, bufs[i], mem, 0));
 		CHECK(vkMapMemory(dev, mem, 0, mr.size, 0, &maps[i]));
 		memset(maps[i], 0, n);
@@ -173,7 +292,12 @@ int main(int argc, char **argv) {
 	LayoutInfo li = {30, 0, 0, 1, &setLayout, 0, 0};
 	FN(vkCreatePipelineLayout, VkHandle, const LayoutInfo *, const void *, VkND *);
 	CHECK(vkCreatePipelineLayout(dev, &li, 0, &layout));
+	struct { int32_t sType; void *next; uint32_t size; } rss = {1000225001, 0, 0};
 	CompInfo ci = {29, 0, 0, {18, 0, 0, 0x20, module, argv[2], 0}, layout, 0, -1};
+	if (getenv("VKCOMPUTE_SUBGROUP")) {
+		rss.size = (uint32_t)atoi(getenv("VKCOMPUTE_SUBGROUP"));
+		ci.stage.next = &rss;
+	}
 	FN(vkCreateComputePipelines, VkHandle, VkND, uint32_t, const CompInfo *, const void *, VkND *);
 	CHECK(vkCreateComputePipelines(dev, 0, 1, &ci, 0, &pipeline));
 
@@ -215,7 +339,7 @@ int main(int argc, char **argv) {
 	VFN(vkCmdBindDescriptorSets, VkHandle, int32_t, VkND, uint32_t, uint32_t, const VkND *, uint32_t, const uint32_t *);
 	vkCmdBindDescriptorSets(cb, 1, layout, 0, 1, &set, 0, 0);
 	VFN(vkCmdDispatch, VkHandle, uint32_t, uint32_t, uint32_t);
-	vkCmdDispatch(cb, (uint32_t)groups, 1, 1);
+	vkCmdDispatch(cb, (uint32_t)groups, (uint32_t)groupsY, (uint32_t)groupsZ);
 	FN(vkEndCommandBuffer, VkHandle);
 	CHECK(vkEndCommandBuffer(cb));
 	SubmitInfo si = {4, 0, 0, 0, 0, 1, &cb, 0, 0};
@@ -223,14 +347,63 @@ int main(int argc, char **argv) {
 	CHECK(vkQueueSubmit(queue, 1, &si, 0));
 	FN(vkQueueWaitIdle, VkHandle);
 	CHECK(vkQueueWaitIdle(queue));
+	int repeat = getenv("VKCOMPUTE_REPEAT") ? atoi(getenv("VKCOMPUTE_REPEAT")) : 0;
+	if (repeat > 0) {
+		// the same dispatch again, repeat times in one command buffer (after a warm-up run)
+		FN(vkResetCommandBuffer, VkHandle, uint32_t);
+		CHECK(vkResetCommandBuffer(cb, 0));
+		CHECK(vkBeginCommandBuffer(cb, &bgi));
+		vkCmdBindPipeline(cb, 1, pipeline);
+		vkCmdBindDescriptorSets(cb, 1, layout, 0, 1, &set, 0, 0);
+		for (int r = 0; r < repeat; r++) vkCmdDispatch(cb, (uint32_t)groups, (uint32_t)groupsY, (uint32_t)groupsZ);
+		CHECK(vkEndCommandBuffer(cb));
+		CHECK(vkQueueSubmit(queue, 1, &si, 0));
+		CHECK(vkQueueWaitIdle(queue));
+		double t0 = nowMs();
+		CHECK(vkQueueSubmit(queue, 1, &si, 0));
+		CHECK(vkQueueWaitIdle(queue));
+		fprintf(stderr, "%.4f ms per dispatch\n", (nowMs() - t0) / repeat);
+	}
 
 	for (int i = 0; i < nb; i++) {
-		if (kinds[i] != 'f' && kinds[i] != 'i') continue;
+		char kd = kinds[i];
+		if (kd != 'f' && kd != 'i' && kd != 'u' && kd != 'h') continue;
 		printf("binding %d:\n", i);
+		if (kd == 'h') {
+			for (uint64_t k = 0; k < sizes[i] / 2; k++) printf("%.9g\n", halfToFloat(((uint16_t *)maps[i])[k]));
+			continue;
+		}
 		for (uint64_t k = 0; k < sizes[i] / 4; k++) {
-			if (kinds[i] == 'i') printf("%d\n", ((int32_t *)maps[i])[k]);
+			if (kd == 'i') printf("%d\n", ((int32_t *)maps[i])[k]);
+			else if (kd == 'u') printf("%u\n", ((uint32_t *)maps[i])[k]);
 			else printf("%.9g\n", ((float *)maps[i])[k]);
 		}
 	}
+	fflush(stdout);
+	// everything destroyed before exit: NVIDIA's driver threads otherwise
+	// still run while the process unloads it, and crash it (SIGSEGV) once
+	// in a few runs, after the output
+	VFN(vkDestroyCommandPool, VkHandle, VkND, const void *);
+	vkDestroyCommandPool(dev, cmdPool, 0);
+	VFN(vkDestroyDescriptorPool, VkHandle, VkND, const void *);
+	vkDestroyDescriptorPool(dev, pool, 0);
+	VFN(vkDestroyPipeline, VkHandle, VkND, const void *);
+	vkDestroyPipeline(dev, pipeline, 0);
+	VFN(vkDestroyPipelineLayout, VkHandle, VkND, const void *);
+	vkDestroyPipelineLayout(dev, layout, 0);
+	VFN(vkDestroyDescriptorSetLayout, VkHandle, VkND, const void *);
+	vkDestroyDescriptorSetLayout(dev, setLayout, 0);
+	VFN(vkDestroyShaderModule, VkHandle, VkND, const void *);
+	vkDestroyShaderModule(dev, module, 0);
+	VFN(vkDestroyBuffer, VkHandle, VkND, const void *);
+	VFN(vkFreeMemory, VkHandle, VkND, const void *);
+	for (int i = 0; i < nb; i++) {
+		vkDestroyBuffer(dev, bufs[i], 0);
+		vkFreeMemory(dev, mems[i], 0);
+	}
+	VFN(vkDestroyDevice, VkHandle, const void *);
+	vkDestroyDevice(dev, 0);
+	VFN(vkDestroyInstance, VkHandle, const void *);
+	vkDestroyInstance(inst, 0);
 	return 0;
 }

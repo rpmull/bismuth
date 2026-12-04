@@ -75,10 +75,15 @@ and indexing but none of the list methods. When the context wants a
 a growable `List`, which has the full set of methods (`filter`, `map`,
 `sum`, `sortBy`, ...):
 
+`[value; count]` repeats one value: `[0; 256]` is a `[256]int` of zeros,
+with `count` a constant and `value` evaluated once. It always makes a fixed
+array, and works as a field default (`[256]u8 mem = [0; 256];`).
+
 ```bismuth
 let a = [1, 2, 3];                       // [3]int
 let List<str> words = ["pear", "fig"];   // List<str>
-print("{a.len} {words.sorted()}");
+let [8]u8 buf = [0; 8];                  // eight zero bytes
+print("{a.len} {words.sorted()} {buf}");
 ```
 
 ## Variables and types

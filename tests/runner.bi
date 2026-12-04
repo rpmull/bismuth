@@ -130,7 +130,10 @@ fn main() {
         let maybe = rt.begin(ref c, name);
         if maybe == null { continue; }
         var t = maybe;
+        // one runner's GPU tests at a time on a host (#690)
+        let lock = name.endsWith("GPU") ? unsafe { rt_sys.gpuLock() } : i32(-1);
         dispatch(name, ref c, ref t);
+        unsafe { rt_sys.gpuUnlock(lock); }
         rt.end(ref c, ref t);
     }
     rt.removeAll(c.tmpRoot);
@@ -159,20 +162,20 @@ fn hostArch(str goos) : str {
 // tests lists every test in the order go test ran them (file by file).
 fn tests() : List<str> {
     var l = List<str>();
-    for n in ["TestArenaSliceStale", "TestAllocatorOption", "TestNoMain", "TestLibrary", "TestRunArgs",
-            "TestRun", "TestErrors", "TestTs", "TestTsTypeCheck",
-            "TestCStructCallbacks", "TestWin64StructABI", "TestWindowsRunPrograms",
-            "TestCFnPtrStructs",
-            "TestParticlesLibraryPerTarget", "TestParticlesBindingsUpToDate", "TestParticlesRuns",
-            "TestStaticArchive", "TestStaticLinkFlag", "TestStaticNotPIC", "TestStaticWindowsUndefinedCxx", "TestOpenH264",
-            "TestDebugInfoELF", "TestNoDebugInfoByDefault", "TestDebugInfoARM64", "TestDebugInfoMachO",
-            "TestDebugInfoPDB", "TestDebugLLDB", "TestDebugGDB",
-            "TestComputeShaderGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestGfxMoreGPU", "TestGfxEngineGPU", "TestUIFrameGPU", "TestUIDrawGPU",
-            "TestSelfHost", "TestSelfHostExpectations",
-            "TestSqliteNoLib", "TestSqliteCrossBuilds", "TestSqliteBundled",
-            "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages",
-            "TestTLS", "TestTLSCrossBuilds", "TestQUICInterop",
-            "TestDbus", "TestX11", "TestDbusX11CrossBuilds"] {
+    for n in ["TestArenaSliceStale", "TestAllocatorOption", "TestNoMain", "TestLibrary", "TestRunArgs", "TestSourcesFormatted",
+        "TestRun", "TestErrors", "TestTs", "TestTsTypeCheck",
+        "TestCStructCallbacks", "TestWin64StructABI", "TestWindowsRunPrograms",
+        "TestCFnPtrStructs",
+        "TestParticlesLibraryPerTarget", "TestParticlesBindingsUpToDate", "TestParticlesRuns",
+        "TestStaticArchive", "TestStaticLinkFlag", "TestStaticNotPIC", "TestStaticWindowsUndefinedCxx", "TestOpenH264",
+        "TestDebugInfoELF", "TestNoDebugInfoByDefault", "TestDebugInfoARM64", "TestDebugInfoMachO",
+        "TestDebugInfoPDB", "TestDebugLLDB", "TestDebugGDB",
+        "TestComputeShaderGPU", "TestWorkgroupGPU", "TestSubgroupGPU", "TestCoopMatrixGPU", "TestGfxComputeGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestGfxMoreGPU", "TestGfxEngineGPU", "TestHostMemGPU", "TestUIFrameGPU", "TestUIDrawGPU",
+        "TestSelfHost", "TestSelfHostExpectations",
+        "TestSqliteNoLib", "TestSqliteCrossBuilds", "TestSqliteBundled",
+        "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages",
+        "TestTLS", "TestTLSCrossBuilds", "TestQUICInterop",
+        "TestDbus", "TestX11", "TestDbusX11CrossBuilds"] {
         ref l.push(n);
     }
     l
@@ -188,6 +191,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestNoMain" { rt_misc.testNoMain(ref c, ref t); }
     else if name == "TestLibrary" { rt_misc.testLibrary(ref c, ref t); }
     else if name == "TestRunArgs" { rt_misc.testRunArgs(ref c, ref t); }
+    else if name == "TestSourcesFormatted" { rt_misc.testSourcesFormatted(ref c, ref t); }
     else if name == "TestSqliteNoLib" { rt_misc.testSqliteNoLib(ref c, ref t); }
     else if name == "TestSqliteCrossBuilds" { rt_misc.testSqliteCrossBuilds(ref c, ref t); }
     else if name == "TestSqliteBundled" { rt_misc.testSqliteBundled(ref c, ref t); }
@@ -217,10 +221,15 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestDebugLLDB" { rt_debug.testDebugLLDB(ref c, ref t); }
     else if name == "TestDebugGDB" { rt_debug.testDebugGDB(ref c, ref t); }
     else if name == "TestComputeShaderGPU" { rt_gpu.testComputeShaderGPU(ref c, ref t); }
+    else if name == "TestWorkgroupGPU" { rt_gpu.testWorkgroupGPU(ref c, ref t); }
+    else if name == "TestSubgroupGPU" { rt_gpu.testSubgroupGPU(ref c, ref t); }
+    else if name == "TestCoopMatrixGPU" { rt_gpu.testCoopMatrixGPU(ref c, ref t); }
+    else if name == "TestGfxComputeGPU" { rt_gpu.testGfxComputeGPU(ref c, ref t); }
     else if name == "TestDrawShadersGPU" { rt_gpu.testDrawShadersGPU(ref c, ref t); }
     else if name == "TestGfxDrawGPU" { rt_gpu.testGfxDrawGPU(ref c, ref t); }
     else if name == "TestGfxMoreGPU" { rt_gpu.testGfxMoreGPU(ref c, ref t); }
     else if name == "TestGfxEngineGPU" { rt_gpu.testGfxEngineGPU(ref c, ref t); }
+    else if name == "TestHostMemGPU" { rt_gpu.testHostMemGPU(ref c, ref t); }
     else if name == "TestUIFrameGPU" { rt_gpu.testUIFrameGPU(ref c, ref t); }
     else if name == "TestUIDrawGPU" { rt_gpu.testUIDrawGPU(ref c, ref t); }
     else if name == "TestWindowsImages" { rt_targets.testWindowsImages(ref c, ref t); }

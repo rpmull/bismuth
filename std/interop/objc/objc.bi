@@ -11,6 +11,9 @@
 // On x86-64, methods returning a struct larger than 16 bytes (NSRect) go
 // through objc_msgSend_stret: sendStret<T>() gives it, and Bismuth's C ABI
 // passes the hidden result pointer first, as that entry point expects.
+// arm64 has no objc_msgSend_stret: there sendStret<T>() is objc_msgSend,
+// which returns NSRect and the other float structs in d0-d3 and others
+// through x8, as the C ABI does.
 // Every function here is unsafe in effect: nothing checks that a method
 // has the type it is called with.
 
@@ -42,6 +45,8 @@ fn load() : bool unsafe {
     let l = lm;
     r[0].msgSend = l.sym("objc_msgSend");
     r[0].msgSendStret = l.sym("objc_msgSend_stret");
+    // arm64 has no objc_msgSend_stret (issue 709)
+    if mem.isNull(r[0].msgSendStret) { r[0].msgSendStret = r[0].msgSend; }
     r[0].getClass = core.bitcast<extern c fn(*u8) : *u8>(l.sym("objc_getClass"));
     r[0].registerName = core.bitcast<extern c fn(*u8) : *u8>(l.sym("sel_registerName"));
     r[0].allocateClassPair = core.bitcast<extern c fn(*u8, *u8, int) : *u8>(l.sym("objc_allocateClassPair"));
@@ -64,7 +69,8 @@ fn sel(str name) : *u8 unsafe { rtCell()[0].registerName(name.cstr()) }
 
 // send is objc_msgSend as a function of type T.
 fn send<T>() : T unsafe { core.bitcast<T>(rtCell()[0].msgSend) }
-// sendStret is objc_msgSend_stret (x86-64), for struct results over 16 bytes.
+// sendStret is objc_msgSend_stret (x86-64), for struct results over 16
+// bytes; on arm64, which has none, objc_msgSend.
 fn sendStret<T>() : T unsafe { core.bitcast<T>(rtCell()[0].msgSendStret) }
 
 // The common shapes: no argument, one object, one integer.

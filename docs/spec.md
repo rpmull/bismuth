@@ -21,6 +21,8 @@ fn getValue(float f) : float { return f * 2.0; }
 
 ## Lexical basics
 
+A source file is UTF-8 text. A leading byte order mark (EF BB BF, as some Windows editors write) is skipped, and positions on the first line count from the character after it.
+
 Every statement ends in `;`. Newlines and indentation never change meaning, so any statement can be written on one line or split across many.
 
 ```bismuth
@@ -69,7 +71,19 @@ The compiler warns when a name breaks the convention for its kind.
 | Raw strings | `r"C:\temp\{no interpolation}"` |
 | Ranges | `0..10` (exclusive), `0..=10` (inclusive) |
 | Vectors | `vec3(1, 2, 3)` |
+| Arrays | `[1, 2, 3]`: a fixed array `[3]int`, or a `List<T>` where one is expected |
+| Repeated arrays | `[0; 256]`: a fixed array `[256]int` of 256 copies of `0` |
 | Struct literals | `{ proto: .udp, tickRate: 60 }` |
+
+`[value; count]` makes a fixed array `[count]T` whose elements are all
+`value`. `count` is a constant integer, zero or more (`[0; N]` with
+`const N = 16;`). `value` is evaluated once and copied into every element;
+`T` is its type, or the element type of the array expected
+(`let [4]u8 regs = [0; 4];`). It is a constant when `value` is (`const
+[16]i32 EMPTY = [-1; 16];`), it works as a field default (`[256]u8 mem =
+[0; 256];`), and it always makes a fixed array, never a `List`. A value
+whose bytes are all equal (`0`, `-1`, `0xAB`, `false`, any `u8`) is
+filled in with one `memset`.
 
 ## Types
 
@@ -482,7 +496,12 @@ let sure = me!;                    // crash if null; flagged by the linter
 A `T?` is the value followed by a flag byte (padded to `T`'s alignment),
 except for the reference-counted handles `Shared<T>?` and `Weak<T>?`, which
 are one word with null as the zero pointer, so a tree of `Shared<Node>?`
-children costs no more memory than C pointers.
+children costs no more memory than C pointers, and `str?`, which is one
+`str` (24 bytes, not 32) with null as the all-zero value. A `str` never
+holds a null data pointer: an empty one points at an empty literal, and a
+variable declared without an initializer (`var str s;`, or a struct, tuple,
+array or enum holding a `str`) starts as `""`, so `""` is a present `str?`
+and never reads as null.
 
 ## Memory
 
@@ -553,7 +572,21 @@ An async method that changes its receiver is awaited with the receiver marked: `
 
 `spawn` returns a `Task<T>`. A task that is never awaited is cancelled when its owning scope exits, so no task can outlive the scope that created it.
 
-Cancelling a task does not unwind it: its waits return early instead. `sleep(d)` returns `false` at once in a cancelled task (`true` when the time passed), so a loop that waits only by sleeping must check it, or `core.taskCancelled()`, to end: `loop { if !sleep(1.s) { break; } poll(); }`. bic warns when a `loop` or `while true` drops `sleep`'s result.
+A cancelled task unwinds at its next wait, as dropping a future does in Rust: `sleep`, `await` (and `Task.wait`, `race`, `select`), a `Chan`'s `send` and `recv` that would block (with or without a timeout), and the waits of `std.sync` (`Semaphore.acquire`, `Notify`, `Oneshot`, `Watcher.changed`, `Subscriber.recv`, `CancelToken.cancelled`, `WaitGroup.wait`) do not return to the code that called them. Instead every function on the task's stack runs the defers and drops of the scopes it is in, as `?` would, and returns, up to the task's entry, so the task ends there. A wait that does not block (a permit or value already there) completes as usual. The task it is awaiting is cancelled too, and waited for while it unwinds in turn, so a cancelled parent takes its children with it. What a wait returns when cancelled (`false`, `null`) is seen only where the unwinding does not reach: code that runs during cleanup (a defer, a drop), where waits return at once, and the bodies of `unsafe` functions, which run to their end and leave the unwinding to their caller. Socket waits report `Cancelled` errors instead, which `?` carries out the same way; `Mutex`, `RwLock` and `Barrier` waits are not interrupted.
+
+```bismuth
+fn worker(sync.Semaphore sem, Chan<Job> jobs) {
+    loop {
+        let job = jobs.recv();          // a cancel unwinds here...
+        if job == null { return; }      // (null: closed and drained)
+        sem.acquire();                  // ...or here, holding no permit
+        defer sem.release();
+        process(job);
+    }
+}
+```
+
+A task that unwound has no result: `task.cancelled()` tells, and awaiting it panics, except in a task that is itself cancelled. `core.taskCancelled()` reports a pending cancel to a loop that never waits. `core.taskUnwinding()` reports that the task is unwinding, to the body of an `unsafe` function that called a function which unwound: there every later call of a safe function that waits (or may) returns at once with a zeroed result (a read of nothing, a `false`; socket waits give `Cancelled` errors), so a loop around such calls ends itself when it is true rather than taking those results for "not yet".
 
 ### parallel for
 
@@ -611,7 +644,7 @@ fn main() {
 ```
 
 - **Names.** The last part of the namespace is the name the code uses (`http` for `std.net.http`); `as` picks another. Two imports that would give one file the same name are an error until one is renamed with `as`.
-- **`std` is the standard library.** Every std module lives under `std`: `std.net`, `std.net.tls`, `std.net.http`, `std.net.ws`, `std.net.url`, `std.net.ssh`, `std.net.ssh.sftp`, `std.net.quic`, `std.net.http3`, `std.io.fs`, `std.io.stdin`, `std.io.poll`, `std.io.compression.lz4`, `std.db.sqlite`, `std.os`, `std.os.process`, `std.os.signal`, `std.os.unix`, `std.os.windows`, `std.os.windows.service`, `std.os.windows.dxgi`, `std.os.windows.d3d11`, `std.os.dbus`, `std.sync`, `std.stream`, `std.actions`, `std.time`, `std.cli`, `std.rand`, `std.interop.dl`, `std.interop.objc`, `std.collections`, `std.linq`, `std.window`, `std.window.x11`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.gamepad`, `std.noise`, `std.collision`, `std.io.compression.deflate`, `std.io.compression.zlib`, `std.io.compression.gzip`, `std.io.archive`, `std.io.archive.zip`, `std.io.archive.tar`, `std.crypto`, `std.crypto.x509`, `std.encoding.hex`, `std.encoding.base64`, `std.encoding.der`, `std.encoding.pem`, `std.uuid`, `std.encoding.json`, `std.audio`, `std.media.h264`, `std.interop.com`, `std.interop.winrt`, `std.encoding.csv`, `std.encoding.toml`, `std.encoding.yaml`, `std.text.regex`, `std.term.vt`. A namespace can both be a module and hold others (`std.net` and `std.net.http`); one that only groups others (`std.io`) can't be imported itself. `std.core` is the prelude and is always visible.
+- **`std` is the standard library.** Every std module lives under `std`: `std.net`, `std.net.tls`, `std.net.http`, `std.net.ws`, `std.net.url`, `std.net.ssh`, `std.net.ssh.sftp`, `std.net.quic`, `std.net.http3`, `std.io.fs`, `std.io.stdin`, `std.io.poll`, `std.io.compression.lz4`, `std.db.sqlite`, `std.os`, `std.os.process`, `std.os.signal`, `std.os.unix`, `std.os.windows`, `std.os.windows.service`, `std.os.windows.dxgi`, `std.os.windows.d3d11`, `std.os.dbus`, `std.sync`, `std.stream`, `std.actions`, `std.time`, `std.cli`, `std.rand`, `std.interop.dl`, `std.interop.objc`, `std.collections`, `std.linq`, `std.window`, `std.window.x11`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.gamepad`, `std.noise`, `std.collision`, `std.io.compression.deflate`, `std.io.compression.zlib`, `std.io.compression.gzip`, `std.io.archive`, `std.io.archive.zip`, `std.io.archive.tar`, `std.crypto`, `std.crypto.x509`, `std.encoding.hex`, `std.encoding.base64`, `std.encoding.der`, `std.encoding.pem`, `std.uuid`, `std.encoding.json`, `std.audio`, `std.media.h264`, `std.interop.com`, `std.interop.winrt`, `std.encoding.csv`, `std.encoding.toml`, `std.encoding.yaml`, `std.encoding.shape`, `std.text.regex`, `std.term.vt`. A namespace can both be a module and hold others (`std.net` and `std.net.http`); one that only groups others (`std.io`) can't be imported itself. `std.core` is the prelude and is always visible.
 - **Your modules.** Any other name is a module of your program, found relative to the importing program's directory: `game.world` is `game/world.bi`. Directories given with `bic -I dir` are searched after it. Names under `std` are reserved for the standard library, so your files never shadow it.
 - **Per-OS files.** When there's no `world.bi`, `import game.world` takes the target's `world_linux.bi`, `world_windows.bi` or `world_darwin.bi`, or `world_unix.bi` on Linux and macOS. A std namespace is the `.bi` files of its directory, and its per-OS files are chosen the same way.
 - **Explicit.** A module is visible only through an import: `fs.read(...)` without `import std.io.fs;` is an error that names the import to add.
@@ -789,8 +822,9 @@ let vs = core.shader(colorVs);   // vs.spirv, vs.msl, vs.hlsl, vs.attrs, vs.bind
 ```
 
 - **Parameters.** A struct is a vertex buffer (vertex stage) or the varyings (fragment stage); `@uniform T` is a uniform block; `Texture2D` and `Sampler` are texture and sampler bindings; `MutSlice<T>` is a read-write storage buffer and `Slice<T>` (or `view Slice<T>`) a read-only one; `@vertexIndex`, `@instanceIndex`, `@frontFacing`, `@globalId`, `@localId`, `@groupId` and `@localIndex` are system values. `@instance` marks a per-instance vertex struct.
+- **`@precise`** on a function keeps the GPU from fusing its float multiplies and adds into one rounding or reordering them (SPIR-V `NoContraction`, HLSL `precise`, MSL without fast math), so its results match the CPU's bit for bit; on a stage it covers every function the stage calls.
 - **Fields** of interface structs take `@position` (clip-space position, and the fragment's window position on input), `@depth` (fragment depth output) and `@flat`.
-- **The subset**: `bool`, `i32`, `u32`, `f32`, vectors, `mat4`, structs, fixed arrays, plain enums, `if`, loops, helper functions and methods. Not strings, the heap, closures, nullables, results, pointers, `f64`, recursion or `match` (yet). `int` is computed in 32 bits on the GPU. Each violation is a compile error at the expression.
+- **The subset**: `bool`, `i32`, `u32`, `f32`, vectors, `mat4`, structs, fixed arrays, plain enums, `if`, loops, helper functions and methods, `core.bitcast<T>(x)` between numbers of one width (`f32` and `u32`, say); also `i8` to `u16` and `f16` (where the device has them), and in compute stages `@workgroup(n) MutSlice<T>` memory, barriers, subgroup operations, packed int8 dot products and cooperative matrices ([shaders.md](shaders.md)). Not strings, the heap, closures, nullables, results, pointers, `f64`, recursion or `match` (yet). `int` is computed in 32 bits on the GPU. Each violation is a compile error at the expression.
 
 ## Full example
 

@@ -68,29 +68,13 @@ fn isGamepad(view DeviceInfo d) : bool {
     false
 }
 
-fn noKeys() : [768]u8 {
-    var [768]u8 a;
-    for i in 0..768 { a[i] = 255; }
-    a
-}
+fn noKeys() : [768]u8 { [255; 768] }
 
-fn fillAbs() : [64]u8 {
-    var [64]u8 a;
-    for i in 0..64 { a[i] = 255; }
-    a
-}
+fn fillAbs() : [64]u8 { [255; 64] }
 
-fn zeroI32() : [64]i32 {
-    var [64]i32 a;
-    for i in 0..64 { a[i] = 0; }
-    a
-}
+fn zeroI32() : [64]i32 { [0; 64] }
 
-fn zeroF32() : [64]f32 {
-    var [64]f32 a;
-    for i in 0..64 { a[i] = 0.0; }
-    a
-}
+fn zeroF32() : [64]f32 { [0.0; 64] }
 
 // Evdev turns one device's events into Frames.
 struct Evdev {
@@ -119,8 +103,7 @@ struct Evdev {
             fromDatabase: false, resync: false,
         };
         // SDL's numbering: keys from BTN_JOYSTICK up, then the ones below
-        var [768]bool has;
-        for i in 0..KEY_CNT { has[i] = false; }
+        var has = [false; KEY_CNT];
         for k in d.keys { if k >= 0 && k < KEY_CNT { has[k] = true; } }
         var nb = 0;
         for i in 0..KEY_CNT {
@@ -130,8 +113,7 @@ struct Evdev {
                 nb += 1;
             }
         }
-        var [64]bool hasAbs;
-        for i in 0..ABS_CNT { hasAbs[i] = false; }
+        var hasAbs = [false; ABS_CNT];
         for a in d.abs {
             if a.code >= 0 && a.code < ABS_CNT {
                 hasAbs[a.code] = true;

@@ -543,8 +543,7 @@ fn clOrder(int i) : int {
 // assignCodes gives each symbol its canonical code, bit-reversed for
 // writing least significant bit first.
 fn assignCodes(*u8 lens, int n, *u16 out) unsafe {
-    var [16]int count;
-    for l in 0..16 { count[l] = 0; }
+    var count = [0; 16];
     for s in 0..n { count[int(lens[s])] += 1; }
     count[0] = 0;
     var [16]int next;
@@ -641,8 +640,7 @@ fn buildLengths(*int freq, int n, int maxBits, *u8 lens) unsafe {
     }
     // count codes per length, folding those over maxBits down to it, then
     // lengthen shorter codes until the lengths fit (Kraft sum exactly 1)
-    var [33]int num;
-    for l in 0..33 { num[l] = 0; }
+    var num = [0; 33];
     for k in 0..m { num[w[k] > 32 ? 32 : w[k]] += 1; }
     for l in (maxBits + 1)..33 {
         num[maxBits] += num[l];

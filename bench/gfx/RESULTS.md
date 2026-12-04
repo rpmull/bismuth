@@ -7,12 +7,11 @@ the same machine, headless, into a 1280x720 RGBA8 target with a D32F depth
 buffer. Lower is better for times, higher for GB/s; the last column is
 std.gfx's value over bgfx's.
 
-The torus results are from before renderer slice 3 (#63), which added
-sorted passes (the submit benchmark's ", sorted" cases), translating a
-pass's encoders in parallel (the threads benchmark's `commit_ms`) and GPU
-time for every case (`gpu_ms`); they have not been run again on torus yet
-(#89). The d6 and razer results (24 November 2026) are from after it and
-have all three, and razer's are the first with bgfx on Linux.
+All three machines now run std.gfx after renderer slice 3 (#63), which
+added sorted passes (the submit benchmark's ", sorted" cases), translating
+a pass's encoders in parallel (the threads benchmark's `commit_ms`) and GPU
+time for every case (`gpu_ms`): torus on 30 November 2026, d6 and razer on
+24 November 2026. razer's are the first with bgfx on Linux.
 
 ## Setup
 
@@ -21,7 +20,7 @@ have all three, and razer's are the first with bgfx on Linux.
 | Machines | torus: AMD Ryzen 7 5700X (8 cores, 16 threads), AMD Radeon RX 6600 XT, driver 32.0.21045.29003, Windows 11 (build 26300) |
 | | d6: AMD Ryzen 5 5600U (6 cores, 12 threads) and its integrated AMD Radeon Graphics, driver 31.0.21923.11000, Windows 11 Home (build 26300), on mains power with the Performance power plan |
 | | razer: Intel Core i7-11800H (8 cores, 16 threads), NVIDIA GeForce RTX 3060 Laptop GPU, driver 550.163.01, Debian 13 (Linux 6.12), on mains power |
-| std.gfx | `bic build -O 3`; Vulkan 1.3 (dynamic rendering), Direct3D 12, Direct3D 11.1. torus: the slice 2 branch; d6 and razer: main at `4383801`, built with the bic 0.1.1265 release |
+| std.gfx | `bic build -O 3`; Vulkan 1.3 (dynamic rendering), Direct3D 12, Direct3D 11.1. torus: main at `901e2b6`, built by the workflow's bootstrap from the bic 0.1.1417 release; d6 and razer: main at `4383801`, built with the bic 0.1.1265 release |
 | bgfx | commit `3838cccd9478972295d3075520b3e753db0f0195` (July 2026), single-threaded (`bgfx::renderFrame()` before `bgfx::init`), headless (`nwh = NULL`). torus: the claymore checkout's Release x64 build (VS 2022 toolset, `/O2 /MT`); d6: bx `4a8ed7f` and bimg `3b3dc2b` (the last commits before it), genie's vs2022 projects built Release x64 with VS 2026's v145 toolset, then `build-bgfxbench.bat`; razer: the same bx and bimg, genie's gmake projects (`config=release64`, GCC 14.2), then `g++ -O2` as under Running it |
 | Run | `--warmup 1 --secs 5 --runs 3`: each case warms up for 1 s, then runs frames for 5 s, three times; a run's value is the median over its frames, the table's the median of the runs |
 | Shaders | bgfx: 17-drawstress's own (`vs_drawstress`, `vs_drawstress_tex`); std.gfx: the built-in `colorVs`/`colorFs` and `spriteVs`/`spriteFs` |
@@ -33,26 +32,29 @@ better"), on torus; ratios are std.gfx over bgfx, below 1 is faster:
 
 | Benchmark | Vulkan | D3D12 | D3D11 | Verdict |
 |---|---:|---:|---:|---|
-| drawstress, CPU per 10k draws (64k cubes) | 0.72 | 0.10 | 0.77 | ahead |
-| drawstress, frame interval | 0.72 | 0.10 | 0.77 | ahead |
-| recording a draw | 0.14 | 0.14 | 0.16 | ahead: four words appended, no state to fill |
-| committing a draw, no state change | 0.33 | 0.03 | 0.42 | ahead |
-| committing, pipeline change every draw | 3.09 | 0.48 | 7.44 | **behind**: bgfx sorts the two alternating states into two runs; std.gfx keeps the recorded order |
-| committing, pipeline change every 10 / 100 draws | 0.58 / 0.34 | 0.08 / 0.04 | 1.05 / 0.46 | ahead, level on D3D11 every 10 |
-| committing, bindings change every 1 / 10 / 100 | 0.60 / 0.38 / 0.34 | 0.10 / 0.04 / 0.03 | 0.61 / 0.46 / 0.41 | ahead |
-| recording on 8 threads (64k draws) | 0.31 | 0.30 | 0.42 | ahead: 3.7x over one thread on Vulkan, bgfx 1.4x |
-| clear-only frame, CPU | 0.58 | 0.28 | 0.93 | ahead |
-| clear-only frame, interval | 1.39 | 0.61 | 0.93 | Vulkan behind by 12 µs (0.045 against 0.032 ms) |
-| 1k sprites over 50 pipelines, CPU (median, p99) | 0.36, 0.36 | 0.29, 0.24 | 0.55, 0.53 | ahead |
-| create and destroy a 4 KB buffer | 0.46 | 0.002 | 1.00 | ahead (level on D3D11, where the driver does it) |
-| create and destroy a 64x64 image | 0.17 | 0.008 | 1.00 | ahead (level on D3D11) |
-| 64 MB of dynamic updates (GB/s, above 1 is faster) | 3.69 | 5.90 | 1.51 | ahead |
+| drawstress, CPU per 10k draws (64k cubes) | 0.64 | 0.083 | 0.90 | ahead |
+| drawstress, frame interval | 0.65 | 0.083 | 0.90 | ahead |
+| drawstress, GPU time | 0.91 | 0.021 | 0.85 | ahead |
+| recording a draw | 0.16 | 0.16 | 0.17 | ahead: four words appended, no state to fill |
+| committing a draw, no state change | 0.37 | 0.039 | 0.39 | ahead |
+| committing, pipeline change every draw, sorted | 0.77 | 0.089 | 0.83 | ahead: the sorted pass groups the two states as bgfx does |
+| committing, pipeline change every draw, in order | 3.27 | 0.43 | 6.93 | **behind** where the pass keeps the recorded order (bgfx always sorts) |
+| committing, pipeline change every 10 / 100 draws | 0.67 / 0.38 | 0.084 / 0.044 | 1.10 / 0.42 | ahead, D3D11 every 10 behind by 10% in order (0.79 sorted) |
+| committing, bindings change every 1 / 10 / 100 | 0.67 / 0.42 / 0.38 | 0.11 / 0.047 / 0.040 | 0.58 / 0.49 / 0.42 | ahead |
+| recording on 8 threads (64k draws) | 0.28 | 0.21 | 0.25 | ahead: 3.7x over one thread on Vulkan, bgfx 1.7x |
+| committing a pass recorded on 8 threads | 0.17 | 0.020 | 1.02 | ahead on Vulkan and D3D12, which translate encoders in parallel; level on D3D11 |
+| clear-only frame, CPU | 0.52 | 0.31 | 0.77 | ahead |
+| clear-only frame, interval | 1.89 | 0.66 | 0.79 | Vulkan behind by 29 µs (0.062 against 0.033 ms) |
+| 1k sprites over 50 pipelines, CPU (median, p99) | 0.35, 0.42 | 0.31, 0.40 | 0.59, 0.61 | ahead |
+| create and destroy a 4 KB buffer | 0.40 | 0.002 | 1.00 | ahead (level on D3D11, where the driver does it) |
+| create and destroy a 64x64 image | 0.16 | 0.009 | 0.99 | ahead (level on D3D11) |
+| 64 MB of dynamic updates (GB/s, above 1 is faster) | 3.34 | 6.01 | 1.50 | ahead |
 
-Where std.gfx is behind: a pipeline switch on every draw, which bgfx
-avoids by sorting (std.gfx records in order, as sokol and WebGPU do; the
-sorted pass that slice 3 added closes it, see d6 and razer below), and the
-clear-only frame on Vulkan, a 12 µs difference in a frame that does
-nothing. bgfx's Direct3D 12 renderer behaves as if it waited for the GPU
+Where std.gfx is behind: a pipeline switch on every draw in a pass that
+keeps the recorded order, which bgfx avoids by always sorting (std.gfx
+records in order unless the pass asks for sorting, as sokol and WebGPU do;
+sorted, it is ahead on every backend), and the clear-only frame on Vulkan,
+now 29 µs in a frame that does nothing (12 µs in the slice 2 run). bgfx's Direct3D 12 renderer behaves as if it waited for the GPU
 every frame in this build, which is why its D3D12 numbers are so far off; the
 comparison that says most about submission cost is Vulkan and D3D11.
 
@@ -82,7 +84,7 @@ the numbers).
 
 ## All results
 
-torus: run 380 of `bench-gfx` (20 November 2026, the slice 2 branch's commit `000b6ca`); the raw TSV is [`results-2026-11-20.tsv`](results-2026-11-20.tsv).
+torus: run 982 of `bench-gfx` (30 November 2026, main at `901e2b6`); the raw TSV is the run's `bench-gfx` artifact (kept 30 days), and the slice 2 run's (run 380, 20 November) is [`results-2026-11-20.tsv`](results-2026-11-20.tsv).
 d6 and razer: run by hand on 24 November 2026 (main at `4383801`); the raw TSVs are
 [`results-2026-11-24-d6.tsv`](results-2026-11-24-d6.tsv) and [`results-2026-11-24-razer.tsv`](results-2026-11-24-razer.tsv).
 
@@ -90,130 +92,238 @@ d6 and razer: run by hand on 24 November 2026 (main at `4383801`); the raw TSVs 
 
 | Benchmark | Case | Metric | std.gfx | bgfx | std.gfx / bgfx |
 |---|---|---|---:|---:|---:|
-| drawstress | 64000 draws | record_ms_per_10k | 0.734 ms | 0.823 ms | 0.89 |
-| drawstress | 64000 draws | commit_ms_per_10k | 0.821 ms | 1.37 ms | 0.60 |
-| drawstress | 64000 draws | cpu_ms_per_10k | 1.57 ms | 2.2 ms | 0.72 |
-| drawstress | 64000 draws | frame_ms | 10.1 ms | 14.1 ms | 0.72 |
-| submit | no state change | record_ns_per_draw | 1.77 ns | 12.6 ns | 0.14 |
-| submit | no state change | commit_ns_per_draw | 25.5 ns | 78.3 ns | 0.33 |
-| submit | pipeline change every 1 | record_ns_per_draw | 3.73 ns | 13.9 ns | 0.27 |
-| submit | pipeline change every 1 | commit_ns_per_draw | 260 ns | 84 ns | 3.09 |
-| submit | pipeline change every 10 | record_ns_per_draw | 2.17 ns | 13.9 ns | 0.16 |
-| submit | pipeline change every 10 | commit_ns_per_draw | 51.7 ns | 89.6 ns | 0.58 |
-| submit | pipeline change every 100 | record_ns_per_draw | 1.99 ns | 13.1 ns | 0.15 |
-| submit | pipeline change every 100 | commit_ns_per_draw | 29.1 ns | 86.1 ns | 0.34 |
-| submit | bindings change every 1 | record_ns_per_draw | 3.71 ns | 14.2 ns | 0.26 |
-| submit | bindings change every 1 | commit_ns_per_draw | 62 ns | 103 ns | 0.60 |
-| submit | bindings change every 10 | record_ns_per_draw | 2.28 ns | 13.7 ns | 0.17 |
-| submit | bindings change every 10 | commit_ns_per_draw | 31 ns | 81.2 ns | 0.38 |
-| submit | bindings change every 100 | record_ns_per_draw | 2 ns | 12.8 ns | 0.16 |
-| submit | bindings change every 100 | commit_ns_per_draw | 26.5 ns | 77.6 ns | 0.34 |
-| threads | 1 threads, 64000 draws | record_ms | 4.62 ms | 5.61 ms | 0.82 |
-| threads | 1 threads, 64000 draws | cpu_ms | 9.14 ms | 14.5 ms | 0.63 |
-| threads | 2 threads, 64000 draws | record_ms | 2.91 ms | 4.94 ms | 0.59 |
-| threads | 2 threads, 64000 draws | cpu_ms | 7.96 ms | 13.6 ms | 0.59 |
-| threads | 4 threads, 64000 draws | record_ms | 1.65 ms | 4.15 ms | 0.40 |
-| threads | 4 threads, 64000 draws | cpu_ms | 7.24 ms | 12.5 ms | 0.58 |
-| threads | 8 threads, 64000 draws | record_ms | 1.25 ms | 4.07 ms | 0.31 |
-| threads | 8 threads, 64000 draws | cpu_ms | 6.73 ms | 13.1 ms | 0.51 |
-| frame | clear only | cpu_ms | 0.0186 ms | 0.0322 ms | 0.58 |
-| frame | clear only | cpu_ms_p99 | 0.0403 ms | 0.0671 ms | 0.60 |
-| frame | clear only | frame_ms | 0.0449 ms | 0.0324 ms | 1.39 |
-| frame | clear only | frame_ms_p99 | 0.103 ms | 0.0676 ms | 1.52 |
-| frame | 1k sprites, 50 pipelines | cpu_ms | 0.129 ms | 0.357 ms | 0.36 |
-| frame | 1k sprites, 50 pipelines | cpu_ms_p99 | 0.246 ms | 0.675 ms | 0.36 |
-| frame | 1k sprites, 50 pipelines | frame_ms | 0.133 ms | 0.357 ms | 0.37 |
-| frame | 1k sprites, 50 pipelines | frame_ms_p99 | 0.251 ms | 0.675 ms | 0.37 |
-| churn | 1k 4 KB buffers a frame | us_per_create_destroy | 0.593 us | 1.28 us | 0.46 |
-| churn | 1k 64x64 images a frame | us_per_create_destroy | 3.25 us | 18.6 us | 0.17 |
-| churn | 64 MB of dynamic updates a frame | upload_gb_per_s | 25.1 GB/s | 6.78 GB/s | 3.69 (rate) |
-| churn | 64 MB of dynamic updates a frame | frame_ms | 2.7 ms | 18.9 ms | 0.14 |
+| drawstress | 64000 draws | record_ms_per_10k | 0.526 ms | 0.771 ms | 0.68 |
+| drawstress | 64000 draws | commit_ms_per_10k | 0.762 ms | 1.24 ms | 0.62 |
+| drawstress | 64000 draws | cpu_ms_per_10k | 1.29 ms | 2.01 ms | 0.64 |
+| drawstress | 64000 draws | frame_ms | 8.31 ms | 12.9 ms | 0.65 |
+| drawstress | 64000 draws | gpu_ms | 1.94 ms | 2.13 ms | 0.91 |
+| submit | no state change | record_ns_per_draw | 1.81 ns | 11.1 ns | 0.16 |
+| submit | no state change | commit_ns_per_draw | 28.9 ns | 77.3 ns | 0.37 |
+| submit | no state change | gpu_ms | 1.53 ms | 1.76 ms | 0.87 |
+| submit | pipeline change every 1 | record_ns_per_draw | 3.63 ns | 12.6 ns | 0.29 |
+| submit | pipeline change every 1 | commit_ns_per_draw | 274 ns | 83.9 ns | 3.27 |
+| submit | pipeline change every 1 | gpu_ms | 18.8 ms | 1.72 ms | 10.90 |
+| submit | pipeline change every 1, sorted | record_ns_per_draw | 3.66 ns | 12.6 ns | 0.29 |
+| submit | pipeline change every 1, sorted | commit_ns_per_draw | 64.7 ns | 83.9 ns | 0.77 |
+| submit | pipeline change every 1, sorted | gpu_ms | 1.55 ms | 1.72 ms | 0.90 |
+| submit | pipeline change every 10 | record_ns_per_draw | 2.18 ns | 12.7 ns | 0.17 |
+| submit | pipeline change every 10 | commit_ns_per_draw | 56 ns | 83.8 ns | 0.67 |
+| submit | pipeline change every 10 | gpu_ms | 3.94 ms | 1.76 ms | 2.23 |
+| submit | pipeline change every 10, sorted | record_ns_per_draw | 2.2 ns | 12.7 ns | 0.17 |
+| submit | pipeline change every 10, sorted | commit_ns_per_draw | 61.2 ns | 83.8 ns | 0.73 |
+| submit | pipeline change every 10, sorted | gpu_ms | 1.55 ms | 1.76 ms | 0.88 |
+| submit | pipeline change every 100 | record_ns_per_draw | 2.02 ns | 11.8 ns | 0.17 |
+| submit | pipeline change every 100 | commit_ns_per_draw | 31.6 ns | 83.2 ns | 0.38 |
+| submit | pipeline change every 100 | gpu_ms | 1.56 ms | 1.73 ms | 0.90 |
+| submit | pipeline change every 100, sorted | record_ns_per_draw | 2.03 ns | 11.8 ns | 0.17 |
+| submit | pipeline change every 100, sorted | commit_ns_per_draw | 58.6 ns | 83.2 ns | 0.70 |
+| submit | pipeline change every 100, sorted | gpu_ms | 1.55 ms | 1.73 ms | 0.89 |
+| submit | bindings change every 1 | record_ns_per_draw | 3.6 ns | 12.8 ns | 0.28 |
+| submit | bindings change every 1 | commit_ns_per_draw | 68.7 ns | 102 ns | 0.67 |
+| submit | bindings change every 1 | gpu_ms | 3.81 ms | 2.12 ms | 1.80 |
+| submit | bindings change every 1, sorted | record_ns_per_draw | 3.61 ns | 12.8 ns | 0.28 |
+| submit | bindings change every 1, sorted | commit_ns_per_draw | 66.3 ns | 102 ns | 0.65 |
+| submit | bindings change every 1, sorted | gpu_ms | 1.55 ms | 2.12 ms | 0.73 |
+| submit | bindings change every 10 | record_ns_per_draw | 2.31 ns | 12.6 ns | 0.18 |
+| submit | bindings change every 10 | commit_ns_per_draw | 33.7 ns | 80.4 ns | 0.42 |
+| submit | bindings change every 10 | gpu_ms | 1.68 ms | 1.78 ms | 0.94 |
+| submit | bindings change every 10, sorted | record_ns_per_draw | 2.34 ns | 12.6 ns | 0.19 |
+| submit | bindings change every 10, sorted | commit_ns_per_draw | 62.2 ns | 80.4 ns | 0.77 |
+| submit | bindings change every 10, sorted | gpu_ms | 1.55 ms | 1.78 ms | 0.87 |
+| submit | bindings change every 100 | record_ns_per_draw | 2.03 ns | 11.7 ns | 0.17 |
+| submit | bindings change every 100 | commit_ns_per_draw | 29.4 ns | 77.7 ns | 0.38 |
+| submit | bindings change every 100 | gpu_ms | 1.55 ms | 1.71 ms | 0.91 |
+| submit | bindings change every 100, sorted | record_ns_per_draw | 2.04 ns | 11.7 ns | 0.17 |
+| submit | bindings change every 100, sorted | commit_ns_per_draw | 58.7 ns | 77.7 ns | 0.76 |
+| submit | bindings change every 100, sorted | gpu_ms | 1.55 ms | 1.71 ms | 0.91 |
+| threads | 1 threads, 64000 draws | record_ms | 3.34 ms | 5.54 ms | 0.60 |
+| threads | 1 threads, 64000 draws | commit_ms | 4.64 ms | 8.67 ms | 0.53 |
+| threads | 1 threads, 64000 draws | cpu_ms | 7.98 ms | 14.2 ms | 0.56 |
+| threads | 1 threads, 64000 draws | gpu_ms | 1.87 ms | 2.19 ms | 0.85 |
+| threads | 2 threads, 64000 draws | record_ms | 2.12 ms | 5.07 ms | 0.42 |
+| threads | 2 threads, 64000 draws | commit_ms | 3.28 ms | 8.07 ms | 0.41 |
+| threads | 2 threads, 64000 draws | cpu_ms | 5.36 ms | 13.3 ms | 0.40 |
+| threads | 2 threads, 64000 draws | gpu_ms | 1.93 ms | 2.16 ms | 0.89 |
+| threads | 4 threads, 64000 draws | record_ms | 1.31 ms | 4.07 ms | 0.32 |
+| threads | 4 threads, 64000 draws | commit_ms | 1.84 ms | 8.06 ms | 0.23 |
+| threads | 4 threads, 64000 draws | cpu_ms | 3.17 ms | 12.1 ms | 0.26 |
+| threads | 4 threads, 64000 draws | gpu_ms | 1.88 ms | 1.83 ms | 1.03 |
+| threads | 8 threads, 64000 draws | record_ms | 0.896 ms | 3.23 ms | 0.28 |
+| threads | 8 threads, 64000 draws | commit_ms | 1.37 ms | 8.2 ms | 0.17 |
+| threads | 8 threads, 64000 draws | cpu_ms | 2.16 ms | 11.5 ms | 0.19 |
+| threads | 8 threads, 64000 draws | gpu_ms | 1.36 ms | 1.76 ms | 0.78 |
+| frame | clear only | cpu_ms | 0.017 ms | 0.0325 ms | 0.52 |
+| frame | clear only | cpu_ms_p99 | 0.0347 ms | 0.0564 ms | 0.62 |
+| frame | clear only | frame_ms | 0.062 ms | 0.0328 ms | 1.89 |
+| frame | clear only | frame_ms_p99 | 0.126 ms | 0.057 ms | 2.20 |
+| frame | clear only | gpu_ms | 0.0174 ms | 0.0081 ms | 2.15 |
+| frame | 1k sprites, 50 pipelines | cpu_ms | 0.119 ms | 0.343 ms | 0.35 |
+| frame | 1k sprites, 50 pipelines | cpu_ms_p99 | 0.169 ms | 0.397 ms | 0.42 |
+| frame | 1k sprites, 50 pipelines | frame_ms | 0.133 ms | 0.343 ms | 0.39 |
+| frame | 1k sprites, 50 pipelines | frame_ms_p99 | 0.204 ms | 0.398 ms | 0.51 |
+| frame | 1k sprites, 50 pipelines | gpu_ms | 0.0647 ms | 0.0816 ms | 0.79 |
+| churn | 1k 4 KB buffers a frame | us_per_create_destroy | 0.604 us | 1.49 us | 0.40 |
+| churn | 1k 64x64 images a frame | us_per_create_destroy | 2.9 us | 17.7 us | 0.16 |
+| churn | 64 MB of dynamic updates a frame | upload_gb_per_s | 24.8 GB/s | 7.41 GB/s | 3.34 (rate) |
+| churn | 64 MB of dynamic updates a frame | frame_ms | 2.73 ms | 17.4 ms | 0.16 |
 
 ### Direct3D 12, torus
 
 | Benchmark | Case | Metric | std.gfx | bgfx | std.gfx / bgfx |
 |---|---|---|---:|---:|---:|
-| drawstress | 64000 draws | record_ms_per_10k | 0.734 ms | 0.846 ms | 0.87 |
-| drawstress | 64000 draws | commit_ms_per_10k | 0.612 ms | 13.3 ms | 0.046 |
-| drawstress | 64000 draws | cpu_ms_per_10k | 1.35 ms | 14.2 ms | 0.095 |
-| drawstress | 64000 draws | frame_ms | 8.64 ms | 90.6 ms | 0.095 |
-| submit | no state change | record_ns_per_draw | 1.79 ns | 12.5 ns | 0.14 |
-| submit | no state change | commit_ns_per_draw | 23.9 ns | 739 ns | 0.032 |
-| submit | pipeline change every 1 | record_ns_per_draw | 3.78 ns | 13.6 ns | 0.28 |
-| submit | pipeline change every 1 | commit_ns_per_draw | 352 ns | 735 ns | 0.48 |
-| submit | pipeline change every 10 | record_ns_per_draw | 2.19 ns | 13.9 ns | 0.16 |
-| submit | pipeline change every 10 | commit_ns_per_draw | 58.7 ns | 732 ns | 0.080 |
-| submit | pipeline change every 100 | record_ns_per_draw | 2 ns | 13.2 ns | 0.15 |
-| submit | pipeline change every 100 | commit_ns_per_draw | 27.4 ns | 733 ns | 0.037 |
-| submit | bindings change every 1 | record_ns_per_draw | 3.75 ns | 13.9 ns | 0.27 |
-| submit | bindings change every 1 | commit_ns_per_draw | 72 ns | 735 ns | 0.098 |
-| submit | bindings change every 10 | record_ns_per_draw | 2.3 ns | 13.7 ns | 0.17 |
-| submit | bindings change every 10 | commit_ns_per_draw | 30.1 ns | 738 ns | 0.041 |
-| submit | bindings change every 100 | record_ns_per_draw | 2.06 ns | 13.3 ns | 0.15 |
-| submit | bindings change every 100 | commit_ns_per_draw | 24.5 ns | 738 ns | 0.033 |
-| threads | 1 threads, 64000 draws | record_ms | 4.67 ms | 6.06 ms | 0.77 |
-| threads | 1 threads, 64000 draws | cpu_ms | 8.49 ms | 90.6 ms | 0.094 |
-| threads | 2 threads, 64000 draws | record_ms | 2.88 ms | 5.12 ms | 0.56 |
-| threads | 2 threads, 64000 draws | cpu_ms | 7.54 ms | 90.4 ms | 0.083 |
-| threads | 4 threads, 64000 draws | record_ms | 1.49 ms | 3.99 ms | 0.37 |
-| threads | 4 threads, 64000 draws | cpu_ms | 6 ms | 90.4 ms | 0.066 |
-| threads | 8 threads, 64000 draws | record_ms | 1.26 ms | 4.22 ms | 0.30 |
-| threads | 8 threads, 64000 draws | cpu_ms | 5.47 ms | 90.2 ms | 0.061 |
-| frame | clear only | cpu_ms | 0.0201 ms | 0.073 ms | 0.28 |
-| frame | clear only | cpu_ms_p99 | 0.0373 ms | 0.215 ms | 0.17 |
-| frame | clear only | frame_ms | 0.0447 ms | 0.0734 ms | 0.61 |
-| frame | clear only | frame_ms_p99 | 0.101 ms | 0.215 ms | 0.47 |
-| frame | 1k sprites, 50 pipelines | cpu_ms | 0.12 ms | 0.412 ms | 0.29 |
-| frame | 1k sprites, 50 pipelines | cpu_ms_p99 | 0.168 ms | 0.697 ms | 0.24 |
-| frame | 1k sprites, 50 pipelines | frame_ms | 0.125 ms | 0.413 ms | 0.30 |
-| frame | 1k sprites, 50 pipelines | frame_ms_p99 | 0.186 ms | 0.698 ms | 0.27 |
-| churn | 1k 4 KB buffers a frame | us_per_create_destroy | 1.87 us | 1,041 us | 0.002 |
-| churn | 1k 64x64 images a frame | us_per_create_destroy | 8.48 us | 1,026 us | 0.008 |
-| churn | 64 MB of dynamic updates a frame | upload_gb_per_s | 25.3 GB/s | 4.29 GB/s | 5.90 (rate) |
-| churn | 64 MB of dynamic updates a frame | frame_ms | 2.67 ms | 577 ms | 0.005 |
+| drawstress | 64000 draws | record_ms_per_10k | 0.528 ms | 0.773 ms | 0.68 |
+| drawstress | 64000 draws | commit_ms_per_10k | 0.648 ms | 13.4 ms | 0.049 |
+| drawstress | 64000 draws | cpu_ms_per_10k | 1.18 ms | 14.1 ms | 0.083 |
+| drawstress | 64000 draws | frame_ms | 7.54 ms | 90.5 ms | 0.083 |
+| drawstress | 64000 draws | gpu_ms | 1.91 ms | 90.4 ms | 0.021 |
+| submit | no state change | record_ns_per_draw | 1.81 ns | 11.4 ns | 0.16 |
+| submit | no state change | commit_ns_per_draw | 28.9 ns | 739 ns | 0.039 |
+| submit | no state change | gpu_ms | 1.56 ms | 74.9 ms | 0.021 |
+| submit | pipeline change every 1 | record_ns_per_draw | 3.65 ns | 13.1 ns | 0.28 |
+| submit | pipeline change every 1 | commit_ns_per_draw | 316 ns | 732 ns | 0.43 |
+| submit | pipeline change every 1 | gpu_ms | 26 ms | 74.9 ms | 0.35 |
+| submit | pipeline change every 1, sorted | record_ns_per_draw | 3.68 ns | 13.1 ns | 0.28 |
+| submit | pipeline change every 1, sorted | commit_ns_per_draw | 65.2 ns | 732 ns | 0.089 |
+| submit | pipeline change every 1, sorted | gpu_ms | 1.58 ms | 74.9 ms | 0.021 |
+| submit | pipeline change every 10 | record_ns_per_draw | 2.19 ns | 12.9 ns | 0.17 |
+| submit | pipeline change every 10 | commit_ns_per_draw | 61.8 ns | 736 ns | 0.084 |
+| submit | pipeline change every 10 | gpu_ms | 4.41 ms | 75.1 ms | 0.059 |
+| submit | pipeline change every 10, sorted | record_ns_per_draw | 2.22 ns | 12.9 ns | 0.17 |
+| submit | pipeline change every 10, sorted | commit_ns_per_draw | 61.3 ns | 736 ns | 0.083 |
+| submit | pipeline change every 10, sorted | gpu_ms | 1.58 ms | 75.1 ms | 0.021 |
+| submit | pipeline change every 100 | record_ns_per_draw | 2.02 ns | 12.1 ns | 0.17 |
+| submit | pipeline change every 100 | commit_ns_per_draw | 32.7 ns | 737 ns | 0.044 |
+| submit | pipeline change every 100 | gpu_ms | 1.65 ms | 75 ms | 0.022 |
+| submit | pipeline change every 100, sorted | record_ns_per_draw | 2.04 ns | 12.1 ns | 0.17 |
+| submit | pipeline change every 100, sorted | commit_ns_per_draw | 58.7 ns | 737 ns | 0.080 |
+| submit | pipeline change every 100, sorted | gpu_ms | 1.56 ms | 75 ms | 0.021 |
+| submit | bindings change every 1 | record_ns_per_draw | 3.6 ns | 13.1 ns | 0.27 |
+| submit | bindings change every 1 | commit_ns_per_draw | 81.8 ns | 738 ns | 0.11 |
+| submit | bindings change every 1 | gpu_ms | 3.88 ms | 75 ms | 0.052 |
+| submit | bindings change every 1, sorted | record_ns_per_draw | 3.61 ns | 13.1 ns | 0.28 |
+| submit | bindings change every 1, sorted | commit_ns_per_draw | 66.5 ns | 738 ns | 0.090 |
+| submit | bindings change every 1, sorted | gpu_ms | 1.56 ms | 75 ms | 0.021 |
+| submit | bindings change every 10 | record_ns_per_draw | 2.34 ns | 12.7 ns | 0.18 |
+| submit | bindings change every 10 | commit_ns_per_draw | 34.6 ns | 738 ns | 0.047 |
+| submit | bindings change every 10 | gpu_ms | 1.71 ms | 75 ms | 0.023 |
+| submit | bindings change every 10, sorted | record_ns_per_draw | 2.36 ns | 12.7 ns | 0.19 |
+| submit | bindings change every 10, sorted | commit_ns_per_draw | 61.7 ns | 738 ns | 0.084 |
+| submit | bindings change every 10, sorted | gpu_ms | 1.57 ms | 75 ms | 0.021 |
+| submit | bindings change every 100 | record_ns_per_draw | 2.03 ns | 11.9 ns | 0.17 |
+| submit | bindings change every 100 | commit_ns_per_draw | 29.6 ns | 739 ns | 0.040 |
+| submit | bindings change every 100 | gpu_ms | 1.56 ms | 75 ms | 0.021 |
+| submit | bindings change every 100, sorted | record_ns_per_draw | 2.05 ns | 11.9 ns | 0.17 |
+| submit | bindings change every 100, sorted | commit_ns_per_draw | 58.8 ns | 739 ns | 0.080 |
+| submit | bindings change every 100, sorted | gpu_ms | 1.56 ms | 75 ms | 0.021 |
+| threads | 1 threads, 64000 draws | record_ms | 3.36 ms | 5.17 ms | 0.65 |
+| threads | 1 threads, 64000 draws | commit_ms | 4.12 ms | 85.3 ms | 0.048 |
+| threads | 1 threads, 64000 draws | cpu_ms | 7.49 ms | 90.6 ms | 0.083 |
+| threads | 1 threads, 64000 draws | gpu_ms | 1.95 ms | 90.5 ms | 0.022 |
+| threads | 2 threads, 64000 draws | record_ms | 2.09 ms | 5.35 ms | 0.39 |
+| threads | 2 threads, 64000 draws | commit_ms | 3.21 ms | 85.2 ms | 0.038 |
+| threads | 2 threads, 64000 draws | cpu_ms | 5.27 ms | 90.5 ms | 0.058 |
+| threads | 2 threads, 64000 draws | gpu_ms | 1.93 ms | 90.5 ms | 0.021 |
+| threads | 4 threads, 64000 draws | record_ms | 1.18 ms | 4.18 ms | 0.28 |
+| threads | 4 threads, 64000 draws | commit_ms | 2.12 ms | 86.4 ms | 0.025 |
+| threads | 4 threads, 64000 draws | cpu_ms | 3.32 ms | 90.6 ms | 0.037 |
+| threads | 4 threads, 64000 draws | gpu_ms | 1.93 ms | 90.5 ms | 0.021 |
+| threads | 8 threads, 64000 draws | record_ms | 0.881 ms | 4.19 ms | 0.21 |
+| threads | 8 threads, 64000 draws | commit_ms | 1.73 ms | 86.1 ms | 0.020 |
+| threads | 8 threads, 64000 draws | cpu_ms | 2.52 ms | 90.4 ms | 0.028 |
+| threads | 8 threads, 64000 draws | gpu_ms | 1.67 ms | 90.5 ms | 0.018 |
+| frame | clear only | cpu_ms | 0.0218 ms | 0.0696 ms | 0.31 |
+| frame | clear only | cpu_ms_p99 | 0.0384 ms | 0.169 ms | 0.23 |
+| frame | clear only | frame_ms | 0.046 ms | 0.0701 ms | 0.66 |
+| frame | clear only | frame_ms_p99 | 0.0992 ms | 0.169 ms | 0.59 |
+| frame | clear only | gpu_ms | 0.0146 ms | 0.0475 ms | 0.31 |
+| frame | 1k sprites, 50 pipelines | cpu_ms | 0.12 ms | 0.386 ms | 0.31 |
+| frame | 1k sprites, 50 pipelines | cpu_ms_p99 | 0.183 ms | 0.459 ms | 0.40 |
+| frame | 1k sprites, 50 pipelines | frame_ms | 0.123 ms | 0.386 ms | 0.32 |
+| frame | 1k sprites, 50 pipelines | frame_ms_p99 | 0.203 ms | 0.459 ms | 0.44 |
+| frame | 1k sprites, 50 pipelines | gpu_ms | 0.0648 ms | 0.302 ms | 0.21 |
+| churn | 1k 4 KB buffers a frame | us_per_create_destroy | 1.88 us | 977 us | 0.002 |
+| churn | 1k 64x64 images a frame | us_per_create_destroy | 8.73 us | 1,010 us | 0.009 |
+| churn | 64 MB of dynamic updates a frame | upload_gb_per_s | 25.4 GB/s | 4.22 GB/s | 6.01 (rate) |
+| churn | 64 MB of dynamic updates a frame | frame_ms | 2.66 ms | 589 ms | 0.005 |
 
 ### Direct3D 11, torus
 
 | Benchmark | Case | Metric | std.gfx | bgfx | std.gfx / bgfx |
 |---|---|---|---:|---:|---:|
-| drawstress | 64000 draws | record_ms_per_10k | 0.712 ms | 0.79 ms | 0.90 |
-| drawstress | 64000 draws | commit_ms_per_10k | 0.701 ms | 1.05 ms | 0.66 |
-| drawstress | 64000 draws | cpu_ms_per_10k | 1.41 ms | 1.85 ms | 0.77 |
-| drawstress | 64000 draws | frame_ms | 9.05 ms | 11.8 ms | 0.77 |
-| submit | no state change | record_ns_per_draw | 1.83 ns | 11.6 ns | 0.16 |
-| submit | no state change | commit_ns_per_draw | 34.2 ns | 82.1 ns | 0.42 |
-| submit | pipeline change every 1 | record_ns_per_draw | 3.63 ns | 13 ns | 0.28 |
-| submit | pipeline change every 1 | commit_ns_per_draw | 658 ns | 88.4 ns | 7.44 |
-| submit | pipeline change every 10 | record_ns_per_draw | 2.27 ns | 13 ns | 0.17 |
-| submit | pipeline change every 10 | commit_ns_per_draw | 93.8 ns | 89.5 ns | 1.05 |
-| submit | pipeline change every 100 | record_ns_per_draw | 2.19 ns | 12 ns | 0.18 |
-| submit | pipeline change every 100 | commit_ns_per_draw | 40.5 ns | 88.1 ns | 0.46 |
-| submit | bindings change every 1 | record_ns_per_draw | 3.61 ns | 13.4 ns | 0.27 |
-| submit | bindings change every 1 | commit_ns_per_draw | 98.8 ns | 163 ns | 0.61 |
-| submit | bindings change every 10 | record_ns_per_draw | 2.41 ns | 12.9 ns | 0.19 |
-| submit | bindings change every 10 | commit_ns_per_draw | 40 ns | 87.2 ns | 0.46 |
-| submit | bindings change every 100 | record_ns_per_draw | 2.34 ns | 12 ns | 0.20 |
-| submit | bindings change every 100 | commit_ns_per_draw | 34 ns | 82.9 ns | 0.41 |
-| threads | 1 threads, 64000 draws | record_ms | 4.51 ms | 5.76 ms | 0.78 |
-| threads | 1 threads, 64000 draws | cpu_ms | 9 ms | 14.2 ms | 0.63 |
-| threads | 2 threads, 64000 draws | record_ms | 3.5 ms | 4.92 ms | 0.71 |
-| threads | 2 threads, 64000 draws | cpu_ms | 8.28 ms | 12.9 ms | 0.64 |
-| threads | 4 threads, 64000 draws | record_ms | 1.84 ms | 4.06 ms | 0.45 |
-| threads | 4 threads, 64000 draws | cpu_ms | 6.95 ms | 11.7 ms | 0.59 |
-| threads | 8 threads, 64000 draws | record_ms | 1.43 ms | 3.38 ms | 0.42 |
-| threads | 8 threads, 64000 draws | cpu_ms | 7.11 ms | 11.4 ms | 0.62 |
-| frame | clear only | cpu_ms | 0.0378 ms | 0.0406 ms | 0.93 |
-| frame | clear only | cpu_ms_p99 | 0.067 ms | 0.0638 ms | 1.05 |
-| frame | clear only | frame_ms | 0.0379 ms | 0.0408 ms | 0.93 |
-| frame | clear only | frame_ms_p99 | 0.0671 ms | 0.0642 ms | 1.05 |
-| frame | 1k sprites, 50 pipelines | cpu_ms | 0.198 ms | 0.362 ms | 0.55 |
-| frame | 1k sprites, 50 pipelines | cpu_ms_p99 | 0.249 ms | 0.473 ms | 0.53 |
-| frame | 1k sprites, 50 pipelines | frame_ms | 0.198 ms | 0.362 ms | 0.55 |
-| frame | 1k sprites, 50 pipelines | frame_ms_p99 | 0.25 ms | 0.473 ms | 0.53 |
-| churn | 1k 4 KB buffers a frame | us_per_create_destroy | 42.9 us | 42.9 us | 1.00 |
-| churn | 1k 64x64 images a frame | us_per_create_destroy | 44 us | 44 us | 1.00 |
-| churn | 64 MB of dynamic updates a frame | upload_gb_per_s | 11.3 GB/s | 7.48 GB/s | 1.51 (rate) |
-| churn | 64 MB of dynamic updates a frame | frame_ms | 6.07 ms | 18.6 ms | 0.33 |
+| drawstress | 64000 draws | record_ms_per_10k | 0.558 ms | 0.79 ms | 0.71 |
+| drawstress | 64000 draws | commit_ms_per_10k | 1.28 ms | 1.26 ms | 1.02 |
+| drawstress | 64000 draws | cpu_ms_per_10k | 1.84 ms | 2.05 ms | 0.90 |
+| drawstress | 64000 draws | frame_ms | 11.8 ms | 13.1 ms | 0.90 |
+| drawstress | 64000 draws | gpu_ms | 1.87 ms | 2.18 ms | 0.85 |
+| submit | no state change | record_ns_per_draw | 1.95 ns | 11.3 ns | 0.17 |
+| submit | no state change | commit_ns_per_draw | 32.6 ns | 83.6 ns | 0.39 |
+| submit | no state change | gpu_ms | 1.52 ms | 1.75 ms | 0.87 |
+| submit | pipeline change every 1 | record_ns_per_draw | 3.77 ns | 12.8 ns | 0.30 |
+| submit | pipeline change every 1 | commit_ns_per_draw | 626 ns | 90.3 ns | 6.93 |
+| submit | pipeline change every 1 | gpu_ms | 16.5 ms | 1.82 ms | 9.06 |
+| submit | pipeline change every 1, sorted | record_ns_per_draw | 3.73 ns | 12.8 ns | 0.29 |
+| submit | pipeline change every 1, sorted | commit_ns_per_draw | 74.8 ns | 90.3 ns | 0.83 |
+| submit | pipeline change every 1, sorted | gpu_ms | 1.54 ms | 1.82 ms | 0.85 |
+| submit | pipeline change every 10 | record_ns_per_draw | 2.24 ns | 12.9 ns | 0.17 |
+| submit | pipeline change every 10 | commit_ns_per_draw | 101 ns | 91.8 ns | 1.10 |
+| submit | pipeline change every 10 | gpu_ms | 3.88 ms | 1.75 ms | 2.22 |
+| submit | pipeline change every 10, sorted | record_ns_per_draw | 2.4 ns | 12.9 ns | 0.19 |
+| submit | pipeline change every 10, sorted | commit_ns_per_draw | 72.1 ns | 91.8 ns | 0.79 |
+| submit | pipeline change every 10, sorted | gpu_ms | 1.54 ms | 1.75 ms | 0.88 |
+| submit | pipeline change every 100 | record_ns_per_draw | 2.47 ns | 11.9 ns | 0.21 |
+| submit | pipeline change every 100 | commit_ns_per_draw | 38 ns | 89.7 ns | 0.42 |
+| submit | pipeline change every 100 | gpu_ms | 1.54 ms | 1.81 ms | 0.85 |
+| submit | pipeline change every 100, sorted | record_ns_per_draw | 2.37 ns | 11.9 ns | 0.20 |
+| submit | pipeline change every 100, sorted | commit_ns_per_draw | 70.1 ns | 89.7 ns | 0.78 |
+| submit | pipeline change every 100, sorted | gpu_ms | 1.54 ms | 1.81 ms | 0.85 |
+| submit | bindings change every 1 | record_ns_per_draw | 4.04 ns | 13.2 ns | 0.31 |
+| submit | bindings change every 1 | commit_ns_per_draw | 90 ns | 155 ns | 0.58 |
+| submit | bindings change every 1 | gpu_ms | 3.72 ms | 2.16 ms | 1.73 |
+| submit | bindings change every 1, sorted | record_ns_per_draw | 3.72 ns | 13.2 ns | 0.28 |
+| submit | bindings change every 1, sorted | commit_ns_per_draw | 77.4 ns | 155 ns | 0.50 |
+| submit | bindings change every 1, sorted | gpu_ms | 1.54 ms | 2.16 ms | 0.71 |
+| submit | bindings change every 10 | record_ns_per_draw | 2.57 ns | 12.8 ns | 0.20 |
+| submit | bindings change every 10 | commit_ns_per_draw | 41.2 ns | 84.2 ns | 0.49 |
+| submit | bindings change every 10 | gpu_ms | 1.69 ms | 1.87 ms | 0.90 |
+| submit | bindings change every 10, sorted | record_ns_per_draw | 2.48 ns | 12.8 ns | 0.19 |
+| submit | bindings change every 10, sorted | commit_ns_per_draw | 72.9 ns | 84.2 ns | 0.87 |
+| submit | bindings change every 10, sorted | gpu_ms | 1.54 ms | 1.87 ms | 0.82 |
+| submit | bindings change every 100 | record_ns_per_draw | 2.46 ns | 11.9 ns | 0.21 |
+| submit | bindings change every 100 | commit_ns_per_draw | 34 ns | 80.1 ns | 0.42 |
+| submit | bindings change every 100 | gpu_ms | 1.55 ms | 1.8 ms | 0.86 |
+| submit | bindings change every 100, sorted | record_ns_per_draw | 2.35 ns | 11.9 ns | 0.20 |
+| submit | bindings change every 100, sorted | commit_ns_per_draw | 69.8 ns | 80.1 ns | 0.87 |
+| submit | bindings change every 100, sorted | gpu_ms | 1.54 ms | 1.8 ms | 0.85 |
+| threads | 1 threads, 64000 draws | record_ms | 3.55 ms | 5.74 ms | 0.62 |
+| threads | 1 threads, 64000 draws | commit_ms | 8.19 ms | 8.2 ms | 1.00 |
+| threads | 1 threads, 64000 draws | cpu_ms | 11.7 ms | 13.9 ms | 0.84 |
+| threads | 1 threads, 64000 draws | gpu_ms | 1.87 ms | 2.45 ms | 0.76 |
+| threads | 2 threads, 64000 draws | record_ms | 2.14 ms | 4.97 ms | 0.43 |
+| threads | 2 threads, 64000 draws | commit_ms | 7.54 ms | 7.2 ms | 1.05 |
+| threads | 2 threads, 64000 draws | cpu_ms | 9.62 ms | 12.2 ms | 0.79 |
+| threads | 2 threads, 64000 draws | gpu_ms | 1.81 ms | 1.84 ms | 0.98 |
+| threads | 4 threads, 64000 draws | record_ms | 1.15 ms | 4.09 ms | 0.28 |
+| threads | 4 threads, 64000 draws | commit_ms | 7.57 ms | 7.25 ms | 1.04 |
+| threads | 4 threads, 64000 draws | cpu_ms | 8.79 ms | 11.3 ms | 0.78 |
+| threads | 4 threads, 64000 draws | gpu_ms | 1.86 ms | 1.77 ms | 1.05 |
+| threads | 8 threads, 64000 draws | record_ms | 0.858 ms | 3.48 ms | 0.25 |
+| threads | 8 threads, 64000 draws | commit_ms | 7.58 ms | 7.41 ms | 1.02 |
+| threads | 8 threads, 64000 draws | cpu_ms | 8.45 ms | 10.9 ms | 0.77 |
+| threads | 8 threads, 64000 draws | gpu_ms | 1.82 ms | 1.83 ms | 1.00 |
+| frame | clear only | cpu_ms | 0.0305 ms | 0.0397 ms | 0.77 |
+| frame | clear only | cpu_ms_p99 | 0.0495 ms | 0.0646 ms | 0.77 |
+| frame | clear only | frame_ms | 0.0317 ms | 0.04 ms | 0.79 |
+| frame | clear only | frame_ms_p99 | 0.0509 ms | 0.0652 ms | 0.78 |
+| frame | clear only | gpu_ms | 0.0005 ms | 0.0005 ms | 1.00 |
+| frame | 1k sprites, 50 pipelines | cpu_ms | 0.21 ms | 0.352 ms | 0.59 |
+| frame | 1k sprites, 50 pipelines | cpu_ms_p99 | 0.283 ms | 0.461 ms | 0.61 |
+| frame | 1k sprites, 50 pipelines | frame_ms | 0.21 ms | 0.353 ms | 0.60 |
+| frame | 1k sprites, 50 pipelines | frame_ms_p99 | 0.285 ms | 0.462 ms | 0.62 |
+| frame | 1k sprites, 50 pipelines | gpu_ms | 0.0586 ms | 0.0731 ms | 0.80 |
+| churn | 1k 4 KB buffers a frame | us_per_create_destroy | 43.1 us | 43 us | 1.00 |
+| churn | 1k 64x64 images a frame | us_per_create_destroy | 44 us | 44.5 us | 0.99 |
+| churn | 64 MB of dynamic updates a frame | upload_gb_per_s | 11.3 GB/s | 7.51 GB/s | 1.50 (rate) |
+| churn | 64 MB of dynamic updates a frame | frame_ms | 6.01 ms | 18.6 ms | 0.32 |
 
 ### Vulkan, d6
 
@@ -533,14 +643,6 @@ d6 and razer: run by hand on 24 November 2026 (main at `4383801`); the raw TSVs 
 
 ## Reading the numbers
 
-- **Vulkan drawstress on torus, a correction.** The torus runs predate #67: std.gfx's
-  Vulkan backend bound every index buffer as 32-bit, and drawstress's cube
-  uses 16-bit indices, so on Vulkan the GPU read wrong indices. The CPU
-  side (recording and commit, `*_ms_per_10k`) made the same calls and
-  stands; the Vulkan `frame_ms` rows for drawstress and threads may be
-  low, as the GPU drew less than it should have. D3D12 and D3D11 were not
-  affected. A rerun after #67 will replace them.
-
 - **Recording** (`record_*`) is the cost of the API calls that describe
   draws: std.gfx's encoders append four or five 32-bit words a draw; bgfx's
   encoders fill a draw state and sort key. **Commit** is the translation
@@ -608,7 +710,6 @@ d6 and razer: run by hand on 24 November 2026 (main at `4383801`); the raw TSVs 
 
 ## Not measured
 
-- torus after slice 3: its tables are still the slice 2 run (#89).
 - The macbook and Metal: the macbook was offline, and the macOS runner is
   down (#26).
 - lavapipe (the cloud container's software Vulkan) measures CPU cost only.

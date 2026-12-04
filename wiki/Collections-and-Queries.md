@@ -99,8 +99,11 @@ you pass, which is why sorting 5M ints is 4.6× faster than C's `qsort`
 
 ### `Map<K, V>`
 
-A hash map with open addressing. Keys can be any type with `==` and a hash,
-which every struct, enum, string and number has automatically.
+A hash map with open addressing, probed eight slots at a time as Swiss
+tables are (a control byte per slot holds 7 bits of the key's hash, so
+most slots are ruled out without comparing keys). Keys can be any type
+with `==` and a hash, which every struct, enum, string and number has
+automatically.
 
 | Methods | |
 |---|---|

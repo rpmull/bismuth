@@ -672,16 +672,54 @@ unsafe fn siftDown<T>(*T p, int root, int n, fn(view T, view T) : bool less) {
 
 // ---------------------------------------------------------------- Map
 
-// Map<K, V>: a hash map with open addressing (linear probing).
+// Map<K, V>: a hash map with open addressing, probed eight slots at a time
+// as Swiss tables are (Abseil's flat_hash_map, Rust's hashbrown) but with
+// plain 64-bit arithmetic instead of SIMD, so it is the same on every CPU.
+// used holds a control byte per slot: 0 empty, 1 deleted, or 0x80 | the
+// hash's top 7 bits for a full slot. A probe loads eight control bytes as
+// one u64 and finds the slots whose byte matches the key's (each then
+// compared with the key; 1 in 128 others match by chance) and whether the
+// group has an empty slot, where the probe ends. Its first eight bytes are
+// repeated after the last slot, so a group that runs past the end reads
+// them instead of wrapping. Keys and values are in arrays of their own.
 @zeroIsEmpty
 struct Map<K, V> {
     priv *K ks;
     priv *V vs;
-    priv *u8 used;   // 0 empty, 1 full, 2 deleted
+    priv *u8 used;   // cap + 8 control bytes, see above
     priv int count;
     priv int cap;
     priv int tombs;
 }
+
+const MAP_GROUP = 8;
+const MAP_LO = 0x0101010101010101u64;
+const MAP_HI = 0x8080808080808080u64;
+
+// mapGroup reads the eight control bytes from c[pos] (pos < cap: the copy
+// of the first eight follows the last slot).
+fn mapGroup(*u8 c, int pos) : u64 unsafe { mem.cast<u64>(mem.offset(c, pos))[0] }
+
+// mapMatch has the top bit set in each byte of g equal to tag; a byte above
+// a match may be set too, which the key comparison then rejects.
+fn mapMatch(u64 g, u64 tag) : u64 {
+    let x = g ^ (tag * MAP_LO);
+    (x - MAP_LO) & ~x & MAP_HI
+}
+
+// mapEmpty has the top bit set in each empty (zero) byte of g; a deleted
+// byte above an empty one may be set too, so only its lowest bit and
+// whether it is 0 mean anything.
+fn mapEmpty(u64 g) : u64 { (g - MAP_LO) & ~g & MAP_HI }
+
+// mapFree has the top bit set in each empty or deleted byte of g, exactly.
+fn mapFree(u64 g) : u64 { ~g & MAP_HI }
+
+// mapTag is the control byte of a full slot holding a key with hash h.
+fn mapTag(u64 h) : u8 { u8.wrap(0x80u64 | (h >> 57)) }
+
+// mapFull reports whether a control byte is a full slot's.
+fn mapFull(u8 b) : bool { b >= 0x80 }
 
 impl<K, V> Map<K, V> {
     fn new() : Map<K, V> { Map<K, V> { ks: mem.null<K>(), vs: mem.null<V>(), used: mem.null<u8>(), count: 0, cap: 0, tombs: 0 } }
@@ -692,13 +730,27 @@ impl<K, V> Map<K, V> {
     priv fn findSlot(view self, view K k) : int unsafe {
         if self.cap == 0 { return -1; }
         let mask = self.cap - 1;
-        var i = core.bitcast<int>(core.hash(k)) & mask;   // mask >= 0: no range check
+        let h = core.hash(k);
+        let tag = u64(mapTag(h));
+        var pos = core.bitcast<int>(h) & mask;   // mask >= 0: no range check
         loop {
-            let u = self.used[i];
-            if u == 0 { return -1; }
-            if u == 1 && self.ks[i] == k { return i; }
-            i = (i + 1) & mask;
+            let g = mapGroup(self.used, pos);
+            var m = mapMatch(g, tag);
+            while m != 0 {
+                let i = (pos + (m.trailingZeros() >> 3)) & mask;
+                if self.ks[i] == k { return i; }
+                m = m & (m - 1);
+            }
+            if mapEmpty(g) != 0 { return -1; }
+            pos = (pos + MAP_GROUP) & mask;
         }
+    }
+
+    // setCtrl writes slot i's control byte and, for the first eight slots,
+    // its copy after the last.
+    priv fn setCtrl(ref self, int i, u8 b) unsafe {
+        self.used[i] = b;
+        self.used[((i - MAP_GROUP) & (self.cap - 1)) + MAP_GROUP] = b;
     }
 
     // grow makes room for one more entry: a table of twice the slots, or,
@@ -716,13 +768,13 @@ impl<K, V> Map<K, V> {
         if nc < 8 { nc = 8; }
         self.ks = mem.alloc<K>(nc);
         self.vs = mem.alloc<V>(nc);
-        self.used = mem.allocZeroed<u8>(nc);
+        self.used = mem.allocZeroed<u8>(nc + MAP_GROUP);
         self.cap = nc;
         self.count = 0;
         self.tombs = 0;
         var i = 0;
         while i < oldCap {
-            if oldU[i] == 1 {
+            if mapFull(oldU[i]) {
                 ref self.insertRaw(mem.read(oldK, i), mem.read(oldV, i));
             }
             i += 1;
@@ -732,46 +784,57 @@ impl<K, V> Map<K, V> {
         mem.free(oldU);
     }
 
+    // insertRaw puts a key that is not in the map in the first free slot of
+    // its probe.
     priv fn insertRaw(ref self, K k, V v) unsafe {
         let mask = self.cap - 1;
-        var i = core.bitcast<int>(core.hash(k)) & mask;   // mask >= 0: no range check
-        while self.used[i] == 1 { i = (i + 1) & mask; }
-        if self.used[i] == 2 { self.tombs -= 1; }
+        let h = core.hash(k);
+        var pos = core.bitcast<int>(h) & mask;   // mask >= 0: no range check
+        var m = mapFree(mapGroup(self.used, pos));
+        while m == 0 {
+            pos = (pos + MAP_GROUP) & mask;
+            m = mapFree(mapGroup(self.used, pos));
+        }
+        let i = (pos + (m.trailingZeros() >> 3)) & mask;
+        if self.used[i] == 1 { self.tombs -= 1; }
         mem.write(self.ks, i, mem.take(k));
         mem.write(self.vs, i, mem.take(v));
-        self.used[i] = 1;
+        ref self.setCtrl(i, mapTag(h));
         self.count += 1;
     }
 
     // set inserts or replaces the value for k. One probe finds the key, or
     // the slot it goes in: the first deleted slot on the way, else the
-    // empty one that ends the run.
+    // first empty one of the group that ends the probe.
     fn set(ref self, K k, V v) unsafe {
         if (self.count + self.tombs + 1) * 4 > self.cap * 3 { ref self.grow(); }
         let mask = self.cap - 1;
-        var i = core.bitcast<int>(core.hash(k)) & mask;   // mask >= 0: no range check
+        let h = core.hash(k);
+        let tag = mapTag(h);
+        let tag64 = u64(tag);
+        var pos = core.bitcast<int>(h) & mask;   // mask >= 0: no range check
         var spare = -1;
         loop {
-            let u = self.used[i];
-            if u == 0 { break; }
-            if u == 1 {
+            let g = mapGroup(self.used, pos);
+            var m = mapMatch(g, tag64);
+            while m != 0 {
+                let i = (pos + (m.trailingZeros() >> 3)) & mask;
                 if self.ks[i] == k {
                     mem.drop(self.vs, i);
                     mem.write(self.vs, i, mem.take(v));
                     return;
                 }
-            } else if spare < 0 {
-                spare = i;
+                m = m & (m - 1);
             }
-            i = (i + 1) & mask;
+            let free = mapFree(g);
+            if spare < 0 && free != 0 { spare = (pos + (free.trailingZeros() >> 3)) & mask; }
+            if mapEmpty(g) != 0 { break; }
+            pos = (pos + MAP_GROUP) & mask;
         }
-        if spare >= 0 {
-            i = spare;
-            self.tombs -= 1;
-        }
-        mem.write(self.ks, i, mem.take(k));
-        mem.write(self.vs, i, mem.take(v));
-        self.used[i] = 1;
+        if self.used[spare] == 1 { self.tombs -= 1; }
+        mem.write(self.ks, spare, mem.take(k));
+        mem.write(self.vs, spare, mem.take(v));
+        ref self.setCtrl(spare, tag);
         self.count += 1;
     }
 
@@ -789,7 +852,7 @@ impl<K, V> Map<K, V> {
         if self.count != o.count { return false; }
         var i = 0;
         while i < self.cap {
-            if self.used[i] == 1 {
+            if mapFull(self.used[i]) {
                 let j = o.findSlot(self.ks[i]);
                 if j < 0 || !(self.vs[i] == o.vs[j]) { return false; }
             }
@@ -804,7 +867,7 @@ impl<K, V> Map<K, V> {
         var h = core.hash(self.count);
         var i = 0;
         while i < self.cap {
-            if self.used[i] == 1 { h = h ^ core.hashMix(core.hash(self.ks[i]), core.hash(self.vs[i])); }
+            if mapFull(self.used[i]) { h = h ^ core.hashMix(core.hash(self.ks[i]), core.hash(self.vs[i])); }
             i += 1;
         }
         h
@@ -822,7 +885,7 @@ impl<K, V> Map<K, V> {
         if at < 0 { return null; }
         mem.drop(self.ks, at);
         let v = mem.read(self.vs, at);
-        self.used[at] = 2;
+        ref self.setCtrl(at, 1);
         self.count -= 1;
         self.tombs += 1;
         v
@@ -832,7 +895,7 @@ impl<K, V> Map<K, V> {
         var r = List<K>.withCapacity(self.count);
         var i = 0;
         while i < self.cap {
-            if self.used[i] == 1 { ref r.push(self.ks[i]); }
+            if mapFull(self.used[i]) { ref r.push(self.ks[i]); }
             i += 1;
         }
         r
@@ -842,7 +905,7 @@ impl<K, V> Map<K, V> {
         var r = List<V>.withCapacity(self.count);
         var i = 0;
         while i < self.cap {
-            if self.used[i] == 1 { ref r.push(self.vs[i]); }
+            if mapFull(self.used[i]) { ref r.push(self.vs[i]); }
             i += 1;
         }
         r
@@ -852,21 +915,17 @@ impl<K, V> Map<K, V> {
 
     fn clear(ref self) unsafe {
         if self.cap == 0 { return; }
-        if !mem.needsDrop<K>() && !mem.needsDrop<V>() {
-            core.memset(self.used, 0, self.cap);
-            self.count = 0;
-            self.tombs = 0;
-            return;
-        }
-        var i = 0;
-        while i < self.cap {
-            if self.used[i] == 1 {
-                mem.drop(self.ks, i);
-                mem.drop(self.vs, i);
+        if mem.needsDrop<K>() || mem.needsDrop<V>() {
+            var i = 0;
+            while i < self.cap {
+                if mapFull(self.used[i]) {
+                    mem.drop(self.ks, i);
+                    mem.drop(self.vs, i);
+                }
+                i += 1;
             }
-            self.used[i] = 0;
-            i += 1;
         }
+        core.memset(self.used, 0, self.cap + MAP_GROUP);
         self.count = 0;
         self.tombs = 0;
     }
@@ -875,7 +934,7 @@ impl<K, V> Map<K, V> {
         if mem.needsDrop<K>() || mem.needsDrop<V>() {
             var i = 0;
             while i < self.cap {
-                if self.used[i] == 1 {
+                if mapFull(self.used[i]) {
                     mem.drop(self.ks, i);
                     mem.drop(self.vs, i);
                 }
@@ -892,23 +951,23 @@ impl<K, V> Map<K, V> {
         if !mem.needsDrop<K>() && !mem.needsDrop<V>() && self.tombs == 0 {
             let ks = mem.alloc<K>(self.cap);
             let vs = mem.alloc<V>(self.cap);
-            let used = mem.alloc<u8>(self.cap);
+            let used = mem.alloc<u8>(self.cap + MAP_GROUP);
             core.memcpy(mem.cast<u8>(ks), mem.cast<u8>(self.ks), self.cap * mem.size<K>());
             core.memcpy(mem.cast<u8>(vs), mem.cast<u8>(self.vs), self.cap * mem.size<V>());
-            core.memcpy(used, self.used, self.cap);
+            core.memcpy(used, self.used, self.cap + MAP_GROUP);
             return Map<K, V> { ks: ks, vs: vs, used: used, count: self.count, cap: self.cap, tombs: 0 };
         }
         var r = Map<K, V> {
             ks: mem.alloc<K>(self.cap),
             vs: mem.alloc<V>(self.cap),
-            used: mem.allocZeroed<u8>(self.cap),
+            used: mem.allocZeroed<u8>(self.cap + MAP_GROUP),
             count: 0,
             cap: self.cap,
             tombs: 0,
         };
         var i = 0;
         while i < self.cap {
-            if self.used[i] == 1 { ref r.insertRaw(self.ks[i], self.vs[i]); }
+            if mapFull(self.used[i]) { ref r.insertRaw(self.ks[i], self.vs[i]); }
             i += 1;
         }
         r
@@ -942,7 +1001,7 @@ impl<K, V> MapIter<K, V> {
         while self.i < self.cap {
             let at = self.i;
             self.i += 1;
-            if self.used[at] == 1 {
+            if mapFull(self.used[at]) {
                 return (self.keys[at], self.vals[at]);
             }
         }

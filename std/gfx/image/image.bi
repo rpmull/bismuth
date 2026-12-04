@@ -1,7 +1,19 @@
 // image: in-memory RGBA images with img[x, y] access, saved as PPM/PGM, and
-// PNG in and out (png.bi).
+// PNG in and out (png.bi); JPEG, BMP, TGA, PSD, GIF, PNM and Radiance HDR
+// in, as stb_image decodes them (jpeg.bi, ...), with decode() picking the
+// format by its contents.
 
 import std.io.fs;
+
+// ImageError is why decode() or a format's decoder gave no image.
+enum ImageError {
+    from fs.IoError,
+    from PngError,
+    Unknown,                 // no decoder recognises the data
+    Corrupt(str what),       // the format's decoder found the data damaged
+    Unsupported(str what),   // a valid file in a variant no decoder reads
+    TooLarge,                // more pixels than a decoder takes
+}
 
 struct Color {
     u8 r;
@@ -73,4 +85,140 @@ impl Image {
         }
         h
     }
+
+    // decode decodes an image file's bytes, whichever format they are in,
+    // trying the decoders in stb_image's order: JPEG, PNG, BMP, GIF, PSD,
+    // PNM, Radiance HDR (tone-mapped to 8 bits as stbi_load does), TGA
+    // (which has no signature) last.
+    fn decode(view List<u8> data) : Image ! ImageError unsafe {
+        if data.len >= 8 && data[0] == 137 && data[1] == 80 && data[2] == 78 && data[3] == 71 { return Image.decodePng(data)?; }
+        if isBmp(data) { return bmpDecode(data); }
+        if isGif(data) { return gifDecode(data); }
+        if isPsd(data) { return psdDecode(data); }
+        if isJpeg(data) { return jpegDecode(data); }
+        if isPnm(data) { return pnmDecode(data); }
+        if isHdr(data) { return hdrToLdr(hdrDecode(data)?); }
+        if isTga(data) { return tgaDecode(data); }
+        ImageError.Unknown
+    }
+
+    // load reads an image file and decodes it (decode).
+    fn load(str path) : Image ! ImageError {
+        let bytes = fs.read(path)?;
+        Image.decode(bytes)
+    }
+
+    // The decoders of each format, which decode() picks from: decodeJpeg
+    // (jpeg.bi), decodeBmp and decodeTga (bmp.bi), decodePsd and decodePnm
+    // (psd.bi), decodeGif (gif.bi, the first frame) and decodeHdr (hdr.bi,
+    // float RGB; decode() gives it tone-mapped to 8 bits).
+    fn decodeJpeg(view List<u8> data) : Image ! ImageError { jpegDecode(data) }
+
+    fn decodeBmp(view List<u8> data) : Image ! ImageError unsafe { bmpDecode(data) }
+    fn decodeTga(view List<u8> data) : Image ! ImageError unsafe { tgaDecode(data) }
+    fn decodePsd(view List<u8> data) : Image ! ImageError unsafe { psdDecode(data) }
+    fn decodePnm(view List<u8> data) : Image ! ImageError unsafe { pnmDecode(data) }
+    fn decodeGif(view List<u8> data) : Image ! ImageError unsafe { gifDecode(data) }
+    fn decodeHdr(view List<u8> data) : FloatImage ! ImageError unsafe { hdrDecode(data) }
+}
+
+// imageFromRaw takes over a mem.alloc'd buffer of w * h RGBA8 pixels.
+priv fn imageFromRaw(int w, int h, *u8 px) : Image unsafe {
+    Image { w: w, h: h, pixels: List<Color>.fromRaw(mem.cast<Color>(px), w * h, w * h) }
+}
+
+// STBI_MAX_DIMENSIONS
+priv const int IMAGE_MAX_DIMENSION = 16777216;
+
+// stbi__mad3sizes_valid(w, h, comp, 0): w * h * comp fits an i32
+priv fn sizeValid(int w, int h, int comp) : bool { w >= 0 && h >= 0 && w * h * comp <= int(i32.max) }
+
+// stbi__context over memory: reads past the end give 0, as stb's do.
+priv struct ImageReader {
+    *u8 p;
+    int pos;
+    int len;
+
+    fn of(view List<u8> data) : ImageReader unsafe { ImageReader { p: data.asSlice().data(), pos: 0, len: data.len } }
+
+    fn atEof(view self) : bool { self.pos >= self.len }
+
+    fn get8(ref self) : int unsafe {
+        if self.pos >= self.len { return 0; }
+        let v = int(self.p[self.pos]);
+        self.pos += 1;
+        v
+    }
+
+    fn get16le(ref self) : u32 unsafe {
+        let lo = u32(ref self.get8());
+        lo | (u32(ref self.get8()) << 8)
+    }
+
+    fn get32le(ref self) : u32 unsafe {
+        let lo = ref self.get16le();
+        lo | (ref self.get16le() << 16)
+    }
+
+    fn get16be(ref self) : u32 unsafe {
+        let hi = u32(ref self.get8());
+        (hi << 8) | u32(ref self.get8())
+    }
+
+    fn get32be(ref self) : u32 unsafe {
+        let hi = ref self.get16be();
+        (hi << 16) | ref self.get16be()
+    }
+
+    // stbi__skip: a negative count goes to the end
+    fn skip(ref self, int n) {
+        if n < 0 { self.pos = self.len; } else { self.pos += n; }
+    }
+
+    // stbi__getn: n bytes to out, or false (nothing read) when fewer are left
+    fn read(ref self, *u8 out, int n) : bool unsafe {
+        if self.pos + n > self.len { return false; }
+        mem.copy(out, mem.offset(self.p, self.pos), n);
+        self.pos += n;
+        true
+    }
+}
+
+// rows of rowBytes swapped top for bottom
+priv fn flipRows(*u8 px, int rowBytes, int h) unsafe {
+    for j in 0..h / 2 {
+        let a = mem.offset(px, j * rowBytes);
+        let b = mem.offset(px, (h - 1 - j) * rowBytes);
+        for i in 0..rowBytes {
+            let t = a[i];
+            a[i] = b[i];
+            b[i] = t;
+        }
+    }
+}
+
+// stbi__convert_format to four components: a new buffer of count RGBA8
+// pixels from comp-component ones
+priv fn toRgba(*u8 src, int comp, int count) : *u8 unsafe {
+    let out = mem.alloc<u8>(count * 4);
+    if comp == 4 {
+        mem.copy(out, src, count * 4);
+        return out;
+    }
+    for i in 0..count {
+        let s = mem.offset(src, i * comp);
+        let d = mem.offset(out, i * 4);
+        if comp >= 3 {
+            d[0] = s[0];
+            d[1] = s[1];
+            d[2] = s[2];
+            d[3] = 255;
+        } else {
+            d[0] = s[0];
+            d[1] = s[0];
+            d[2] = s[0];
+            d[3] = comp == 2 ? s[1] : 255;
+        }
+    }
+    out
 }

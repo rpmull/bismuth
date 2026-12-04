@@ -104,6 +104,8 @@ impl Field {
         while b > a && isSpaceByte(t[b - 1]) { b -= 1; }
         if a == b { return ParseError.Empty; }
         t[b] = 0;
+        var f64 fast = 0.0;
+        if parseF64(mem.offset(t, a), b - a, ref fast) { return fast; }
         var end = mem.null<u8>();
         let v = strtod(mem.offset(t, a), mem.cast<u8>(mem.addr(end)));
         if core.bitcast<int>(end) != core.bitcast<int>(t) + b { return ParseError.Invalid(self.str()); }

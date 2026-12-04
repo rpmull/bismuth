@@ -38,6 +38,7 @@ import mbe.backend;
 import std.io.fs;
 import std.os;
 import std.os.process;
+import std.os.signal;
 
 const USAGE = "bic — the Bismuth compiler
 
@@ -222,6 +223,51 @@ fn removeRunDir(view str dir) {
     match fs.removeAll(dir) { Ok(_) => {}, Err(_) => {} }
 }
 
+// sweepRunDirs removes bic-run folders in the temp folder that a bic run
+// killed from outside (SIGKILL, a cancelled CI job) left behind (#630):
+// those over a day old whose bic, named in bic-run-<pid>-<n>, is gone.
+// Folders from older bics (bic-run<n>) carry no pid and go by age alone;
+// ones another user owns stay, as removeAll can't touch them.
+fn sweepRunDirs() {
+    let tmp = osys.tempDir();
+    let names = match fs.listDir(tmp) { Ok(ns) => ns, Err(_) => { return; } };
+    let cutoff = core.unixNanos() - 86400 * 1000000000;
+    for n in names {
+        if !n.startsWith("bic-run") { continue; }
+        let p = "{tmp}/{n}";
+        let fi = match fs.lstat(p) { Ok(f) => f, Err(_) => { continue; } };
+        if !fi.isDir() || fi.mtimeNanos > cutoff { continue; }
+        if n.startsWith("bic-run-") {
+            let rest = n.sub(8, n.len());
+            let dash = rest.find("-") ?? 0;
+            if dash > 0 {
+                let owner = rest.sub(0, dash).parseInt().or(0);
+                if owner > 0 && unsafe { osys.pidAlive(owner) } { continue; }
+            }
+        }
+        removeRunDir(p);
+    }
+}
+
+// forwardStops passes a SIGTERM or SIGHUP that reaches bic run on to the
+// program it runs, so bic outlives it and removes its folder (#630). A
+// Ctrl-C at a terminal reaches both already; bic only stays alive for it.
+fn forwardStops(Chan<int> sigs, process.Child ch) {
+    for sig in sigs {
+        if sig == signal.INT { continue; }
+        match ch.terminate() { Ok(_) => {}, Err(_) => {} }
+    }
+}
+
+// waitCode waits for the program bic run started: its exit code, 255 when
+// a signal ended it.
+fn waitCode(view process.Child ch) : int {
+    match ch.wait() {
+        Ok(es) => es.code ?? 255,
+        Err(_) => 1,
+    }
+}
+
 fn exeName(view str file, view str target) : str {
     var n = baseName(file);
     if n.endsWith(".bi") { n = n.sub(0, n.len() - 3); }
@@ -350,6 +396,7 @@ fn main() {
     if !c.hasErrors() { ref c.checkAll(); }
     if cmd == "ts" { os.exit(tsMain(ref c, file, fl.out, tty)); }
     if !c.hasErrors() { sbuild.checkShaders(ref c); }
+    if cmd == "shader" && !c.hasErrors() { sbuild.checkPackageLimits(ref c, fl.entry); }
     // --interp runs with the C library's heap
     if !interpret { c.allocOpt = fl.allocator; }
     if !c.hasErrors() && !interpret { ccall.checkAllocator(ref c); }
@@ -413,7 +460,8 @@ fn main() {
         var exe = fl.out;
         var tmpDir = "";
         if exe == "" {
-            osys.mkdirTemp("", "bic-run", ref tmpDir);
+            sweepRunDirs();
+            osys.mkdirTemp("", "bic-run-{osys.pid()}-", ref tmpDir);
             exe = "{tmpDir}/{exeName(file, target)}";
         }
         var once = prof;
@@ -452,9 +500,19 @@ fn main() {
         var code = 1;
         match process.start(argvRun, po) {
             Ok(ch) => {
-                match ch.wait() {
-                    Ok(es) => { code = es.code ?? 255; },
-                    Err(_) => {},
+                if tmpDir == "" {
+                    code = waitCode(ch);
+                } else {
+                    // a folder to remove: outlive the program on a stop signal
+                    var stops = List<int>();
+                    ref stops.push(signal.TERM);
+                    ref stops.push(signal.HUP);
+                    ref stops.push(signal.INT);
+                    let sigs = signal.listen(stops);
+                    let fwd = spawn forwardStops(sigs.clone(), ch);
+                    code = waitCode(ch);
+                    sigs.close();
+                    await fwd;
                 }
             },
             Err(_) => {
@@ -597,6 +655,10 @@ fn shaderMain(view checker.Checker c, view str dir0, view str entry) : int {
         ref exts.push("bishader");
         if !writeOut("{base}.spv", o.spirv) { return 1; }
         ref exts.push("spv");
+        if o.spirvPlain.len() > 0 {
+            if !writeOut("{base}.plain.spv", o.spirvPlain) { return 1; }
+            ref exts.push("plain.spv");
+        }
         if !writeOut("{base}.metal", o.msl.bytes()) { return 1; }
         ref exts.push("metal");
         if !writeOut("{base}.hlsl", o.hlsl.bytes()) { return 1; }
@@ -656,7 +718,7 @@ fn putBytes(ref List<u8> b, view List<u8> s) {
 fn shaderPackage(view sir.Out o) : List<u8> {
     var b = List<u8>();
     for x in "BISHADER".bytes() { ref b.push(x); }
-    putI32(ref b, 1);
+    putI32(ref b, 2);
     putI32(ref b, o.m.stage);
     putBytes(ref b, o.m.name.bytes());
     putBytes(ref b, o.m.entryName().bytes());
@@ -694,6 +756,17 @@ fn shaderPackage(view sir.Out o) : List<u8> {
         putI32(ref b, o.m.bBinding[x]);
         putI32(ref b, o.m.bMetal[x]);
         putI32(ref b, o.m.bHLSL[x]);
+    }
+    // version 2: what the stage needs of the device
+    putBytes(ref b, o.spirvPlain);
+    putI32(ref b, o.features);
+    putI32(ref b, o.m.subgroupSize);
+    putI32(ref b, o.m.wgBytes);
+    putI32(ref b, o.coops.len() / 6);
+    var k = 0;
+    while k < o.coops.len() {
+        for j in 0..6 { putI32(ref b, j < 3 ? o.coops[k + j] : sir.coopScalar(o.coops[k + j])); }
+        k += 6;
     }
     b
 }

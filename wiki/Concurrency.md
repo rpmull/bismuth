@@ -56,9 +56,13 @@ timed out
 
 **Structured lifetime:** a task that's never awaited is cancelled when the
 scope that spawned it exits, so no task outlives the code that created it.
-Cancellation is cooperative: blocking standard-library operations (`sleep`,
-channel receives, every socket wait) check for it and return promptly, with
-`NetError.Cancelled` for network calls.
+A cancelled task unwinds at its next wait (`sleep`, `await`, a channel,
+`std.sync`'s waits), as dropping a future does in Rust: the wait doesn't
+return to the code after it, every function on the task's stack runs its
+`defer`s and drops on the way out, and the task it was awaiting is
+cancelled too. Socket waits return `NetError.Cancelled` instead, which `?`
+carries out the same way. `task.cancelled()` says a task ended that way
+(it has no result, and awaiting it panics).
 
 Tasks are cheap: the scheduler runs them on a few threads (one per core),
 each task on a small stack of its own, so a server can keep a task per

@@ -630,8 +630,9 @@ fn serMapEntries(ref lower.Lower L, int rw, int t, int v, int w) {
     let i = ref L.load(ir.I64, iv);
     let up = ref L.emit2(ir.OP_PTRADD, ir.PTR, used, i);
     let ub = ref L.load(ir.I8, up);
-    let one8 = ref L.iconst(ir.I8, 1);
-    let full = lstmt.icmp(ref L, ir.PRED_EQ, ub, one8);
+    // a full slot's control byte has its top bit set (Map in std/core/list.bi)
+    let top8 = ref L.iconst(ir.I8, -128);
+    let full = lstmt.icmp(ref L, ir.PRED_UGE, ub, top8);
     let j = lcall.ifBegin(ref L, full);
     let ksv = ref L.i64(ks);
     let ko = ref L.emit2(ir.OP_MUL, ir.I64, i, ksv);

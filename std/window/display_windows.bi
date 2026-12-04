@@ -49,7 +49,7 @@ struct WinDisp {
 
 fn winDispZero() : WinDisp {
     WinDisp {
-        full: false, style: 0, placement: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        full: false, style: 0, placement: [0; 11],
         exclusive: false, device: "", mode: VideoMode { width: 0, height: 0, refresh: 0.0 }, modeAway: false, quiet: false,
     }
 }
@@ -100,8 +100,7 @@ fn sysRestore(*State s) unsafe {
 
 fn winMonitorRect(*u8 mon) : (Rect, Rect, bool, str) unsafe {
     // MONITORINFOEXW: cbSize, rcMonitor, rcWork, dwFlags, szDevice[32]
-    var [26]u32 mi;
-    for i in 0..26 { mi[i] = 0; }
+    var [26]u32 mi = [0; 26];
     mi[0] = 104;
     GetMonitorInfoW(mon, mem.cast<u8>(mem.addr(mi[0])));
     let r = mem.cast<Rect>(mem.addr(mi[1]));
@@ -122,8 +121,7 @@ fn winCover(*State s) unsafe {
 fn winDevMode(VideoMode m) : [55]u32 {
     // DEVMODEW, 220 bytes: dmSize (68, the low half of word 17), dmFields (72), dmBitsPerPel (168),
     // dmPelsWidth (172), dmPelsHeight (176), dmDisplayFrequency (184)
-    var [55]u32 dm;
-    for i in 0..55 { dm[i] = 0; }
+    var [55]u32 dm = [0; 55];
     dm[17] = 220;
     dm[18] = 524288 | 1048576;                // DM_PELSWIDTH | DM_PELSHEIGHT
     dm[43] = u32.wrap(m.width);
@@ -240,8 +238,7 @@ fn winModes(str device) : List<VideoMode> unsafe {
 
 fn winCurrentMode(str device) : VideoMode unsafe {
     let dev = utf16z(device);
-    var [55]u32 dm;
-    for k in 0..55 { dm[k] = 0; }
+    var [55]u32 dm = [0; 55];
     dm[17] = 220;
     var m = VideoMode { width: 0, height: 0, refresh: 0.0 };
     if EnumDisplaySettingsW(dev, u32(ENUM_CURRENT_SETTINGS), mem.cast<u8>(mem.addr(dm[0]))) != 0 {

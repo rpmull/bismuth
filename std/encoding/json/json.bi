@@ -8,6 +8,9 @@
 //   let text = json.encode(player);                // any struct, List, Map<str, V>, ...
 //   let back = json.decode<Player>(text)?;
 //
+// json.parseDocument(text) reads into a Document instead (doc.bi): one flat
+// tape of the values, no heap block per node, Nodes that copy nothing.
+//
 // Parsing is one pass over the bytes. Numbers without a fraction or an
 // exponent that fit in an int are Int, other numbers Float. Objects keep
 // their keys in the order they came.

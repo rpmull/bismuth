@@ -203,7 +203,7 @@ impl Ui {
     //     if gui.tabItem("World") { gui.label("..."); }
     //     gui.endTabBar();
     fn beginTabBar(view self, str label) { ref self.s.beginTabBar(label); }
-    fn tabItem(view self, str label) : bool { ref self.s.tabItem(label) }
+    fn tabItem(view self, str label, bool select = false) : bool { ref self.s.tabItem(label, select) }
     fn endTabBar(view self) { ref self.s.endTabBar(); }
 
     fn endWindow(view self) { ref self.s.endWindow(); }
@@ -324,6 +324,15 @@ impl Ui {
     // checkbox flips value when clicked, and reports whether it did.
     fn checkbox(view self, str label, ref bool value) : bool { ref self.s.checkbox(label, ref value) }
 
+    // radioButton shows one choice of several, filled while active, and
+    // reports a click; radioInt sets value to choice when clicked.
+    fn radioButton(view self, str label, bool active) : bool { ref self.s.radioButton(label, active) }
+    fn radioInt(view self, str label, ref int value, int choice) : bool {
+        let clicked = ref self.s.radioButton(label, value == choice);
+        if clicked { value = choice; }
+        clicked
+    }
+
     // sliderInt sets value from lo to hi while dragged, and reports
     // whether it changed this frame.
     fn sliderInt(view self, str label, ref int value, int lo, int hi) : bool { ref self.s.sliderInt(label, ref value, lo, hi) }
@@ -398,14 +407,14 @@ impl Ui {
     // (0 to 1 across the image), tint multiplies its colors, and a border
     // color that isn't transparent outlines it.
     fn image(view self, int texture, f32 w, f32 h, vec2 uv0 = vec2(0.0, 0.0), vec2 uv1 = vec2(1.0, 1.0),
-             Rgba8 tint = rgba(255, 255, 255, 255), Rgba8 border = rgba(0, 0, 0, 0)) {
+        Rgba8 tint = rgba(255, 255, 255, 255), Rgba8 border = rgba(0, 0, 0, 0)) {
         ref self.s.image(texture, w, h, uv0, uv1, tint, border);
     }
 
     // imageButton is a button showing a picture (as image) instead of text;
     // it reports whether it was clicked.
     fn imageButton(view self, str label, int texture, f32 w, f32 h, vec2 uv0 = vec2(0.0, 0.0), vec2 uv1 = vec2(1.0, 1.0),
-                   Rgba8 tint = rgba(255, 255, 255, 255)) : bool {
+        Rgba8 tint = rgba(255, 255, 255, 255)) : bool {
         ref self.s.imageButton(label, texture, w, h, uv0, uv1, tint)
     }
 
@@ -939,8 +948,18 @@ impl Ui {
         ref self.s.drawImage(texture, r, uv0, uv1, tint);
     }
 
+    // drawImageQuad draws texture over the four corners p (in order around
+    // the quad), corner k showing uv[k]: a turned or mirrored picture.
+    fn drawImageQuad(view self, int texture, [4]vec2 p, [4]vec2 uv, Rgba8 tint = rgba(255, 255, 255, 255)) {
+        ref self.s.drawImageQuad(texture, p, uv, tint);
+    }
+
     // drawText draws a line of text with its top-left corner at (x, y).
     fn drawText(view self, f32 x, f32 y, str text, Rgba8 c) { ref self.s.drawText(x, y, text, c); }
+
+    // drawTextIn draws text like drawText, clipped to box where it doesn't
+    // fit in it.
+    fn drawTextIn(view self, Rect box, f32 x, f32 y, str text, Rgba8 c) { ref self.s.drawTextIn(box, x, y, text, c); }
 
     // pushClip limits drawing to r (within the current clip) until popClip.
     fn pushClip(view self, Rect r) { ref self.s.pushClip(r); }

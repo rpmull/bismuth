@@ -1,6 +1,6 @@
 ---
 name: bismuth
-description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
+description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16, cooperative matrices, core.bitcast, @precise), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
 ---
 
 # Bismuth
@@ -30,6 +30,7 @@ specific and usually say what to write instead.
 | `let x = 1.5;` used as f64 | Untyped float literals are `f32` (`float`); write `let f64 x = 1.5;` or `f64(...)` when you need f64. Untyped integers are `int` (= `i64`) |
 | `7.0 / 2`, `i32 + i64`, `f32 = int` | No implicit conversions, even between literals: `7.0 / 2.0`, `f32(n)`, `i64(x)`, `int(f)` (truncates) |
 | `print(x)`, `print("a", b)` | `print` takes one `str`: `print("{x}")`; `eprint` for stderr |
+| `[256]u8 mem;` field left to zero itself, `[4]u8{}` | A field with no default must be given in every literal; write `[256]u8 mem = [0; 256];` (`[value; count]`; the element type comes from the field) |
 | `xs.len` on a `List` then `.len()` on an array | `List`/`Map`/`str` have `len()` (and `.len` works on them too); fixed arrays `[3]int` only have `.len`, and no list methods |
 | `let p = new P {}; p.hp = 5;` | `let` bindings are fully immutable, handles too: `var p = new P {};` |
 | `null` in a plain `T` | Only `T?` can be null; check it (`if x != null`, `x?.f`, `x ?? d`) before use |
@@ -39,6 +40,7 @@ specific and usually say what to write instead.
 | `if let Some(x) = ...` | Narrow with `if x != null { ... }` (x is a plain `T` inside) |
 | `impl Trait for T`, interfaces | No traits/interfaces: generic bounds (`T: Ord`), single struct inheritance with `virtual fn`, and duck-typed generics |
 | `use`, `#include`, `from x import` | `import std.io.fs;` then `fs.readText(...)`; your own `game/world.bi` is `import game.world;` |
+| `var loop = -1;`, `var self = false;`, a variable named `ref`, `view`, `match`, `type`, `in` or `new` | These are keywords and can't name a variable or parameter: pick another name (`lb`, `isSelf`, `kind`) |
 
 ## Commands
 
@@ -104,7 +106,7 @@ fn main() {
 | Other | `bool`, `char` (`'x'`, `'\n'`), `str` (UTF-8, immutable), `void` |
 | Math | `vec2 vec3 vec4 ivec2 ivec3 mat3 mat4 quat`, `Angle` (`90.deg`, `1.57.rad`), `Duration` (`2.s`, `16.ms`, `5.us`), `4.kb`/`4.mb`/`1.gb` (int) |
 | Literals | `42`, `0xFF`, `0b1010`, `1_000_000`, `3.14`, `1e-6`, `2.0f32`, `r"raw \{no interpolation}"`, ranges `0..10` and `0..=10` |
-| Arrays and lists | `[1, 2, 3]` alone is a fixed array `[3]int`; where a `List<T>` is expected (annotated `let`, parameter, field) the same literal builds a `List` |
+| Arrays and lists | `[1, 2, 3]` alone is a fixed array `[3]int`; where a `List<T>` is expected (annotated `let`, parameter, field) the same literal builds a `List`. `[0; 256]` is a fixed array of 256 copies (constant count, value evaluated once; never a `List`) |
 | Tuples | `(int, str)`, `(1, "one")`, `.0` `.1`, `let (a, b) = t;` |
 | Nullable | `T?`; `null` |
 | Result | `T ! E` (= `Result<T, E>`) |
@@ -559,6 +561,16 @@ fn main() : void ! str {
   tasks whose values aren't results; `select(tasks)` gives the index of the
   first done; `blocking(() => ...)` around blocking C
   calls; `yieldNow()`.
+- A cancelled task unwinds at its next wait (`sleep`, `await`, a `Chan`'s
+  `send`/`recv`, `std.sync` waits such as `Semaphore.acquire`), as a
+  dropped Rust future: the code after the wait never runs, defers and drops
+  do, and the task it awaits is cancelled too. So release with `defer`
+  (`sem.acquire(); defer sem.release();`), not by a call after the work;
+  a `loop { sleep(1.s); poll(); }` ends by itself. `task.cancelled()` says it ended so (awaiting it then panics). Socket
+  waits return `Cancelled` errors instead, for `?` to carry out. An
+  `unsafe` body gets no such stops: it runs on, each call of a safe
+  function that may wait returning at once with a zeroed result, so a
+  loop in one ends itself with `if core.taskUnwinding() { return; }`.
 - An async method that changes its receiver: `await ref conn.read()`.
   `for await msg in server.messages<T>()` consumes a stream.
 - The compiler rejects writes to shared data from a `parallel for` body or
@@ -602,7 +614,7 @@ commands.
 The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 `panic` `assert` `unreachable` `todo`, `List` `Slice` `Map` `str`
 `StrBuf`, `Shared` `Weak` `Arena`, `Result`, number methods (`abs` `min`
-`max` `clampTo` `pow` `sqrt` `floor` `round` `trunc`, generic `min` `max` `clamp`
+`max` `clampTo` `pow` `sqrt` `floor` `round` `roundEven` `trunc`, generic `min` `max` `clamp`
 `lerp` `swap`, `PI` `TAU` `E`), vectors and matrices (`dot` `cross`
 `length` `normalized` `distance`, swizzles `v.xz`), `Angle` and trig,
 `Duration`, `Task` `spawn` `await` `all` `join` `race` `timeout` `sleep`
@@ -613,12 +625,12 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 | `std.os` | `args()`, `env(name) : str?`, `setEnv`, `exit(code)`, `cpuCount()` |
 | `std.os.process` | `run(["git", "status"]) : Output ! ProcessError` (`status.code`, `stdout`, `stderr`), `start` for a `Child` |
 | `std.os.signal`, `std.os.unix`, `std.os.windows`, `std.os.windows.d3d11`/`.dxgi`, `std.os.dbus` | signals, ioctl/TUN, registry/services, Direct3D 11 and DXGI, D-Bus |
-| `std.io.fs` | `readText(path) : str ! IoError`, `read` (bytes), `write(path, text)`, `writeBytes`, `append`, `exists`, `listDir`, `makeDirAll`, `remove`, `removeAll`, `rename`, `stat`, `open` |
+| `std.io.fs` | `readText(path) : str ! IoError`, `read` (bytes), `write(path, text)`, `writeBytes`, `append`, `exists`, `listDir`, `makeDirAll`, `remove`, `removeAll`, `rename`, `stat`, `open` (a `File`: `read` `write` `writeBytes` `seek` `position` `close`) |
 | `std.io.stdin` | `readLine() : str?`, `lines()`, `readAll()`, `prompt(q)` |
 | `std.time` | `now()` (`.elapsed()`), `unixMillis()`, `Date` `DateTime` `Zone`, RFC 3339, `strftime` |
 | `std.cli` | flag parsing: `Command.new(name, about)`, `boolFlag` `strFlag` `intFlag` `arg`, `parseOs()` |
-| `std.encoding.json` | `json.encode(value)`, `json.decode<T>(text) : T ! JsonError`, `parse(text) : Value` (`v["k"][0].int() ?? 0`) |
-| `std.encoding.*` | `csv` `toml` `yaml` `hex` `base64` `pem` `der` |
+| `std.encoding.json` | `json.encode(value)`, `json.decode<T>(text) : T ! JsonError`, `parse(text) : Value` (`v["k"][0].int() ?? 0`; binding a `Value` copies the tree), `parseDocument(text) : Document` to read big or hot documents flat, no allocation per node (`doc.root().get("k").at(0).int() ?? 0`, `for x in n.items()`, `toValue()`) |
+| `std.encoding.*` | `csv` `toml` `yaml` `hex` `base64` `pem` `der`; `shape.of<T>()` lists a type's fields, enum variants and element types as its JSON form sees them, with no value needed |
 | `std.net` | messages (`listen`, `connect`, `send`, `messages<T>()`), TCP/UDP streams; `std.net.http` (client `http.get(url)` and `Server`), `std.net.tls`, `std.net.ws`, `std.net.url`, `std.net.ssh`, `std.net.quic`, `std.net.http3` |
 | `std.db.sqlite` | `open(path) : Db ! SqlError`, `db.exec(sql, args...)`, `db.query<T>(sql, args...) : List<T>` (rows into a struct by column name) |
 | `std.crypto`, `std.crypto.x509`, `std.uuid`, `std.rand` | hashes, HMAC, AEADs, keys, certificates, UUIDs, random numbers |
@@ -626,7 +638,7 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 | `std.sync`, `std.stream` | more task coordination, stream utilities |
 | `std.actions` | subscribable actions: an `Action<T>` field with `subscribe` `unsubscribe` `emit` |
 | `std.io.compression.*` | `deflate` `zlib` `gzip` `lz4` |
-| `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.audio`, `std.gamepad`, `std.noise`, `std.collision` | windows and input, GPU rendering (Vulkan, D3D11/12, Metal), images and PNG, 3D models, immediate-mode GUI, audio, gamepads, noise, collision |
+| `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.audio`, `std.gamepad`, `std.noise`, `std.collision` | windows and input, GPU rendering (Vulkan, D3D11/12, Metal), images (`Image.load`: PNG, JPEG, BMP, TGA, PSD, GIF, PNM, HDR), 3D models, immediate-mode GUI, audio, gamepads, noise, collision |
 | `std.interop.dl`, `std.interop.com`, `std.interop.winrt`, `std.interop.objc` | C libraries at run time, COM (calling and implementing), WinRT, Objective-C |
 
 ## C interop, layout, shaders
@@ -645,6 +657,71 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
   (`Slice<T>`) are read in place, also in helpers the stage passes them to
   as they are (`walk(u, k)`, `sum(words, k)`): no copy per pixel. A local
   `var [16]vec4 r;` starts zeroed.
+- `core.bitcast<u32>(f)` / `core.bitcast<f32>(u)` (also `i32`) reinterpret
+  bits between numbers of one width, the same on the CPU and in shaders
+  (no `asuint`/`floatBitsToUint`). GPUs fuse `a * b + c` and reorder float
+  math; `@precise` on a fn (or a stage, covering what it calls) stops that,
+  so its float results match the CPU's bit for bit:
+  `@precise fn key(vec4 v) : u32 { core.bitcast<u32>(v.x * v.y + v.z) }`.
+- Compute stages (docs/shaders.md §2, Compute): `@workgroup(n) MutSlice<T>`
+  parameters are memory the workgroup shares (no binding);
+  `workgroupBarrier()`; subgroup built-ins (`subgroupAdd(x)`,
+  `subgroupShuffleXor(x, m)`, `subgroupBallotCount(b)`, ...);
+  `i8`/`u8`/`i16`/`u16` and `f16` (a prelude struct: `f16(1.5)`,
+  `h.toF32()`) in buffers and values; `dot4I8Packed(u32, u32) : i32`;
+  cooperative matrices `CoopMatA<E, [rows][cols]E>`, `CoopMatB`,
+  `CoopMatAcc` (`load`, `acc.mulAdd(a, b)`, `store`);
+  `@compute(64, subgroupSize: 32)`. On the CPU a stage with barriers,
+  subgroups or matrices runs under `cpuDispatch(groups, size, inv => ...)`,
+  never by calling it per invocation; on the GPU, `dev.computeFeatures()`
+  says what the device has and `computePipeline` refuses what it lacks.
+
+```bismuth
+@compute(64)
+fn sums(@localIndex i32 li, @groupId ivec3 gid, Slice<f32> xs, MutSlice<f32> out, @workgroup(64) MutSlice<f32> part) {
+    let s = subgroupAdd(xs[int(gid.x) * 64 + int(li)]);
+    if subgroupElect() { part[int(subgroupId())] = s; }
+    workgroupBarrier();
+    if li == 0 {
+        var t = 0.0;
+        for k in 0..int(numSubgroups()) { t += part[k]; }
+        out[int(gid.x)] = t;
+    }
+}
+
+fn main() {
+    var List<f32> xs = [];
+    for i in 0..128 { ref xs.push(f32(i)); }
+    var List<f32> out = [0.0, 0.0];
+    var List<f32> part = [];
+    for i in 0..64 { ref part.push(0.0); }
+    let x = xs.asSlice();
+    var o = out.asMutSlice();
+    var p = part.asMutSlice();
+    cpuDispatch(ivec3(2, 1, 1), ivec3(64, 1, 1), inv => sums(inv.localIndex, inv.groupId, x, o, p));
+    print("{out}");     // [2016.0, 6112.0]
+}
+```
+- `std.gfx` buffers copy their data. `dev.importBuffer({ memory: bytes })`
+  makes one over the program's own memory instead (Vulkan with
+  `VK_EXT_external_memory_host`; elsewhere `GfxError.Unavailable`): start
+  and length multiples of `dev.hostImport().alignment`, kept mapped and
+  unchanged until `destroyBuffer` returns, read-only to shaders unless
+  `writable: true`. RADV imports only anonymous writable memory, not file
+  mappings (`GfxError.Failed`: read the file into anonymous memory and
+  import that). `hostImport().span(offset, size)` is the aligned range
+  around unaligned bytes; `BindingsDesc.storageOffsets`/`storageSizes`
+  bind part of a storage buffer (limits: `dev.storageLimits()`).
+
+```bismuth
+import std.gfx;
+
+// pages: page-aligned memory the program keeps while the buffer lives
+fn tensor(gfx.Device dev, Slice<u8> pages, int off, int size, gfx.Buffer out) : gfx.Bindings ! gfx.GfxError {
+    let buf = dev.importBuffer({ memory: pages })?;    // no copy
+    dev.bindings({ storage: [buf, out], storageOffsets: [off], storageSizes: [size] })
+}
+```
 - `core.includeStr("file.txt")` is a file's text, read at compile time
   (path relative to the source file); it can initialise a `const`.
 - Attributes: `@ts` (TypeScript declarations), `@serde(...)` (JSON/YAML

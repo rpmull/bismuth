@@ -187,9 +187,7 @@ fn atom(*u8 conn, XcbInternAtom intern, XcbInternAtomReply reply, str name) : u3
 // the drawable area itself, not its frame, at the position.
 fn x11Hints(*State s, int w, int h) unsafe {
     let d = s[0].sys.x.disp;
-    var [18]u32 hints;
-    var i = 0;
-    while i < 18 { hints[i] = 0; i += 1; }
+    var [18]u32 hints = [0; 18];
     if d.fixed {
         hints[0] = hints[0] | 48;
         hints[5] = u32.wrap(w);
@@ -240,6 +238,19 @@ fn x11Pump(*State s) unsafe {
     }
     x11Recenter(s);
     ibusPump(s);
+}
+
+// x11Wait: the requests out, then poll on the connection's socket (an
+// event xcb already read is waiting at once)
+fn x11Wait(*State s, int ms) unsafe {
+    let x = s[0].sys.x;
+    if !mem.isNull(x.pending) { return; }
+    x.flush(x.conn);
+    let getFd = dl.Lib { handle: x.lib }.sym("xcb_get_file_descriptor");
+    if mem.isNull(getFd) { return; }
+    // struct pollfd { int fd; short events (POLLIN); short revents; }
+    var u64 pfd = u64.wrap(int(core.bitcast<XcbGetFd>(getFd)(x.conn))) | (u64(1) << 32);
+    wlcPoll(mem.addr(pfd), 1, i32(min(ms, 0x7FFFFFFF)));
 }
 
 fn i16At(*u8 e, int off) : int unsafe { int(mem.cast<i16>(mem.offset(e, off))[0]) }

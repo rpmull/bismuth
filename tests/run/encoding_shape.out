@@ -1,0 +1,30 @@
+complete true nodes 29
+Struct names=["speed", "count", "small", "on", "name", "m", "i", "p", "c", "r", "mm", "li", "lm", "maybe"] lo=0 len=0 type= null=false
+  Float names=[] lo=0 len=0 type= null=false
+  Int names=[] lo=-9223372036854775808 len=0 type= null=false
+  Int names=[] lo=-2147483648 len=0 type= null=false
+  Bool names=[] lo=0 len=0 type= null=false
+  Str names=[] lo=0 len=0 type= null=false
+  Enum names=["Idle", "Run", "Jump"] lo=0 len=0 type=Mode null=false
+  Struct names=["a", "b", "m"] lo=0 len=0 type= null=false
+    Float names=[] lo=0 len=0 type= null=false
+    Array names=[] lo=0 len=2 type= null=false
+      Float names=[] lo=0 len=0 type= null=false
+    Enum names=["Idle", "Run", "Jump"] lo=0 len=0 type=Mode null=false
+  Array names=[] lo=0 len=3 type= null=false
+    Float names=[] lo=0 len=0 type= null=false
+  Array names=[] lo=0 len=4 type= null=false
+    Float names=[] lo=0 len=0 type= null=false
+  Struct names=["$prefab"] lo=0 len=0 type= null=false
+    Str names=[] lo=0 len=0 type= null=false
+  Map names=[] lo=0 len=0 type= null=false
+    Enum names=["Idle", "Run", "Jump"] lo=0 len=0 type=Mode null=false
+  List names=[] lo=0 len=0 type= null=false
+    Struct names=["a", "b", "m"] lo=0 len=0 type= null=false
+      Float names=[] lo=0 len=0 type= null=false
+      Array names=[] lo=0 len=2 type= null=false
+        Float names=[] lo=0 len=0 type= null=false
+      Enum names=["Idle", "Run", "Jump"] lo=0 len=0 type=Mode null=false
+  List names=[] lo=0 len=0 type= null=false
+    Enum names=["Idle", "Run", "Jump"] lo=0 len=0 type=Mode null=false
+  Int names=[] lo=-9223372036854775808 len=0 type= null=true

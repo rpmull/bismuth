@@ -15,6 +15,8 @@ import std.crypto;
 @link("kernel32") extern c fn FlushFileBuffers(int h) : i32;
 @link("kernel32") extern c fn SetFilePointerEx(int h, i64 dist, *i64 newPos, u32 method) : i32;
 @link("kernel32") extern c fn CloseHandle(int h) : i32;
+@link("kernel32") extern c fn OpenProcess(u32 access, i32 inherit, u32 pid) : int;
+@link("kernel32") extern c fn WaitForSingleObject(int h, u32 ms) : u32;
 @link("kernel32") extern c fn GetLastError() : u32;
 @link("kernel32") extern c fn GetFileAttributesW(*u16 name) : u32;
 @link("kernel32") extern c fn GetFileAttributesExW(*u16 name, i32 level, *u8 data) : i32;
@@ -73,6 +75,18 @@ fn hostArch() : str { "amd64" }
 fn getenv(str name) : str { os.env(name) ?? "" }
 
 fn pid() : int { int(GetCurrentProcessId()) }
+
+// pidAlive reports whether a process with this id is still running
+// (OpenProcess with SYNCHRONIZE, then a zero wait: 258 is WAIT_TIMEOUT).
+// Access denied means it exists under another user.
+fn pidAlive(int p) : bool unsafe {
+    if p <= 0 { return false; }
+    let h = OpenProcess(u32(1048576), 0, u32.wrap(p));
+    if h == 0 { return GetLastError() == u32(5); }
+    let r = WaitForSingleObject(h, u32(0));
+    CloseHandle(h);
+    r == u32(258)
+}
 
 fn wide(view str s) : *u16 unsafe {
     let n = s.len();

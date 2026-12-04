@@ -23,11 +23,27 @@ fn stageName(int s) : str {
     }
 }
 
-// scalar kinds
+// scalar kinds (a scalar's kind is also its type id)
 const BOOL = 0;
 const INT = 1;
 const UINT = 2;
 const FLOAT = 3;
+const I8 = 12;
+const U8 = 13;
+const I16 = 14;
+const U16 = 15;
+const HALF = 16;
+
+// scFloat, scSigned and scUnsigned sort scalar kinds; scBits is a kind's width.
+fn scFloat(int sc) : bool { sc == FLOAT || sc == HALF }
+fn scSigned(int sc) : bool { sc == INT || sc == I8 || sc == I16 }
+fn scUnsigned(int sc) : bool { sc == UINT || sc == U8 || sc == U16 }
+fn scInt(int sc) : bool { scSigned(sc) || scUnsigned(sc) }
+fn scBits(int sc) : int {
+    if sc == I8 || sc == U8 { return 8; }
+    if sc == I16 || sc == U16 || sc == HALF { return 16; }
+    32
+}
 
 // type kinds
 const TK_SCALAR = 0;
@@ -40,6 +56,7 @@ const TK_SAMPLER = 6;
 const TK_BUFFER = 7;
 const TK_VOID = 8;
 const TK_IMAGE = 9;      // StorageImage2D<T>: tSc the texel's scalar kind, tN its components (1 or 4)
+const TK_COOPMAT = 10;   // CoopMatA/B/Acc<E, [R][C]E>: tElem the element scalar, tN rows, tStride columns, tUse the use
 
 // fixed type ids
 const TBOOL = 0;
@@ -54,6 +71,16 @@ const TDEPTHTEX = 8;     // DepthTexture2D: a TK_TEXTURE of variant TEX_DEPTH
 const TSAMPLERCMP = 9;   // SamplerCmp: a TK_SAMPLER of variant SMP_COMPARE
 const TTEXCUBE = 10;     // TextureCube: a TK_TEXTURE of variant TEX_CUBE
 const TTEXARRAY = 11;    // Texture2DArray: a TK_TEXTURE of variant TEX_ARRAY
+const TI8 = 12;          // the 8- and 16-bit scalars (their kinds are these ids)
+const TU8 = 13;
+const TI16 = 14;
+const TU16 = 15;
+const THALF = 16;
+
+// cooperative matrix uses: tUse of a TK_COOPMAT type (the SPIR-V MatrixUse)
+const USE_A = 0;
+const USE_B = 1;
+const USE_ACC = 2;
 
 // texture variants: tN of a TK_TEXTURE type (and ShaderBinding.size of
 // a texture binding: ShaderTextureKind)
@@ -142,10 +169,71 @@ const B_IMGSTORE = 45;      // StorageImage2D.store(image, ivec2, texel): void
 const B_IMGSIZE = 46;       // StorageImage2D.size(image)
 const B_IMGATOMICADD = 47;  // StorageImage2D.atomicAdd(image, ivec2, v): the texel before
 const B_BUFATOMICADD = 48;  // MutSlice.atomicAdd(element, v): args are a BufElem place and v; the element before
+// barriers (void): control and workgroup memory, control and storage
+// (and workgroup) memory, then the memory-only ones
+const B_WGBARRIER = 49;
+const B_STORAGEBARRIER = 50;
+const B_WGMEMBARRIER = 51;
+const B_STORAGEMEMBARRIER = 52;
+// subgroups: size, this invocation's lane, this subgroup's index in the
+// workgroup and the workgroup's subgroups; reductions, scans, broadcasts,
+// shuffles and votes
+const B_SGSIZE = 53;
+const B_SGINVID = 54;
+const B_SGID = 55;
+const B_NUMSG = 56;
+const B_SGADD = 57;
+const B_SGMIN = 58;
+const B_SGMAX = 59;
+const B_SGAND = 60;
+const B_SGOR = 61;
+const B_SGXOR = 62;
+const B_SGINCADD = 63;
+const B_SGEXCADD = 64;
+const B_SGBCAST = 65;
+const B_SGBCASTFIRST = 66;
+const B_SGSHUFFLE = 67;
+const B_SGSHUFFLEXOR = 68;
+const B_SGBALLOT = 69;      // [4]u32
+const B_SGBALLOTCOUNT = 70;
+const B_SGALL = 71;
+const B_SGANY = 72;
+const B_SGELECT = 73;
+// packed 4x8-bit dot products of two u32s: signed, unsigned, signed by
+// unsigned, then the saturating accumulate forms (a third argument)
+const B_DOT4I8 = 74;
+const B_DOT4U8 = 75;
+const B_DOT4SU8 = 76;
+const B_DOT4I8SAT = 77;
+const B_DOT4U8SAT = 78;
+const B_DOT4SU8SAT = 79;
+const B_PACKHALF2 = 80;     // vec2 -> u32 (two f16)
+const B_UNPACKHALF2 = 81;   // u32 -> vec2
+const B_BITCAST = 82;       // the same bits as eT (core.bitcast, f16.fromBits/toBits): f32 <-> i32/u32, f16 <-> u16/i16
+// cooperative matrices: load(element place, stride, layout const),
+// store(matrix, element place, stride, layout const) (void), mulAdd(a, b,
+// c), length, get(m, i), set(m, i, v) (a new matrix), fill(v), scale(m,
+// s), convert(m) (to eT)
+const B_COOPLOAD = 83;
+const B_COOPSTORE = 84;
+const B_COOPMULADD = 85;
+const B_COOPLEN = 86;
+const B_COOPGET = 87;
+const B_COOPSET = 88;
+const B_COOPFILL = 89;
+const B_COOPSCALE = 90;
+const B_COOPCONVERT = 91;
 
-// hasEffect reports whether a built-in writes memory: it is evaluated
-// where it is written, once, even when its value is unused.
-fn hasEffect(int b) : bool { b == B_IMGSTORE || b == B_IMGATOMICADD || b == B_BUFATOMICADD }
+// hasEffect reports whether a built-in writes memory or works with other
+// invocations: it is evaluated where it is written, once, even when its
+// value is unused.
+fn hasEffect(int b) : bool {
+    b == B_IMGSTORE || b == B_IMGATOMICADD || b == B_BUFATOMICADD || (b >= B_WGBARRIER && b <= B_STORAGEMEMBARRIER)
+        || (b >= B_SGADD && b <= B_SGELECT) || b == B_COOPSTORE || b == B_COOPLOAD || b == B_COOPMULADD
+}
+
+// isSubgroupOp reports whether a built-in exchanges values within the subgroup.
+fn isSubgroupOp(int b) : bool { b >= B_SGADD && b <= B_SGELECT }
 
 fn builtinName(int b) : str {
     match b {
@@ -156,7 +244,16 @@ fn builtinName(int b) : str {
         30 => "normalize", 31 => "reflect", 32 => "transpose", 33 => "sample", 34 => "sampleLevel", 35 => "load",
         36 => "textureSize", 37 => "ddx", 38 => "ddy", 39 => "fwidth", 40 => "all", 41 => "any", 42 => "sampleCompare",
         43 => "sampleCompareLevelZero", 44 => "imageLoad", 45 => "imageStore", 46 => "imageSize", 47 => "imageAtomicAdd",
-        _ => "atomicAdd",
+        48 => "atomicAdd", 49 => "workgroupBarrier", 50 => "storageBarrier", 51 => "workgroupMemoryBarrier",
+        52 => "storageMemoryBarrier", 53 => "subgroupSize", 54 => "subgroupInvocationId", 55 => "subgroupId",
+        56 => "numSubgroups", 57 => "subgroupAdd", 58 => "subgroupMin", 59 => "subgroupMax", 60 => "subgroupAnd",
+        61 => "subgroupOr", 62 => "subgroupXor", 63 => "subgroupInclusiveAdd", 64 => "subgroupExclusiveAdd",
+        65 => "subgroupBroadcast", 66 => "subgroupBroadcastFirst", 67 => "subgroupShuffle", 68 => "subgroupShuffleXor",
+        69 => "subgroupBallot", 70 => "subgroupBallotCount", 71 => "subgroupAll", 72 => "subgroupAny", 73 => "subgroupElect",
+        74 => "dot4I8Packed", 75 => "dot4U8Packed", 76 => "dot4I8U8Packed", 77 => "dot4I8PackedSat", 78 => "dot4U8PackedSat",
+        79 => "dot4I8U8PackedSat", 80 => "packHalf2x16", 81 => "unpackHalf2x16", 82 => "bitcast", 83 => "CoopMat.load",
+        84 => "CoopMat.store", 85 => "coopMulAdd", 86 => "CoopMat.len", 87 => "CoopMat.get", 88 => "CoopMat.with",
+        89 => "CoopMat.fill", 90 => "CoopMat.scale", _ => "CoopMat.convert",
     }
 }
 
@@ -169,6 +266,7 @@ const P_SAMPLER = 4;
 const P_STORAGE = 5;
 const P_BUILTIN = 6;
 const P_IMAGE = 7;       // a StorageImage2D<T>
+const P_WORKGROUP = 8;   // @workgroup(n) MutSlice<T>: n elements shared by the workgroup (no binding)
 
 // system values
 const BV_VERTEXINDEX = 0;
@@ -209,6 +307,8 @@ struct Sh {
     List<int> tN;           // vector, matrix or array size
     List<int> tStride;      // array or buffer stride
     List<bool> tRO;         // read-only buffer
+    List<bool> tWG;         // a workgroup buffer (tN elements) rather than a storage buffer
+    List<int> tUse;         // a cooperative matrix's use (USE_A, USE_B, USE_ACC)
     List<str> tName;        // struct
     List<List<int>> tFields;
     List<int> tSize;
@@ -252,6 +352,7 @@ struct Sh {
     List<int> fnRet;
     List<List<int>> fnBody;
     List<bool> fnDiscards;
+    List<bool> fnPrecise;   // @precise: float arithmetic rounded op by op, never contracted or reassociated
 
     fn addType(ref self, int k) : int {
         let id = self.tKind.len();
@@ -261,6 +362,8 @@ struct Sh {
         ref self.tN.push(0);
         ref self.tStride.push(0);
         ref self.tRO.push(false);
+        ref self.tWG.push(false);
+        ref self.tUse.push(0);
         ref self.tName.push("");
         ref self.tFields.push(List<int>());
         ref self.tSize.push(0);
@@ -328,6 +431,29 @@ struct Sh {
         t
     }
 
+    // wgBuffer is a workgroup buffer of n elements: a @workgroup(n) MutSlice<T>.
+    fn wgBuffer(ref self, int elem, int stride, int n) : int {
+        let t = ref self.newBuffer(elem, stride, false);
+        self.tWG[t] = true;
+        self.tN[t] = n;
+        t
+    }
+
+    // coop returns the interned cooperative matrix type of rows x cols
+    // elements of scalar type e and the use.
+    fn coop(ref self, int e, int rows, int cols, int use) : int {
+        let key = "coop{e}/{rows}/{cols}/{use}";
+        let have = self.arrays.get(key);
+        if have >= 0 { return have; }
+        let t = ref self.addType(TK_COOPMAT);
+        self.tElem[t] = e;
+        self.tN[t] = rows;
+        self.tStride[t] = cols;
+        self.tUse[t] = use;
+        ref self.arrays.put(key, t);
+        t
+    }
+
     fn addField(ref self, int st, str name, int t, int offset, int format) : int {
         let f = self.fdName.len();
         ref self.fdName.push(name);
@@ -355,6 +481,11 @@ struct Sh {
         if k == TK_TEXTURE { return texName(self.tN[t]); }
         if k == TK_SAMPLER { return self.tN[t] == SMP_COMPARE ? "SamplerCmp" : "Sampler"; }
         if k == TK_BUFFER { return "Slice<{self.typeStr(self.tElem[t])}>"; }
+        if k == TK_COOPMAT {
+            let u = match self.tUse[t] { 0 => "CoopMatA", 1 => "CoopMatB", _ => "CoopMatAcc" };
+            let e = self.typeStr(self.tElem[t]);
+            return "{u}<{e}, [{self.tN[t]}][{self.tStride[t]}]{e}>";
+        }
         if k == TK_IMAGE {
             let e = self.tN[t] == 4 ? "vec4" : scalarStr(self.tSc[t]);
             return "StorageImage2D<{e}>";
@@ -367,6 +498,9 @@ struct Sh {
         k == TK_TEXTURE || k == TK_SAMPLER || k == TK_BUFFER || k == TK_IMAGE
     }
 
+    // isWG reports whether t is a workgroup buffer.
+    fn isWG(view self, int t) : bool { self.tKind[t] == TK_BUFFER && self.tWG[t] }
+
     // scalarOf returns the scalar type (or element scalar of a vector) of
     // t, or -1.
     fn scalarOf(view self, int t) : int {
@@ -374,6 +508,7 @@ struct Sh {
         if k == TK_SCALAR { return t; }
         if k == TK_VECTOR { return self.tSc[t]; }
         if k == TK_MATRIX { return TFLOAT; }
+        if k == TK_COOPMAT { return self.tElem[t]; }
         -1
     }
 
@@ -595,6 +730,7 @@ struct Sh {
         ref self.fnRet.push(TVOID);
         ref self.fnBody.push(List<int>());
         ref self.fnDiscards.push(false);
+        ref self.fnPrecise.push(false);
         f
     }
 }
@@ -604,6 +740,11 @@ fn scalarStr(int k) : str {
         0 => "bool",
         1 => "i32",
         2 => "u32",
+        12 => "i8",
+        13 => "u8",
+        14 => "i16",
+        15 => "u16",
+        16 => "f16",
         _ => "f32",
     }
 }
@@ -611,6 +752,7 @@ fn scalarStr(int k) : str {
 fn newSh() : Sh {
     var s = Sh {
         tKind: List<int>(), tSc: List<int>(), tElem: List<int>(), tN: List<int>(), tStride: List<int>(), tRO: List<bool>(),
+        tWG: List<bool>(), tUse: List<int>(),
         tName: List<str>(), tFields: List<List<int>>(), tSize: List<int>(), tAlign: List<int>(),
         vecs: util.IntMap.new(), arrays: util.StrMap.new(),
         fdName: List<str>(), fdType: List<int>(), fdOffset: List<int>(), fdPosition: List<bool>(), fdDepth: List<bool>(),
@@ -620,6 +762,7 @@ fn newSh() : Sh {
         eZ: List<int>(), eI: List<int>(), eOp: List<str>(), eArgs: List<List<int>>(), eFn: List<int>(),
         sKind: List<int>(), sVar: List<int>(), sX: List<int>(), sY: List<int>(), sL1: List<List<int>>(), sL2: List<List<int>>(),
         fnName: List<str>(), fnParams: List<List<int>>(), fnRet: List<int>(), fnBody: List<List<int>>(), fnDiscards: List<bool>(),
+        fnPrecise: List<bool>(),
     };
     var k = 0;
     while k < 4 {
@@ -640,7 +783,21 @@ fn newSh() : Sh {
     s.tN[cube] = TEX_CUBE;
     let arr = ref s.addType(TK_TEXTURE);
     s.tN[arr] = TEX_ARRAY;
+    // the 8- and 16-bit scalars, ids I8..HALF
+    var w = I8;
+    while w <= HALF {
+        let t = ref s.addType(TK_SCALAR);
+        s.tSc[t] = w;
+        w += 1;
+    }
     s
+}
+
+// coopScalar is a scalar type's ShaderScalar (a cooperative matrix's elements).
+fn coopScalar(int sc) : int {
+    match sc {
+        16 => 0, 3 => 1, 12 => 2, 13 => 3, 14 => 4, 15 => 5, 1 => 6, _ => 7,
+    }
 }
 
 // texelKind is a storage image's ShaderTexel (ShaderBinding.size of its
@@ -667,6 +824,8 @@ struct Module {
     int wg0;
     int wg1;
     int wg2;
+    int subgroupSize;       // a required subgroup size (@compute(..., subgroupSize: n)), 0 for any
+    int wgBytes;            // the bytes of its @workgroup buffers
     List<int> funcs;
     int main;
     // entry parameters
@@ -722,11 +881,19 @@ struct Module {
 
 fn newModule(int stage, str name, int w0, int w1, int w2) : Module {
     Module {
-        stage: stage, name: name, wg0: w0, wg1: w1, wg2: w2, funcs: List<int>(), main: -1,
+        stage: stage, name: name, wg0: w0, wg1: w1, wg2: w2, subgroupSize: 0, wgBytes: 0, funcs: List<int>(), main: -1,
         pKind: List<int>(), pVar: List<int>(), pSlot: List<int>(), pInstance: List<bool>(), pBuiltin: List<int>(), pAlias: List<bool>(),
         bKind: List<int>(), bSlot: List<int>(), bSize: List<int>(), bSet: List<int>(), bBinding: List<int>(),
         bMetal: List<int>(), bHLSL: List<int>(), out: TVOID,
     }
+}
+
+// isPrecise says whether function f of stage m is precise: f has
+// @precise, or the stage's own function does (a @precise stage makes every
+// function it calls precise).
+fn isPrecise(view Sh h, view Module m, int f) : bool {
+    if f >= 0 && f < h.fnPrecise.len() && h.fnPrecise[f] { return true; }
+    m.main >= 0 && m.main < h.fnPrecise.len() && h.fnPrecise[m.main]
 }
 
 // sanitize turns a Bismuth name into an identifier valid in every output
@@ -774,6 +941,9 @@ fn builtinVarType(ref Sh s, int b) : int {
 struct Out {
     Module m;
     List<u8> spirv;
+    List<u8> spirvPlain;    // the SPIR-V without SPV_KHR_integer_dot_product, when the stage uses dot products
+    int features;           // ShaderFeature bits: what the stage needs of the device
+    List<int> coops;        // its cooperative matrix mulAdd shapes: m, n, k and the A, B, C scalars, 6 per shape
     str msl;
     str hlsl;
     List<u8> dxbc;

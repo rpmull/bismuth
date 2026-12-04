@@ -45,6 +45,12 @@ fn strHash(view str s) : u64 unsafe { hashBytes(core.strData(s), core.strLen(s))
 
 // ---------------------------------------------------------------- StrBuf
 
+// unaligned little-endian stores (every target bic builds for is
+// little-endian and takes unaligned scalar accesses)
+priv fn writeLe16(*u8 p, u16 v) unsafe { mem.cast<u16>(p)[0] = v; }
+priv fn writeLe32(*u8 p, u32 v) unsafe { mem.cast<u32>(p)[0] = v; }
+priv fn writeLe64(*u8 p, u64 v) unsafe { mem.cast<u64>(p)[0] = v; }
+
 // StrBuf builds strings without intermediate allocations.
 @zeroIsEmpty
 struct StrBuf {
@@ -101,6 +107,37 @@ impl StrBuf {
         if self.len + 1 > self.cap { ref self.reserve(1); }
         self.data[self.len] = b;
         self.len += 1;
+    }
+
+    // grow makes room for n more bytes and gives where they go; write at
+    // most n there, then advance by what was written (binary encoders: one
+    // capacity check for a varint or a record instead of one per byte)
+    @inline
+    fn grow(ref self, int n) : *u8 unsafe {
+        if self.len + n > self.cap { ref self.reserve(n); }
+        mem.offset(self.data, self.len)
+    }
+
+    // advance counts n bytes written after a grow of at least n (unsafe:
+    // n is not checked against the room grow made)
+    @inline
+    fn advance(ref self, int n) unsafe { self.len += n; }
+
+    // little-endian fixed-width writes, one store each
+    fn writeU16Le(ref self, u16 v) unsafe {
+        if self.len + 2 > self.cap { ref self.reserve(2); }
+        writeLe16(mem.offset(self.data, self.len), v);
+        self.len += 2;
+    }
+    fn writeU32Le(ref self, u32 v) unsafe {
+        if self.len + 4 > self.cap { ref self.reserve(4); }
+        writeLe32(mem.offset(self.data, self.len), v);
+        self.len += 4;
+    }
+    fn writeU64Le(ref self, u64 v) unsafe {
+        if self.len + 8 > self.cap { ref self.reserve(8); }
+        writeLe64(mem.offset(self.data, self.len), v);
+        self.len += 8;
     }
 
     fn writeChar(ref self, char c) {
@@ -480,6 +517,10 @@ impl str {
     fn parseFloat(view self) : f64 ! ParseError unsafe {
         let t = self.trim();
         if t.isEmpty() { return ParseError.Empty; }
+        // plain decimals without strtod (fmt.bi's parseF64); the rest
+        // (hex floats, inf, nan) and the rare undecided value with it
+        var f64 fast = 0.0;
+        if parseF64(core.strData(t), core.strLen(t), ref fast) { return fast; }
         var end = mem.null<u8>();
         let v = strtod(core.strData(t), mem.cast<u8>(mem.addr(end)));
         if core.bitcast<int>(end) != core.bitcast<int>(core.strData(t)) + core.strLen(t) {

@@ -382,8 +382,8 @@ fn precompiled(gfx.Device dev) {
     let c = core.shader(gfx.colorVs);
     let b = dev.backend();
     let have = (os.env("BISMUTH_SHADER_BINARIES") ?? "") != "0" && (b == gfx.Backend.Vulkan
-        || ((b == gfx.Backend.D3D11 || b == gfx.Backend.D3D12) && c.dxbc.len() > 0)
-        || (b == gfx.Backend.Metal && c.metallib.len() > 0));
+            || ((b == gfx.Backend.D3D11 || b == gfx.Backend.D3D12) && c.dxbc.len() > 0)
+            || (b == gfx.Backend.Metal && c.metallib.len() > 0));
     check(!have || n == 0, "no shader compiled from source where bic precompiled it ({n} were)");
 }
 

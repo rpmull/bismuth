@@ -287,6 +287,13 @@ fn dropAt(ref lower.Lower L, int p, int t) {
 
 // storeMove evaluates e as owned and moves it into dst.
 fn storeMove(ref lower.Lower L, int dst, int e) {
+    if L.c.tr.kind[e] == ast.N_REPEATLIT && L.c.conv(e) < 0 {
+        // filled in place: dst is fresh memory, as everywhere storeMove is used
+        let old = ldebug.setPos(ref L, e);
+        lcall.repeatLitInto(ref L, dst, e);
+        L.fs.pos = old;
+        return;
+    }
     let t = L.c.finalType(e);
     if t == types.K_VOID || L.c.tyOf(e) == types.K_NEVER {
         discard(ref L, e);
@@ -685,6 +692,7 @@ fn raw(ref lower.Lower L, int e) : lower.Lval {
         return lower.lv(tmp, true, true);
     }
     if k == ast.N_LISTLIT { return lcall.arrayLitExpr(ref L, e); }
+    if k == ast.N_REPEATLIT { return lcall.repeatLitExpr(ref L, e); }
     if k == ast.N_BLOCK {
         let dst = valueBegin(ref L, t);
         lstmt.blockInto(ref L, e, dst);
@@ -704,7 +712,9 @@ fn raw(ref lower.Lower L, int e) : lower.Lval {
         let dst = valueBegin(ref L, t);
         // the function's result: its block may move a local out
         if L.fs.tail == e { L.fs.tail = L.c.tr.a[e]; }
+        L.fs.noUnwind += 1;
         lstmt.blockInto(ref L, L.c.tr.a[e], dst);
+        L.fs.noUnwind -= 1;
         return valueEnd(ref L, t, dst);
     }
     if k == ast.N_AWAIT { return lcall.awaitExpr(ref L, e); }

@@ -436,8 +436,7 @@ struct Rfc6979 {
 
     unsafe fn new(*u8 x, *u8 h) : Rfc6979 {
         var [32]u8 k;
-        var [32]u8 v;
-        for i in 0..32 { v[i] = 1; }
+        let [32]u8 v = [1; 32];
         var g = Rfc6979 { k: k, v: v, first: true };
         ref g.rekey(0, x, h);
         ref g.rekey(1, x, h);

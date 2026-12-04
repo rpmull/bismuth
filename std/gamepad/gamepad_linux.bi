@@ -154,12 +154,9 @@ fn probe(*Hub s, str node) unsafe {
     nameBuf[255] = 0;
     var id = InputId { bus: 0, vendor: 0, product: 0, version: 0 };
     gpIoctl(fd, evRead(2, 8), mem.cast<u8>(mem.addr(id)));      // EVIOCGID
-    var [96]u8 keyBits;
-    var [8]u8 absBits;
-    var [16]u8 ffBits;
-    for i in 0..96 { keyBits[i] = 0; }
-    for i in 0..8 { absBits[i] = 0; }
-    for i in 0..16 { ffBits[i] = 0; }
+    var [96]u8 keyBits = [0; 96];
+    var [8]u8 absBits = [0; 8];
+    var [16]u8 ffBits = [0; 16];
     let kb = mem.cast<u8>(mem.addr(keyBits));
     let ab = mem.cast<u8>(mem.addr(absBits));
     let fb = mem.cast<u8>(mem.addr(ffBits));
@@ -202,8 +199,7 @@ fn probe(*Hub s, str node) unsafe {
 
 // readKeys sets the buttons held now (EVIOCGKEY).
 fn readKeys(*Dev d) unsafe {
-    var [96]u8 bits;
-    for i in 0..96 { bits[i] = 0; }
+    var [96]u8 bits = [0; 96];
     let b = mem.cast<u8>(mem.addr(bits));
     if gpIoctl(d[0].fd, evRead(24, 96), b) < 0 { return; }
     for c in 0..KEY_CNT { ref d[0].ev.setKey(c, bitSet(b, c)); }
@@ -321,8 +317,7 @@ fn sysRumble(*Hub s, int pad, int low, int high, int nanos) : bool unsafe {
     var ms = nanos / 1000000;
     if ms < 1 { ms = 1; }
     if ms > 65535 { ms = 65535; }
-    var [28]u8 rest;
-    for i in 0..28 { rest[i] = 0; }
+    var [28]u8 rest = [0; 28];
     var eff = FfEffect {
         kind: u16(FF_RUMBLE), id: i16.wrap(d[0].effect), direction: 0, triggerButton: 0, triggerInterval: 0,
         length: u16.wrap(ms), delay: 0, pad: 0, strong: u16.wrap(low), weak: u16.wrap(high), rest: rest,

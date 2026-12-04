@@ -134,7 +134,7 @@ fn guidFromBytes(view List<u8> b) : Guid ! ParseError {
 }
 
 // The interfaces every object is asked for.
-const GUID_NULL = Guid { a: 0, b: 0, c: 0, d: [0, 0, 0, 0, 0, 0, 0, 0] };
+const GUID_NULL = Guid { a: 0, b: 0, c: 0, d: [0; 8] };
 // IUnknown {00000000-0000-0000-C000-000000000046}
 const IID_IUNKNOWN = Guid { a: 0, b: 0, c: 0, d: [192, 0, 0, 0, 0, 0, 0, 70] };
 // IAgileObject {94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90}: callable from any thread, no marshaling

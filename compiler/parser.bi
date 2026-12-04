@@ -2056,6 +2056,15 @@ impl Parser {
             var items = List<int>();
             while self.kind() != lexer.P_RBRACK && self.kind() != lexer.T_EOF {
                 ref items.push(ref self.expr(ref tr));
+                if items.len() == 1 && ref self.accept(lexer.P_SEMI) {
+                    // [value; count], a fixed array of count copies of value
+                    let n = ref tr.node(ast.N_REPEATLIT, ps);
+                    tr.a[n] = items[0];
+                    tr.b[n] = ref self.expr(ref tr);
+                    ref self.expect(lexer.P_RBRACK, "']'");
+                    self.noStruct = saved;
+                    return n;
+                }
                 if !ref self.accept(lexer.P_COMMA) { break; }
             }
             ref self.expect(lexer.P_RBRACK, "']'");
@@ -2374,7 +2383,8 @@ fn splitSpec(view str s) : int {
 
 // parseFile parses one source file into an N_MODULE node, or reports the
 // first error and exits.
-fn parseFile(ref ast.Ast tr, str modName, str fileName, str src, bool allowTicks) : int {
+fn parseFile(ref ast.Ast tr, str modName, str fileName, str src0, bool allowTicks) : int {
+    let src = lexer.stripBom(src0);
     var pe = newParseErrors();
     let m = parseFileE(ref tr, modName, fileName, src, allowTicks, false, ref pe);
     if pe.bad { util.die("{fileName}:{ast.lineColOf(src, pe.errOff)}: error: {pe.errMsg}"); }
@@ -2415,7 +2425,9 @@ fn newParseErrors() : ParseErrors {
 // parseFileE parses one source file into an N_MODULE node and leaves what
 // went wrong in pe; with soft, lexing errors are recorded there too
 // instead of ending the program.
-fn parseFileE(ref ast.Ast tr, str modName, str fileName, str src, bool allowTicks, bool soft, ref ParseErrors pe) : int {
+fn parseFileE(ref ast.Ast tr, str modName, str fileName, str src0, bool allowTicks, bool soft, ref ParseErrors pe) : int {
+    // positions count from the first character after a byte order mark
+    let src = lexer.stripBom(src0);
     let file = ref tr.addFile(fileName, src);
     var lexErr = "";
     var lexOff = 0;

@@ -17,6 +17,7 @@ import lstmt;
 import lvirt;
 import lserde;
 import ldebug;
+import lunwind;
 import mshader.sir;
 
 fn none() : lower.Lval { lower.lv(-1, false, false) }
@@ -62,6 +63,8 @@ fn callFiVals(ref lower.Lower L, int fi, view List<int> vals) : lower.Lval {
     let name = ref L.fnName(fi);
     ref L.setSym(v, name);
     ref L.setSig(v, irSigOf(sh));
+    // a never-returning function that waits returns when it unwinds
+    lunwind.after(ref L, v, sret, ret);
     if ret == types.K_NEVER {
         ref L.unreachable();
         return none();
@@ -346,6 +349,7 @@ fn callClosure(ref lower.Lower L, int clo, int ft, view List<int> vals) : lower.
     for v in vals { ref args.push(v); }
     let v = ref L.emit(ir.OP_CALLIND, sh.ret, args);
     ref L.setSig(v, irSigOf(sh));
+    lunwind.after(ref L, v, sret, ret);
     if sret >= 0 { return owned(sret); }
     if sh.ret == ir.VOID { return none(); }
     scal(v)
@@ -597,6 +601,8 @@ fn lambdaExpr(ref lower.Lower L, int l) : lower.Lval {
         var fs = lower.newLfn(f, L.m.funcs[f].entry(), L.m.funcs[f].paramValues.len());
         fs.ctx = ctx;
         fs.ret = fret;
+        // as safe as the code it is written in
+        fs.unwind = L.fs.unwind && L.fs.noUnwind == 0;
         ref L.enterFn(fs);
         L.m.funcs[f].pos = ldebug.irPos(ref L, l);
         L.fs.pos = L.m.funcs[f].pos;
@@ -751,6 +757,171 @@ fn arrayLitExpr(ref lower.Lower L, int a) : lower.Lval {
     }
     lstmt.argsEnd(ref L);
     owned(tmp)
+}
+
+// repeatLitExpr lowers [value; count]. value is evaluated once and filled
+// in as cheaply as its bytes allow: one memset when every byte of it is
+// the same (a constant such as 0, -1, 0xAB or false, or any one-byte
+// value), plain stores for a few scalars, an indexed store loop for more
+// (which the loop vectorizer widens), and for other elements the first
+// put in place and then doubled with memcpy (log2(count) copies). An
+// element that needs drop is copied into all but the last slot, which the
+// value moves into (a borrowed value is copied into every slot).
+fn repeatLitExpr(ref lower.Lower L, int a) : lower.Lval {
+    let tmp = ref L.allocaT(L.c.tyOf(a));
+    repeatLitInto(ref L, tmp, a);
+    owned(tmp)
+}
+
+// repeatLitInto fills the fresh (uninitialized) memory at tmp with the
+// value of [value; count] a, so a let, a field or an element it initializes
+// is filled in place rather than built in a temporary and copied.
+fn repeatLitInto(ref lower.Lower L, int tmp, int a) {
+    let at = L.c.tyOf(a);
+    let et = L.c.ty.elem[at];
+    let n = L.c.ty.n[at];
+    let es = ref L.sizeOf(et);
+    let x = L.c.tr.a[a];
+    let r = lexpr.consumed(ref L, x);
+    if !r.agg {
+        if n == 0 || r.v < 0 || es <= 0 { return; }
+        var fb = fillByte(L, r.v, es);
+        if fb < 0 { fb = constFillByte(ref L, x, ref L.scalarOf(et), es); }
+        if fb >= 0 {
+            let b = ref L.iconst(ir.I8, fb);
+            let nv = ref L.i64(n * es);
+            ref L.emit3(ir.OP_MEMSET, ir.VOID, tmp, b, nv);
+            return;
+        }
+        if es == 1 {
+            var b = r.v;
+            if L.vtype(b) != ir.I8 { b = ref L.emit1(ir.OP_ZEXT, ir.I8, b); }
+            let nv = ref L.i64(n);
+            ref L.emit3(ir.OP_MEMSET, ir.VOID, tmp, b, nv);
+            return;
+        }
+        if n <= REPEAT_STORES {
+            var i = 0;
+            while i < n {
+                ref L.store(ref L.ptrAdd(tmp, i * es), r.v);
+                i += 1;
+            }
+            return;
+        }
+        // the indexed loop a person would write, which the loop
+        // vectorizer turns into wide stores
+        let iv = lserde.countStart(ref L, ref L.i64(n));
+        let head = L.out1;
+        let i = ref L.load(ir.I64, iv);
+        let esv = ref L.i64(es);
+        let off = ref L.emit2(ir.OP_MUL, ir.I64, i, esv);
+        ref L.store(ref L.emit2(ir.OP_PTRADD, ir.PTR, tmp, off), r.v);
+        lserde.countEnd(ref L, iv, i, head);
+        return;
+    }
+    let xt = L.c.finalType(x);
+    if !ref L.c.needsDrop(et) {
+        if n == 0 { return; }
+        lexpr.copyInto(ref L, tmp, r.v, et);
+        repeatDouble(ref L, tmp, es, n);
+        return;
+    }
+    // an owned value moves into the last slot; a borrowed one is copied
+    let copies = if r.owned { n - 1 } else { n };
+    if copies <= REPEAT_STORES {
+        var i = 0;
+        while i < copies {
+            lexpr.copyInto(ref L, ref L.ptrAdd(tmp, i * es), r.v, et);
+            i += 1;
+        }
+    } else {
+        let iv = lserde.countStart(ref L, ref L.i64(copies));
+        let head = L.out1;
+        let i = ref L.load(ir.I64, iv);
+        let esv = ref L.i64(es);
+        let off = ref L.emit2(ir.OP_MUL, ir.I64, i, esv);
+        let ep = ref L.emit2(ir.OP_PTRADD, ir.PTR, tmp, off);
+        lexpr.copyInto(ref L, ep, r.v, et);
+        lserde.countEnd(ref L, iv, i, head);
+    }
+    if r.owned {
+        if n == 0 {
+            lexpr.dropAt(ref L, r.v, xt);
+        } else {
+            lexpr.moveInto(ref L, ref L.ptrAdd(tmp, (n - 1) * es), r, et);
+        }
+    }
+}
+
+// REPEAT_STORES is how many elements [value; count] writes one by one
+// before it fills them with a loop or doubling copies instead.
+const REPEAT_STORES = 8;
+
+// repeatDouble fills elements 1..n of the array at p with copies of
+// element 0 (es bytes each), doubling the filled prefix with each memcpy.
+fn repeatDouble(ref lower.Lower L, int p, int es, int n) {
+    var have = 1;
+    while have < n {
+        let k = if have < n - have { have } else { n - have };
+        ref L.memcpy(ref L.ptrAdd(p, have * es), p, k * es);
+        have += k;
+    }
+}
+
+// constFillByte is fillByte for a value the checker folds to a constant
+// but lowering leaves as an expression until the optimizer runs (-1 is
+// a negation of 1, NAMED a load of a const): the byte all es bytes of
+// the element (IR scalar st) hold, or -1.
+fn constFillByte(ref lower.Lower L, int x, int st, int es) : int {
+    let cv = cconst.constEval(ref L.c, x);
+    if cv < 0 { return -1; }
+    let k = L.c.cvKind[cv];
+    var bits = 0;
+    if k == checker.CV_FLOAT || (k == checker.CV_INT && (st == ir.F32 || st == ir.F64)) {
+        let f = if k == checker.CV_FLOAT { L.c.cvF[cv] } else { f64(L.c.cvI[cv]) };
+        if st == ir.F32 {
+            bits = int(core.bitcast<u32>(f32(f)));
+        } else if st == ir.F64 {
+            bits = core.bitcast<i64>(f);
+        } else {
+            return -1;
+        }
+    } else if k == checker.CV_INT || k == checker.CV_CHAR {
+        bits = L.c.cvI[cv];
+    } else if k == checker.CV_BOOL {
+        bits = if L.c.cvB[cv] { 1 } else { 0 };
+    } else {
+        return -1;
+    }
+    uniformByte(bits, es)
+}
+
+// uniformByte is the byte every one of the low es bytes of bits holds,
+// or -1 when they differ.
+fn uniformByte(int bits, int es) : int {
+    let b0 = bits & 255;
+    var i = 1;
+    while i < es && i < 8 {
+        if ((bits >> (8 * i)) & 255) != b0 { return -1; }
+        i += 1;
+    }
+    b0
+}
+
+// fillByte is the byte that every one of a constant scalar's es bytes
+// holds (0..255), or -1 when v is not a constant or its bytes differ.
+fn fillByte(view lower.Lower L, int v, int es) : int {
+    if L.vop(v) != ir.OP_CONST { return -1; }
+    let t = L.vtype(v);
+    var bits = 0;
+    if t == ir.F32 {
+        bits = int(core.bitcast<u32>(f32(L.m.funcs[L.fs.fi].vAuxFloat[v])));
+    } else if t == ir.F64 {
+        bits = core.bitcast<i64>(L.m.funcs[L.fs.fi].vAuxFloat[v]);
+    } else {
+        bits = L.m.funcs[L.fs.fi].vAuxInt[v];
+    }
+    uniformByte(bits, es)
 }
 
 // ---------------------------------------------------------------- try / unwrap / await / spawn
@@ -942,8 +1113,14 @@ fn spawnExpr(ref lower.Lower L, int call, int taskT) : lower.Lval {
         if st >= 0 { ref vals.push(ref L.load(st, p)); } else { ref vals.push(p); }
         i += 1;
     }
-    let r = callFiVals(ref L, fi, vals);
-    if el != types.K_VOID && L.fs.b >= 0 { lexpr.moveInto(ref L, res, r, el); }
+    var r = none();
+    if L.c.fiRet[fi] == types.K_NEVER {
+        // it returns after all when its task unwinds: go on to free env
+        callFi(ref L, fi, -1, vals);
+    } else {
+        r = callFiVals(ref L, fi, vals);
+    }
+    if el != types.K_VOID && L.c.fiRet[fi] != types.K_NEVER && L.fs.b >= 0 { lexpr.moveInto(ref L, res, r, el); }
     let free = heapFn(ref L, "free");
     var fargs = List<int>();
     ref fargs.push(env);
@@ -1905,8 +2082,8 @@ fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
         if b == "core.simdFNeg" { return simdOut(ref L, call, ref L.emit1(ir.OP_FNEG, vt, x)); }
         let y = simdVal(ref L, call, 1);
         let op = if b == "core.simdFAdd" { ir.OP_FADD } else if b == "core.simdFSub" { ir.OP_FSUB }
-            else if b == "core.simdFMul" { ir.OP_FMUL } else if b == "core.simdFDiv" { ir.OP_FDIV }
-            else if b == "core.simdFMin" { ir.OP_FMIN } else { ir.OP_FMAX };
+        else if b == "core.simdFMul" { ir.OP_FMUL } else if b == "core.simdFDiv" { ir.OP_FDIV }
+        else if b == "core.simdFMin" { ir.OP_FMIN } else { ir.OP_FMAX };
         return simdOut(ref L, call, ref L.emit2(op, vt, x, y));
     }
     // a cast keeps the bits: the vector goes to a struct of the new type
@@ -3288,6 +3465,7 @@ fn genDec(ref lower.Lower L, int t, int out, int data, int n, int pos) {
         }
         let j = ifBegin(ref L, has);
         decSub(ref L, L.c.ty.elem[t], out, data, n, pos);
+        if L.c.nicheNullable(t) { lstmt.nullMarkSome(ref L, out, t); }
         ifEnd(ref L, j);
     } else if k == types.T_TUPLE {
         var i = 0;
@@ -3432,6 +3610,23 @@ fn shaderCode(ref lower.Lower L, int call, view List<int> finals) : lower.Lval {
         shSetInt(ref L, p, es, "binding", m.bBinding[bi]);
         shSetInt(ref L, p, es, "metal", m.bMetal[bi]);
         shSetInt(ref L, p, es, "hlsl", m.bHLSL[bi]);
+        i += 1;
+    }
+    shSetStr(ref L, tmp, st, "spirvPlain", bytesStr(o.spirvPlain));
+    shSetInt(ref L, tmp, st, "features", o.features);
+    shSetInt(ref L, tmp, st, "subgroupSize", m.subgroupSize);
+    shSetInt(ref L, tmp, st, "workgroupBytes", m.wgBytes);
+    let nc = shLimit(ref L, call, st, "coops", m.name, o.coops.len() / 6);
+    shSetInt(ref L, tmp, st, "coopCount", nc);
+    i = 0;
+    while i < nc {
+        let p = shElem(ref L, tmp, st, "coops", i);
+        let es = L.out2;
+        let names = ["m", "n", "k", "a", "b", "c"];
+        for k in 0..6 {
+            let v = o.coops[i * 6 + k];
+            shSetInt(ref L, p, es, names[k], k < 3 ? v : sir.coopScalar(v));
+        }
         i += 1;
     }
     lower.lv(tmp, true, true)

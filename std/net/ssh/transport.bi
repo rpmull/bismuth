@@ -12,6 +12,14 @@
 // queues what it has to send (deferred) and the queue goes out right
 // after NEWKEYS. Lock order: wsync before sync, never the other way (sync
 // is a thread lock, so nothing parks while holding it).
+// A packet is sealed under wsync into out, in sequence order, and written
+// to the socket after wsync is let go, under fl: a writer writes out what
+// is there itself (wdone) before it returns, and what the reader seals is
+// written by the connection's sender task (wkick). So wsync is never held
+// across a socket write, and the reader never waits on the socket or on a
+// writer: it keeps reading while both directions' buffers are full (a
+// writer stuck on a peer whose reader waited on its own writers deadlocked
+// both ends, #651).
 // Every wait parks the task on a wait queue (guarded by sync) and the
 // reader wakes it, so a waiting task costs no thread: a wait on one
 // channel's state (data, window, EOF, close, a reply) on that channel's
@@ -54,7 +62,7 @@ struct Core {
     int txSeq;
     int txBytes;
     int txPackets;
-    int writing;            // 1 while a packet is being written (atomic)
+    int writing;            // 1 while out is being written (atomic)
     bool kexSending;        // our KEXINIT is out, our NEWKEYS is not
     bool kexActive;         // a key exchange has started and not finished
     List<u8> ourKexInit;
@@ -106,6 +114,13 @@ struct Core {
     List<ForwardSpec> forwards; // client: remote forwards asked for; server: listeners
     int keepaliveMisses;
 
+    // the socket's sending side: out under sync, written under fl
+    List<u8> out;               // sealed packets not yet written, in order
+    int sealedEnd;              // bytes sealed into out so far, in all
+    int writtenEnd;             // of those, the bytes written to the socket
+    TaskLock fl;                // held while out is written to the socket
+    WaitQ outQ;                 // the sender task waits here for out
+
     // status, under sync
     bool dead;
     SshError failure;
@@ -130,7 +145,9 @@ struct Incoming {
 }
 
 // ForwardSpec is a remote forward: asked for (client) or listening
-// (server, where cancelling task, which serves the listener, ends it).
+// (server, where cancelling task, which serves the listener, ends it;
+// joinTasks takes task out, so the Core never holds the last handle to a
+// running serveForward, #688).
 struct ForwardSpec {
     str addr;
     int port;
@@ -160,6 +177,7 @@ fn coreNew(net.Stream s, bool server) : *Core ! SshError unsafe {
         serverSigAlgs: List<str>(), gotExtInfo: false, authAttempts: 0, kbdUser: "",
         chans: List<ChanState>(), chanQ: List<*WaitQ>(), connQ: emptyWaitQ(), kexQ: emptyWaitQ(), globalPending: List<int>(), globalReplies: List<GlobalReply>(),
         incoming: List<Incoming>(), forwards: List<ForwardSpec>(), keepaliveMisses: 0,
+        out: List<u8>(), sealedEnd: 0, writtenEnd: 0, fl: TaskLock { lock: 0, locked: 0, waiters: emptyWaitQ() }, outQ: emptyWaitQ(),
         dead: false, failure: SshError.Closed, reader: null, tasks: List<Task<void>>(),
     });
     c
@@ -172,11 +190,106 @@ fn emptyWaitQ() : WaitQ unsafe { WaitQ { head: mem.null<Waiter>(), tail: mem.nul
 fn wlock(*Core c) unsafe { core.taskLockAcquire(mem.addr(c[0].wsync)); }
 fn wunlock(*Core c) unsafe { core.taskLockRelease(mem.addr(c[0].wsync)); }
 
+// wdone lets wsync go and writes what is sealed to the socket, for a task
+// other than the reader: it returns once its packets are written (by it
+// or by whoever held the socket first), or with the connection's failure
+// when they never will be.
+fn wdone(*Core c) : void ! SshError unsafe {
+    core.syncLock(c[0].sync);
+    let mine = c[0].sealedEnd;
+    core.syncUnlock(c[0].sync);
+    wunlock(c);
+    if core.taskCancelled() {
+        // a write cut short would leave the stream torn: the sender
+        // writes it instead
+        core.syncLock(c[0].sync);
+        let left = c[0].writtenEnd < mine;
+        if left { waitqWakeAllAway(mem.addr(c[0].outQ), WAKE_OK); }
+        core.syncUnlock(c[0].sync);
+        return;
+    }
+    let r = flushOut(c);
+    core.syncLock(c[0].sync);
+    let written = c[0].writtenEnd >= mine;
+    let e = c[0].failure;
+    core.syncUnlock(c[0].sync);
+    if written { return; }
+    r?;
+    e
+}
+
+// wkick lets wsync go and leaves what the reader sealed to the sender
+// task, so the reader goes back to reading at once.
+fn wkick(*Core c) unsafe {
+    wunlock(c);
+    core.syncLock(c[0].sync);
+    let pending = c[0].out.len() > 0;
+    if pending { waitqWakeAllAway(mem.addr(c[0].outQ), WAKE_OK); }
+    core.syncUnlock(c[0].sync);
+}
+
+// flushOut writes out to the socket under fl, until it is empty. A write
+// that fails ends the connection, under fl, so no one finds out empty
+// and takes the bytes that went with it for written.
+fn flushOut(*Core c) : void ! SshError unsafe {
+    core.taskLockAcquire(mem.addr(c[0].fl));
+    let r = flushHeld(c);
+    core.taskLockRelease(mem.addr(c[0].fl));
+    r
+}
+
+// flushHeld is flushOut with fl held. out is taken whole each time round,
+// under fl, so packets reach the socket in the order they were sealed.
+fn flushHeld(*Core c) : void ! SshError unsafe {
+    loop {
+        var pkt = List<u8>();
+        core.syncLock(c[0].sync);
+        swap(ref pkt, ref c[0].out);
+        core.syncUnlock(c[0].sync);
+        if pkt.len() == 0 { return; }
+        core.atomicStore(mem.addr(c[0].writing), 1);
+        let wr = await c[0].stream.writeAll(pkt);
+        core.atomicStore(mem.addr(c[0].writing), 0);
+        match wr {
+            Ok(v) => {},
+            Err(e) => {
+                let err = netError(e);
+                fail(c, err);
+                return err;
+            },
+        }
+        core.syncLock(c[0].sync);
+        c[0].writtenEnd += pkt.len();
+        core.syncUnlock(c[0].sync);
+    }
+}
+
+// senderMain writes what the reader seals (wkick), until the connection
+// ends or the reader stops it.
+async fn senderMain(*Core c) unsafe {
+    loop {
+        core.syncLock(c[0].sync);
+        while c[0].out.len() == 0 {
+            match waitOn(c, mem.addr(c[0].outQ), 0) {
+                Ok(v) => {},
+                Err(e) => {
+                    core.syncUnlock(c[0].sync);
+                    return;
+                },
+            }
+        }
+        core.syncUnlock(c[0].sync);
+        if flushOut(c).isErr() { return; }
+    }
+}
+
 fn coreRetain(*Core c) unsafe { core.atomicAdd(mem.addr(c[0].refs), 1); }
 
 // coreRelease drops a handle; the last one closes the connection, waits
 // for its reader and frees the state. Handles are never held by the
-// reader itself, so this never waits for the task it runs on.
+// reader itself, so this never waits for the task it runs on. A server's
+// tasks (its forwards' among them) were joined by serveConn before it let
+// its handle go, so a pump dropping the last handle joins none (#688).
 fn coreRelease(*Core c) unsafe {
     if core.atomicAdd(mem.addr(c[0].refs), -1) != 1 { return; }
     shutdown(c, DISCONNECT_BY_APPLICATION, "closed");
@@ -188,7 +301,10 @@ fn coreRelease(*Core c) unsafe {
 }
 
 // joinTasks cancels and waits for the reader and the tasks the
-// connection started.
+// connection started. It takes every handle the Core holds to them, the
+// forwards' copies too, so dropping them here is what waits: a handle
+// left in the Core would be dropped only when the Core is freed, maybe by
+// one of that task's own pumps, which would then wait for itself (#688).
 fn joinTasks(*Core c) unsafe {
     core.syncLock(c[0].sync);
     let r = c[0].reader;
@@ -197,6 +313,13 @@ fn joinTasks(*Core c) unsafe {
     while c[0].tasks.len() > 0 {
         let t = ref c[0].tasks.pop();
         if t != null { ref ts.push(t); }
+    }
+    var i = 0;
+    while i < c[0].forwards.len() {
+        let ft = c[0].forwards[i].task;
+        c[0].forwards[i].task = null;
+        if ft != null { ref ts.push(ft); }
+        i += 1;
     }
     core.syncUnlock(c[0].sync);
     if r != null {
@@ -270,6 +393,11 @@ fn sendDisconnect(*Core c, int reason, str why) unsafe {
     wlock(c);
     let ignored = writePacketLocked(c, w.rawData(), w.len());
     wunlock(c);
+    // best effort, and never waiting on a writer that holds the socket
+    if core.taskLockTry(mem.addr(c[0].fl)) {
+        let ignored2 = flushHeld(c);
+        core.taskLockRelease(mem.addr(c[0].fl));
+    }
 }
 
 // failure is the error a dead connection gives callers.
@@ -322,6 +450,7 @@ fn notifyConn(*Core c) unsafe { waitqWakeAllAway(mem.addr(c[0].connQ), WAKE_OK);
 fn notifyAll(*Core c) unsafe {
     waitqWakeAll(mem.addr(c[0].connQ), WAKE_OK);
     waitqWakeAll(mem.addr(c[0].kexQ), WAKE_OK);
+    waitqWakeAll(mem.addr(c[0].outQ), WAKE_OK);
     for q in c[0].chanQ { waitqWakeAll(q, WAKE_OK); }
 }
 
@@ -371,8 +500,9 @@ fn isKexMessage(int t) : bool { t == MSG_DISCONNECT || t == MSG_KEXINIT || t == 
 fn send(*Core c, view Writer w) : void ! SshError unsafe {
     wlock(c);
     let r = sendLockedWaiting(c, w.rawData(), w.len());
-    wunlock(c);
-    r
+    let f = wdone(c);
+    r?;
+    f
 }
 
 // lockForSend takes wsync and waits until a non-kex message may go out.
@@ -416,11 +546,12 @@ fn sendFromReader(*Core c, view Writer w) : void ! SshError unsafe {
         return;
     }
     let r = writePacketLocked(c, w.rawData(), w.len());
-    wunlock(c);
+    wkick(c);
     r
 }
 
-// writePacketLocked frames, protects and writes one packet (wsync held).
+// writePacketLocked frames and protects one packet and adds it to out
+// (wsync held); wdone or wkick has it written.
 fn writePacketLocked(*Core c, *u8 payload, int n) : void ! SshError unsafe {
     if c[0].stream.isClosed() { return SshError.Closed; }
     let bs = c[0].tx.block;
@@ -437,14 +568,15 @@ fn writePacketLocked(*Core c, *u8 payload, int n) : void ! SshError unsafe {
     core.memset(pp, 0, pad);
     ref c[0].padRng.xorRaw(pp, pp, pad);
     ref c[0].tx.seal(c[0].txSeq, buf, 4 + len);
-    let pkt = List<u8>.fromRaw(buf, total, total);
-    core.atomicStore(mem.addr(c[0].writing), 1);
-    let wr = await c[0].stream.writeAll(pkt);
-    core.atomicStore(mem.addr(c[0].writing), 0);
-    match wr {
-        Ok(v) => {},
-        Err(e) => { return netError(e); },
+    var pkt = List<u8>.fromRaw(buf, total, total);
+    core.syncLock(c[0].sync);
+    c[0].sealedEnd += total;
+    if c[0].out.len() == 0 {
+        swap(ref c[0].out, ref pkt);
+    } else {
+        ref c[0].out.append(pkt);
     }
+    core.syncUnlock(c[0].sync);
     c[0].txSeq = (c[0].txSeq + 1) & 0xffffffff;
     c[0].txBytes += total;
     c[0].txPackets += 1;
@@ -580,6 +712,9 @@ fn readerMain(*Core c) unsafe { readLoop(c); }
 
 // readLoop reads and handles packets until the connection ends.
 fn readLoop(*Core c) unsafe {
+    // dropped when the reader returns: cancelled and waited for, without
+    // the wait making a cancelled reader unwind
+    let sender = spawn senderMain(c);
     loop {
         // packets that keep coming find the socket readable every time
         core.yieldIfLong();
@@ -616,10 +751,16 @@ fn readLoop(*Core c) unsafe {
                 return;
             },
         }
+        // a server's callback (an auth check, a channel or request
+        // handler) that waited when the task was cancelled unwound: this
+        // body gets no unwind checks, and the calls below would each
+        // return at once with zeroed results, so stop here and let the
+        // caller go on unwinding (#661)
+        if core.taskUnwinding() { return; }
         if c[0].rxBytes >= c[0].rekeyBytes || c[0].rxPackets >= REKEY_PACKETS {
             wlock(c);
             if !c[0].kexActive && c[0].firstKexDone { let ignored = startKexLocked(c); }
-            wunlock(c);
+            wkick(c);
         }
         core.syncLock(c[0].sync);
         let dead = c[0].dead;
@@ -650,7 +791,7 @@ fn keepalive(*Core c) : void ! SshError unsafe {
     ref c[0].globalPending.push(1);
     core.syncUnlock(c[0].sync);
     let r = writePacketLocked(c, w.rawData(), w.len());
-    wunlock(c);
+    wkick(c);
     r
 }
 
@@ -738,7 +879,7 @@ fn onKexInit(*Core c, *u8 p, int n) : void ! SshError unsafe {
     wlock(c);
     let started = startKexLocked(c);
     let ours = c[0].ourKexInit;
-    wunlock(c);
+    wkick(c);
     started?;
     let me = parseKexInit(ours)?;
     let alg = c[0].server ? negotiate(peer, me)? : negotiate(me, peer)?;
@@ -837,7 +978,7 @@ fn sendNewKeys(*Core c, PacketCipher next) : void ! SshError unsafe {
     core.syncLock(c[0].sync);
     waitqWakeAllAway(mem.addr(c[0].kexQ), WAKE_OK);
     core.syncUnlock(c[0].sync);
-    wunlock(c);
+    wkick(c);
     out
 }
 
@@ -878,8 +1019,9 @@ fn handshake(*Core c, int deadline) : void ! SshError unsafe {
     exchangeVersions(c, deadline)?;
     wlock(c);
     let r = startKexLocked(c);
-    wunlock(c);
-    r
+    let f = wdone(c);
+    r?;
+    f
 }
 
 // waitFirstKex waits until the first key exchange is done.
@@ -905,6 +1047,7 @@ fn rekeyNow(*Core c) : void ! SshError unsafe {
         return;
     }
     let r = startKexLocked(c);
-    wunlock(c);
-    r
+    let f = wdone(c);
+    r?;
+    f
 }

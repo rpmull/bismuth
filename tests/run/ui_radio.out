@@ -1,0 +1,5 @@
+start: mode 1, three in a row true
+clicked Paint: mode 2
+clicked Setup: mode 0
+clicked Setup again: mode 0
+tabs shown: ["TileSet", "TileMap", "TileMap"]

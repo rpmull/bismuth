@@ -11,10 +11,11 @@
 # checks of compute passes, storage buffers, mipmaps, MSAA, depth
 # sampling, sorted passes, parallel translation and GPU timing, and
 # tests/gpu/gfxengine.bi its checks of what an engine renderer ported from
-# bgfx needs (blend state, depth-only passes, ...); headless
+# bgfx needs (blend state, depth-only passes, ...), and tests/gpu/hostmem.bi
+# its checks of buffers over host memory; headless
 # devices need no desktop, so this runs in a Windows service session too. Windows: the window event test
 # (tests/gui/events_windows.bi against its .out), the text, cursor, scale,
-# display and clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi,
+# display, wait and clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi, wait_windows.bi,
 # scale_windows.bi, display_windows.bi, titlebar_windows.bi,
 # clipboard_windows.bi), the pointer
 # lock test (tests/gui/pointer_windows.bi, in the desktop session), the UI Automation test (tests/gui/access_windows.ps1
@@ -174,6 +175,9 @@ gfxchecks() {
 # <backend>: tests/gpu/gfxengine.bi (what an engine renderer needs)
 gfxmore() { gfxchecks gfxmore 23 "$1"; }
 gfxengine() { gfxchecks gfxengine 97 "$1"; }
+# hostmem <backend>: tests/gpu/hostmem.bi (buffers over host memory: two
+# checks where the backend cannot import, fifteen where it can)
+hostmem() { gfxchecks hostmem 2 "$1"; }
 
 # shadercache <backend>: with the precompiled DXBC ignored, the first run
 # compiles HLSL and fills an empty shader cache; the second compiles none
@@ -197,7 +201,7 @@ shadercache() {
 
 case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*)
-    for be in vulkan d3d12 d3d11; do gfxdraw $be; gfxmore $be; gfxengine $be; done
+    for be in vulkan d3d12 d3d11; do gfxdraw $be; gfxmore $be; gfxengine $be; hostmem $be; done
     # bic on Windows precompiles HLSL: packages carry DXBC and D3D loads it
     if [ -s "$out/shaders/colorVs.dxbc" ] && grep -q '^source compiles: 0$' "$out/gfxdraw.txt"; then
       ok "precompiled DXBC: bic shader wrote colorVs.dxbc and gfxdraw, d3d11 compiled no HLSL"
@@ -237,6 +241,17 @@ case "$(uname -s)" in
       fi
     else
       bad "tests/gui/cursor_windows.bi does not build"
+    fi
+    if "$bic" build --no-lint -o "$out/wait.exe" tests/gui/wait_windows.bi; then
+      got=$("$out/wait.exe" | tr -d '\r')
+      if [ "$got" = "$(tr -d '\r' < tests/gui/wait_windows.out)" ]; then
+        ok "tests/gui/wait_windows.bi"
+      else
+        bad "tests/gui/wait_windows.bi: output differs"
+        diff <(tr -d '\r' < tests/gui/wait_windows.out) <(echo "$got")
+      fi
+    else
+      bad "tests/gui/wait_windows.bi does not build"
     fi
     if "$bic" build --no-lint -o "$out/scale.exe" tests/gui/scale_windows.bi; then
       got=$("$out/scale.exe" 2>&1 | tr -d '\r')
@@ -382,7 +397,7 @@ case "$(uname -s)" in
     for d in /usr/share/vulkan/icd.d /etc/vulkan/icd.d; do ls "$d"/*.json >/dev/null 2>&1 && vulkan=1; done
     [ -n "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ] && vulkan=1
     "$bic" build --no-lint -o "$out/window" examples/window/main.bi
-    if [ $vulkan = 1 ] && [ $native = 1 ]; then gfxdraw vulkan; gfxmore vulkan; gfxengine vulkan; fi
+    if [ $vulkan = 1 ] && [ $native = 1 ]; then gfxdraw vulkan; gfxmore vulkan; gfxengine vulkan; hostmem vulkan; fi
     if command -v xvfb-run >/dev/null && [ $vulkan = 1 ] && [ $native = 1 ]; then
       frames "examples/window, Vulkan under Xvfb (X11)" env BISMUTH_WINDOW=x11 xvfb-run -a "$out/window" --backend vulkan
       for ex in triangle sprites ui; do
@@ -637,6 +652,7 @@ case "$(uname -s)" in
     gfxdraw metal
     gfxmore metal
     gfxengine metal
+    hostmem metal
     "$bic" build --no-lint -o "$out/window" examples/window/main.bi
     frames "examples/window, Metal" "$out/window" --backend metal
     for ex in triangle sprites ui; do

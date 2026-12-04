@@ -29,8 +29,8 @@
 //   frame       a clear-only frame, and a typical frame of 1k sprites
 //               over 50 pipelines: CPU frame time (recording and commit,
 //               once the pass is open) and the frame interval, median and p99
-//   churn       1k buffers and 1k 64x64 images made and destroyed a
-//               frame: µs per create+destroy, the frame's commit included
+//   churn       1k buffers (immutable, then dynamic) and 1k 64x64 images
+//               made and destroyed a frame: µs per create+destroy, the frame's commit included
 //               (bgfx makes and destroys them in frame()); 64 MB of
 //               dynamic buffer updates a frame: GB/s of the update calls,
 //               and the frame time with the commit
@@ -301,38 +301,38 @@ fn submit(view Bench b) {
     let List<Result> results = [res("record_ns_per_draw", "ns"), res("commit_ns_per_draw", "ns"), res("gpu_ms", "ms")];
     for kind in ["none", "pipeline", "bindings"] {
         for every in [1, 10, 100] {
-          for sorted in [false, true] {
-            if kind == "none" && (every != 1 || sorted) { continue; }
-            let label = kind == "none" ? "no state change" : "{kind} change every {every}{sorted ? ", sorted" : ""}";
-            b.run("submit", label, results, (ref Samples s) => {
-                b.pass(true, sorted);
-                let t0 = now();
-                var enc = b.dev.encoder();
-                ref enc.setPipeline(pip1);
-                ref enc.setBindings(bind1);
-                ref enc.setUniforms(0, xf);
-                if kind == "none" {
-                    for i in 0..n { ref enc.draw(0, 3); }
-                } else if kind == "pipeline" {
-                    for i in 0..n {
-                        if i % every == 0 { ref enc.setPipeline((i / every) % 2 == 0 ? pip1 : pip2); }
-                        ref enc.draw(0, 3);
+            for sorted in [false, true] {
+                if kind == "none" && (every != 1 || sorted) { continue; }
+                let label = kind == "none" ? "no state change" : "{kind} change every {every}{sorted ? ", sorted" : ""}";
+                b.run("submit", label, results, (ref Samples s) => {
+                    b.pass(true, sorted);
+                    let t0 = now();
+                    var enc = b.dev.encoder();
+                    ref enc.setPipeline(pip1);
+                    ref enc.setBindings(bind1);
+                    ref enc.setUniforms(0, xf);
+                    if kind == "none" {
+                        for i in 0..n { ref enc.draw(0, 3); }
+                    } else if kind == "pipeline" {
+                        for i in 0..n {
+                            if i % every == 0 { ref enc.setPipeline((i / every) % 2 == 0 ? pip1 : pip2); }
+                            ref enc.draw(0, 3);
+                        }
+                    } else {
+                        for i in 0..n {
+                            if i % every == 0 { ref enc.setBindings((i / every) % 2 == 0 ? bind1 : bind2); }
+                            ref enc.draw(0, 3);
+                        }
                     }
-                } else {
-                    for i in 0..n {
-                        if i % every == 0 { ref enc.setBindings((i / every) % 2 == 0 ? bind1 : bind2); }
-                        ref enc.draw(0, 3);
-                    }
-                }
-                let t1 = now();
-                b.dev.endPass();
-                b.dev.commit();
-                let t2 = now();
-                ref s.add("record_ns_per_draw", f64(t1 - t0) / f64(n));
-                ref s.add("commit_ns_per_draw", f64(t2 - t1) / f64(n));
-                b.gpu(ref s);
-            });
-          }
+                    let t1 = now();
+                    b.dev.endPass();
+                    b.dev.commit();
+                    let t2 = now();
+                    ref s.add("record_ns_per_draw", f64(t1 - t0) / f64(n));
+                    ref s.add("commit_ns_per_draw", f64(t2 - t1) / f64(n));
+                    b.gpu(ref s);
+                });
+            }
         }
     }
     b.dev.destroyBindings(bind1);
@@ -462,6 +462,15 @@ fn churn(view Bench b) {
         ref bufs.clear();
         let t0 = now();
         for i in 0..1000 { ref bufs.push(b.dev.buffer({ usage: .Vertex, data: gfx.bytes(data) }).expect("buffer")); }
+        for x in bufs { b.dev.destroyBuffer(x); }
+        b.dev.commit();
+        let t1 = now();
+        ref s.add("us_per_create_destroy", f64(t1 - t0) / 1000.0 / 1000.0);
+    });
+    b.run("churn", "1k 4 KB dynamic buffers a frame", [res("us_per_create_destroy", "us")], (ref Samples s) => {
+        ref bufs.clear();
+        let t0 = now();
+        for i in 0..1000 { ref bufs.push(b.dev.buffer({ usage: .Vertex, data: gfx.bytes(data), dynamic: true }).expect("dynamic buffer")); }
         for x in bufs { b.dev.destroyBuffer(x); }
         b.dev.commit();
         let t1 = now();

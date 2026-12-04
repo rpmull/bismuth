@@ -189,6 +189,15 @@ fn sysPump(*State s) unsafe {
     }
 }
 
+@link("user32") extern c fn MsgWaitForMultipleObjectsEx(u32 count, *u8 handles, u32 ms, u32 wake, u32 flags) : u32;
+
+// sysWait: MsgWaitForMultipleObjectsEx over every kind of input
+// (QS_ALLINPUT); MWMO_INPUTAVAILABLE also returns for input already in
+// the thread's queue, which a plain wait would sleep straight through
+fn sysWait(*State s, int ms) unsafe {
+    MsgWaitForMultipleObjectsEx(0, mem.null<u8>(), u32(min(ms, 0x7FFFFFFF)), 0x04FF, 0x0004);
+}
+
 fn sysSetTitle(*State s, str title) unsafe {
     let t = utf16z(title);
     SetWindowTextW(s[0].sys.hwnd, t);

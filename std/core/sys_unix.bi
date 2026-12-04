@@ -86,8 +86,14 @@ fn sleepRaw(int ns) unsafe {
     nanosleep(mem.cast<u8>(mem.addr(ts)), mem.null<u8>());
 }
 
+// cpuCount is how many CPUs this process may run on: the online ones,
+// fewer when its affinity mask allows fewer (taskset, cpusets: Linux;
+// cpuAffinityCount), so a pinned program starts as many workers as it
+// has cores.
 fn cpuCount() : int {
     let n = sysconf(SC_NPROCESSORS_ONLN);
+    let a = cpuAffinityCount();
+    if a > 0 && (n <= 0 || a < n) { return a; }
     n > 0 ? n : 1
 }
 
@@ -97,11 +103,12 @@ fn sysYield() unsafe { sched_yield(); }
 
 // threadStart runs poolWorker (which 0), a scheduler worker (2), the
 // scheduler's monitor (3) or a startThread function (4) on a new detached
-// thread with the system's default stack.
+// thread with the default stack (THREAD_STACK_DEFAULT: 8 MB on macOS, the
+// system's default elsewhere).
 fn threadStart(int which, *u8 arg) unsafe { threadStartStack(which, arg, 0); }
 
 // threadStartStack is threadStart with a stack of stack bytes (0: the
-// system's default).
+// default).
 fn threadStartStack(int which, *u8 arg, int stack) unsafe {
     markThreaded();
     var u64 tid = 0;
@@ -110,12 +117,13 @@ fn threadStartStack(int which, *u8 arg, int stack) unsafe {
     if which == 3 { start = core.fnAddr(monitorMain); }
     if which == 4 { start = core.fnAddr(threadFnMain); }
     var attr = mem.null<u8>();
-    if stack > 0 {
+    let size = stack > 0 ? stack : THREAD_STACK_DEFAULT;
+    if size > 0 {
         // pthread_attr_t: 56 bytes on Linux, 64 on macOS
         attr = calloc(1, 128);
         pthread_attr_init(attr);
         // rounded up to whole pages, as some libcs require
-        pthread_attr_setstacksize(attr, (stack + 65535) / 65536 * 65536);
+        pthread_attr_setstacksize(attr, (size + 65535) / 65536 * 65536);
     }
     pthread_create(mem.cast<u8>(mem.addr(tid)), attr, start, arg);
     if !mem.isNull(attr) {
@@ -161,6 +169,15 @@ fn heapOsMap(int n, int align) : *u8 unsafe {
 }
 
 fn heapOsUnmap(*u8 p, int n) unsafe { heapMunmap(p, n); }
+
+// heapOsNoHuge keeps transparent huge pages out of n bytes at p (Linux):
+// with THP "always", a 2 MiB-aligned half of a segment that a few small
+// blocks touch became one resident huge page, and a 4 KiB discard could
+// not give part of it back, which cost release bic 12% more peak memory
+// than glibc's malloc on x86-64 (issue 687).
+fn heapOsNoHuge(*u8 p, int n) unsafe {
+    if MADV_NOHUGEPAGE != 0 { heapMadvise(p, n, i32(MADV_NOHUGEPAGE)); }
+}
 
 // heapOsDiscard gives the pages of n bytes at p back to the system but
 // keeps them mapped: they read as zero (Linux) or as before (macOS, which
