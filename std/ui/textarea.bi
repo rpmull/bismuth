@@ -374,7 +374,7 @@ struct CodeOptions {
     bool lineNumbers = true;
     List<TextSpan> spans = List<TextSpan>();       // codeArea's colours (codeAreaWith asks its highlighter)
     List<TextMark> marks = List<TextMark>();       // squiggles
-    str hoverInfo = "";                            // the program's text for the place the mouse rests on (AreaInfo.hover), shown under the marks' messages
+    str hoverInfo = "";                            // the program's text for the place the mouse rests on (AreaInfo.hover), Markdown, shown under the marks' messages (hovercard.bi)
     bool undo = true;                              // the area's own undo: ctrl+Z, ctrl+Y or ctrl+shift+Z, AreaCommand.Undo and Redo
     bool readOnly = false;                         // select and copy only
     List<window.Key> passKeys = List<window.Key>(); // keys the area leaves to the program and its popups (a completion list's Up, Down, Enter, Tab, Escape)
@@ -1055,21 +1055,18 @@ impl State {
             ref self.popClip();
         }
 
-        // the marks' messages and the program's hover text, once the mouse rests
+        // the marks' messages and the program's hover text, once the mouse
+        // rests: a card under the hovered line (over it near the bottom)
         if hoverStill && (hoverMark >= 0 || !opts.hoverInfo.isEmpty()) {
-            ref self.beginTooltip();
-            var any = false;
-            for m in opts.marks {
-                if markCovers(s, m, hover) && !m.message.isEmpty() {
-                    for ln in m.message.lines() { ref self.label(ln); }
-                    any = true;
-                }
+            let card = ref self.hoverCard(s, hover, opts, highlight);
+            if card.h > 0.0 {
+                let hl = lineOf(lines, hover);
+                let hx = ref self.areaX(s, lines[hl].from, hover);
+                let hy = inner.y + f32(hl) * lh - scrollY;
+                ref self.beginTooltipAt(Rect.new((x0 + hx).floor(), hy, lh, lh));
+                ref self.drawCard(card);
+                ref self.endTooltip();
             }
-            if !opts.hoverInfo.isEmpty() {
-                if any { ref self.separator(); }
-                for ln in opts.hoverInfo.lines() { ref self.label(ln); }
-            }
-            ref self.endTooltip();
         }
 
         let sc = ref self.scrollbar(hashStr(id, "#scroll"), f, contentH, scrollY, self.hoverable(f), 0.0);
