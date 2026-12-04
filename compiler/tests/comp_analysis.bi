@@ -131,8 +131,11 @@ fn TestAnalyzeTestPrograms(ref t.T tt) {
     }
 }
 
+// A program marked "// run: bic shader" gets its error from bic shader,
+// not from checking, as tests/rt_run.bi runs it (#737).
 fn TestAnalyzeErrorPrograms(ref t.T tt) {
     for f in glob(absDir("../tests/errors")) {
+        if fs.readText(f).or("").contains("// run: bic shader") { continue; }
         var ok = false;
         let a = analyzeFile(ref tt, f, ref ok);
         if !ok { return; }
