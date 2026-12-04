@@ -9,7 +9,8 @@
 // sampled nearest, clamped) and its sampler are set 1 bindings 0 and 1.
 // The image is cleared to 0 and printed as "x y r g b a" per pixel, rows
 // from the top. Exit status 77 means no Vulkan device. VKDRAW_INFO=1 lists
-// the devices and the one used on stderr.
+// the devices and the one used on stderr; VKDRAW_DEVICE=n draws on the
+// loader's device n (by default a discrete GPU, as std.gfx picks).
 //
 // With VKDRAW_DRAWS naming a file of draws (int32 first vertex, vertex
 // count and scissor x, y, width, height each), it draws as std.ui's
@@ -169,9 +170,16 @@ static VkND module(const char *path) {
 	return m;
 }
 
-// pickDevice is the physical device to run on, the first one the loader
-// lists (null when none has a queue family with flags); with info it lists
-// every device and the one taken on stderr.
+// pickDevice is the physical device to run on: the one std.gfx takes
+// (std/gfx/vulkan.bi), a discrete GPU first, then an integrated one, then
+// anything (lavapipe), the first the loader lists of each kind, among
+// those with a queue family with flags; null when there is none.
+// VKDRAW_DEVICE=n takes the loader's device n instead. The loader's own
+// first is no choice: on a laptop Mesa's device-select layer lists the GPU
+// that drives the display first, and which devices are listed at all
+// depends on the render nodes the user may open (root: every one), so a
+// runner running as root can take another GPU than the same test run by
+// hand. With info it lists every device and the one taken on stderr.
 static VkHandle pickDevice(uint32_t flags, int info) {
 	FN(vkEnumeratePhysicalDevices, VkHandle, uint32_t *, VkHandle *);
 	VFN(vkGetPhysicalDeviceProperties, VkHandle, void *);
@@ -180,7 +188,7 @@ static VkHandle pickDevice(uint32_t flags, int info) {
 	uint32_t n = 16;
 	VkHandle pds[16];
 	if (vkEnumeratePhysicalDevices(inst, &n, pds) < 0) return 0;
-	int best = -1;
+	int best = -1, bestScore = -1;
 	for (uint32_t i = 0; i < n; i++) {
 		uint32_t props[256];
 		vkGetPhysicalDeviceProperties(pds[i], props);
@@ -190,10 +198,13 @@ static VkHandle pickDevice(uint32_t flags, int info) {
 		int ok = 0;
 		for (uint32_t f = 0; f < nqf; f++) ok |= (qf[f].flags & flags) != 0;
 		uint32_t kind = props[4] < 5 ? props[4] : 0;
-		if (ok && best < 0) best = (int)i;
+		int score = kind == 2 ? 3 : kind == 1 ? 2 : 1;
+		if (ok && score > bestScore) { best = (int)i; bestScore = score; }
 		if (info) fprintf(stderr, "device %u: %s (%s, %04x:%04x)%s\n", i, (char *)props + 20, kinds[kind], props[2], props[3],
 			ok ? "" : ", no queue for this");
 	}
+	const char *want = getenv("VKDRAW_DEVICE");
+	if (want) best = atoi(want) >= 0 && (uint32_t)atoi(want) < n ? atoi(want) : -1;
 	if (best < 0) return 0;
 	if (info) fprintf(stderr, "using device %d\n", best);
 	return pds[best];

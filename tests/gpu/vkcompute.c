@@ -19,7 +19,8 @@
 // matrices). VKCOMPUTE_SUBGROUP=n asks for subgroups of n invocations;
 // VKCOMPUTE_REPEAT=n times n more dispatches and prints the milliseconds
 // each took to stderr; VKCOMPUTE_INFO=1 lists the devices, the one used
-// and its subgroup size and features on stderr;
+// and its subgroup size and features on stderr; VKCOMPUTE_DEVICE=n runs on
+// the loader's device n (by default a discrete GPU, as std.gfx picks);
 // VKCOMPUTE_NEED=coop exits 77 on a device without cooperative matrices,
 // VKCOMPUTE_NEED=coop:MxNxK:A:B:C (types f16 f32 i8 u8 i16 u16 i32 u32,
 // C the accumulator's and the result's) on one that doesn't multiply
@@ -134,9 +135,16 @@ static int coopShape(VkHandle pd, const char *need, const char *device) {
 	return 0;
 }
 
-// pickDevice is the physical device to run on, the first one the loader
-// lists (null when none has a queue family with flags); with info it lists
-// every device and the one taken on stderr.
+// pickDevice is the physical device to run on: the one std.gfx takes
+// (std/gfx/vulkan.bi), a discrete GPU first, then an integrated one, then
+// anything (lavapipe), the first the loader lists of each kind, among
+// those with a queue family with flags; null when there is none.
+// VKCOMPUTE_DEVICE=n takes the loader's device n instead. The loader's own
+// first is no choice: on a laptop Mesa's device-select layer lists the GPU
+// that drives the display first, and which devices are listed at all
+// depends on the render nodes the user may open (root: every one), so a
+// runner running as root can take another GPU than the same test run by
+// hand. With info it lists every device and the one taken on stderr.
 static VkHandle pickDevice(uint32_t flags, int info) {
 	FN(vkEnumeratePhysicalDevices, VkHandle, uint32_t *, VkHandle *);
 	VFN(vkGetPhysicalDeviceProperties, VkHandle, void *);
@@ -145,7 +153,7 @@ static VkHandle pickDevice(uint32_t flags, int info) {
 	uint32_t n = 16;
 	VkHandle pds[16];
 	if (vkEnumeratePhysicalDevices(inst, &n, pds) < 0) return 0;
-	int best = -1;
+	int best = -1, bestScore = -1;
 	for (uint32_t i = 0; i < n; i++) {
 		uint32_t props[256];
 		vkGetPhysicalDeviceProperties(pds[i], props);
@@ -155,10 +163,13 @@ static VkHandle pickDevice(uint32_t flags, int info) {
 		int ok = 0;
 		for (uint32_t f = 0; f < nqf; f++) ok |= (qf[f].flags & flags) != 0;
 		uint32_t kind = props[4] < 5 ? props[4] : 0;
-		if (ok && best < 0) best = (int)i;
+		int score = kind == 2 ? 3 : kind == 1 ? 2 : 1;
+		if (ok && score > bestScore) { best = (int)i; bestScore = score; }
 		if (info) fprintf(stderr, "device %u: %s (%s, %04x:%04x)%s\n", i, (char *)props + 20, kinds[kind], props[2], props[3],
 			ok ? "" : ", no queue for this");
 	}
+	const char *want = getenv("VKCOMPUTE_DEVICE");
+	if (want) best = atoi(want) >= 0 && (uint32_t)atoi(want) < n ? atoi(want) : -1;
 	if (best < 0) return 0;
 	if (info) fprintf(stderr, "using device %d\n", best);
 	return pds[best];

@@ -137,7 +137,12 @@ fn runHarness(ref rt.T t, view rt.Cmd cm, str what) : str? {
     let r = rt.output(c);
     let err = r.err.trim();
     if r.started && r.code == 77 {
-        ref t.skip("no Vulkan device: {err}");
+        // the device list, then why it skips
+        let lines = err.split("\n");
+        let why = lines.len() > 0 ? lines[lines.len() - 1] : "";
+        let devices = err.sub(0, err.len() - why.len()).trim();
+        if devices != "" && !t.logs.contains(devices) { ref t.log(devices); }
+        ref t.skip("no Vulkan device for this: {why}");
         return null;
     }
     if !r.ok() {
