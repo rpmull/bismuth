@@ -1,0 +1,10 @@
+hovering byte 39 (move is 37..41), resting true
+card under the hovered line true, not over it true
+Label:
+error: no function mvoe, did you mean move?
+fn move(f32 by)
+function of game
+Moves the player forward by by.
+See the guide
+Fires onMoved
+card shown true
