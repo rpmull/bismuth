@@ -18,8 +18,10 @@
 //   Wayland sends no auto-repeat; the window repeats a held key itself, at
 //   the compositor's rate (wl_keyboard.repeat_info). Text (w.textInput)
 //   comes from libxkbcommon (the keymap the compositor sends) and from the
-//   compositor's input method through zwp_text_input_v3. Preedit text and
-//   dead-key composition are not reported yet.
+//   compositor's input method through zwp_text_input_v3, whose
+//   preedit_string is Preedit; dead keys and compose sequences, when no
+//   input method takes the keys, through libxkbcommon's compose table
+//   (compose_linux.bi).
 // - The pointer: a cursor from libwayland-cursor's default theme when that
 //   library is there; scrolling in wheel notches (axis_discrete), or in
 //   10-pixel steps for touchpads. Pointer lock: pointer_wayland_linux.bi.
@@ -803,6 +805,9 @@ fn wlRescale(*State s) unsafe {
     if n == w[0].bufScale || mem.isNull(w[0].surface) || wlV(w, w[0].surface) < 3 { return; }
     w[0].bufScale = n;
     w[0].marshal(w[0].surface, 8, wlNone(), wlV(w, w[0].surface), 0, i32.wrap(n));     // set_buffer_scale
+    // the input method's rectangle is in surface coordinates: send it
+    // again at the new scale (it can be enabled before the first scale)
+    wlTextRect(s);
     if !w[0].configured {
         s[0].scale = f32(n);     // the scale it opens with
         return;
