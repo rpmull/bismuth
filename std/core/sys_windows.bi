@@ -200,6 +200,23 @@ fn tlsReady() : bool unsafe { tlsCell()[1] != 0 }
 fn tlsGet() : *u8 unsafe { TlsGetValue(u32.wrap(tlsCell()[0])) }
 fn tlsSet(*u8 v) unsafe { TlsSetValue(u32.wrap(tlsCell()[0]), v); }
 
+// panicTrap's thread-local slot (trapThreadKey makes it once). As the
+// heap's, a read keeps the thread's last error.
+fn trapKeyNew() : int unsafe { int(TlsAlloc()) }
+
+fn trapKeyGet(int key) : *u8 unsafe {
+    let e = heapGetLastError();
+    let p = TlsGetValue(u32.wrap(key));
+    heapSetLastError(e);
+    p
+}
+
+fn trapKeySet(int key, *u8 v) unsafe {
+    let e = heapGetLastError();
+    TlsSetValue(u32.wrap(key), v);
+    heapSetLastError(e);
+}
+
 // ---------------------------------------------------------------- BismuthAllocator
 
 @link("kernel32") @cname("VirtualAlloc") extern c fn heapVirtualAlloc(*u8 addr, u64 size, u32 kind, u32 protect) : *u8;

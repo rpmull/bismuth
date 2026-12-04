@@ -1,0 +1,6 @@
+caught: index 7 out of range for length 3; total 2; trapped after: false
+no panic: none; total 5
+inner: inner; still trapped: true
+outer: index 0 out of range for length 0; trapped after: false
+in a loop: 10000 of 10000 as expected
+in tasks: 16 of 16; trapped after: false

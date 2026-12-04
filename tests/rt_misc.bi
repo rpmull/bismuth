@@ -181,6 +181,29 @@ fn testLibrary(ref rt.Ctx c, ref rt.T t) {
     }
 }
 
+// A library's panic, forwarded to its host (core.panicForward), is caught
+// by the host's core.panicTrap from deep inside the library; without a
+// trap it still ends the host with the message.
+fn testPanicForward(ref rt.Ctx c, ref rt.T t) {
+    if c.goos == "darwin" {
+        ref t.skip("--library writes no .dylib yet");
+        return;
+    }
+    let dir = rt.tempDir(ref c);
+    let src = "{c.tests}/library";
+    let lib = if c.goos == "windows" { "{dir}/panicky.dll" } else { "{dir}/libpanicky.so" };
+    let b = rt.combined(rt.cmd([c.bic, "build", "--library", "-o", lib, "{src}/panicky.bi"]));
+    if !b.ok() {
+        ref t.fatal("build --library: {b.status()}\n{b.out}");
+        return;
+    }
+    let r = rt.combined(rt.cmd([c.bic, "run", "{src}/panichost.bi", lib]));
+    let want = "library: index 4 out of range for length 2; 22\n1000\npanic: library: index 3 out of range for length 2";
+    if r.ok() || r.out.trim() != want {
+        ref t.errorf("host: {r.status()}, output:\n{r.out}");
+    }
+}
+
 // ---------------------------------------------------------------- allocators
 
 const ALLOC_PROG = r"fn main() {
