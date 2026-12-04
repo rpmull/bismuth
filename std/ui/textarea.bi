@@ -1058,7 +1058,11 @@ impl State {
         // the marks' messages and the program's hover text, once the mouse
         // rests: a card under the hovered line (over it near the bottom)
         if hoverStill && (hoverMark >= 0 || !opts.hoverInfo.isEmpty()) {
-            let card = ref self.hoverCard(s, hover, opts, highlight);
+            var notes = List<HoverNote>();
+            for m in opts.marks {
+                if markCovers(s, m, hover) { ref notes.push(HoverNote { message: m.message, color: m.color }); }
+            }
+            let card = ref self.hoverCard(notes, opts.hoverInfo, highlight);
             if card.h > 0.0 {
                 let hl = lineOf(lines, hover);
                 let hx = ref self.areaX(s, lines[hl].from, hover);
