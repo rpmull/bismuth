@@ -235,40 +235,31 @@ fn floatInto(ref StrBuf b, f64 v, bool is32) unsafe {
         ref b.write(core.bitcast<int>(v) < 0 ? "-0.0" : "0.0");
         return;
     }
-    // the digits from the shortest %e form that reads back as v
-    var [40]u8 buf;
-    let bp = mem.cast<u8>(mem.addr(buf));
-    var p = 1;
-    var n = 0;
-    while p <= 17 {
-        n = int(fmtFloatC(bp, 40, core.strData("%.*e"), i32(p - 1), v));
-        let back = strtod(bp, mem.null<u8>());
-        if is32 {
-            if f32(back) == f32(v) { break; }
-        } else if back == v {
-            break;
-        }
-        p += 1;
+    // the shortest digits that read back as v (std.core's, by Ryu), then
+    // where the point goes
+    let (digits, exp10) = shortestDigits(v < 0.0 ? 0.0 - v : v, is32);
+    var u64 x = digits;
+    var e = exp10;
+    while x % 10 == 0 {
+        x = x / 10;
+        e += 1;
     }
     var [20]u8 dbuf;
     let d = mem.cast<u8>(mem.addr(dbuf));
     var len = 0;
-    var i = 0;
-    while i < n && bp[i] != 101 {
-        let c = bp[i];
-        if c >= 48 && c <= 57 { d[len] = c; len += 1; }
-        i += 1;
+    var u64 y = x;
+    while y > 0 {
+        len += 1;
+        y = y / 10;
     }
-    while len > 1 && d[len - 1] == 48 { len -= 1; }
-    // the exponent after e and its sign
-    var e = 0;
-    let neg = i + 1 < n && bp[i + 1] == 45;
-    i += 2;
-    while i < n {
-        e = e * 10 + int(bp[i] - 48);
-        i += 1;
+    var i = len;
+    while i > 0 {
+        i -= 1;
+        d[i] = u8.wrap(48 + x % 10);
+        x = x / 10;
     }
-    if neg { e = -e; }
+    // e: the exponent of the first digit
+    e += len - 1;
     if v < 0.0 { ref b.writeByte(45); }
     // kk: where the decimal point goes after the first kk digits
     let kk = e + 1;
@@ -291,6 +282,6 @@ fn floatInto(ref StrBuf b, f64 v, bool is32) unsafe {
             ref b.writeBytes(mem.offset(d, 1), len - 1);
         }
         ref b.write(e < 0 ? "e-" : "e+");
-        ref b.write("{e < 0 ? -e : e}");
+        decimalInto(u64(e < 0 ? -e : e), ref b);
     }
 }
