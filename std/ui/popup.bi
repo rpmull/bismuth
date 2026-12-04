@@ -525,6 +525,16 @@ impl State {
         ref self.beginFloat(self.popupLevel() - 1, p, name, window.AccessRole.Tooltip);
     }
 
+    // beginTooltipAt is a tooltip beside anchor rather than the mouse: under
+    // it, or over it where there is no room below, so it never covers it.
+    fn beginTooltipAt(ref self, Rect anchor) {
+        ref self.savedItems.push(SavedItem { rect: self.lastItem, id: self.lastId, hovered: self.lastHovered });
+        let name = "##Tooltip_{self.tooltips}";
+        self.tooltips += 1;
+        let p = PopupRef { id: hashStr(FNV_OFFSET, name), kind: PopupKind.Tooltip, pos: self.mouse, anchor: anchor, atAnchor: true };
+        ref self.beginFloat(self.popupLevel() - 1, p, name, window.AccessRole.Tooltip);
+    }
+
     fn endTooltip(ref self) {
         let n = self.popupBegun.len() - 1;
         if n < 0 || !self.popupBegun[n].tooltip { panic("ui: endTooltip without beginTooltip"); }
