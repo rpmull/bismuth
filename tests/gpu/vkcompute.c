@@ -18,7 +18,8 @@
 // storage, subgroup size control, integer dot products, cooperative
 // matrices). VKCOMPUTE_SUBGROUP=n asks for subgroups of n invocations;
 // VKCOMPUTE_REPEAT=n times n more dispatches and prints the milliseconds
-// each took to stderr; VKCOMPUTE_INFO=1 prints the device to stderr;
+// each took to stderr; VKCOMPUTE_INFO=1 lists the devices, the one used
+// and its subgroup size and features on stderr;
 // VKCOMPUTE_NEED=coop exits 77 on a device without cooperative matrices,
 // VKCOMPUTE_NEED=coop:MxNxK:A:B:C (types f16 f32 i8 u8 i16 u16 i32 u32,
 // C the accumulator's and the result's) on one that doesn't multiply
@@ -133,6 +134,36 @@ static int coopShape(VkHandle pd, const char *need, const char *device) {
 	return 0;
 }
 
+// pickDevice is the physical device to run on, the first one the loader
+// lists (null when none has a queue family with flags); with info it lists
+// every device and the one taken on stderr.
+static VkHandle pickDevice(uint32_t flags, int info) {
+	FN(vkEnumeratePhysicalDevices, VkHandle, uint32_t *, VkHandle *);
+	VFN(vkGetPhysicalDeviceProperties, VkHandle, void *);
+	VFN(vkGetPhysicalDeviceQueueFamilyProperties, VkHandle, uint32_t *, QueueFamily *);
+	static const char *kinds[] = {"other", "integrated", "discrete", "virtual", "cpu"};
+	uint32_t n = 16;
+	VkHandle pds[16];
+	if (vkEnumeratePhysicalDevices(inst, &n, pds) < 0) return 0;
+	int best = -1;
+	for (uint32_t i = 0; i < n; i++) {
+		uint32_t props[256];
+		vkGetPhysicalDeviceProperties(pds[i], props);
+		uint32_t nqf = 16;
+		QueueFamily qf[16];
+		vkGetPhysicalDeviceQueueFamilyProperties(pds[i], &nqf, qf);
+		int ok = 0;
+		for (uint32_t f = 0; f < nqf; f++) ok |= (qf[f].flags & flags) != 0;
+		uint32_t kind = props[4] < 5 ? props[4] : 0;
+		if (ok && best < 0) best = (int)i;
+		if (info) fprintf(stderr, "device %u: %s (%s, %04x:%04x)%s\n", i, (char *)props + 20, kinds[kind], props[2], props[3],
+			ok ? "" : ", no queue for this");
+	}
+	if (best < 0) return 0;
+	if (info) fprintf(stderr, "using device %d\n", best);
+	return pds[best];
+}
+
 static double nowMs(void) {
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
@@ -148,10 +179,8 @@ int main(int argc, char **argv) {
 	AppInfo app = {0, 0, "vkcompute", 1, "bic", 1, (1u << 22) | (3u << 12)};
 	InstInfo ii = {1, 0, 0, &app, 0, 0, 0, 0};
 	if (vkCreateInstance(&ii, 0, &inst) != 0) { fprintf(stderr, "vkCreateInstance failed\n"); return 77; }
-	FN(vkEnumeratePhysicalDevices, VkHandle, uint32_t *, VkHandle *);
-	uint32_t npd = 1;
-	VkHandle pd = 0;
-	if (vkEnumeratePhysicalDevices(inst, &npd, &pd) < 0 || npd == 0 || !pd) { fprintf(stderr, "no Vulkan device\n"); return 77; }
+	VkHandle pd = pickDevice(2, getenv("VKCOMPUTE_INFO") != 0);
+	if (!pd) { fprintf(stderr, "no Vulkan device\n"); return 77; }
 	VFN(vkGetPhysicalDeviceQueueFamilyProperties, VkHandle, uint32_t *, QueueFamily *);
 	uint32_t nqf = 16;
 	QueueFamily qf[16];

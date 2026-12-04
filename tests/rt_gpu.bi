@@ -127,17 +127,24 @@ fn harness(ref rt.Ctx c, ref rt.T t, str dir, str name) : str? {
 }
 
 // runHarness runs a harness: its output, or null after a skip (exit 77:
-// no Vulkan device) or a fatal error.
+// no Vulkan device) or a fatal error. The harness lists the Vulkan devices
+// and the one it used on stderr (VKCOMPUTE_INFO, VKDRAW_INFO), which goes
+// to the test's log, once a test, so a failure says what it ran on.
 fn runHarness(ref rt.T t, view rt.Cmd cm, str what) : str? {
-    let r = rt.combined(cm);
+    var c = cm;
+    ref c.env.push("VKCOMPUTE_INFO=1");
+    ref c.env.push("VKDRAW_INFO=1");
+    let r = rt.output(c);
+    let err = r.err.trim();
     if r.started && r.code == 77 {
-        ref t.skip("no Vulkan device: {r.out}");
+        ref t.skip("no Vulkan device: {err}");
         return null;
     }
     if !r.ok() {
-        ref t.fatal("{what}: {r.status()}\n{r.out}");
+        ref t.fatal("{what}: {r.status()}\n{r.out}{r.err}");
         return null;
     }
+    if err != "" && !t.logs.contains(err) { ref t.log(err); }
     r.out
 }
 
