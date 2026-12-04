@@ -994,9 +994,12 @@ impl Analysis {
         for td in self.declsOf(f, ast.N_TYPEDECL) {
             let e = ref self.declEnt(td);
             ref self.occ(self.eDef[e], self.c.tr.s[td], e, -1, true);
+            ref self.setTparams(ref w, td, self.c.typeParamNames(td));
             ref self.walk(ref w, self.c.tr.a[td]);
             ref self.walk(ref w, self.c.tr.b[td]);
             ref self.walk(ref w, self.c.tr.c[td]);
+            w.tpNames = List<str>();
+            w.tpDefs = List<Loc>();
         }
         for cd in self.declsOf(f, ast.N_CONST) {
             let e = ref self.constEnt(cd);

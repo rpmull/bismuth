@@ -666,6 +666,8 @@ impl Parser {
         ref self.expect(lexer.K_TYPE, "'type'");
         tr.pos[n] = self.pos();
         tr.s[n] = ref self.ident();
+        // type Pair<T> = (T, T); a generic alias, expanded where it is used
+        ref tr.e.set(n, ref self.typeParams(ref tr));
         ref self.expect(lexer.P_ASSIGN, "'='");
         tr.a[n] = ref self.typ(ref tr);
         if ref self.accept(lexer.K_IN) {

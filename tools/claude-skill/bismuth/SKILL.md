@@ -373,6 +373,11 @@ fn main() {
   is checked per instance, so `T x` can use whatever the type has.
 - Generics are monomorphized; `f<int>(...)` gives type arguments
   explicitly, leading ones may be given and the rest inferred.
+- `type Name = T;` is an alias, the very same type; it may be generic
+  (`type Grid<T> = List<List<T>>;`, used as `Grid<int>` with every
+  argument given), which is how a module re-exports another's generic
+  type: `type Ref<T> = refs.Ref<T>;`. `distinct` and ranged types can't
+  take type parameters.
 - Lambdas: `x => expr`, `(a, b) => expr`, `(int a) => { ...; value }`.
   They capture locals by reference, so a lambda must not outlive what it
   captures (returning or storing one that does is an error).
