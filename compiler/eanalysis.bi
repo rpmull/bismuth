@@ -560,42 +560,19 @@ struct Analysis {
     str target;
     // the module of AnalyzeOptions.stdModule, -1 for none
     int stdMod = -1;
+    // onBase: analyzed on a Base (analyzeOn); baseNew lists the user files
+    // it loaded that the base doesn't have, the main file left out
+    bool onBase = false;
+    List<str> baseNew = List<str>();
 }
 
 fn locKey(view Loc l) : str { "{l.file}:{l.line}:{l.col}" }
 
 // analyze parses, checks and indexes the file at path with contents src.
 fn analyze(str path, str src, view AnalyzeOptions o) : Analysis {
-    var c = checker.newChecker(ast.newAst(), o.stdDir, o.target);
-    c.arch = o.arch;
-    if o.stdDir == "" { ref c.useEmbeddedStd(o.embPaths, o.embSrcs); }
-    c.noLint = o.noLint;
-    c.soft = true;
-    for d in o.includes { ref c.userPath.push(d); }
-    var k = 0;
-    while k < o.overlayPaths.len() {
-        ref c.overlay.put(o.overlayPaths[k], c.overlayText.len());
-        ref c.overlayText.push(o.overlayTexts[k]);
-        k += 1;
-    }
-    // the analyzed text itself
-    if c.overlay.has(path) {
-        c.overlayText[c.overlay.get(path)] = src;
-    } else {
-        ref c.overlay.put(path, c.overlayText.len());
-        ref c.overlayText.push(src);
-    }
-    var a = Analysis {
-        path: path, src: src, dFile: List<str>(), dLine: List<int>(), dCol: List<int>(), dMsg: List<str>(), dWarn: List<bool>(),
-        parsed: false, checked: false, files: util.StrMap.new(), fileList: List<SrcFile>(), fileMissing: List<bool>(), fileAst: List<int>(),
-        occs: util.StrMap.new(), oLoc: List<Loc>(), oLen: List<int>(), oEnt: List<int>(), oType: List<str>(), oTypeId: List<int>(), oDef: List<bool>(),
-        ents: util.StrMap.new(), eKey: List<str>(), eKind: List<int>(), eName: List<str>(), eDef: List<Loc>(), eSig: List<str>(), eDoc: List<str>(),
-        eType: List<str>(), eParent: List<str>(), eTypeKind: List<str>(), eMutable: List<bool>(), eStd: List<bool>(), eFn: List<int>(), eModule: List<str>(),
-        hAt: List<Loc>(), hLabel: List<str>(), scFile: List<str>(), scStart: List<Loc>(), scEnd: List<Loc>(), scLocals: List<List<int>>(),
-        imports: util.StrMap.new(), importNodes: List<int>(), c: c, main: -1, members: util.StrMap.new(), memberTypes: List<int>(),
-        insts: util.IntMap.new(), instLists: List<List<int>>(), symPos: util.IntMap.new(), lineStarts: List<List<int>>(),
-        stdDir: o.stdDir, embPaths: o.embPaths, embSrcs: o.embSrcs, target: o.target,
-    };
+    var a = newAnalysis(path, src, o);
+    a.c = newAnalysisChecker(o);
+    setOverlay(ref a.c, path, src);
     a.main = ref a.c.loadMain(path, src);
     if o.stdModule != "" {
         a.stdMod = ref a.c.loadStd(o.stdModule);
@@ -621,6 +598,49 @@ fn analyze(str path, str src, view AnalyzeOptions o) : Analysis {
     a.dMsg = a.c.dMsg;
     a.dWarn = a.c.dWarn;
     a
+}
+
+// newAnalysisChecker is a checker set up as o says, with the editor's
+// open files as overlays.
+fn newAnalysisChecker(view AnalyzeOptions o) : checker.Checker {
+    var c = checker.newChecker(ast.newAst(), o.stdDir, o.target);
+    c.arch = o.arch;
+    if o.stdDir == "" { ref c.useEmbeddedStd(o.embPaths, o.embSrcs); }
+    c.noLint = o.noLint;
+    c.soft = true;
+    for d in o.includes { ref c.userPath.push(d); }
+    var k = 0;
+    while k < o.overlayPaths.len() {
+        setOverlay(ref c, o.overlayPaths[k], o.overlayTexts[k]);
+        k += 1;
+    }
+    c
+}
+
+// setOverlay makes the checker read text for the file at path.
+fn setOverlay(ref checker.Checker c, view str path, view str text) {
+    let i = c.overlay.get(path);
+    if i >= 0 {
+        c.overlayText[i] = text;
+        return;
+    }
+    ref c.overlay.put(path, c.overlayText.len());
+    ref c.overlayText.push(text);
+}
+
+// newAnalysis is an empty analysis of the file at path (its checker too).
+fn newAnalysis(view str path, view str src, view AnalyzeOptions o) : Analysis {
+    Analysis {
+        path: path, src: src, dFile: List<str>(), dLine: List<int>(), dCol: List<int>(), dMsg: List<str>(), dWarn: List<bool>(),
+        parsed: false, checked: false, files: util.StrMap.new(), fileList: List<SrcFile>(), fileMissing: List<bool>(), fileAst: List<int>(),
+        occs: util.StrMap.new(), oLoc: List<Loc>(), oLen: List<int>(), oEnt: List<int>(), oType: List<str>(), oTypeId: List<int>(), oDef: List<bool>(),
+        ents: util.StrMap.new(), eKey: List<str>(), eKind: List<int>(), eName: List<str>(), eDef: List<Loc>(), eSig: List<str>(), eDoc: List<str>(),
+        eType: List<str>(), eParent: List<str>(), eTypeKind: List<str>(), eMutable: List<bool>(), eStd: List<bool>(), eFn: List<int>(), eModule: List<str>(),
+        hAt: List<Loc>(), hLabel: List<str>(), scFile: List<str>(), scStart: List<Loc>(), scEnd: List<Loc>(), scLocals: List<List<int>>(),
+        imports: util.StrMap.new(), importNodes: List<int>(), c: checker.newChecker(ast.newAst(), "", ""), main: -1, members: util.StrMap.new(), memberTypes: List<int>(),
+        insts: util.IntMap.new(), instLists: List<List<int>>(), symPos: util.IntMap.new(), lineStarts: List<List<int>>(),
+        stdDir: o.stdDir, embPaths: o.embPaths, embSrcs: o.embSrcs, target: o.target,
+    }
 }
 
 fn sbuildCheckShaders(ref checker.Checker c) { sbuild.checkShaders(ref c); }
@@ -796,6 +816,18 @@ struct Walker {
 
 impl Analysis {
     fn index(ref self) {
+        var mods = userMods(self.c);
+        if self.stdMod >= 0 { ref mods.push(self.stdMod); }
+        ref self.indexInsts();
+        ref self.indexFiles(mods);
+        ref self.indexImports();
+        ref self.walkMods(mods);
+    }
+
+    // indexInsts lists each function declaration's checked instances.
+    fn indexInsts(ref self) {
+        self.insts = util.IntMap.new();
+        self.instLists = List<List<int>>();
         var fi = 0;
         while fi < self.c.fiDecl.len() {
             let fd = self.c.fiDecl[fi];
@@ -808,8 +840,10 @@ impl Analysis {
             ref self.instLists[li].push(fi);
             fi += 1;
         }
-        var mods = userMods(self.c);
-        if self.stdMod >= 0 { ref mods.push(self.stdMod); }
+    }
+
+    // indexFiles records the parsed module of each file of mods.
+    fn indexFiles(ref self, view List<int> mods) {
         for m in mods {
             for f in self.c.mFiles[m] {
                 let fp = self.astPath(f);
@@ -821,19 +855,28 @@ impl Analysis {
                 }
             }
         }
-        // which import of the main file brought each user module in
-        if self.main >= 0 {
-            for f in self.c.mFiles[self.main] {
-                for imp in self.declsOf(f, ast.N_IMPORT) {
-                    if self.c.tr.f[imp] == 1 { continue; }
-                    let s = self.c.scopeGet(self.c.mScope[self.main], self.c.tr.s2.get(imp));
-                    if s >= 0 && self.c.syKind[s] == checker.S_MODULE && self.c.syMod[s] >= 0 && !self.c.mIsStd[self.c.syMod[s]] {
-                        var seen = util.IntMap.new();
-                        ref self.markImport(self.c.syMod[s], imp, ref seen);
-                    }
+    }
+
+    // indexImports records which import of the main file brought each user
+    // module in.
+    fn indexImports(ref self) {
+        self.imports = util.StrMap.new();
+        self.importNodes = List<int>();
+        if self.main < 0 { return; }
+        for f in self.c.mFiles[self.main] {
+            for imp in self.declsOf(f, ast.N_IMPORT) {
+                if self.c.tr.f[imp] == 1 { continue; }
+                let s = self.c.scopeGet(self.c.mScope[self.main], self.c.tr.s2.get(imp));
+                if s >= 0 && self.c.syKind[s] == checker.S_MODULE && self.c.syMod[s] >= 0 && !self.c.mIsStd[self.c.syMod[s]] {
+                    var seen = util.IntMap.new();
+                    ref self.markImport(self.c.syMod[s], imp, ref seen);
                 }
             }
         }
+    }
+
+    // walkMods indexes the occurrences in the files of mods.
+    fn walkMods(ref self, view List<int> mods) {
         for m in mods {
             for f in self.c.mFiles[m] {
                 let sf = ref self.file(self.astPath(f));
@@ -1948,7 +1991,12 @@ impl Analysis {
         let def = ref self.nameLoc(floc, name);
         let key = entKeyFor(EFIELD, name, def);
         let have = self.ents.get(key);
-        if have >= 0 { return have; }
+        if have >= 0 {
+            // made from the declaration (fieldDeclEnt), which has no type:
+            // the same whichever the index met first
+            if self.eType[have] == "" { self.eType[have] = self.typeText(self.c.ty.fType[f]); }
+            return have;
+        }
         let e = ref self.newEnt(key, EFIELD, name, def);
         self.eType[e] = self.typeText(self.c.ty.fType[f]);
         self.eParent[e] = trimSuffix(self.typeText(owner), "?");
@@ -2322,4 +2370,404 @@ fn trimSpace(view str s) : str {
     while a < e && isGoSpace(int(s.byteAt(a))) { a += 1; }
     while e > a && isGoSpace(int(s.byteAt(e - 1))) { e -= 1; }
     s.sub(a, e)
+}
+
+// ---------------------------------------------------------------- analyses on a base (#725)
+//
+// A Base is the analysis of the modules a program imports that the editor
+// is not changing (an engine's SDK, the std modules, project files nobody
+// edits): loaded, checked and indexed once, from a stub main file that
+// imports them. analyzeOn then analyzes the program on a copy of it,
+// loading, checking, indexing and lowering only what the base lacks: the
+// edited file and the modules that import an edited one. The result is
+// what analyze gives: the base's modules don't see the program (they don't
+// import it), the checks that need every body (finishChecks) run once over
+// the whole program, and lowering skips only the bodies the base lowered.
+// analyzeOn refuses (why) where the program could change how the base's
+// modules check: an impl of one of their types, a base module the program
+// doesn't import, or a base with an error.
+
+// BASE_FILE is the name of a base's main file, in the program's folder (it
+// is never read or written).
+const BASE_FILE = ".bils-base.bi";
+
+// Base is the checked and indexed modules of a stub main file.
+struct Base {
+    str stubPath;
+    // usable: the base's modules load, check and lower without an error
+    bool usable = false;
+    str why = "";
+    // the checker after checkModules, before finishChecks
+    checker.Checker c;
+    // the index of the base's files (idx.c is empty)
+    Analysis idx;
+    int stub = -1;
+    int mods = 0;
+    int nFiles = 0;
+    // the method tables' size: an impl the program adds to a base type
+    // changes them
+    int heads = 0;
+    int headNames = 0;
+    int methods = 0;
+    int methodImpls = 0;
+    // the function instances the base's lowering lowered, and the
+    // diagnostics lowering added
+    util.IntMap lowered = util.IntMap.new();
+    List<str> lFile = List<str>();
+    List<int> lLine = List<int>();
+    List<int> lCol = List<int>();
+    List<str> lMsg = List<str>();
+    List<bool> lWarn = List<bool>();
+    // the user files the base loaded and their text, to tell when it is out
+    // of date
+    List<str> files = List<str>();
+    List<str> texts = List<str>();
+}
+
+// baseStub is the source of a base's main file: an import of each path.
+fn baseStub(view List<str> imports) : str {
+    var b = StrBuf.new();
+    var i = 0;
+    while i < imports.len() {
+        ref b.write("import {imports[i]} as baseImport{i};\n");
+        i += 1;
+    }
+    b.str()
+}
+
+// directImports lists the Bismuth modules a source file imports, in order.
+fn directImports(view str path, view str src) : List<str> {
+    var tr = ast.newAst();
+    var pe = parser.newParseErrors();
+    let f = parser.parseFileE(ref tr, "main", path, src, false, true, ref pe);
+    var out = List<str>();
+    var i = 0;
+    while f >= 0 && i < tr.count(f) {
+        let d = tr.kid(f, i);
+        i += 1;
+        if tr.kind[d] == ast.N_IMPORT && tr.f[d] != 1 && tr.s[d] != "" && !out.contains(tr.s[d]) { ref out.push(tr.s[d]); }
+    }
+    out
+}
+
+// analyzeBase loads, checks, indexes and lowers the stub main file at
+// stubPath (it is not read) importing the base's modules.
+fn analyzeBase(str stubPath, str stubSrc, view AnalyzeOptions o) : Base {
+    var a = newAnalysis(stubPath, stubSrc, o);
+    a.c = newAnalysisChecker(o);
+    setOverlay(ref a.c, stubPath, stubSrc);
+    a.main = ref a.c.loadMain(stubPath, stubSrc);
+    var b = Base { stubPath: stubPath, c: checker.newChecker(ast.newAst(), "", ""), idx: newAnalysis("", "", o) };
+    b.stub = a.main;
+    if a.c.hasErrors() {
+        b.why = "{a.c.dFile[firstError(a.c)]}:{a.c.dLine[firstError(a.c)]}: {a.c.dMsg[firstError(a.c)]}";
+    } else {
+        ref a.c.checkModules();
+        if a.c.hasErrors() { b.why = "{a.c.dFile[firstError(a.c)]}:{a.c.dLine[firstError(a.c)]}: {a.c.dMsg[firstError(a.c)]}"; }
+    }
+    b.c = a.c;
+    b.mods = a.c.mName.len();
+    b.nFiles = a.c.tr.fileNames.len();
+    b.heads = a.c.headNames.len();
+    for h in a.c.headNames { b.headNames += h.len(); }
+    b.methods = a.c.methodImpls.len();
+    for m in a.c.methodImpls { b.methodImpls += m.len(); }
+    var f = 0;
+    while f < a.c.tr.fileNames.len() {
+        let name = a.c.tr.fileNames[f];
+        if !name.startsWith("std/") && name != stubPath {
+            ref b.files.push(name);
+            ref b.texts.push(a.c.tr.fileSrcs[f]);
+        }
+        f += 1;
+    }
+    // the index of the base's own files, as analyze makes it (the stub's left out)
+    var mods = List<int>();
+    for m in userMods(a.c) {
+        if m != b.stub { ref mods.push(m); }
+    }
+    ref a.indexInsts();
+    ref a.indexFiles(mods);
+    ref a.walkMods(mods);
+    if b.why == "" {
+        // the rest of analyze, for the base's own errors and what lowering
+        // its bodies reports
+        ref a.c.finishChecks();
+        if !a.c.hasErrors() { sbuildCheckShaders(ref a.c); }
+        if !a.c.hasErrors() { ccall.checkAllocator(ref a.c); }
+        if a.c.hasErrors() {
+            b.why = "{a.c.dFile[firstError(a.c)]}:{a.c.dLine[firstError(a.c)]}: {a.c.dMsg[firstError(a.c)]}";
+        } else {
+            let n0 = a.c.dMsg.len();
+            let nFis = b.c.fiDecl.len();
+            var L = lower.newLower(ref a.c);
+            ref L.lowerModule();
+            var fi = 0;
+            while fi < nFis {
+                if L.fnIR.get(fi) != -1 { ref b.lowered.put(fi, 1); }
+                fi += 1;
+            }
+            a.c = mem.take(L.c);
+            var k = n0;
+            while k < a.c.dMsg.len() {
+                ref b.lFile.push(a.c.dFile[k]);
+                ref b.lLine.push(a.c.dLine[k]);
+                ref b.lCol.push(a.c.dCol[k]);
+                ref b.lMsg.push(a.c.dMsg[k]);
+                ref b.lWarn.push(a.c.dWarn[k]);
+                k += 1;
+            }
+        }
+    }
+    b.usable = b.why == "";
+    a.c = checker.newChecker(ast.newAst(), "", "");
+    b.idx = mem.take(a);
+    b
+}
+
+fn firstError(view checker.Checker c) : int {
+    var k = 0;
+    while k < c.dWarn.len() {
+        if !c.dWarn[k] { return k; }
+        k += 1;
+    }
+    0
+}
+
+// analyzeOn analyzes the file at path with contents src as analyze does,
+// on base b; why is set, and the analysis is not to be used, when the
+// program could change how the base's modules check.
+fn analyzeOn(view Base b, str path, str src, view AnalyzeOptions o, ref str why) : Analysis {
+    why = "";
+    var a = b.idx;
+    a.c = b.c;
+    a.c.noLint = o.noLint;
+    var k = 0;
+    while k < o.overlayPaths.len() {
+        setOverlay(ref a.c, o.overlayPaths[k], o.overlayTexts[k]);
+        k += 1;
+    }
+    setOverlay(ref a.c, path, src);
+    a.c.baseMods = b.mods;
+    a.path = path;
+    a.src = src;
+    a.onBase = true;
+    a.dFile = List<str>();
+    a.dLine = List<int>();
+    a.dCol = List<int>();
+    a.dMsg = List<str>();
+    a.dWarn = List<bool>();
+    if !b.usable {
+        why = "the base has an error: {b.why}";
+        return a;
+    }
+    if b.files.contains(path) {
+        why = "the base has {path}";
+        return a;
+    }
+    a.main = ref a.c.loadMain(path, src);
+    // every base module is the program's: one it doesn't import could have
+    // impls or subtypes it would otherwise not see
+    let reach = reachableMods(a.c, a.main);
+    var m = 0;
+    while m < b.mods {
+        if m != b.stub && !a.c.mIsStd[m] && !reach[m] {
+            why = "it doesn't import {a.c.mName[m]}";
+            return a;
+        }
+        m += 1;
+    }
+    for s in a.c.mImports[b.stub] {
+        let t = a.c.syMod[s];
+        if t >= 0 && !reach[t] {
+            why = "it doesn't import {a.c.mName[t]}";
+            return a;
+        }
+    }
+    let f0 = b.nFiles;
+    var f = f0;
+    while f < a.c.tr.fileNames.len() {
+        let name = a.c.tr.fileNames[f];
+        if !name.startsWith("std/") && name != path { ref a.baseNew.push(name); }
+        f += 1;
+    }
+    a.parsed = !a.c.hasErrors();
+    if a.parsed || o.force {
+        a.checked = true;
+        ref a.c.checkModules();
+        // an impl of a base type (a method the base's bodies could call)
+        var n = 0;
+        var h = 0;
+        while h < b.heads {
+            n += a.c.headNames[h].len();
+            h += 1;
+        }
+        var n2 = 0;
+        var mi = 0;
+        while mi < b.methods {
+            n2 += a.c.methodImpls[mi].len();
+            mi += 1;
+        }
+        if n != b.headNames || n2 != b.methodImpls {
+            why = "it adds methods to a type of the base";
+            return a;
+        }
+        ref a.c.finishChecks();
+        if !a.c.hasErrors() { sbuildCheckShaders(ref a.c); }
+        if !a.c.hasErrors() { ccall.checkAllocator(ref a.c); }
+    }
+    var mods = List<int>();
+    for um in userMods(a.c) {
+        if um >= b.mods { ref mods.push(um); }
+    }
+    ref a.indexInsts();
+    ref a.indexFiles(mods);
+    ref a.indexImports();
+    ref a.walkMods(mods);
+    var lowered = false;
+    if a.checked && !o.force && !a.c.hasErrors() {
+        var L = lower.newLower(ref a.c);
+        L.skipBodies = b.lowered;
+        ref L.lowerModule();
+        a.c = mem.take(L.c);
+        lowered = true;
+    }
+    // the diagnostics, each once
+    var seen = util.StrMap.new();
+    k = 0;
+    while k < a.c.dMsg.len() {
+        ref a.addDiag(ref seen, a.c.dFile[k], a.c.dLine[k], a.c.dCol[k], a.c.dMsg[k], a.c.dWarn[k]);
+        k += 1;
+    }
+    if lowered {
+        k = 0;
+        while k < b.lMsg.len() {
+            ref a.addDiag(ref seen, b.lFile[k], b.lLine[k], b.lCol[k], b.lMsg[k], b.lWarn[k]);
+            k += 1;
+        }
+    }
+    a
+}
+
+impl Analysis {
+    fn addDiag(ref self, ref util.StrMap seen, view str file, int line, int col, view str msg, bool warn) {
+        let key = "{file}:{line}:{col}:{warn}:{msg}";
+        if seen.has(key) { return; }
+        ref seen.put(key, 1);
+        ref self.dFile.push(file);
+        ref self.dLine.push(line);
+        ref self.dCol.push(col);
+        ref self.dMsg.push(msg);
+        ref self.dWarn.push(warn);
+    }
+}
+
+// reachableMods marks the modules module m imports, directly or not.
+fn reachableMods(view checker.Checker c, int m) : List<bool> {
+    var out = List<bool>();
+    for x in c.mName { ref out.push(false); }
+    if m < 0 { return out; }
+    var stack = List<int>();
+    ref stack.push(m);
+    out[m] = true;
+    while stack.len() > 0 {
+        let x = ref stack.pop() ?? -1;
+        for s in c.mImports[x] {
+            let t = c.syMod[s];
+            if t >= 0 && !out[t] {
+                out[t] = true;
+                ref stack.push(t);
+            }
+        }
+    }
+    out
+}
+
+// Graph is a program's modules and their imports, to pick the modules a
+// base holds.
+struct Graph {
+    int main = -1;
+    List<List<str>> files = List<List<str>>();
+    List<List<str>> impPaths = List<List<str>>();
+    List<List<int>> impMods = List<List<int>>();
+}
+
+fn graphOf(view checker.Checker c) : Graph {
+    var g = Graph { main: c.main };
+    var m = 0;
+    while m < c.mName.len() {
+        var fs = List<str>();
+        if !c.mIsStd[m] {
+            for f in c.mFiles[m] { ref fs.push(c.tr.fileNames[c.tr.pos[f] / 4294967296]); }
+        }
+        var ps = List<str>();
+        var ms = List<int>();
+        for s in c.mImports[m] {
+            let p = c.syPos[s];
+            if c.syMod[s] >= 0 && p >= 0 {
+                ref ps.push(c.tr.s[p]);
+                ref ms.push(c.syMod[s]);
+            }
+        }
+        ref g.files.push(fs);
+        ref g.impPaths.push(ps);
+        ref g.impMods.push(ms);
+        m += 1;
+    }
+    g
+}
+
+// baseImports lists the imports of a base for the program of graph g, in
+// the order the program loads them: the modules that neither are nor
+// import one of the files that change (volatile), as the main file and the
+// modules that do import them.
+fn baseImports(view Graph g, view util.StrMap volatile) : List<str> {
+    let n = g.files.len();
+    var dep = List<bool>();
+    var m = 0;
+    while m < n {
+        var d = m == g.main;
+        for f in g.files[m] {
+            if volatile.has(f) { d = true; }
+        }
+        ref dep.push(d);
+        m += 1;
+    }
+    var changed = true;
+    while changed {
+        changed = false;
+        m = 0;
+        while m < n {
+            if !dep[m] {
+                for t in g.impMods[m] {
+                    if t < n && dep[t] && !dep[m] {
+                        dep[m] = true;
+                        changed = true;
+                    }
+                }
+            }
+            m += 1;
+        }
+    }
+    var out = List<str>();
+    var visited = List<bool>();
+    for x in g.files { ref visited.push(false); }
+    if g.main >= 0 && g.main < n { baseImportsFrom(g, dep, g.main, ref visited, ref out); }
+    out
+}
+
+fn baseImportsFrom(view Graph g, view List<bool> dep, int m, ref List<bool> visited, ref List<str> out) {
+    visited[m] = true;
+    var i = 0;
+    while i < g.impMods[m].len() {
+        let t = g.impMods[m][i];
+        let p = g.impPaths[m][i];
+        i += 1;
+        if t >= dep.len() { continue; }
+        if dep[t] {
+            if !visited[t] { baseImportsFrom(g, dep, t, ref visited, ref out); }
+        } else if !out.contains(p) {
+            ref out.push(p);
+        }
+    }
 }

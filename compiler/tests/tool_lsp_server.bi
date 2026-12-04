@@ -9,6 +9,7 @@ import tests.toolutil;
 import mlsp.server;
 import mlsp.pos;
 import mlsp.rpc;
+import eanalysis;
 import stdpack;
 import stddirs;
 import std.encoding.json;
@@ -26,6 +27,8 @@ fn register(ref t.Suite s) {
     ref s.add("TestCodeActions");
     ref s.add("TestTypeHoverLinks");
     ref s.add("TestStdFilesEmbedded");
+    ref s.add("TestEditsKeepTheBase");
+    ref s.add("TestAnalysisOnBaseMatchesWhole");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -39,6 +42,8 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCodeActions" { TestCodeActions(ref tt); return true; }
     if name == "TestTypeHoverLinks" { TestTypeHoverLinks(ref tt); return true; }
     if name == "TestStdFilesEmbedded" { TestStdFilesEmbedded(ref tt); return true; }
+    if name == "TestEditsKeepTheBase" { TestEditsKeepTheBase(ref tt); return true; }
+    if name == "TestAnalysisOnBaseMatchesWhole" { TestAnalysisOnBaseMatchesWhole(ref tt); return true; }
     false
 }
 
@@ -669,4 +674,206 @@ fn TestStdFilesEmbedded(ref t.T tt) {
     for f in embedded.keys() {
         if !seen.has(f) { ref tt.errorf("bic embeds {f}, which the server doesn't walk"); }
     }
+}
+
+const BASE_SHAPES = "// Shapes, for the base.
+struct Shape \{
+    str name = \"\";
+
+    virtual fn area(view self) : f32 \{ 0.0 \}
+\}
+
+struct Square : Shape \{
+    f32 side = 1.0;
+
+    fn area(view self) : f32 \{ self.side * self.side \}
+\}
+
+enum Kind \{ Round, Flat \}
+
+// biggest is the largest of xs.
+fn biggest<T: Ord>(view List<T> xs) : T? \{
+    var T? best = null;
+    for x in xs \{
+        if best == null \{
+            best = x;
+        \} else if x > best \{
+            best = x;
+        \}
+    \}
+    best
+\}
+
+fn describe(view Shape s) : str \{ \"\{s.name\}: \{s.area():.1\}\" \}
+";
+
+const BASE_MAIN = "import lib.shapes;
+import math2;
+
+fn main() \{
+    let List<int> xs = [3, 1, 2];
+    let b = shapes.biggest(xs) ?? 0;
+    let sq = shapes.Square \{ name: \"sq\", side: 2.0 \};
+    let k = shapes.Kind.Flat;
+    print(\"\{shapes.describe(sq)\} \{math2.double(b)\} \{k\}\");
+\}
+";
+
+// BASE_EDITS are edits of BASE_MAIN, each added at its end: an error, a
+// struct extending a base struct with a new instance of a base generic
+// function, a use of a module the base doesn't hold.
+const BASE_EDITS = [
+    "fn bad() : int \{ math2.double(\"x\") \}\n",
+    "\nstruct Circle : shapes.Shape \{\n    f32 r = 1.0;\n\n    fn area(view self) : f32 \{ 3.0 * self.r * self.r \}\n\}\n\nfn more() : str \{\n    let List<str> names = [\"a\", \"b\"];\n    let c = Circle \{ name: \"c\" \};\n    \"\{shapes.biggest(names) ?? \"\"\} \{shapes.describe(c)\}\"\n\}\n",
+    "fn sizes(view List<shapes.Shape> xs) : int \{ xs.len() \}\n",
+    "",
+];
+
+// change replaces the whole text of the open document uri.
+fn change(ref Client c, ref t.T tt, view str uri, int version, view str text) {
+    ref c.notify(ref tt, "textDocument/didChange", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)},\"version\":{version}\},\"contentChanges\":[\{\"text\":{rpc.jstr(text)}\}]\}");
+}
+
+// sameAsWhole checks that the diagnostics the server publishes for the open
+// document at path are those of analyzing its whole program afresh.
+fn sameAsWhole(ref Client c, ref t.T tt, view str path, view str what) {
+    var send = false;
+    let params = ref c.s.publishParams(pos.pathToURI(path), ref send);
+    for d in c.s.docs {
+        if d.path == path {
+            let a = eanalysis.analyze(d.path, d.text, c.s.optionsFor(d.path, c.s.noLint, false));
+            let want = c.s.diagnosticsOf(d, a);
+            if !send || !params.startsWith("\{\"diagnostics\":{want},") { ref tt.errorf("{what}: published {params}, analyzing the whole program gives {want}"); }
+            return;
+        }
+    }
+    ref tt.errorf("{what}: {path} is not open");
+}
+
+fn counts(view Client c) : str { "{c.s.nWhole} whole, {c.s.nBases} bases, {c.s.nOnBase} on a base" }
+
+// TestEditsKeepTheBase: edits analyze the edited file on the base of
+// modules it imports, checked once, and publish what analyzing the whole
+// program does; editing an imported file, changing one on disk and closing
+// one with unsaved changes rebuild the base, or leave it, as they must.
+fn TestEditsKeepTheBase(ref t.T tt) {
+    var c = startServer(ref tt);
+    if !c.ok { return; }
+    toolutil.subDir(c.dir, "lib");
+    if toolutil.write("{c.dir}/lib/shapes.bi", BASE_SHAPES) != "" || toolutil.write("{c.dir}/main.bi", BASE_MAIN) != "" {
+        ref tt.errorf("cannot write the workspace in {c.dir}");
+        c.cleanup();
+        return;
+    }
+    let main = "{c.dir}/main.bi";
+    let uri = ref c.open(ref tt, main, BASE_MAIN);
+    sameAsWhole(ref c, ref tt, main, "opened");
+    if c.s.nWhole != 0 || c.s.nBases != 1 || c.s.nOnBase != 1 { ref tt.errorf("opening main.bi: {counts(c)}, want 0 whole, 1 base, 1 on a base"); }
+    var v = 1;
+    for e in BASE_EDITS {
+        v += 1;
+        change(ref c, ref tt, uri, v, "{BASE_MAIN}{e}");
+        sameAsWhole(ref c, ref tt, main, "edit {v}");
+    }
+    if c.s.nWhole != 0 || c.s.nBases != 1 || c.s.nOnBase != 1 + BASE_EDITS.len {
+        ref tt.errorf("editing main.bi: {counts(c)}, want 0 whole, 1 base, {1 + BASE_EDITS.len} on a base");
+    }
+    // an impl of a base type could change how the base checks: whole
+    v += 1;
+    change(ref c, ref tt, uri, v, "{BASE_MAIN}impl shapes.Square \{\n    fn twice(view self) : f32 \{ self.side * 2.0 \}\n\}\n");
+    sameAsWhole(ref c, ref tt, main, "an impl of a base type");
+    if c.s.nWhole != 1 || c.s.nBases != 1 { ref tt.errorf("an impl of a base type: {counts(c)}, want 1 whole, 1 base"); }
+    v += 1;
+    change(ref c, ref tt, uri, v, BASE_MAIN);
+    sameAsWhole(ref c, ref tt, main, "back");
+
+    // opening an imported file as it is on disk keeps the base; editing it
+    // builds the base again, without it, once
+    let muri = ref c.open(ref tt, "{c.dir}/math2.bi", SAMPLE_MATH);
+    sameAsWhole(ref c, ref tt, main, "math2.bi opened");
+    if c.s.nBases != 1 { ref tt.errorf("math2.bi opened: {counts(c)}, want 1 base"); }
+    change(ref c, ref tt, muri, 2, "fn double(int x) : int \{ x * \"2\" \}\n");
+    sameAsWhole(ref c, ref tt, main, "math2.bi edited");
+    let built = c.s.nBases;
+    if built != 2 { ref tt.errorf("math2.bi edited: {counts(c)}, want 2 bases"); }
+    change(ref c, ref tt, muri, 3, "// Small helpers.\nfn double(int x) : int \{ x + x \}\n");
+    sameAsWhole(ref c, ref tt, main, "math2.bi edited again");
+    v += 1;
+    change(ref c, ref tt, uri, v, "{BASE_MAIN}{BASE_EDITS[1]}");
+    sameAsWhole(ref c, ref tt, main, "main.bi edited after math2.bi");
+    if c.s.nBases != built { ref tt.errorf("math2.bi and main.bi edited again: {counts(c)}, want {built} bases"); }
+
+    // a base file changed on disk: the base is built again from it
+    let shapes = "{c.dir}/lib/shapes.bi";
+    if toolutil.write(shapes, "{BASE_SHAPES}fn broken() : int \{ \"s\" \}\n") != "" { ref tt.errorf("cannot write {shapes}"); }
+    ref c.notify(ref tt, "workspace/didChangeWatchedFiles", "\{\"changes\":[\{\"uri\":{rpc.jstr(pos.pathToURI(shapes))},\"type\":2\}]\}");
+    sameAsWhole(ref c, ref tt, main, "shapes.bi broken on disk");
+    if toolutil.write(shapes, BASE_SHAPES) != "" { ref tt.errorf("cannot write {shapes}"); }
+    ref c.notify(ref tt, "workspace/didChangeWatchedFiles", "\{\"changes\":[\{\"uri\":{rpc.jstr(pos.pathToURI(shapes))},\"type\":2\}]\}");
+    sameAsWhole(ref c, ref tt, main, "shapes.bi fixed on disk");
+    // closing math2.bi with unsaved changes: its file on disk counts again
+    ref c.notify(ref tt, "textDocument/didClose", "\{\"textDocument\":\{\"uri\":{rpc.jstr(muri)}\}\}");
+    sameAsWhole(ref c, ref tt, main, "math2.bi closed");
+    v += 1;
+    change(ref c, ref tt, uri, v, "{BASE_MAIN}{BASE_EDITS[0]}");
+    sameAsWhole(ref c, ref tt, main, "main.bi edited after math2.bi closed");
+    c.cleanup();
+}
+
+// diagSet is an analysis's diagnostics, each once, sorted.
+fn diagSet(view eanalysis.Analysis a) : List<str> {
+    var out = List<str>();
+    var k = 0;
+    while k < a.dMsg.len() {
+        let x = "{a.dFile[k]}:{a.dLine[k]}:{a.dCol[k]}:{a.dWarn[k]}:{a.dMsg[k]}";
+        if !out.contains(x) { ref out.push(x); }
+        k += 1;
+    }
+    out.sortBy((x, y) => eanalysis.strLess(x, y))
+}
+
+// TestAnalysisOnBaseMatchesWhole: for each program of the error tests and
+// a program of several modules, an analysis on a base of the modules it
+// imports finds the diagnostics (errors and warnings, in every file) that
+// analyzing the whole program does, checked as for diagnostics and forced
+// as for completion; or it refuses.
+fn TestAnalysisOnBaseMatchesWhole(ref t.T tt) {
+    var o = eanalysis.AnalyzeOptions {
+        stdDir: "", embPaths: List<str>(), embSrcs: List<str>(), target: "linux", noLint: false, overlayPaths: List<str>(), overlayTexts: List<str>(),
+        force: false,
+    };
+    var k = 0;
+    while k < stdpack.count() {
+        ref o.embPaths.push(stdpack.path(k));
+        ref o.embSrcs.push(stdpack.source(k));
+        k += 1;
+    }
+    let cwd = os.currentDir().or(".");
+    var files = List<str>();
+    ref files.push("{cwd}/testdata/modules/main.bi");
+    for n in fs.listDir("../tests/errors").or(List<str>()) {
+        if n.endsWith(".bi") { ref files.push("{pos.dirOf(cwd)}/tests/errors/{n}"); }
+    }
+    var on = 0;
+    for path in files.sortBy((x, y) => eanalysis.strLess(x, y)) {
+        let src = fs.readText(path).or("");
+        let b = eanalysis.analyzeBase("{pos.dirOf(path)}/{eanalysis.BASE_FILE}", eanalysis.baseStub(eanalysis.directImports(path, src)), o);
+        for force in [false, true] {
+            var o2 = o;
+            o2.force = force;
+            var why = "";
+            let a = eanalysis.analyzeOn(b, path, src, o2, ref why);
+            if why != "" { continue; }
+            on += 1;
+            let want = diagSet(eanalysis.analyze(path, src, o2));
+            let got = diagSet(a);
+            for x in want {
+                if !got.contains(x) { ref tt.errorf("{path} (force={force}): on a base, missing {x}"); }
+            }
+            for x in got {
+                if !want.contains(x) { ref tt.errorf("{path} (force={force}): on a base, extra {x}"); }
+            }
+        }
+    }
+    if on < files.len() { ref tt.errorf("only {on} analyses on a base of {files.len()} programs"); }
 }

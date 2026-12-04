@@ -149,6 +149,10 @@ struct Checker {
     // and body, for the language server showing a std file (eanalysis's
     // stdModule)
     List<int> alsoChecked;
+    // checkModules leaves out the modules below this index: an earlier
+    // checkModules checked them, and this checker continues that one with
+    // more modules loaded (the language server's analysis on a base, #725)
+    int baseMods = 0;
 
     // modules
     List<str> mName;
@@ -2962,8 +2966,18 @@ impl Checker {
 
     // checkAll checks the user modules and drains the instantiation queue.
     fn checkAll(ref self) {
+        ref self.checkModules();
+        ref self.finishChecks();
+    }
+
+    // checkModules checks the declarations and bodies of the user modules
+    // from baseMods on, and what they instantiate. finishChecks then runs the
+    // checks that need every body checked; until it does, more modules can be
+    // loaded and checked on top (eanalysis.analyzeOn).
+    fn checkModules(ref self) {
         cvirt.resolveFamilies(ref self);
         for m in self.checkedMods() {
+            if m < self.baseMods { continue; }
             self.mod = m;
             let fList4 = self.mFiles[m];
             for f in fList4 {
@@ -3039,6 +3053,7 @@ impl Checker {
         }
         ref self.drain();
         for m in self.checkedMods() {
+            if m < self.baseMods { continue; }
             self.mod = m;
             let fList5 = self.mFiles[m];
             for f in fList5 {
@@ -3055,6 +3070,12 @@ impl Checker {
         }
         self.mod = -1;
         ref self.drain();
+    }
+
+    // finishChecks runs the checks over every checked body: lambdas kept by
+    // detached tasks, state shared with tasks, changes through ref
+    // parameters, and the copy advice held for functions used as values.
+    fn finishChecks(ref self) {
         cexpr.checkEscapingParams(ref self);
         ctask.checkTaskSharing(ref self);
         cstmt.checkRefChanges(ref self);

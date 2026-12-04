@@ -89,7 +89,27 @@ struct Server {
     str stdDir;
     bool stdDone;
     str runErr;
+    // bases (#725): each document's analysis of the modules its program
+    // imports that the editor isn't changing, which its analyses continue
+    // (eanalysis.analyzeOn) instead of checking the whole program again
+    List<eanalysis.Base> bases = List<eanalysis.Base>();
+    List<str> baseCfg = List<str>();
+    List<str> baseOwner = List<str>();
+    List<List<str>> baseImports = List<List<str>>();
+    // files edited in this session: no base keeps one
+    util.StrMap volatile = util.StrMap.new();
+    // each document's module graph, from its last analysis
+    util.StrMap graphIdx = util.StrMap.new();
+    List<eanalysis.Graph> graphs = List<eanalysis.Graph>();
+    // analyses run: of whole programs, of bases, and on a base
+    int nWhole = 0;
+    int nBases = 0;
+    int nOnBase = 0;
 }
+
+// MAX_BASES is how many bases the server keeps (each holds a checked
+// program); the least recently used goes first.
+const MAX_BASES = 4;
 
 fn newServer(view Options o) : Server {
     var opt = o;
@@ -328,7 +348,7 @@ impl Server {
         else if mt == "initialized" || mt == "$/cancelRequest" || mt == "$/setTrace" { res = none(); }
         else if mt == "shutdown" { res = ref self.shutdownReq(); }
         else if mt == "workspace/didChangeConfiguration" { res = ref self.didChangeConfiguration(p); }
-        else if mt == "workspace/didChangeWatchedFiles" { res = ref self.didChangeWatchedFiles(); }
+        else if mt == "workspace/didChangeWatchedFiles" { res = ref self.didChangeWatchedFiles(p); }
         else if mt == "workspace/didChangeWorkspaceFolders" { res = ref self.didChangeWorkspaceFolders(p); }
         else if mt == "workspace/symbol" { res = ref self.workspaceSymbol(p); }
         else if mt == "textDocument/didOpen" { res = ref self.didOpen(p); }
@@ -421,12 +441,24 @@ impl Server {
     fn didChangeConfiguration(ref self, view json.Value p) : Result {
         ref self.applySettings(p["settings"]);
         ref self.invalidate();
+        ref self.dropBases("");
         ref self.scheduleAll(0);
         none()
     }
 
-    fn didChangeWatchedFiles(ref self) : Result {
+    // didChangeWatchedFiles: a .bi file changed on disk makes the bases
+    // holding it out of date (they compare their files' text before each
+    // use); a file created or deleted can change what an import finds, and
+    // any other file (a C header, a core.includeStr file) what a base
+    // checked, so those drop every base.
+    fn didChangeWatchedFiles(ref self, view json.Value p) : Result {
         ref self.invalidate();
+        var all = !p["changes"].isArray();
+        for ch in p["changes"] {
+            let path = pos.uriToPath(ch["uri"].str() ?? "");
+            if (ch["type"].int() ?? 2) != 2 || !path.endsWith(".bi") { all = true; }
+        }
+        if all { ref self.dropBases(""); }
         ref self.scheduleAll(self.opt.delayMs);
         none()
     }
@@ -489,8 +521,10 @@ impl Server {
             }
         }
         self.docs[i].version = p["textDocument"]["version"].int() ?? 0;
-        ref self.invalidate();
+        ref self.volatile.put(self.docs[i].path, 1);
+        // the diagnostics wait from the edit, not from dropping the analyses
         ref self.scheduleAll(self.opt.delayMs);
+        ref self.invalidate();
         none()
     }
 
@@ -503,7 +537,10 @@ impl Server {
     fn didClose(ref self, view json.Value p) : Result {
         let uri = p["textDocument"]["uri"].str() ?? "";
         let i = self.docIndex(uri);
-        if i >= 0 { ref self.docs.remove(i); }
+        if i >= 0 {
+            ref self.dropBases(self.docs[i].path);
+            ref self.docs.remove(i);
+        }
         ref self.invalidate();
         var k = 0;
         while k < self.tUri.len() {
@@ -520,7 +557,8 @@ impl Server {
     }
 
     // invalidate drops every cached analysis: a change to one file can
-    // change the analysis of any file that imports it.
+    // change the analysis of any file that imports it. The bases stay: each
+    // checks its files' text before it is used.
     fn invalidate(ref self) {
         self.cUri = List<str>();
         self.cForced = List<bool>();
@@ -577,7 +615,35 @@ impl Server {
         self.cA.len() - 1
     }
 
+    // analyzeText analyzes the program whose main file is at path with
+    // contents text: on the document's base when it has one that is up to
+    // date (built first for a document's own text), else whole.
     fn analyzeText(ref self, view str path, view str text, bool noLint, bool force) : eanalysis.Analysis {
+        let o = self.optionsFor(path, noLint, force);
+        let cfg = "{o.target}|{o.stdDir}|{o.includes.join(";")}";
+        let t0 = unsafe { core.nowNanos() };
+        var bi = ref self.baseOf(path, cfg);
+        if bi < 0 && !force && self.isOpen(path) { bi = ref self.buildBase(path, text, cfg, o); }
+        var why = "no base";
+        if bi >= 0 {
+            let a = eanalysis.analyzeOn(self.bases[bi], "{path}", "{text}", o, ref why);
+            if why == "" {
+                self.nOnBase += 1;
+                self.logf("analyzed {path} on its base ({self.bases[bi].mods} modules kept) for {self.targetOS()} (force={force}) in {msSince(t0)} ms");
+                if !force { ref self.noteGraph(path, a); }
+                return a;
+            }
+        }
+        let a = eanalysis.analyze("{path}", "{text}", o);
+        self.nWhole += 1;
+        self.logf("analyzed {path} for {self.targetOS()} (force={force}) in {msSince(t0)} ms, whole: {why}");
+        if !force { ref self.noteGraph(path, a); }
+        a
+    }
+
+    // optionsFor are the options a program with its main file at path is
+    // analyzed with: the open documents' text in place of their files.
+    fn optionsFor(view self, view str path, bool noLint, bool force) : eanalysis.AnalyzeOptions {
         var o = eanalysis.AnalyzeOptions {
             stdDir: self.opt.stdSrc, embPaths: self.opt.embPaths, embSrcs: self.opt.embSrcs, target: self.targetOS(), noLint: noLint,
             overlayPaths: List<str>(), overlayTexts: List<str>(), force: force,
@@ -590,9 +656,149 @@ impl Server {
                 ref o.overlayTexts.push(d.text);
             }
         }
-        let a = eanalysis.analyze("{path}", "{text}", o);
-        self.logf("analyzed {path} for {self.targetOS()} (force={force})");
-        a
+        o
+    }
+
+    // noteGraph keeps the module graph of a document's program from its
+    // analysis, and drops the document's base when the program now imports
+    // other modules than the base holds (the next analysis builds another).
+    fn noteGraph(ref self, view str path, view eanalysis.Analysis a) {
+        let g = eanalysis.graphOf(a.c);
+        let gi = self.graphIdx.get(path);
+        if gi >= 0 {
+            self.graphs[gi] = g;
+        } else {
+            ref self.graphIdx.put(path, self.graphs.len());
+            ref self.graphs.push(g);
+        }
+        let want = eanalysis.baseImports(g, self.volatile);
+        var i = 0;
+        while i < self.bases.len() {
+            if self.baseOwner[i] == path && self.baseImports[i] != want {
+                self.logf("dropped the base of {path}: its program imports other modules now");
+                ref self.removeBase(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    // baseOf finds the document's base for configuration cfg, dropping
+    // the ones that are out of date: a file changed since it was built, or
+    // edited at all (an edited file is analyzed with the program, never kept
+    // in a base). -1 when there is none.
+    fn baseOf(ref self, view str path, view str cfg) : int {
+        var found = -1;
+        var i = 0;
+        while i < self.bases.len() {
+            if self.baseOwner[i] != path {
+                i += 1;
+                continue;
+            }
+            let stale = self.staleFile(i);
+            if self.baseCfg[i] != cfg || stale != "" {
+                if stale != "" { self.logf("dropped the base of {path}: {stale} changed"); }
+                ref self.removeBase(i);
+                continue;
+            }
+            found = i;
+            i += 1;
+        }
+        if found >= 0 {
+            // most recently used last
+            let b = mem.take(self.bases[found]);
+            let c = self.baseCfg[found];
+            let im = self.baseImports[found];
+            ref self.removeBase(found);
+            ref self.bases.push(b);
+            ref self.baseCfg.push(c);
+            ref self.baseOwner.push(path);
+            ref self.baseImports.push(im);
+            found = self.bases.len() - 1;
+        }
+        found
+    }
+
+    // staleFile names a file of base i that was edited or no longer has
+    // the text the base checked; "" when none does.
+    fn staleFile(view self, int i) : str {
+        var k = 0;
+        while k < self.bases[i].files.len() {
+            let f = self.bases[i].files[k];
+            if self.volatile.has(f) { return "{f}"; }
+            var text = "";
+            var open = false;
+            for d in self.docs {
+                if d.path == f {
+                    text = d.text;
+                    open = true;
+                }
+            }
+            if !open {
+                match fs.readText(f) {
+                    Ok(t) => { text = t; },
+                    Err(e) => { return "{f}"; },
+                }
+            }
+            if text != self.bases[i].texts[k] { return "{f}"; }
+            k += 1;
+        }
+        ""
+    }
+
+    // buildBase builds the base of the document at path: the modules its
+    // program imports that neither are an edited file nor import one, in
+    // the order the program loads them (the graph of its last analysis,
+    // else the file's own imports).
+    fn buildBase(ref self, view str path, view str text, view str cfg, view eanalysis.AnalyzeOptions o) : int {
+        let t0 = unsafe { core.nowNanos() };
+        var vol = self.volatile;
+        ref vol.put(path, 1);
+        let gi = self.graphIdx.get(path);
+        var imps = if gi >= 0 { eanalysis.baseImports(self.graphs[gi], vol) } else { eanalysis.directImports(path, text) };
+        let stub = "{pos.dirOf(path)}/{eanalysis.BASE_FILE}";
+        var o2 = o;
+        o2.noLint = self.noLint;
+        o2.force = false;
+        var b = eanalysis.analyzeBase(stub, eanalysis.baseStub(imps), o2);
+        if gi < 0 && baseHas(b, vol) {
+            // one of the file's imports is an edited file or imports one:
+            // the base's own graph says which modules to keep
+            imps = eanalysis.baseImports(eanalysis.graphOf(b.c), vol);
+            b = eanalysis.analyzeBase(stub, eanalysis.baseStub(imps), o2);
+        }
+        if baseHas(b, vol) { b.why = "it holds an edited file"; }
+        b.usable = b.why == "";
+        self.nBases += 1;
+        self.logf("built the base of {path}: {b.mods} modules, {b.files.len()} files, in {msSince(t0)} ms{if b.usable { "" } else { ", not usable: {b.why}" }}");
+        while self.bases.len() >= MAX_BASES { ref self.removeBase(0); }
+        ref self.bases.push(b);
+        ref self.baseCfg.push(cfg);
+        ref self.baseOwner.push(path);
+        ref self.baseImports.push(imps);
+        self.bases.len() - 1
+    }
+
+    fn isOpen(view self, view str path) : bool {
+        for d in self.docs {
+            if d.path == path { return true; }
+        }
+        false
+    }
+
+    fn removeBase(ref self, int i) {
+        ref self.bases.remove(i);
+        ref self.baseCfg.remove(i);
+        ref self.baseOwner.remove(i);
+        ref self.baseImports.remove(i);
+    }
+
+    // dropBases drops the bases of the document at path, every base for "".
+    fn dropBases(ref self, view str path) {
+        var i = 0;
+        while i < self.bases.len() {
+            if path == "" || self.baseOwner[i] == path { ref self.removeBase(i); } else { i += 1; }
+        }
     }
 
     // analyzeStd analyzes the std file at path (std/<rel>) as part of its
@@ -642,11 +848,16 @@ impl Server {
         "\{\"diagnostics\":{diags},\"uri\":{rpc.jstr(uri)},\"version\":{d.version}}"
     }
 
-    fn diagnostics(view self, view Doc d, int ai) : str {
+    fn diagnostics(view self, view Doc d, int ai) : str { self.diagnosticsOf(d, self.cA[ai]) }
+
+    // diagnosticsOf lists an analysis's diagnostics for document d, each
+    // once, in position order (the order an analysis found them in is the
+    // order it checked things in, which an analysis on a base changes).
+    fn diagnosticsOf(view self, view Doc d, view eanalysis.Analysis a) : str {
         var out = List<str>();
+        var keys = List<str>();
         let ls = pos.lineStarts(d.text);
         var seen = util.StrMap.new();
-        let a = self.cA[ai];
         var k = 0;
         while k < a.dMsg.len() {
             let file = a.dFile[k];
@@ -680,9 +891,15 @@ impl Server {
             let key = "\{\{\{sl} {sc}} \{{el} {ec}}\}|{sev}|{msg}";
             if seen.has(key) { continue; }
             ref seen.put(key, 1);
+            ref keys.push("{sl:010} {sc:010} {el:010} {ec:010} {sev} {msg}");
             ref out.push("\{\"range\":{jrange(sl, sc, el, ec)},\"severity\":{sev},\"source\":\"bic\",\"message\":{rpc.jstr(msg)}}");
         }
-        rpc.jarr(out)
+        var order = List<int>();
+        for i in 0..keys.len() { ref order.push(i); }
+        let sorted = order.stableSortBy((x, y) => eanalysis.strLess(keys[x], keys[y]));
+        var res = List<str>();
+        for i in sorted { ref res.push(out[i]); }
+        rpc.jarr(res)
     }
 
     // diagRange covers the token at a 1-based line and byte column.
@@ -1392,6 +1609,17 @@ impl Server {
         }
         ok("\{\"data\":{rpc.jints(data)}}")
     }
+}
+
+// msSince is the milliseconds since t0 (core.nowNanos).
+fn msSince(int t0) : int { (unsafe { core.nowNanos() } - t0) / 1000000 }
+
+// baseHas reports whether base b holds one of the files in set.
+fn baseHas(view eanalysis.Base b, view util.StrMap set) : bool {
+    for f in b.files {
+        if set.has(f) { return true; }
+    }
+    false
 }
 
 // nodeLocOf is an analysis node's location (Go's imp.Pos).
