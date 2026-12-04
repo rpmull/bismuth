@@ -356,7 +356,13 @@ fn checkCall1(ref checker.Checker c, int call, int want) : int {
             ref c.setTy(fnx, ref c.ty.mkTypeVal(tp));
             return typeCall(ref c, call, tp, want);
         }
-        let s = c.lookupIn(c.curScope(), name);
+        var s = c.lookupIn(c.curScope(), name);
+        if s < 0 { s = c.importedType(c.mod, name); }
+        if s == checker.AMBIGUOUS_TYPE {
+            ref c.errAmbiguousType(fnx, c.mod, name);
+            checkArgsLoose(ref c, call);
+            return types.K_VOID;
+        }
         if s < 0 {
             ref c.errf(fnx, "undefined function {name}{c.stdHint(name)}");
             checkArgsLoose(ref c, call);

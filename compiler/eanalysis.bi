@@ -1454,7 +1454,8 @@ impl Analysis {
 
     fn lookupGlobal(ref self, view Walker w, view str name) : int {
         if w.mod < 0 || self.c.mScope[w.mod] < 0 { return -1; }
-        let s = self.c.lookupIn(self.c.mScope[w.mod], name);
+        var s = self.c.lookupIn(self.c.mScope[w.mod], name);
+        if s < 0 { s = self.c.importedType(w.mod, name); }
         if s < 0 || self.c.syKind[s] == checker.S_VAR { return -1; }
         ref self.symEnt(s)
     }
@@ -1505,7 +1506,8 @@ impl Analysis {
             }
             i -= 1;
         }
-        let s = self.c.lookupIn(self.c.mScope[w.mod], name);
+        var s = self.c.lookupIn(self.c.mScope[w.mod], name);
+        if s < 0 { s = self.c.importedType(w.mod, name); }
         if s >= 0 && self.c.syKind[s] == checker.S_TYPE {
             let l = ref self.nodeLoc(t);
             let e = ref self.symEnt(s);

@@ -36,6 +36,9 @@ const S_MODULE = 4;
 const S_CMOD = 5;
 const S_BUILTIN = 6;
 
+// importedType's answer when two imported modules both have the type
+const AMBIGUOUS_TYPE = -2;
+
 // how deep type arguments may nest in an instance of a generic: deeper
 // ones come from a generic that uses itself with an ever deeper type
 // argument (f<List<T>> in f<T>), which would instantiate forever
@@ -156,6 +159,8 @@ struct Checker {
     List<bool> mPrelude;
     List<List<int>> mImpls;
     List<List<int>> mCImports;
+    // each module's imports of Bismuth modules: their S_MODULE symbols
+    List<List<int>> mImports;
     cimport.CState cst;     // the C modules (Go's CMods) and their symbols
     util.StrMap mods;
     int main;
@@ -441,7 +446,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         target: target, noLint: false, noChecks: false, debug: false, stdDir: stdDir, embPaths: List<str>(), embSrcs: List<str>(), userDir: ".", cc: "", allocOpt: "", allocT: -1, includes: List<str>(),
         overlay: util.StrMap.new(), overlayText: List<str>(), soft: false, alsoChecked: List<int>(),
         mName: List<str>(), mDir: List<str>(), mFiles: List<List<int>>(), mScope: List<int>(), mIsStd: List<bool>(), mPrelude: List<bool>(),
-        mImpls: List<List<int>>(), mCImports: List<List<int>>(), cst: cimport.newCState(), mods: util.StrMap.new(), main: -1,
+        mImpls: List<List<int>>(), mCImports: List<List<int>>(), mImports: List<List<int>>(), cst: cimport.newCState(), mods: util.StrMap.new(), main: -1,
         scParent: List<int>(), scSyms: List<util.StrMap>(), scPaths: List<util.StrMap>(), scHasPaths: List<bool>(), universe: 0, prelude: 0,
         syName: List<str>(), syKind: List<int>(), syType: List<int>(), syMutable: List<bool>(), syIsParam: List<bool>(), syMode: List<int>(),
         syCtx: List<int>(), syPos: List<int>(), syConst: List<int>(), syConstDecl: List<int>(), syUntyped: List<bool>(), syFn: List<int>(),
@@ -945,6 +950,7 @@ impl Checker {
         ref self.mPrelude.push(false);
         ref self.mImpls.push(List<int>());
         ref self.mCImports.push(List<int>());
+        ref self.mImports.push(List<int>());
         id
     }
 
@@ -1337,6 +1343,44 @@ impl Checker {
         self.syMod[s] = im;
         self.syPos[s] = imp;
         ref self.scopePut(self.mScope[m], alias, s);
+        ref self.mImports[m].push(s);
+    }
+
+    // importedType finds a type name that no scope declares among the
+    // types of the modules m imports (not C modules), so Entity works
+    // as gm.Entity does: the symbol, -1 when no import has it, or
+    // AMBIGUOUS_TYPE when two different modules do. Callers come here
+    // only after every scope has missed, so the module's own names, the
+    // prelude's and the built-in types win over an import's, and code
+    // that compiled before means what it did.
+    fn importedType(view self, int m, view str name) : int {
+        if m < 0 { return -1; }
+        var found = -1;
+        for ms in self.mImports[m] {
+            let im = self.syMod[ms];
+            if im < 0 || self.mScope[im] < 0 { continue; }
+            let s = self.scopeGet(self.mScope[im], name);
+            if s < 0 || self.syKind[s] != S_TYPE || self.syPriv[s] { continue; }
+            if found >= 0 && found != s { return AMBIGUOUS_TYPE; }
+            found = s;
+        }
+        found
+    }
+
+    // errAmbiguousType reports a type name two imports of module m have,
+    // naming each prefix that picks one.
+    fn errAmbiguousType(ref self, int node, int m, view str name) {
+        var have = List<str>();
+        var seen = List<int>();
+        for ms in self.mImports[m] {
+            let im = self.syMod[ms];
+            if im < 0 || self.mScope[im] < 0 { continue; }
+            let s = self.scopeGet(self.mScope[im], name);
+            if s < 0 || self.syKind[s] != S_TYPE || self.syPriv[s] || seen.contains(s) { continue; }
+            ref seen.push(s);
+            ref have.push("{self.syName[ms]}.{name}");
+        }
+        ref self.errf(node, "{name} is ambiguous: more than one imported module has it; write {have.join(" or ")}");
     }
 
     fn sameFile(view self, int a, int b) : bool {
@@ -1731,6 +1775,7 @@ impl Checker {
             self.env = -1;
             let sym = ref self.lookupTypeSym(te);
             self.env = save;
+            if sym == AMBIGUOUS_TYPE { return ""; }
             if sym < 0 {
                 ref self.errf(te, "unknown type {name} in impl");
                 return "";
@@ -1779,7 +1824,7 @@ impl Checker {
                 let save = self.mod;
                 self.mod = self.modOf(id);
                 for a in self.tnArgs(target) {
-                    if self.tr.kind[a] == ast.N_TNAME && self.tnMod(a) == "" && self.tr.count2(a) == 0 && self.lookupTypeSymQuiet(self.tnName(a)) < 0 {
+                    if self.tr.kind[a] == ast.N_TNAME && self.tnMod(a) == "" && self.tr.count2(a) == 0 && self.lookupTypeSymQuiet(self.tnName(a)) == -1 {
                         ref extra.push(self.tnName(a));
                     }
                 }
@@ -1822,11 +1867,14 @@ impl Checker {
     // methodEntries is the entry list index for head and name, or -1.
     fn methodEntries(view self, view str head, view str name) : int { self.methodIdx.get("{head}|{name}") }
 
+    // lookupTypeSymQuiet finds a type by name as the module sees it,
+    // its imports' included, with no diagnostic: -1 when there is none,
+    // AMBIGUOUS_TYPE when two imports have it.
     fn lookupTypeSymQuiet(view self, view str n) : int {
         let sc = if self.mod >= 0 { self.mScope[self.mod] } else { self.prelude };
         let s = self.lookupIn(sc, n);
-        if s >= 0 && self.syKind[s] == S_TYPE { return s; }
-        -1
+        if s >= 0 { return if self.syKind[s] == S_TYPE { s } else { -1 }; }
+        self.importedType(self.mod, n)
     }
 
     fn lookupTypeSym(ref self, int tn) : int {
@@ -1861,7 +1909,12 @@ impl Checker {
             return -1;
         }
         let s = self.lookupIn(self.curScope(), name);
-        if s < 0 || self.syKind[s] != S_TYPE { return -1; }
+        if s < 0 {
+            let t = self.importedType(self.mod, name);
+            if t == AMBIGUOUS_TYPE { ref self.errAmbiguousType(tn, self.mod, name); }
+            return t;
+        }
+        if self.syKind[s] != S_TYPE { return -1; }
         s
     }
 
@@ -1976,6 +2029,7 @@ impl Checker {
             }
         }
         var sym = ref self.lookupTypeSym(v);
+        if sym == AMBIGUOUS_TYPE { return types.K_VOID; }
         if sym < 0 && mod == "" && name == "Rc" {
             let s = self.lookupIn(self.prelude, "Shared");
             if s >= 0 && self.syKind[s] == S_TYPE {

@@ -1158,7 +1158,13 @@ fn checkIdent(ref checker.Checker c, int v, int want) : int {
     let name = c.tr.s[v];
     let tp = c.envGet(c.env, name);
     if tp >= 0 { return ref c.ty.mkTypeVal(tp); }
-    let s = c.lookupIn(c.curScope(), name);
+    var s = c.lookupIn(c.curScope(), name);
+    // a type of an imported module may be named without its prefix
+    if s < 0 { s = c.importedType(c.mod, name); }
+    if s == checker.AMBIGUOUS_TYPE {
+        ref c.errAmbiguousType(v, c.mod, name);
+        return types.K_VOID;
+    }
     if s < 0 {
         ref c.errf(v, "undefined: {name}{c.stdHint(name)}");
         return types.K_VOID;

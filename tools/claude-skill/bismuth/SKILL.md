@@ -573,8 +573,10 @@ fn main() : void ! str {
 
 A file is a module; a folder path is a dotted name. `import game.world;`
 reads `game/world.bi` beside the main file and is used as `world.f()`;
-`import std.collections as c;` renames. Top-level names are public unless
-`priv`. When there is no `world.bi`, `world_linux.bi` / `world_windows.bi` /
+`import std.collections as c;` renames. An imported module's types may
+also be named bare (`Tile` for `world.Tile`, `Biome.Desert`) unless the
+file, the prelude or another import has the name; functions and constants
+always take the prefix. Top-level names are public unless `priv`. When there is no `world.bi`, `world_linux.bi` / `world_windows.bi` /
 `world_darwin.bi` (or `world_unix.bi`) is taken for the target. Names
 under `std` are always the standard library.
 
