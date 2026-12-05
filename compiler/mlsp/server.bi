@@ -89,13 +89,29 @@ struct Server {
     str stdDir;
     bool stdDone;
     str runErr;
-    // bases (#725): each document's analysis of the modules its program
-    // imports that the editor isn't changing, which its analyses continue
-    // (eanalysis.analyzeOn) instead of checking the whole program again
-    List<eanalysis.Base> bases = List<eanalysis.Base>();
-    List<str> baseCfg = List<str>();
-    List<str> baseOwner = List<str>();
+    // bases (#725): analyses of the modules a program imports that the
+    // editor isn't changing, which its analyses continue (eanalysis.analyzeOn)
+    // instead of checking the whole program again. A base is kept by its
+    // configuration and imports (baseKey), and shared by every document
+    // whose program wants that base (baseUsers): the scripts of a game that
+    // all import its engine share one.
+    // (held by handle: a background task copies one while it is used)
+    List<Shared<eanalysis.Base>> bases = List<Shared<eanalysis.Base>>();
+    List<str> baseKey = List<str>();
+    List<List<str>> baseUsers = List<List<str>>();
     List<List<str>> baseImports = List<List<str>>();
+    // each base's id, to find it again when its background job is done
+    List<int> baseId = List<int>();
+    int nextBaseId = 1;
+    // the background job doing a base's later work (eanalysis.completeBase)
+    // on a copy of it, and the id of that base
+    Task<*eanalysis.Base>? job = null;
+    int jobBase = -1;
+    int jobStart = 0;
+    // a copy of the most recently used base, made in a background task for
+    // the next analysis on it (eanalysis.spareOf), and that base's id
+    Task<*eanalysis.Analysis>? spare = null;
+    int spareBase = -1;
     // files edited in this session: no base keeps one
     util.StrMap volatile = util.StrMap.new();
     // each document's module graph, from its last analysis
@@ -243,10 +259,25 @@ impl Server {
 
     // run serves until the client sends exit or closes the input; false
     // (the error in runErr) when that is not a clean shutdown.
+    //
+    // Input comes first: each turn of the loop with none waiting publishes
+    // one document whose timer ran out, so a request or an edit waits for at
+    // most one analysis. The work a base leaves for later runs in a
+    // background task (startJob), taken in when it is done (pollJob).
     fn run(ref self) : bool {
+        let ok = ref self.serve();
+        // a background job left running is not waited for
+        if self.job != null { unsafe { (self.job ?? panic("job")).detach(); } }
+        ref self.dropSpare(true);
+        ok
+    }
+
+    fn serve(ref self) : bool {
         loop {
-            ref self.fireDue();
-            if !self.input.buffered() {
+            ref self.pollJob();
+            if !self.input.buffered() && !ref self.input.waitReadable(0) {
+                if ref self.fireOne() { continue; }
+                ref self.startJob();
                 let wait = self.nextWait();
                 if !ref self.input.waitReadable(wait) { continue; }
             }
@@ -275,34 +306,97 @@ impl Server {
         true
     }
 
+    // nextWait is how long the loop may wait for input (ms, -1: forever):
+    // until the next timer, and while a background job runs, a moment.
     fn nextWait(view self) : int {
-        if self.tUri.len() == 0 { return -1; }
-        var best = self.tAt[0];
+        var best = -1;
         for t in self.tAt {
-            if t < best { best = t; }
+            if best < 0 || t < best { best = t; }
         }
-        let now = unsafe { core.nowNanos() };
-        let ms = (best - now + 999999) / 1000000;
-        if ms < 0 { return 0; }
+        var ms = -1;
+        if best >= 0 {
+            let now = unsafe { core.nowNanos() };
+            ms = (best - now + 999999) / 1000000;
+            if ms < 0 { ms = 0; }
+        }
+        if self.job != null && (ms < 0 || ms > 20) { ms = 20; }
         ms
     }
 
-    // fireDue publishes the diagnostics whose timers have run out, by uri.
-    fn fireDue(ref self) {
-        loop {
-            let now = unsafe { core.nowNanos() };
-            var pick = -1;
-            var i = 0;
-            while i < self.tUri.len() {
-                if self.tAt[i] <= now && (pick < 0 || eanalysis.strLess(self.tUri[i], self.tUri[pick])) { pick = i; }
-                i += 1;
-            }
-            if pick < 0 { return; }
-            let uri = self.tUri[pick];
-            ref self.tUri.remove(pick);
-            ref self.tAt.remove(pick);
-            ref self.publish(uri);
+    // fireOne publishes the diagnostics of one document whose timer ran
+    // out, the earliest (the edited document's comes before those of the
+    // documents that import it), and reports whether there was one.
+    fn fireOne(ref self) : bool {
+        let now = unsafe { core.nowNanos() };
+        var pick = -1;
+        var i = 0;
+        while i < self.tUri.len() {
+            if self.tAt[i] <= now && (pick < 0 || self.tAt[i] < self.tAt[pick] || (self.tAt[i] == self.tAt[pick] && eanalysis.strLess(self.tUri[i], self.tUri[pick]))) { pick = i; }
+            i += 1;
         }
+        if pick < 0 { return false; }
+        let uri = self.tUri[pick];
+        ref self.tUri.remove(pick);
+        ref self.tAt.remove(pick);
+        ref self.publish(uri);
+        true
+    }
+
+    // startJob starts the background job of the most recently used base
+    // that has work left for later, when none is running.
+    fn startJob(ref self) {
+        if self.job != null || self.shutdown { return; }
+        var i = self.bases.len() - 1;
+        while i >= 0 {
+            if self.bases[i].usable && (!self.bases[i].indexed || !self.bases[i].lowerDone) { break; }
+            i -= 1;
+        }
+        if i < 0 { return; }
+        let t0 = unsafe { core.nowNanos() };
+        self.jobBase = self.baseId[i];
+        self.jobStart = t0;
+        self.job = unsafe { spawn eanalysis.completeBaseOf(self.bases[i].clone()) };
+        self.logf("started indexing and lowering a base ({self.bases[i].mods} modules) in the background");
+    }
+
+    // pollJob takes in the background job's work when it is done: the
+    // base's index makes the analyses on it out of date (references and hover
+    // links see the base's files then), and lowering that reports errors
+    // republishes the documents on the base.
+    fn pollJob(ref self) {
+        if self.job == null { return; }
+        let t = self.job ?? panic("job");
+        if !t.done() { return; }
+        var done = unsafe { eanalysis.unbox(await t) };
+        self.job = null;
+        var i = 0;
+        while i < self.bases.len() && self.baseId[i] != self.jobBase { i += 1; }
+        if i >= self.bases.len() {
+            self.logf("a base's background job finished after it was dropped");
+            return;
+        }
+        // nothing reads the base while it changes
+        if self.spareBase == self.jobBase { ref self.dropSpare(false); }
+        ref self.bases[i].absorbCompleted(ref done);
+        let n = self.bases[i].lMsg.len();
+        self.logf("indexed and lowered a base ({self.bases[i].mods} modules) in {msSince(self.jobStart)} ms: {n} diagnostics from lowering");
+        ref self.invalidate();
+        if n > 0 {
+            for u in self.baseUsers[i] { ref self.scheduleFor(u, 0, false); }
+        }
+    }
+
+    // completeBasesNow does the work every base left for later, here (the
+    // tests, which run no loop).
+    fn completeBasesNow(ref self) {
+        ref self.dropSpare(false);
+        var i = 0;
+        while i < self.bases.len() {
+            ref self.bases[i].completeIndex();
+            ref self.bases[i].completeLowering();
+            i += 1;
+        }
+        ref self.invalidate();
     }
 
     fn send(view self, view str body) { unsafe { rpc.writeMessage(body); } }
@@ -353,7 +447,7 @@ impl Server {
         else if mt == "workspace/symbol" { res = ref self.workspaceSymbol(p); }
         else if mt == "textDocument/didOpen" { res = ref self.didOpen(p); }
         else if mt == "textDocument/didChange" { res = ref self.didChange(p); }
-        else if mt == "textDocument/didSave" { res = ref self.didSave(); }
+        else if mt == "textDocument/didSave" { res = ref self.didSave(p); }
         else if mt == "textDocument/didClose" { res = ref self.didClose(p); }
         else if mt == "textDocument/hover" { res = ref self.hover(p); }
         else if mt == "textDocument/definition" { res = ref self.definition(p); }
@@ -441,7 +535,7 @@ impl Server {
     fn didChangeConfiguration(ref self, view json.Value p) : Result {
         ref self.applySettings(p["settings"]);
         ref self.invalidate();
-        ref self.dropBases("");
+        ref self.dropBases();
         ref self.scheduleAll(0);
         none()
     }
@@ -458,7 +552,7 @@ impl Server {
             let path = pos.uriToPath(ch["uri"].str() ?? "");
             if (ch["type"].int() ?? 2) != 2 || !path.endsWith(".bi") { all = true; }
         }
-        if all { ref self.dropBases(""); }
+        if all { ref self.dropBases(); }
         ref self.scheduleAll(self.opt.delayMs);
         none()
     }
@@ -501,8 +595,9 @@ impl Server {
         let d = Doc { uri: uri, path: path, text: td["text"].str() ?? "", version: td["version"].int() ?? 0 };
         let i = self.docIndex(uri);
         if i >= 0 { self.docs[i] = d; } else { ref self.docs.push(d); }
-        ref self.invalidate();
-        ref self.scheduleAll(0);
+        // its text replaces its file's in the programs that import it
+        ref self.invalidateFor(path);
+        ref self.scheduleFor(path, 0, true);
         none()
     }
 
@@ -521,27 +616,39 @@ impl Server {
             }
         }
         self.docs[i].version = p["textDocument"]["version"].int() ?? 0;
-        ref self.volatile.put(self.docs[i].path, 1);
+        let path = self.docs[i].path;
+        ref self.volatile.put(path, 1);
         // the diagnostics wait from the edit, not from dropping the analyses
-        ref self.scheduleAll(self.opt.delayMs);
-        ref self.invalidate();
+        ref self.scheduleFor(path, self.opt.delayMs, true);
+        ref self.invalidateFor(path);
         none()
     }
 
-    fn didSave(ref self) : Result {
-        ref self.invalidate();
-        ref self.scheduleAll(0);
+    // didSave publishes the document and those that import it again: the
+    // text they were checked with is the same (the editor's), so their
+    // analyses still hold.
+    fn didSave(ref self, view json.Value p) : Result {
+        let i = self.docIndex(p["textDocument"]["uri"].str() ?? "");
+        if i < 0 {
+            ref self.scheduleAll(0);
+            return none();
+        }
+        let path = self.docs[i].path;
+        ref self.scheduleFor(path, 0, true);
         none()
     }
 
     fn didClose(ref self, view json.Value p) : Result {
         let uri = p["textDocument"]["uri"].str() ?? "";
         let i = self.docIndex(uri);
+        var path = "";
         if i >= 0 {
-            ref self.dropBases(self.docs[i].path);
+            path = self.docs[i].path;
             ref self.docs.remove(i);
+            ref self.leaveBases(path);
         }
-        ref self.invalidate();
+        // its file on disk replaces its text in the programs that import it
+        ref self.invalidateFor(path);
         var k = 0;
         while k < self.tUri.len() {
             if self.tUri[k] == uri {
@@ -552,7 +659,7 @@ impl Server {
             }
         }
         self.notify("textDocument/publishDiagnostics", "\{\"diagnostics\":[],\"uri\":{rpc.jstr(uri)}}");
-        ref self.scheduleAll(self.opt.delayMs);
+        if path != "" { ref self.scheduleFor(path, self.opt.delayMs, true); }
         none()
     }
 
@@ -567,25 +674,79 @@ impl Server {
         self.cA = List<eanalysis.Analysis>();
     }
 
+    // invalidateFor drops the cached analyses that a change to the file
+    // at path can change: the document's own and those of the documents
+    // whose program loads it (or whose program isn't known yet). The others
+    // stay: a file their program doesn't load cannot change them.
+    fn invalidateFor(ref self, view str path) {
+        var i = 0;
+        while i < self.cUri.len() {
+            let di = self.docIndex(self.cUri[i]);
+            if di < 0 || self.dependsOn(self.docs[di].path, path) {
+                ref self.cUri.remove(i);
+                ref self.cForced.remove(i);
+                ref self.cVersion.remove(i);
+                ref self.cText.remove(i);
+                ref self.cA.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    // dependsOn reports whether the program of the document at doc may load
+    // the file at path: it is that document, its last analysis loaded the
+    // file, or it has not been analysed yet.
+    fn dependsOn(view self, view str doc, view str path) : bool {
+        if doc == path { return true; }
+        let gi = self.graphIdx.get(doc);
+        if gi < 0 { return true; }
+        for fs0 in self.graphs[gi].files {
+            for f in fs0 {
+                if f == path { return true; }
+            }
+        }
+        false
+    }
+
     // scheduleAll (re)starts the diagnostics timer of every open document.
     fn scheduleAll(ref self, int delayMs) {
         if self.shutdown { return; }
         let at = unsafe { core.nowNanos() } + delayMs * 1000000;
+        for d in self.docs { ref self.setTimer(d.uri, at); }
+    }
+
+    // scheduleFor (re)starts the diagnostics timer of the document at path
+    // and, with deps, those of the documents whose program loads it, a
+    // moment later, so the edited document is published first.
+    fn scheduleFor(ref self, view str path, int delayMs, bool deps) {
+        if self.shutdown { return; }
+        let at = unsafe { core.nowNanos() } + delayMs * 1000000;
         for d in self.docs {
-            var found = false;
-            var k = 0;
-            while k < self.tUri.len() {
-                if self.tUri[k] == d.uri {
-                    self.tAt[k] = at;
-                    found = true;
-                }
-                k += 1;
-            }
-            if !found {
-                ref self.tUri.push(d.uri);
-                ref self.tAt.push(at);
+            if d.path == path {
+                ref self.setTimer(d.uri, at);
+            } else if deps && self.dependsOn(d.path, path) {
+                // a document not analysed yet that is due already stays so:
+                // its analysis reads every open document's text then
+                if self.graphIdx.get(d.path) < 0 && self.hasTimer(d.uri) { continue; }
+                ref self.setTimer(d.uri, at + 1);
             }
         }
+    }
+
+    fn hasTimer(view self, view str uri) : bool { self.tUri.contains(uri) }
+
+    fn setTimer(ref self, view str uri, int at) {
+        var k = 0;
+        while k < self.tUri.len() {
+            if self.tUri[k] == uri {
+                self.tAt[k] = at;
+                return;
+            }
+            k += 1;
+        }
+        ref self.tUri.push(uri);
+        ref self.tAt.push(at);
     }
 
     // analysis returns the index of an up-to-date analysis of the document
@@ -616,20 +777,37 @@ impl Server {
     }
 
     // analyzeText analyzes the program whose main file is at path with
-    // contents text: on the document's base when it has one that is up to
-    // date (built first for a document's own text), else whole.
+    // contents text: on the base its program wants when there is one that
+    // is up to date (built first for a document's own text), else whole.
     fn analyzeText(ref self, view str path, view str text, bool noLint, bool force) : eanalysis.Analysis {
         let o = self.optionsFor(path, noLint, force);
         let cfg = "{o.target}|{o.stdDir}|{o.includes.join(";")}";
         let t0 = unsafe { core.nowNanos() };
-        var bi = ref self.baseOf(path, cfg);
-        if bi < 0 && !force && self.isOpen(path) { bi = ref self.buildBase(path, text, cfg, o); }
+        let imps = self.wantedImports(path, text);
+        var bi = ref self.baseOf(path, cfg, imps);
         var why = "no base";
+        if bi < 0 {
+            // a base of some of the modules it wants: the program checks the
+            // others itself, which beats building a base of its own
+            let sub = ref self.subsetBase(path, cfg, imps);
+            if sub >= 0 {
+                let a = ref self.analyzeOnBase(sub, path, text, o, ref why);
+                if why == "" {
+                    self.nOnBase += 1;
+                    self.logf("analyzed {path} on a base of some of its imports ({self.bases[sub].mods} modules kept) for {self.targetOS()} (force={force}) in {msSince(t0)} ms");
+                    if !force { ref self.noteGraph(path, a); }
+                    return a;
+                }
+                self.logf("cannot analyze {path} on a base of some of its imports: {why}");
+            }
+        }
+        if bi < 0 && !force && self.isOpen(path) { bi = ref self.buildBase(path, text, cfg, imps, o); }
         if bi >= 0 {
-            let a = eanalysis.analyzeOn(self.bases[bi], "{path}", "{text}", o, ref why);
+            let t1 = unsafe { core.nowNanos() };
+            let a = ref self.analyzeOnBase(bi, path, text, o, ref why);
             if why == "" {
                 self.nOnBase += 1;
-                self.logf("analyzed {path} on its base ({self.bases[bi].mods} modules kept) for {self.targetOS()} (force={force}) in {msSince(t0)} ms");
+                self.logf("analyzed {path} on a base ({self.bases[bi].mods} modules kept) for {self.targetOS()} (force={force}) in {msSince(t0)} ms ({msSince(t1)} ms on the base: {a.timing})");
                 if !force { ref self.noteGraph(path, a); }
                 return a;
             }
@@ -639,6 +817,47 @@ impl Server {
         self.logf("analyzed {path} for {self.targetOS()} (force={force}) in {msSince(t0)} ms, whole: {why}");
         if !force { ref self.noteGraph(path, a); }
         a
+    }
+
+    // analyzeOnBase analyzes the program on base i: from the copy of it a
+    // background task made, when that is of this base (waiting for it if it
+    // is still being made: it is no slower than copying here), else a copy
+    // made now. It then starts the next copy of the base.
+    fn analyzeOnBase(ref self, int i, view str path, view str text, view eanalysis.AnalyzeOptions o, ref str why) : eanalysis.Analysis {
+        let id = self.baseId[i];
+        var a = eanalysis.noAnalysis();
+        if self.spare != null && self.spareBase == id {
+            let t0 = unsafe { core.nowNanos() };
+            let t = self.spare ?? panic("spare");
+            let start = unsafe { eanalysis.unbox(await t) };
+            self.spare = null;
+            let waited = msSince(t0);
+            a = eanalysis.analyzeOnCopy(self.bases[i], start, "{path}", "{text}", o, ref why);
+            a.timing = "spare copy (waited {waited} ms), {a.timing}";
+        } else {
+            a = eanalysis.analyzeOn(self.bases[i], "{path}", "{text}", o, ref why);
+        }
+        if self.spareBase != id { ref self.dropSpare(false); }
+        if self.spare == null && !self.shutdown {
+            self.spare = unsafe { spawn eanalysis.spareOf(self.bases[i].clone()) };
+            self.spareBase = id;
+        }
+        a
+    }
+
+    // dropSpare lets the spare copy go, waiting for it if it is still being
+    // made (at most a copy's time); at exit one still being made is left.
+    fn dropSpare(ref self, bool exiting) {
+        if self.spare != null {
+            let t = self.spare ?? panic("spare");
+            if exiting && !t.done() {
+                unsafe { t.detach(); }
+            } else {
+                let a = unsafe { eanalysis.unbox(await t) };
+            }
+        }
+        self.spare = null;
+        self.spareBase = -1;
     }
 
     // optionsFor are the options a program with its main file at path is
@@ -660,8 +879,8 @@ impl Server {
     }
 
     // noteGraph keeps the module graph of a document's program from its
-    // analysis, and drops the document's base when the program now imports
-    // other modules than the base holds (the next analysis builds another).
+    // analysis: the base it wants next (wantedImports), and which documents
+    // a change to a file affects (dependsOn).
     fn noteGraph(ref self, view str path, view eanalysis.Analysis a) {
         let g = eanalysis.graphOf(a.c);
         let gi = self.graphIdx.get(path);
@@ -671,33 +890,37 @@ impl Server {
             ref self.graphIdx.put(path, self.graphs.len());
             ref self.graphs.push(g);
         }
-        let want = eanalysis.baseImports(g, self.volatile);
-        var i = 0;
-        while i < self.bases.len() {
-            if self.baseOwner[i] == path && self.baseImports[i] != want {
-                self.logf("dropped the base of {path}: its program imports other modules now");
-                ref self.removeBase(i);
-            } else {
-                i += 1;
-            }
-        }
     }
 
-    // baseOf finds the document's base for configuration cfg, dropping
-    // the ones that are out of date: a file changed since it was built, or
-    // edited at all (an edited file is analyzed with the program, never kept
-    // in a base). -1 when there is none.
-    fn baseOf(ref self, view str path, view str cfg) : int {
+    // wantedImports are the imports of the base for the program whose main
+    // file is at path: the modules it loads that neither are an edited file
+    // (or the main file) nor import one, from the graph of its last
+    // analysis, else the file's own imports.
+    fn wantedImports(view self, view str path, view str text) : List<str> {
+        var vol = self.volatile;
+        ref vol.put(path, 1);
+        let gi = self.graphIdx.get(path);
+        if gi >= 0 { return eanalysis.baseImports(self.graphs[gi], vol); }
+        eanalysis.directImports(path, text)
+    }
+
+    // baseOf finds the base for configuration cfg holding the modules imps,
+    // dropping one that is out of date: a file changed since it was built,
+    // or edited at all (an edited file is analyzed with the program, never
+    // kept in a base). The document at path becomes one of its users. -1
+    // when there is none.
+    fn baseOf(ref self, view str path, view str cfg, view List<str> imps) : int {
+        let key = "{cfg}#{imps.join(";")}";
         var found = -1;
         var i = 0;
         while i < self.bases.len() {
-            if self.baseOwner[i] != path {
+            if self.baseKey[i] != key {
                 i += 1;
                 continue;
             }
             let stale = self.staleFile(i);
-            if self.baseCfg[i] != cfg || stale != "" {
-                if stale != "" { self.logf("dropped the base of {path}: {stale} changed"); }
+            if stale != "" {
+                self.logf("dropped a base: {stale} changed");
                 ref self.removeBase(i);
                 continue;
             }
@@ -707,16 +930,51 @@ impl Server {
         if found >= 0 {
             // most recently used last
             let b = mem.take(self.bases[found]);
-            let c = self.baseCfg[found];
+            let k = self.baseKey[found];
+            var us = self.baseUsers[found];
             let im = self.baseImports[found];
+            let id = self.baseId[found];
             ref self.removeBase(found);
+            if !us.contains(path) { ref us.push(path); }
             ref self.bases.push(b);
-            ref self.baseCfg.push(c);
-            ref self.baseOwner.push(path);
+            ref self.baseKey.push(k);
+            ref self.baseUsers.push(us);
             ref self.baseImports.push(im);
+            ref self.baseId.push(id);
             found = self.bases.len() - 1;
         }
         found
+    }
+
+    // subsetBase finds the base for configuration cfg with the most modules
+    // that holds only modules of imps (none an edited file: those are not
+    // in imps), up to date, and makes the document at path one of its
+    // users; -1 for none.
+    fn subsetBase(ref self, view str path, view str cfg, view List<str> imps) : int {
+        let pre = "{cfg}#";
+        var best = -1;
+        var i = 0;
+        while i < self.bases.len() {
+            var fits = self.baseKey[i].startsWith(pre) && self.bases[i].usable && self.baseImports[i].len() > 0;
+            for m in self.baseImports[i] {
+                if !imps.contains(m) { fits = false; }
+            }
+            if fits {
+                let stale = self.staleFile(i);
+                if stale != "" {
+                    self.logf("dropped a base: {stale} changed");
+                    ref self.removeBase(i);
+                    continue;
+                }
+            }
+            if fits && (best < 0 || self.bases[i].mods > self.bases[best].mods) { best = i; }
+            i += 1;
+        }
+        if best >= 0 {
+            let im = self.baseImports[best];
+            return ref self.baseOf(path, cfg, im);
+        }
+        -1
     }
 
     // staleFile names a file of base i that was edited or no longer has
@@ -746,36 +1004,40 @@ impl Server {
         ""
     }
 
-    // buildBase builds the base of the document at path: the modules its
-    // program imports that neither are an edited file nor import one, in
-    // the order the program loads them (the graph of its last analysis,
-    // else the file's own imports).
-    fn buildBase(ref self, view str path, view str text, view str cfg, view eanalysis.AnalyzeOptions o) : int {
+    // buildBase builds the base of modules imps for the document at path
+    // (wantedImports): when the document is new and one of its imports is
+    // an edited file or imports one, the base's own graph says which
+    // modules to keep, and the base is built again with those.
+    fn buildBase(ref self, view str path, view str text, view str cfg, view List<str> imps0, view eanalysis.AnalyzeOptions o) : int {
         let t0 = unsafe { core.nowNanos() };
         var vol = self.volatile;
         ref vol.put(path, 1);
         let gi = self.graphIdx.get(path);
-        var imps = if gi >= 0 { eanalysis.baseImports(self.graphs[gi], vol) } else { eanalysis.directImports(path, text) };
+        var imps = imps0;
         let stub = "{pos.dirOf(path)}/{eanalysis.BASE_FILE}";
         var o2 = o;
         o2.noLint = self.noLint;
         o2.force = false;
         var b = eanalysis.analyzeBase(stub, eanalysis.baseStub(imps), o2);
         if gi < 0 && baseHas(b, vol) {
-            // one of the file's imports is an edited file or imports one:
-            // the base's own graph says which modules to keep
             imps = eanalysis.baseImports(eanalysis.graphOf(b.c), vol);
+            let again = ref self.baseOf(path, cfg, imps);
+            if again >= 0 { return again; }
             b = eanalysis.analyzeBase(stub, eanalysis.baseStub(imps), o2);
         }
         if baseHas(b, vol) { b.why = "it holds an edited file"; }
         b.usable = b.why == "";
         self.nBases += 1;
-        self.logf("built the base of {path}: {b.mods} modules, {b.files.len()} files, in {msSince(t0)} ms{if b.usable { "" } else { ", not usable: {b.why}" }}");
+        self.logf("built a base for {path}: {b.mods} modules, {b.files.len()} files, in {msSince(t0)} ms ({b.timing}){if b.usable { "" } else { ", not usable: {b.why}" }}");
         while self.bases.len() >= MAX_BASES { ref self.removeBase(0); }
-        ref self.bases.push(b);
-        ref self.baseCfg.push(cfg);
-        ref self.baseOwner.push(path);
+        ref self.bases.push(Shared<eanalysis.Base>.new(b));
+        ref self.baseKey.push("{cfg}#{imps.join(";")}");
+        var us = List<str>();
+        ref us.push(path);
+        ref self.baseUsers.push(us);
         ref self.baseImports.push(imps);
+        ref self.baseId.push(self.nextBaseId);
+        self.nextBaseId += 1;
         self.bases.len() - 1
     }
 
@@ -788,16 +1050,32 @@ impl Server {
 
     fn removeBase(ref self, int i) {
         ref self.bases.remove(i);
-        ref self.baseCfg.remove(i);
-        ref self.baseOwner.remove(i);
+        ref self.baseKey.remove(i);
+        ref self.baseUsers.remove(i);
         ref self.baseImports.remove(i);
+        ref self.baseId.remove(i);
     }
 
-    // dropBases drops the bases of the document at path, every base for "".
-    fn dropBases(ref self, view str path) {
+    // dropBases drops every base.
+    fn dropBases(ref self) {
+        while self.bases.len() > 0 { ref self.removeBase(0); }
+    }
+
+    // leaveBases takes the closed document at path off the bases' users,
+    // dropping the bases no open document uses.
+    fn leaveBases(ref self, view str path) {
         var i = 0;
         while i < self.bases.len() {
-            if path == "" || self.baseOwner[i] == path { ref self.removeBase(i); } else { i += 1; }
+            var us = List<str>();
+            for u in self.baseUsers[i] {
+                if u != path && self.isOpen(u) { ref us.push(u); }
+            }
+            if us.len() == 0 {
+                ref self.removeBase(i);
+            } else {
+                self.baseUsers[i] = us;
+                i += 1;
+            }
         }
     }
 

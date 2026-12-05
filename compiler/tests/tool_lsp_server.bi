@@ -29,6 +29,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestStdFilesEmbedded");
     ref s.add("TestEditsKeepTheBase");
     ref s.add("TestAnalysisOnBaseMatchesWhole");
+    ref s.add("TestDocumentsShareABase");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -44,6 +45,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestStdFilesEmbedded" { TestStdFilesEmbedded(ref tt); return true; }
     if name == "TestEditsKeepTheBase" { TestEditsKeepTheBase(ref tt); return true; }
     if name == "TestAnalysisOnBaseMatchesWhole" { TestAnalysisOnBaseMatchesWhole(ref tt); return true; }
+    if name == "TestDocumentsShareABase" { TestDocumentsShareABase(ref tt); return true; }
     false
 }
 
@@ -736,9 +738,11 @@ fn change(ref Client c, ref t.T tt, view str uri, int version, view str text) {
 
 // sameAsWhole checks that the diagnostics the server publishes for the open
 // document at path are those of analyzing its whole program afresh.
-fn sameAsWhole(ref Client c, ref t.T tt, view str path, view str what) {
+fn sameAsWhole(ref Client c, ref t.T tt, view str path0, view str what) {
     var send = false;
-    let params = ref c.s.publishParams(pos.pathToURI(path), ref send);
+    let params = ref c.s.publishParams(pos.pathToURI(path0), ref send);
+    // the document's path as the server has it (C:/... on Windows)
+    let path = pos.uriToPath(pos.pathToURI(path0));
     for d in c.s.docs {
         if d.path == path {
             let a = eanalysis.analyze(d.path, d.text, c.s.optionsFor(d.path, c.s.noLint, false));
@@ -857,23 +861,96 @@ fn TestAnalysisOnBaseMatchesWhole(ref t.T tt) {
     var on = 0;
     for path in files.sortBy((x, y) => eanalysis.strLess(x, y)) {
         let src = fs.readText(path).or("");
-        let b = eanalysis.analyzeBase("{pos.dirOf(path)}/{eanalysis.BASE_FILE}", eanalysis.baseStub(eanalysis.directImports(path, src)), o);
-        for force in [false, true] {
-            var o2 = o;
-            o2.force = force;
-            var why = "";
-            let a = eanalysis.analyzeOn(b, path, src, o2, ref why);
-            if why != "" { continue; }
-            on += 1;
-            let want = diagSet(eanalysis.analyze(path, src, o2));
-            let got = diagSet(a);
-            for x in want {
-                if !got.contains(x) { ref tt.errorf("{path} (force={force}): on a base, missing {x}"); }
+        var b = eanalysis.analyzeBase("{pos.dirOf(path)}/{eanalysis.BASE_FILE}", eanalysis.baseStub(eanalysis.directImports(path, src)), o);
+        // as the base is built (not indexed or lowered: an analysis on it
+        // finds no errors lowering the base's bodies would), then completed
+        for complete in [false, true] {
+            if complete {
+                ref eanalysis.indexBase(ref b);
+                ref eanalysis.lowerBase(ref b);
             }
-            for x in got {
-                if !want.contains(x) { ref tt.errorf("{path} (force={force}): on a base, extra {x}"); }
+            for force in [false, true] {
+                var o2 = o;
+                o2.force = force;
+                var why = "";
+                let a = eanalysis.analyzeOn(b, path, src, o2, ref why);
+                if why != "" { continue; }
+                if complete { on += 1; }
+                let want = diagSet(eanalysis.analyze(path, src, o2));
+                let got = diagSet(a);
+                if complete {
+                    for x in want {
+                        if !got.contains(x) { ref tt.errorf("{path} (force={force}): on a base, missing {x}"); }
+                    }
+                }
+                for x in got {
+                    if !want.contains(x) { ref tt.errorf("{path} (force={force}, complete={complete}): on a base, extra {x}"); }
+                }
             }
         }
     }
     if on < files.len() { ref tt.errorf("only {on} analyses on a base of {files.len()} programs"); }
+}
+
+const SHARE_OTHER = "import lib.shapes;
+import math2;
+
+fn other() : str \{ shapes.describe(shapes.Square \{ name: \"o\", side: 1.0 \}) \}
+";
+
+const SHARE_EXTRA = "import lib.shapes;
+import math2;
+import helper;
+
+fn extra() : int \{ helper.twice(math2.double(1)) \}
+";
+
+const SHARE_HELPER = "fn twice(int x) : int \{ x + x \}
+";
+
+// TestDocumentsShareABase: documents whose programs import the same modules
+// share one base, a program importing more is analyzed on it too, an edit
+// leaves the analyses of the documents whose program doesn't load the
+// edited file alone, and what is published is what analyzing each whole
+// program gives, before and after the base's later work (its index and
+// lowering) is done.
+fn TestDocumentsShareABase(ref t.T tt) {
+    var c = startServer(ref tt);
+    if !c.ok { return; }
+    toolutil.subDir(c.dir, "lib");
+    if toolutil.write("{c.dir}/lib/shapes.bi", BASE_SHAPES) != "" || toolutil.write("{c.dir}/main.bi", BASE_MAIN) != ""
+        || toolutil.write("{c.dir}/other.bi", SHARE_OTHER) != "" || toolutil.write("{c.dir}/extra.bi", SHARE_EXTRA) != ""
+        || toolutil.write("{c.dir}/helper.bi", SHARE_HELPER) != "" {
+        ref tt.errorf("cannot write the workspace in {c.dir}");
+        c.cleanup();
+        return;
+    }
+    let main = "{c.dir}/main.bi";
+    let other = "{c.dir}/other.bi";
+    let extra = "{c.dir}/extra.bi";
+    ref c.open(ref tt, main, BASE_MAIN);
+    let ouri = ref c.open(ref tt, other, SHARE_OTHER);
+    ref c.open(ref tt, extra, SHARE_EXTRA);
+    sameAsWhole(ref c, ref tt, main, "main.bi opened");
+    sameAsWhole(ref c, ref tt, other, "other.bi opened");
+    sameAsWhole(ref c, ref tt, extra, "extra.bi opened");
+    if c.s.nWhole != 0 || c.s.nBases != 1 || c.s.nOnBase != 3 { ref tt.errorf("three documents opened: {counts(c)}, want 0 whole, 1 base, 3 on a base"); }
+
+    // other.bi edited: main.bi's analysis still holds
+    change(ref c, ref tt, ouri, 2, "{SHARE_OTHER}fn bad() : int \{ \"x\" \}
+");
+    var send = false;
+    let before = c.s.nOnBase;
+    ref c.s.publishParams(pos.pathToURI(main), ref send);
+    if c.s.nOnBase != before { ref tt.errorf("other.bi edited: main.bi analyzed again ({counts(c)})"); }
+    sameAsWhole(ref c, ref tt, other, "other.bi edited");
+    if c.s.nOnBase != before + 1 { ref tt.errorf("other.bi edited: {counts(c)}, want {before + 1} on a base"); }
+
+    // the base's index and lowering done: the same diagnostics
+    ref c.s.completeBasesNow();
+    sameAsWhole(ref c, ref tt, main, "main.bi on the completed base");
+    sameAsWhole(ref c, ref tt, other, "other.bi on the completed base");
+    sameAsWhole(ref c, ref tt, extra, "extra.bi on the completed base");
+    if c.s.nWhole != 0 || c.s.nBases != 1 { ref tt.errorf("on the completed base: {counts(c)}, want 0 whole, 1 base"); }
+    c.cleanup();
 }

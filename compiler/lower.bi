@@ -183,6 +183,8 @@ struct Lower {
     // lowered them already, on the base its analysis continues (#725), and
     // lowers only for the errors lowering reports
     util.IntMap skipBodies = util.IntMap.new();
+    // and every function instance below skipBelow: a base not lowered yet
+    int skipBelow = 0;
     // simd: the target lowers integer vectors to SIMD instructions
     // (core.simdNative(); x86-64's SSE2 and AVX2, arm64's NEON)
     bool simd;
@@ -1045,7 +1047,7 @@ impl Lower {
             let fd = self.c.fiDecl[fi];
             let m = self.c.modOf(fd);
             if self.c.tr.s[fd] == "main" && m == self.c.main && self.c.fiSelf[fi] < 0 { mainFi = fi; }
-            if m >= 0 && !self.c.mIsStd[m] && self.c.fiChecked[fi] && self.c.tr.f[fd] & ast.FN_EXTERNC == 0 && self.skipBodies.get(fi) < 0 { ref self.fnName(fi); }
+            if m >= 0 && !self.c.mIsStd[m] && self.c.fiChecked[fi] && self.c.tr.f[fd] & ast.FN_EXTERNC == 0 && fi >= self.skipBelow && self.skipBodies.get(fi) < 0 { ref self.fnName(fi); }
             fi += 1;
         }
         if self.library {
@@ -1064,7 +1066,7 @@ impl Lower {
             while self.queueHead < self.queue.len() {
                 let fi = self.queue[self.queueHead];
                 self.queueHead += 1;
-                if self.fnIR.get(fi) != -1 || self.skipBodies.get(fi) >= 0 { continue; }
+                if self.fnIR.get(fi) != -1 || fi < self.skipBelow || self.skipBodies.get(fi) >= 0 { continue; }
                 ref self.c.drain();
                 let n0 = self.m.funcs.len();
                 lstmt.genFunc(ref self, fi);
