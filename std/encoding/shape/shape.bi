@@ -147,6 +147,10 @@ struct ShapeReader {
         out = ' ';
         true
     }
+    fn readRaw(ref self, ref str out) : bool {
+        out = "null";
+        true
+    }
 
     fn beginArray(ref self) : bool {
         ref self.setKind(.List);
