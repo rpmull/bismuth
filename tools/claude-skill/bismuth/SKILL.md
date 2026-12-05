@@ -195,8 +195,10 @@ fn main() {
 ```
 
 - Assigning a struct, `List`, `Map` or `str` copies it (`let q = p;`), so
-  pass big ones by `view` (the compiler warns over 64 bytes) and clone
-  explicitly where you mean it (`xs.clone()`).
+  pass big ones by `view` (the compiler warns over 64 bytes when the body
+  only reads the parameter; one it changes or hands on whole, by return,
+  a field or a push, rightly stays a copy) and clone explicitly where you
+  mean it (`xs.clone()`).
 - Two `ref` arguments of one call must not overlap (`f(ref xs, ref xs[0])`
   is an error).
 - `ref` method calls: `ref p.takeHit(3);`, `ref m.set(k, v);`. A `?` after

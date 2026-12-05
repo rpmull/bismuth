@@ -1138,6 +1138,8 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
         c.nKind[call] = checker.CK_METHOD;
         ref c.nRecv.set(call, mx);
         ref c.nMode.set(call, c.tr.c[fd]);
+        // a method taking self by value gets its own copy of the receiver
+        if c.tr.c[fd] == ast.M_VALUE { cstmt.noteOwnedUse(ref c, mx); }
         let via = c.l3(call);
         if c.tr.c[fd] == ast.M_REF {
             if !refMarked(c, call) {
@@ -1669,7 +1671,11 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         } else if mode == ast.M_VIEW && viewOfShared(ref c, a, pt) {
             // a Shared<T> handle passed as a view T: the value it holds
         } else {
+            // a view argument is read in place, not handed on
+            let saveView = c.cwViewArg;
+            c.cwViewArg = mode == ast.M_VIEW;
             cexpr.coerce(ref c, a, pt, false);
+            c.cwViewArg = saveView;
         }
         if mode == ast.M_REF {
             if !refs[ii] {

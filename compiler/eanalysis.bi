@@ -564,6 +564,9 @@ struct Analysis {
     // it loaded that the base doesn't have, the main file left out
     bool onBase = false;
     List<str> baseNew = List<str>();
+    // how long each step of analyzeOn took, and all of it (ms), for the log
+    str timing = "";
+    int ms = 0;
 }
 
 fn locKey(view Loc l) : str { "{l.file}:{l.line}:{l.col}" }
@@ -626,6 +629,11 @@ fn setOverlay(ref checker.Checker c, view str path, view str text) {
     }
     ref c.overlay.put(path, c.overlayText.len());
     ref c.overlayText.push(text);
+}
+
+// noAnalysis is an empty analysis of no file.
+fn noAnalysis() : Analysis {
+    newAnalysis("", "", AnalyzeOptions { stdDir: "", embPaths: List<str>(), embSrcs: List<str>(), target: "", noLint: true, overlayPaths: List<str>(), overlayTexts: List<str>(), force: false })
 }
 
 // newAnalysis is an empty analysis of the file at path (its checker too).
@@ -2422,6 +2430,14 @@ struct Base {
     // of date
     List<str> files = List<str>();
     List<str> texts = List<str>();
+    // how long each step of building it took, for the log
+    str timing = "";
+    // the function instances it checked
+    int nFis = 0;
+    // indexed: indexBase ran; lowerDone: lowerBase ran (until then an
+    // analysis on the base lowers none of its bodies)
+    bool indexed = false;
+    bool lowerDone = false;
 }
 
 // baseStub is the source of a base's main file: an import of each path.
@@ -2450,24 +2466,31 @@ fn directImports(view str path, view str src) : List<str> {
     out
 }
 
-// analyzeBase loads, checks, indexes and lowers the stub main file at
-// stubPath (it is not read) importing the base's modules.
+// analyzeBase loads and checks the stub main file at stubPath (it is not
+// read) importing the base's modules. That is all diagnostics need: the
+// index of the base's files (indexBase) and the lowering of its bodies
+// (lowerBase), which take most of the time, are left to be done later, and
+// an analysis on the base until then skips what they would add.
 fn analyzeBase(str stubPath, str stubSrc, view AnalyzeOptions o) : Base {
+    var tm = StrBuf.new();
+    var t0 = unsafe { core.nowNanos() };
     var a = newAnalysis(stubPath, stubSrc, o);
     a.c = newAnalysisChecker(o);
     setOverlay(ref a.c, stubPath, stubSrc);
     a.main = ref a.c.loadMain(stubPath, stubSrc);
     var b = Base { stubPath: stubPath, c: checker.newChecker(ast.newAst(), "", ""), idx: newAnalysis("", "", o) };
     b.stub = a.main;
+    t0 = phaseMs(ref tm, "load", t0);
     if a.c.hasErrors() {
         b.why = "{a.c.dFile[firstError(a.c)]}:{a.c.dLine[firstError(a.c)]}: {a.c.dMsg[firstError(a.c)]}";
     } else {
         ref a.c.checkModules();
         if a.c.hasErrors() { b.why = "{a.c.dFile[firstError(a.c)]}:{a.c.dLine[firstError(a.c)]}: {a.c.dMsg[firstError(a.c)]}"; }
     }
-    b.c = a.c;
+    t0 = phaseMs(ref tm, "check", t0);
     b.mods = a.c.mName.len();
     b.nFiles = a.c.tr.fileNames.len();
+    b.nFis = a.c.fiDecl.len();
     b.heads = a.c.headNames.len();
     for h in a.c.headNames { b.headNames += h.len(); }
     b.methods = a.c.methodImpls.len();
@@ -2481,7 +2504,32 @@ fn analyzeBase(str stubPath, str stubSrc, view AnalyzeOptions o) : Base {
         }
         f += 1;
     }
-    // the index of the base's own files, as analyze makes it (the stub's left out)
+    if b.why == "" {
+        // the checks that need every body, for the base's own errors, on a
+        // copy: the base keeps the checker as checkModules left it
+        var c = a.c;
+        ref c.finishChecks();
+        if !c.hasErrors() { sbuildCheckShaders(ref c); }
+        if !c.hasErrors() { ccall.checkAllocator(ref c); }
+        if c.hasErrors() { b.why = "{c.dFile[firstError(c)]}:{c.dLine[firstError(c)]}: {c.dMsg[firstError(c)]}"; }
+        t0 = phaseMs(ref tm, "finish", t0);
+    }
+    b.c = mem.take(a.c);
+    a.c = checker.newChecker(ast.newAst(), "", "");
+    b.idx = mem.take(a);
+    b.usable = b.why == "";
+    b.timing = tm.str();
+    b
+}
+
+// indexBase indexes the base's own files, as analyze does (the stub's
+// left out), for what an analysis on it shows of them: their occurrences
+// (references, rename) and types by name (hover links).
+fn indexBase(ref Base b) {
+    if b.indexed { return; }
+    var a = mem.take(b.idx);
+    // on a copy of the checker, as the base keeps it for its analyses
+    a.c = b.c;
     var mods = List<int>();
     for m in userMods(a.c) {
         if m != b.stub { ref mods.push(m); }
@@ -2489,40 +2537,79 @@ fn analyzeBase(str stubPath, str stubSrc, view AnalyzeOptions o) : Base {
     ref a.indexInsts();
     ref a.indexFiles(mods);
     ref a.walkMods(mods);
-    if b.why == "" {
-        // the rest of analyze, for the base's own errors and what lowering
-        // its bodies reports
-        ref a.c.finishChecks();
-        if !a.c.hasErrors() { sbuildCheckShaders(ref a.c); }
-        if !a.c.hasErrors() { ccall.checkAllocator(ref a.c); }
-        if a.c.hasErrors() {
-            b.why = "{a.c.dFile[firstError(a.c)]}:{a.c.dLine[firstError(a.c)]}: {a.c.dMsg[firstError(a.c)]}";
-        } else {
-            let n0 = a.c.dMsg.len();
-            let nFis = b.c.fiDecl.len();
-            var L = lower.newLower(ref a.c);
-            ref L.lowerModule();
-            var fi = 0;
-            while fi < nFis {
-                if L.fnIR.get(fi) != -1 { ref b.lowered.put(fi, 1); }
-                fi += 1;
-            }
-            a.c = mem.take(L.c);
-            var k = n0;
-            while k < a.c.dMsg.len() {
-                ref b.lFile.push(a.c.dFile[k]);
-                ref b.lLine.push(a.c.dLine[k]);
-                ref b.lCol.push(a.c.dCol[k]);
-                ref b.lMsg.push(a.c.dMsg[k]);
-                ref b.lWarn.push(a.c.dWarn[k]);
-                k += 1;
-            }
-        }
-    }
-    b.usable = b.why == "";
     a.c = checker.newChecker(ast.newAst(), "", "");
     b.idx = mem.take(a);
+    b.indexed = true;
+}
+
+// lowerBase lowers the base's bodies, on a copy of its checker, for the
+// errors lowering reports in them (copying a drop-only type) and so that
+// analyses on the base skip only the bodies it lowered, as bic would.
+fn lowerBase(ref Base b) {
+    if b.lowerDone { return; }
+    b.lowerDone = true;
+    if !b.usable { return; }
+    var c = b.c;
+    ref c.finishChecks();
+    if !c.hasErrors() { sbuildCheckShaders(ref c); }
+    if !c.hasErrors() { ccall.checkAllocator(ref c); }
+    if c.hasErrors() { return; }
+    let n0 = c.dMsg.len();
+    var L = lower.newLower(ref c);
+    ref L.lowerModule();
+    var fi = 0;
+    while fi < b.nFis {
+        if L.fnIR.get(fi) != -1 { ref b.lowered.put(fi, 1); }
+        fi += 1;
+    }
+    let lc = mem.take(L.c);
+    var k = n0;
+    while k < lc.dMsg.len() {
+        ref b.lFile.push(lc.dFile[k]);
+        ref b.lLine.push(lc.dLine[k]);
+        ref b.lCol.push(lc.dCol[k]);
+        ref b.lMsg.push(lc.dMsg[k]);
+        ref b.lWarn.push(lc.dWarn[k]);
+        k += 1;
+    }
+}
+
+// completeBase is base b with the work it left for later done (indexBase,
+// lowerBase) and its checker emptied: what a language server's background
+// task hands back, for takeCompleted to move into the base it copied.
+fn completeBase(Base b) : Base {
+    ref indexBase(ref b);
+    ref lowerBase(ref b);
+    b.c = checker.newChecker(ast.newAst(), "", "");
     b
+}
+
+impl Base {
+    // as methods, for a base held by handle
+    fn completeIndex(ref self) { indexBase(ref self); }
+    fn completeLowering(ref self) { lowerBase(ref self); }
+    fn absorbCompleted(ref self, ref Base done) { takeCompleted(ref self, ref done); }
+}
+
+// takeCompleted moves what completeBase did into base b.
+fn takeCompleted(ref Base b, ref Base done) {
+    b.idx = mem.take(done.idx);
+    b.indexed = true;
+    b.lowered = mem.take(done.lowered);
+    b.lFile = mem.take(done.lFile);
+    b.lLine = mem.take(done.lLine);
+    b.lCol = mem.take(done.lCol);
+    b.lMsg = mem.take(done.lMsg);
+    b.lWarn = mem.take(done.lWarn);
+    b.lowerDone = true;
+}
+
+// phaseMs notes in tm how long a step that began at t0 took, and returns now.
+fn phaseMs(ref StrBuf tm, view str name, int t0) : int {
+    let now = unsafe { core.nowNanos() };
+    if tm.len() > 0 { ref tm.write(", "); }
+    ref tm.write("{name} {(now - t0) / 1000000} ms");
+    now
 }
 
 fn firstError(view checker.Checker c) : int {
@@ -2538,9 +2625,56 @@ fn firstError(view checker.Checker c) : int {
 // on base b; why is set, and the analysis is not to be used, when the
 // program could change how the base's modules check.
 fn analyzeOn(view Base b, str path, str src, view AnalyzeOptions o, ref str why) : Analysis {
-    why = "";
+    let t0 = unsafe { core.nowNanos() };
+    let start = copyOfBase(b);
+    var a = analyzeOnCopy(b, start, path, src, o, ref why);
+    a.timing = "copy {(unsafe { core.nowNanos() } - t0) / 1000000 - a.ms} ms, {a.timing}";
+    a
+}
+
+// copyOfBase is the start of an analysis on base b: a copy of its index and
+// checker, for analyzeOnCopy (the copying takes most of the time of an
+// analysis on a base; a language server makes the next one in a background
+// task, with spareOf).
+fn copyOfBase(view Base b) : Analysis {
     var a = b.idx;
     a.c = b.c;
+    a
+}
+
+// spareOf is copyOfBase of the base a handle holds: what a background task
+// copies while the base is used. It hands it back in a box of its own, for
+// unbox to move out of: awaiting a task copies its result, which here would
+// cost what the task saved.
+fn spareOf(Shared<Base> h) : *Analysis unsafe { boxed(copyOfBase(h)) }
+
+// completeBaseOf is completeBase of a copy of the base a handle holds, made
+// in the background task, in a box (as spareOf).
+fn completeBaseOf(Shared<Base> h) : *Base unsafe { boxed(completeBase(copyBase(h))) }
+
+fn boxed<T>(T v) : *T unsafe {
+    let p = mem.alloc<T>(1);
+    mem.write(p, 0, mem.take(v));
+    p
+}
+
+// unbox moves the value out of a box spareOf or completeBaseOf made, and
+// frees the box.
+fn unbox<T>(*T p) : T unsafe {
+    let v = mem.read(p, 0);
+    mem.free(p);
+    v
+}
+
+fn copyBase(view Base b) : Base { b }
+
+// analyzeOnCopy is analyzeOn starting from start, a copyOfBase(b).
+fn analyzeOnCopy(view Base b, Analysis start, str path, str src, view AnalyzeOptions o, ref str why) : Analysis {
+    why = "";
+    var tm = StrBuf.new();
+    let tStart = unsafe { core.nowNanos() };
+    var t0 = tStart;
+    var a = mem.take(start);
     a.c.noLint = o.noLint;
     var k = 0;
     while k < o.overlayPaths.len() {
@@ -2592,9 +2726,11 @@ fn analyzeOn(view Base b, str path, str src, view AnalyzeOptions o, ref str why)
         f += 1;
     }
     a.parsed = !a.c.hasErrors();
+    t0 = phaseMs(ref tm, "load", t0);
     if a.parsed || o.force {
         a.checked = true;
         ref a.c.checkModules();
+        t0 = phaseMs(ref tm, "check", t0);
         // an impl of a base type (a method the base's bodies could call)
         var n = 0;
         var h = 0;
@@ -2615,6 +2751,7 @@ fn analyzeOn(view Base b, str path, str src, view AnalyzeOptions o, ref str why)
         ref a.c.finishChecks();
         if !a.c.hasErrors() { sbuildCheckShaders(ref a.c); }
         if !a.c.hasErrors() { ccall.checkAllocator(ref a.c); }
+        t0 = phaseMs(ref tm, "finish", t0);
     }
     var mods = List<int>();
     for um in userMods(a.c) {
@@ -2624,13 +2761,15 @@ fn analyzeOn(view Base b, str path, str src, view AnalyzeOptions o, ref str why)
     ref a.indexFiles(mods);
     ref a.indexImports();
     ref a.walkMods(mods);
+    t0 = phaseMs(ref tm, "index", t0);
     var lowered = false;
     if a.checked && !o.force && !a.c.hasErrors() {
         var L = lower.newLower(ref a.c);
-        L.skipBodies = b.lowered;
+        if b.lowerDone { L.skipBodies = b.lowered; } else { L.skipBelow = b.nFis; }
         ref L.lowerModule();
         a.c = mem.take(L.c);
         lowered = true;
+        t0 = phaseMs(ref tm, "lower", t0);
     }
     // the diagnostics, each once
     var seen = util.StrMap.new();
@@ -2646,6 +2785,8 @@ fn analyzeOn(view Base b, str path, str src, view AnalyzeOptions o, ref str why)
             k += 1;
         }
     }
+    a.timing = tm.str();
+    a.ms = (unsafe { core.nowNanos() } - tStart) / 1000000;
     a
 }
 

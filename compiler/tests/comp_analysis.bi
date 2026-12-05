@@ -182,6 +182,23 @@ fn TestCopyHintSpawned(ref t.T tt) {
     if hints.len() != 1 || !hints[0].startsWith("parameter c copies") { ref tt.errorf("copy hints {hints}, want only plain's parameter c"); }
 }
 
+// The big-copy hint is only given for a parameter the body just reads:
+// one it changes, passes by ref, calls a ref method on or hands on whole
+// (returned, stored in a field or a list, bound to a local) needs its own
+// copy, which view would not compile or would make anyway.
+fn TestCopyHintOwned(ref t.T tt) {
+    let src = "struct Big \{ f32 a; f32 b; f32 c; f32 d; f32 e; f32 f; f32 g; f32 h; f32 i; f32 j; f32 k; f32 l; f32 m; f32 n; f32 o; f32 p; f32 q; f32 r; \}\nstruct Holder \{ Big b; \}\nimpl Big \{\n    fn bump(ref self) \{ self.a = self.a + 1.0; \}\n    fn peek(view self) : f32 \{ self.a \}\n\}\nfn bumpIt(ref Big y) \{ y.a = 2.0; \}\nfn look(view Big y) : f32 \{ y.c \}\nfn readOnly(Big r) : f32 \{ r.a + r.peek() + look(r) \}\nfn mutated(Big x) : f32 \{ x.a = x.a + 1.0; x.a \}\nfn refPassed(Big x) : f32 \{ bumpIt(ref x); x.a \}\nfn refMethod(Big x) : f32 \{ ref x.bump(); x.a \}\nfn moved(Big x) : Holder \{ Holder \{ b: x \} \}\nfn returned(Big x) : Big \{ x \}\nfn pushed(Big x) : int \{ var List<Big> l = List<Big>(); ref l.push(x); l.len() \}\nfn main() \{\n    let b = returned(Big \{ a: 1.0, b: 0.0, c: 0.0, d: 0.0, e: 0.0, f: 0.0, g: 0.0, h: 0.0, i: 0.0, j: 0.0, k: 0.0, l: 0.0, m: 0.0, n: 0.0, o: 0.0, p: 0.0, q: 0.0, r: 0.0 \});\n    print(\"\{readOnly(b)\} \{mutated(b)\} \{refPassed(b)\} \{refMethod(b)\} \{moved(b).b.a\} \{pushed(b)\}\");\n\}\n";
+    let a = eanalysis.analyze("/tmp/copyowned.bi", src, options(true, true));
+    var hints = List<str>();
+    var i = 0;
+    while i < a.dMsg.len() {
+        if !a.dWarn[i] { ref tt.errorf("unexpected error {a.dLine[i]}:{a.dCol[i]}: {a.dMsg[i]}"); }
+        if a.dMsg[i].contains("bytes; consider `view") { ref hints.push(a.dMsg[i]); }
+        i += 1;
+    }
+    if hints.len() != 1 || !hints[0].startsWith("parameter r copies") { ref tt.errorf("copy hints {hints}, want only readOnly's parameter r"); }
+}
+
 // One failure gives one error: a call or name that failed to check leaves
 // its value void, and neither the expressions built on it nor the lambdas
 // passed to it report errors of their own.
