@@ -701,6 +701,24 @@ Diagnostics are published in position order.
 - Hover and navigation inside std files opened from a definition are not
   supported; they show no diagnostics.
 
+## bic transpile
+
+```sh
+bic transpile [flags] [dir]             # transpile a C++ project (default: .) to <dir>/bismuth_out
+bic cpp2bi -o out/ .                    # alias for bic transpile
+bic transpile --file Foo.cpp -o foo.bi  # transpile a single C++ source/header file
+```
+
+`bic transpile` converts a C++17/20 project into idiomatic, optimized Bismuth modules with zero external compiler dependencies:
+
+- Pairs matching `.h`/`.hpp` headers and `.cpp`/`.cc` sources into Bismuth modules (attaching out-of-line `Class::Method` bodies, inheriting parameter defaults and doc comments, and translating `#include` dependencies into `import` statements).
+- Converts `CMakeLists.txt` into `BiMakeLists.txt` and generates `all.bi` for library modules.
+- Maps C++ primitives, STL containers (`std::vector` -> `List`, `std::unordered_map` -> `Map`, `std::optional` -> `T?`, `std::variant` -> tagged `enum`, `std::shared_ptr` -> `Shared<T>?`), `nlohmann::json`, and GLM math types/functions to native Bismuth equivalents.
+- Applies Bismuth optimization passes (`let` vs `var`, `view self` vs `ref self`, `for i in a..b`, `for x in xs`, `List<T>.withCapacity(n)`, string interpolation, implicit returns, boilerplate elimination) unless `--no-opt` is set.
+- Formats output with `bic fmt` (unless `--no-fmt`), runs an iterative in-process `bic check` auto-fix pass for missing `ref`, `var`, imports, casts, and unhandled results (unless `--no-check`), and writes `MIGRATION_REPORT.md` (unless `--no-report`).
+
+Flags: `-o/--out DIR`, `--pkg PREFIX`, `--strip-prefix PREFIX` (default `src`, `include`), `--exclude DIR`, `--file FILE`, `--no-opt`, `--no-fmt`, `--no-check`, `--max-fix-passes N`, `--report PATH`, `--no-report`, `-v/--verbose`.
+
 ## Editors
 
 See [`editors/`](../editors): a VS Code extension with a TextMate grammar,

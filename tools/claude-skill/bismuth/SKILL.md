@@ -56,6 +56,7 @@ bic ir main.bi                 # print the optimized IR
 bic fmt -w .                   # format every .bi file under . (-l lists, --check fails CI)
 bic ts -o api.d.ts api.bi      # TypeScript declarations for types marked @ts
 bic bindgen lib.h -o lib.bi    # Bismuth declarations for a C header
+bic transpile . -o out/        # transpile a C++ project to optimized Bismuth (alias: cpp2bi)
 bic shader -o out game.bi      # compile @vertex/@fragment/@compute stages to SPIR-V, MSL, HLSL
 bic lsp                        # language server on stdio (also the bils binary)
 bic version                    # this bic and the installed one
