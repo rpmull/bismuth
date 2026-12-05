@@ -190,15 +190,18 @@ fn heapOsNoHuge(*u8 p, int n) unsafe {
 }
 
 // heapOsDiscard gives the pages of n bytes at p back to the system but
-// keeps them mapped: they read as zero (Linux) or as before (macOS, which
-// reclaims them under pressure) when next touched.
-fn heapOsDiscard(*u8 p, int n) unsafe { heapMadvise(p, n, 4); } // MADV_DONTNEED
+// keeps them mapped: they read as zero (Linux), or as before or zero (macOS)
+// when next touched.
+fn heapOsDiscard(*u8 p, int n) unsafe { heapMadvise(p, n, i32(MADV_GIVE_BACK)); }
 
 // heapOsDecommit gives the pages of n bytes at p back to the system, as
-// heapOsDiscard does; heapOsCommit, before they are used again, has
-// nothing to do here (Windows commits them again).
-fn heapOsDecommit(*u8 p, int n) unsafe { heapMadvise(p, n, 4); }
-fn heapOsCommit(*u8 p, int n) : bool { true }
+// heapOsDiscard does; heapOsCommit, before they are used again, counts
+// them in the footprint again on macOS and has nothing to do on Linux.
+fn heapOsDecommit(*u8 p, int n) unsafe { heapMadvise(p, n, i32(MADV_GIVE_BACK)); }
+fn heapOsCommit(*u8 p, int n) : bool unsafe {
+    if MADV_TAKE_BACK != 0 { heapMadvise(p, n, i32(MADV_TAKE_BACK)); }
+    true
+}
 
 // heapOsPageSize is the size of the system's pages, what heapOsDecommit
 // gives back one of at least (4 KiB; 16 KiB on Apple silicon).

@@ -50,7 +50,7 @@ fn ctxFiberInit(*Fiber f) unsafe { f[0].ctx = calloc(1, RT_JMPBUF); }
 // ctxFiberCool gives an idle fiber's stack pages back to the OS, keeping
 // the address range; the fiber starts afresh when next used.
 fn ctxFiberCool(*Fiber f) unsafe {
-    if !mem.isNull(f[0].stack) { madvise(f[0].stack, RT_STACK, 4); } // MADV_DONTNEED
+    if !mem.isNull(f[0].stack) { madvise(f[0].stack, RT_STACK, i32(MADV_GIVE_BACK)); }
     if f[0].started != 0 {
         core.atomicAdd(mem.addr(sched()[0].nwarm), -1);
         stackCooled(f);
@@ -93,7 +93,7 @@ fn ctxFiberTrim(*Fiber f) unsafe {
     // above the guard page (if any); the bottom of an unguarded stack reads
     // as zero again, as its overflow check expects (ctxCheck)
     let from = f[0].guarded != 0 ? RT_GUARD : 0;
-    if below > 0 && cut > from { madvise(mem.offset(base, from), cut - from, 4); } // MADV_DONTNEED
+    if below > 0 && cut > from { madvise(mem.offset(base, from), cut - from, i32(MADV_GIVE_BACK)); }
     let depth = deepest < 0 ? 0 : RT_STACK - deepest * pg;
     fiberMeasured(f, (resident - below) * pg, depth, below * pg);
 }

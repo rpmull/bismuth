@@ -2196,8 +2196,9 @@ system. It does nothing in a program that never allocated through
 `BismuthAllocator`. A page given back stays
 committed for 100 to 200 ms, so a page freed and soon taken again costs
 no system call or page faults; then it goes back to the system
-(`madvise(MADV_DONTNEED)`, Windows' `MEM_DECOMMIT`, committed again when
-next used). That reserve is for threads at work, and they share it: a
+(`madvise(MADV_DONTNEED)` on Linux, `MADV_FREE_REUSABLE` on macOS, where
+`MADV_DONTNEED` leaves pages in the footprint, Windows' `MEM_DECOMMIT`;
+committed again when next used, `MADV_FREE_REUSE` on macOS). That reserve is for threads at work, and they share it: a
 heap keeps at most 4 MiB of such pages while its thread is the only one
 running, and a share of 8 MiB, at least 1 MiB, while several are (a
 `parallel for` on eight cores keeps 1 MiB per thread, 8 MiB in all, not
@@ -2254,7 +2255,7 @@ deep (a TLS handshake, a big frame) would hold those pages for good. The
 scheduler's monitor looks every half second for fibers that have stayed
 pooled, or parked on the same wait, through two of its looks, and gives
 back their stack pages below where each stopped, less 16 KiB
-(`madvise(MADV_DONTNEED)` on Linux and macOS; on Windows
+(`madvise(MADV_DONTNEED)` on Linux, `MADV_FREE_REUSABLE` on macOS; on Windows
 `DiscardVirtualMemory`, which leaves the guard page and the commit as
 they are, so the working set drops there but private bytes do not).
 `stackBytesTrimmed` counts the pages that were resident when given back. Nothing below that point is in use while the fiber is
