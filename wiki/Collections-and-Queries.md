@@ -251,6 +251,11 @@ average 36.6, best kim
 even squares [4, 16, 36, 64, 100]
 ```
 
+A `List` or `Slice` starts a query with `where` too, without `query()`:
+`players.where(p => p.team == "red").firstOrDefault(nobody)`.
+`firstOrDefault` takes the value to return when nothing matches, since
+Bismuth has no `default(T)`; `firstOrNull` is the `T?` form.
+
 [`samples/queries.bi`](../samples/queries.bi) adds `join`, `toLookup`,
 `scan` and collecting into a `SortedSet`.
 
@@ -260,7 +265,7 @@ even squares [4, 16, 36, 64, 100]
 |---|---|
 | Lazy, streaming | `where` `select` `indexed` `selectMany` `flatten` `take` `skip` `takeWhile` `skipWhile` `distinct` `distinctBy` `concat` `zip` `scan` `chunk(n)` |
 | Lazy, buffered on first pull | `orderBy` `orderByDescending` `thenBy` `thenByDescending` (stable) `order` `orderWith(less)` `reverse` `groupBy` `join(inner, outerKey, innerKey, result)` |
-| Single elements | `first` `last` `single` `elementAt` (panic if missing), and `...OrNull` forms returning `T?`; `first`/`last`/`single` also take a predicate |
+| Single elements | `first` `last` `single` `elementAt` (panic if missing), and `...OrNull` forms returning `T?`; `first`/`last`/`single` also take a predicate; `firstOrDefault(fallback)` / `firstOrDefault(pred, fallback)` return `T` |
 | Aggregates | `count` `count(pred)` `any` `any(pred)` `all` `contains` `sequenceEqual` `sum` `sum(f)` `min` `max` `minBy` `maxBy` (`T?`, null when empty) `average` `average(f)` (`f64?`) `aggregate(seed, f)` `aggregate(f)` `joinStr(sep)` `each(f)` |
 | Collecting | `toList` `toSet` `toSortedSet` `toMap(key)` `toMap(key, value)` `toLookup(key)` (a `MultiMap`) |
 

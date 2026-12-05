@@ -479,7 +479,10 @@ fn sumOf(Slice<int> s) : int { s.sum() }
   `clear`; `for k, v in m`.
 - `std.collections`: `Set` `Deque` `Queue` `Stack` `PriorityQueue`
   `LinkedList` `SortedMap` `SortedSet` `BitSet` `Counter` `MultiMap`.
-  `std.linq` adds lazy queries: `xs.query().where(...).select(...).toList()`.
+  `std.linq` adds lazy queries: `xs.query().where(...).select(...).toList()`;
+  on a `List` or `Slice`, `xs.where(...)` starts one too, and
+  `firstOrDefault(fallback)` / `firstOrDefault(pred, fallback)` give `T`
+  (no `default(T)`: pass the fallback; `firstOrNull` gives `T?`).
 
 ## Memory
 
