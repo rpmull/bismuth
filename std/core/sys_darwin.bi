@@ -26,3 +26,7 @@ fn rawUnlock(*u8 m) unsafe { core.atomicStore(mem.cast<int>(m), 0); }
 // BismuthAllocator maps memory with these flags
 const MAP_PRIVATE_ANON = 4098;  // MAP_PRIVATE | MAP_ANONYMOUS
 const MADV_NOHUGEPAGE = 0;      // macOS has no transparent huge pages
+// pages given back: MADV_FREE_REUSABLE, as MADV_DONTNEED leaves them in the footprint
+// (compressed, never freed: issue 744); MADV_FREE_REUSE counts them again before reuse
+const MADV_GIVE_BACK = 7;
+const MADV_TAKE_BACK = 8;

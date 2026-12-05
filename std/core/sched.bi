@@ -1036,7 +1036,7 @@ fn fnCode(fn(*u8) run) : int unsafe {
 // stack pages of fibers that have stayed parked or pooled through
 // RT_TRIM_AGE of its looks and have not been trimmed since they last ran,
 // below where each switched out (less RT_TRIM_MARGIN): ctxFiberTrim,
-// madvise(MADV_DONTNEED) on Linux and macOS, DiscardVirtualMemory on
+// madvise (MADV_GIVE_BACK) on Linux and macOS, DiscardVirtualMemory on
 // Windows (guard page and commit left as they are). A fiber that parks and
 // wakes often, or a pool in use, is not touched: they would fault the
 // pages back.

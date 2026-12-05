@@ -38,3 +38,6 @@ fn rawUnlock(*u8 m) unsafe { pthread_mutex_unlock(m); }
 const MAP_PRIVATE_ANON = 34;    // MAP_PRIVATE | MAP_ANONYMOUS
 // the allocator's segments ask for no transparent huge pages (issue 687)
 const MADV_NOHUGEPAGE = 15;
+// pages given back: MADV_DONTNEED; nothing to do to take them again
+const MADV_GIVE_BACK = 4;
+const MADV_TAKE_BACK = 0;
