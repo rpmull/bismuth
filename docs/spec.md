@@ -208,7 +208,7 @@ let preview = healed(player, 10);     // player unchanged
 | `ref T x` | Mutable reference | `f(ref x)` |
 | `view T x` | Read-only reference, no copy (for large structs) | `f(x)` |
 
-Copies are explicit in cost: the compiler warns when a copy parameter is larger than 64 bytes and suggests `view`.
+Copies are explicit in cost: the compiler warns when a copy parameter is larger than 64 bytes and the body only reads it, and suggests `view`. A parameter the body changes (assigns to it or a part of it, passes it by `ref`, calls a `ref` method on it) or hands on whole (returns it, stores it in a field or a collection, binds it to a local, passes it by copy) needs its own copy, so it gets no warning.
 
 A `Shared<T>` handle passes as a `view T` (or as a `view` of a struct `T` extends): the callee reads the object the handle holds, with no copy, so `describe(player)` works whether `player` is a `Player` or a `Shared<Player>`. A `ref T` or copy `T` parameter still needs a `T` place or value.
 
