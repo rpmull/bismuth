@@ -661,31 +661,52 @@ The compiler keeps some package-level tables; `compiler.ResetState` clears
 them before each analysis so a long-running server neither grows nor mixes
 up analyses, and the server runs one analysis at a time.
 
-An edit does not check the whole program again. Each open document has a
-base: the modules its program imports that are not being edited (an
-engine's SDK, the standard library, project files nobody changed), loaded,
-checked, indexed and lowered once from a main file that only imports them
+An edit does not check the whole program again. A program's analysis
+continues a base: the modules it imports that are not being edited (an
+engine's SDK, the standard library, project files nobody changed), loaded
+and checked once from a main file that only imports them
 (`eanalysis.analyzeBase`). An analysis continues a copy of the base
 (`eanalysis.analyzeOn`): it loads, checks, indexes and lowers the edited
 file and the modules that import an edited file, runs the checks that need
 every body (lambdas kept by detached tasks, state shared with tasks, changes
 through `ref` parameters, the copy advice) over the whole program, and
-lowers only the bodies the base did not. The base's modules don't import
-the edited file, so they check the same with it as without it, and the
-diagnostics are those of analyzing the whole program. Where that could
-fail, the whole program is analyzed instead: the program adds methods to a
-type of the base (an `impl` of an imported type), no longer imports a
-module of the base, or the base has an error.
+lowers only its own bodies. The base's modules don't import the edited file,
+so they check the same with it as without it, and the diagnostics are those
+of analyzing the whole program. Where that could fail, the whole program is
+analyzed instead: the program adds methods to a type of the base (an `impl`
+of an imported type), no longer imports a module of the base, or the base
+has an error.
+
+Diagnostics need only the base's check. Indexing the base's files (for
+references and hover links into them) and lowering its bodies (for the few
+errors lowering reports, such as copying a drop-only type) take longer than
+checking them, so a background task does both after the base is built
+(`eanalysis.completeBase`); lowering errors it finds are published then. A
+base is shared: it is kept by the target, include folders and modules it
+holds, and every document whose program wants those modules uses it (the
+scripts of a game that all import its engine share one), as does a program
+that imports more (it checks the rest itself). The most recently used base
+keeps a copy made in the background, so the next analysis on it doesn't wait
+for one.
 
 A file edited in the editor never stays in a base: its first edit builds the
 bases of the programs that import it again, without it. Before each use a
 base compares its files with the open documents and the disk, and is built
 again when one changed; a file created or deleted, or a changed file other
 than a `.bi` (a C header, a `core.includeStr` file), reported by
-`workspace/didChangeWatchedFiles`, drops every base. The server keeps the
-bases of the four documents analyzed last. `--log` names each base built and
-each analysis on one, with its time: for a script importing the Cobalt
-engine (324 modules), an edit is analyzed in about 0.5 s instead of 8 s.
+`workspace/didChangeWatchedFiles`, drops every base. The server keeps four
+bases, the least recently used dropped first, and drops one no open
+document uses.
+
+An edit, opening or closing a document republishes only the documents whose
+program loads that file (by the modules their last analysis loaded), the
+edited one first; the others keep their analyses. The server takes requests
+and edits between publishing one document and the next, so a hover waits
+for at most one analysis. `--log` names each base built and each analysis,
+with the time of each step: for a script importing the Cobalt engine (319
+modules) the first diagnostics take about 4 s instead of 9 s, an edit is
+analyzed in about 0.3 s, and five open scripts share one base instead of
+building one each.
 Diagnostics are published in position order.
 
 ### Limits
