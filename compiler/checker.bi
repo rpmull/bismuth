@@ -313,6 +313,13 @@ struct Checker {
     List<int> cwNode;
     List<int> cwFn;
     List<str> cwMsg;
+    // by-value parameters (keyed by their declaration node, which a
+    // generic's instances share) that the body changes or hands on whole:
+    // view would not compile or would copy anyway, so no copy advice
+    util.IntMap cwOwned;
+    // set while an argument is checked for a view parameter: its coerce
+    // reads the value and hands nothing on
+    bool cwViewArg;
     // what each function may change through its ref parameters (#218,
     // #224): rwFi, rwParam (-1 for self) and rwNode (the place changed,
     // reached through the parameter) per change, rwCall and
@@ -469,7 +476,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         envNames: List<List<str>>(), envTypes: List<List<int>>(),
         methodIdx: util.StrMap.new(), methodImpls: List<List<int>>(), methodFns: List<List<int>>(), headIdx: util.StrMap.new(), headNames: List<List<str>>(),
         declMod: util.IntMap.new(), fnImpl: util.IntMap.new(), implExtra: util.IntMap.new(), implExtraNames: List<List<str>>(),
-        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), defaulting: List<int>(), dropping: List<int>(), checkingFi: -1, quietFis: util.IntMap.new(), tyDepth: util.IntMap.new(), tySize: util.IntMap.new(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
+        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), defaulting: List<int>(), dropping: List<int>(), checkingFi: -1, quietFis: util.IntMap.new(), tyDepth: util.IntMap.new(), tySize: util.IntMap.new(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(), cwOwned: util.IntMap.new(), cwViewArg: false,
         rwFi: List<int>(), rwParam: List<int>(), rwNode: List<int>(), rwCall: List<int>(), rwSlot: List<int>(), pvCall: List<int>(), pvSlot: List<int>(), pvPath: List<str>(), pvMsg: List<str>(), pvBase: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
         tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), escCalls: List<int>(), escCallee: List<int>(), escCtx: List<int>(), escFi: List<int>(), iterating: List<int>(), slices: List<int>(), links: List<str>(),
@@ -3082,10 +3089,13 @@ impl Checker {
         // a function used as a value or spawned keeps its parameter modes: no advice
         var i = 0;
         while i < self.cwNode.len() {
-            if self.scPaths[self.universe].get("cexpr:fnval{self.cwFn[i]}") < 0 { ref self.diag(self.cwNode[i], self.cwMsg[i], true); }
+            // nor for one the body changes, passes by ref or hands on whole
+            if self.scPaths[self.universe].get("cexpr:fnval{self.cwFn[i]}") < 0 && self.cwOwned.get(self.cwNode[i]) < 0 { ref self.diag(self.cwNode[i], self.cwMsg[i], true); }
             i += 1;
         }
         ref self.cwNode.clear();
+        ref self.cwFn.clear();
+        ref self.cwMsg.clear();
     }
 
     fn hasMethods(view self, int sd) : bool {

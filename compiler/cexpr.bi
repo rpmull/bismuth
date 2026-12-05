@@ -503,6 +503,9 @@ fn assignable(ref checker.Checker c, int from, int to) : bool {
 // coerce converts e (already checked) to want, recording the conversion.
 // allowRes permits wrapping into a Result (return positions).
 fn coerce(ref checker.Checker c, int e, int want, bool allowRes) : bool {
+    // a value taken where a T is wanted (returned, stored, passed by
+    // value) is handed on: a parameter named whole needs its own copy
+    cstmt.noteOwnedUse(ref c, e);
     let t = c.nT[e];
     if want < 0 || t < 0 || t == want || t == types.K_NEVER || (want == types.K_VOID && t == types.K_VOID) { return true; }
     if want == types.K_VOID {

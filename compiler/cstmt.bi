@@ -379,6 +379,7 @@ fn checkLet(ref checker.Checker c, int v) {
         cexpr.coerce(ref c, x, want, false);
         t = want;
     } else {
+        noteOwnedUse(ref c, x);
         t = defaultType(ref c, x, t);
     }
     // an initializer that failed to check is void too: one error
@@ -586,6 +587,26 @@ fn arithWant(ref checker.Checker c, int lt, int op) : int {
 }
 
 // rootSym finds the variable at the root of a place expression (-1 for none).
+// noteOwnedParam notes that the body needs its own copy of local s0 when
+// s0 is a by-value parameter: it changes it (or a part of it), passes it
+// by ref, or hands the whole value on. The parameter then gets no
+// "consider `view`" advice (checker.finishChecks).
+fn noteOwnedParam(ref checker.Checker c, int s0) {
+    var s = s0;
+    while s >= 0 && c.syNarrowOf[s] >= 0 { s = c.syNarrowOf[s]; }
+    if s < 0 || c.syKind[s] != checker.S_VAR || !c.syIsParam[s] || c.syIsSelf[s] || c.syMode[s] != ast.M_VALUE { return; }
+    if c.syPos[s] >= 0 { ref c.cwOwned.put(c.syPos[s], 1); }
+}
+
+// noteOwnedUse is noteOwnedParam for expression e when it names a local
+// whole (x, (x)): the value is moved or copied into the place it goes.
+fn noteOwnedUse(ref checker.Checker c, int e) {
+    if e < 0 || c.cwViewArg { return; }
+    let x = cnarrow.unparen(c, e);
+    if x < 0 || c.tr.kind[x] != ast.N_NAME { return; }
+    noteOwnedParam(ref c, c.nSym[x]);
+}
+
 fn rootSym(view checker.Checker c, int e) : int {
     if e < 0 { return -1; }
     let k = c.tr.kind[e];
@@ -1625,6 +1646,7 @@ fn checkMutablePlace(ref checker.Checker c, int e, int p, str what) {
         ref c.errf(p, "cannot {what} {c.syName[s]}: match and loop bindings are read-only (use `for x in ref xs`)");
         return;
     }
+    noteOwnedParam(ref c, s);
     if !c.syMutable[s] {
         if c.syIsSelf[s] {
             ref c.errf(p, "cannot {what} self: the method takes `{types.modePrefix(c.syMode[s])}self`; declare it `ref self`");
