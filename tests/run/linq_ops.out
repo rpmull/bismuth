@@ -1,6 +1,7 @@
 where [5, 8, 9, 8]
 select [50, 30, 80, 10, 90, 20, 80, 30] to str ["<5>", "<3>"]
 where+select [25, 9, 1, 81, 9]
+where on List [5, 8, 9, 8] on Slice [3, 1] [10, 16, 16]
 indexed [(2, 8), (4, 9), (6, 8)]
 selectMany [1, 2, 2, 3, 3, 3, 4, 4, 4, 4]
 selectMany chars ['t', 'h', 'e', 'q', 'u', 'i', 'c', 'k']
@@ -35,6 +36,9 @@ join ["ann#2", "bob#1", "bob#3"]
 join+group ["ann=20.0", "bob=10.75"]
 join empty 0
 first 5 8 firstOrNull null null 1
+firstOrDefault 5 -1 8 -1 brown none
+firstOrDefault on List 5 -1 8 -1 on Slice 1 -1
+where+firstOrDefault 8 -1 quick
 last 3 3 lastOrNull null null
 single 9 4 singleOrNull null 9 null null
 elementAt 9 elementAtOrNull null null

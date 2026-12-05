@@ -220,6 +220,10 @@ the iterators `range`, `iterDesc` and `iterBack` have `query()` too), and
 starts queries from `linq.range(start, count)`, `linq.rangeStep(start,
 end, step)`, `linq.repeat(x, n)`, `linq.empty<T>()`, `linq.from(slice)`
 and `linq.fromIter<T, I>(it)` (any struct with `next(ref self) : T?`).
+`List` and `Slice` also get `where(pred)`, which is `query().where(pred)`,
+and `firstOrDefault(fallback)` and `firstOrDefault(pred, fallback)`, so
+C#-style `xs.where(p => p.age >= 18).firstOrDefault(nobody)` needs no
+`query()`.
 
 ```bismuth
 import std.linq;
@@ -255,7 +259,7 @@ not changed, and what a query holds is dropped with it.
 |---|---|
 | Lazy, streaming | `where` `select` `indexed` (`(i, x)` pairs) `selectMany` (lambda returns a List) `flatten` (a query of Lists) `take` `skip` `takeWhile` `skipWhile` `distinct` `distinctBy` (keep a Set of what was seen) `concat` `zip` (pairs, or `zip(other, (a, b) => ...)`) `scan` `chunk(n)` |
 | Lazy, buffered on the first pull | `orderBy` `orderByDescending` `thenBy` `thenByDescending` (stable merge sort; `thenBy` exists only on an ordered query) `order` `orderWith(less)` `reverse` `groupBy` (yields `Grouping { key, items }` in order of first appearance) `join(inner, outerKey, innerKey, result)` (inner equi-join; inner read into a Map) |
-| Elements | `first` `last` `single` `elementAt` (panic when missing) and `firstOrNull` `lastOrNull` `singleOrNull` `elementAtOrNull`; `first`, `last`, `single` and their `OrNull` forms also take a predicate |
+| Elements | `first` `last` `single` `elementAt` (panic when missing) and `firstOrNull` `lastOrNull` `singleOrNull` `elementAtOrNull`; `first`, `last`, `single` and their `OrNull` forms also take a predicate; `firstOrDefault(fallback)` and `firstOrDefault(pred, fallback)` return `T`, the fallback when nothing matches (there is no `default(T)`) |
 | Aggregates | `count` `count(pred)` `any` `any(pred)` `all` `contains` `sequenceEqual` `sum` `sum(f)` (from `T(0)`: numbers, vectors) `min` `max` `minBy` `maxBy` (`T?`, null when empty) `average` `average(f)` (`f64?`) `aggregate(seed, f)` `aggregate(f)` `joinStr(sep)` `each(f)` |
 | Collecting | `toList` `toSet` `toSortedSet` `toMap(key)` `toMap(key, value)` (later keys win) `toLookup(key)` (a `MultiMap`) |
 

@@ -21,6 +21,7 @@ fn main() {
     print("where {xs.query().where(x => x > 3).toList()}");
     print("select {xs.query().select(x => x * 10).toList()} to str {xs.query().select(x => "<{x}>").take(2).toList()}");
     print("where+select {xs.query().where(x => x % 2 == 1).select(x => x * x).toList()}");
+    print("where on List {xs.where(x => x > 3).toList()} on Slice {xs.asSlice().sub(0, 4).where(x => x < 5).toList()} {xs.where(x => x > 3).where(x => x < 9).select(x => x * 2).toList()}");
     print("indexed {xs.query().indexed().where(p => p.1 > 7).toList()}");
     print("selectMany {linq.range(1, 4).selectMany(n => linq.repeat(n, n).toList()).toList()}");
     let words = "the quick brown fox".split(" ");
@@ -104,6 +105,9 @@ fn main() {
 
     // ---- element operators
     print("first {xs.query().first()} {xs.query().first(x => x > 5)} firstOrNull {none.query().firstOrNull()} {xs.query().firstOrNull(x => x > 50)} {xs.query().firstOrNull(x => x < 3)}");
+    print("firstOrDefault {xs.query().firstOrDefault(-1)} {none.query().firstOrDefault(-1)} {xs.query().firstOrDefault(x => x > 5, -1)} {xs.query().firstOrDefault(x => x > 50, -1)} {words.query().firstOrDefault(w => w.startsWith("b"), "none")} {words.query().firstOrDefault(w => w.startsWith("z"), "none")}");
+    print("firstOrDefault on List {xs.firstOrDefault(-1)} {none.firstOrDefault(-1)} {xs.firstOrDefault(x => x > 5, -1)} {none.firstOrDefault(x => x > 5, -1)} on Slice {xs.asSlice().firstOrDefault(x => x < 3, -1)} {none.asSlice().firstOrDefault(-1)}");
+    print("where+firstOrDefault {xs.where(x => x % 2 == 0).firstOrDefault(-1)} {xs.where(x => x > 9).firstOrDefault(-1)} {words.where(w => w.len() == 5).firstOrDefault("none")}");
     print("last {xs.query().last()} {xs.query().last(x => x < 5)} lastOrNull {none.query().lastOrNull()} {xs.query().lastOrNull(x => x > 50)}");
     print("single {xs.query().single(x => x == 9)} {linq.repeat(4, 1).single()} singleOrNull {xs.query().singleOrNull(x => x == 8)} {xs.query().singleOrNull(x => x == 9)} {none.query().singleOrNull()} {xs.query().singleOrNull()}");
     print("elementAt {xs.query().elementAt(4)} elementAtOrNull {xs.query().elementAtOrNull(8)} {xs.query().elementAtOrNull(-1)}");

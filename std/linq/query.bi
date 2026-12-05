@@ -72,10 +72,20 @@ fn fromIter<T, I>(I it) : Query<Pull<I, T>, T> { Query<Pull<I, T>, T> { it: Pull
 
 impl<T> Slice<T> {
     fn query(view self) : Query<SliceIter<T>, T> { Query<SliceIter<T>, T> { it: SliceIter<T> { s: self, i: 0 } } }
+
+    // where, firstOrDefault: query().where(pred) and
+    // query().firstOrDefault(...) without the query(), as in C#.
+    fn where(view self, fn(view T) : bool pred) : Query<Where<SliceIter<T>, T>, T> { self.query().where(pred) }
+    fn firstOrDefault(view self, T fallback) : T { self.query().firstOrDefault(fallback) }
+    fn firstOrDefault(view self, fn(view T) : bool pred, T fallback) : T { self.query().firstOrDefault(pred, fallback) }
 }
 
 impl<T> List<T> {
     fn query(view self) : Query<SliceIter<T>, T> { Query<SliceIter<T>, T> { it: SliceIter<T> { s: self.asSlice(), i: 0 } } }
+
+    fn where(view self, fn(view T) : bool pred) : Query<Where<SliceIter<T>, T>, T> { self.query().where(pred) }
+    fn firstOrDefault(view self, T fallback) : T { self.query().firstOrDefault(fallback) }
+    fn firstOrDefault(view self, fn(view T) : bool pred, T fallback) : T { self.query().firstOrDefault(pred, fallback) }
 }
 
 // A Map query yields (key, value) pairs in table order.
@@ -483,6 +493,12 @@ impl<I, T> Query<I, T> {
         });
         r
     }
+
+    // firstOrDefault is the first element, or fallback when there is none
+    // (C#'s FirstOrDefault(defaultValue): Bismuth has no default(T)).
+    fn firstOrDefault(self, T fallback) : T { self.firstOrNull() ?? fallback }
+
+    fn firstOrDefault(self, fn(view T) : bool pred, T fallback) : T { self.firstOrNull(pred) ?? fallback }
 
     // last is the last element; it panics when there is none.
     fn last(self) : T {
