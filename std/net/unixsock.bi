@@ -48,16 +48,13 @@ async fn unixConnect(str path, Duration timeout = 10.s) : Stream ! NetError unsa
             c_close(fd);
             return NetError.Refused(path);
         }
-        match waitFd(fd, true, timeout.nanos) {
-            Ok(v) => {},
+        let soErr = match waitConnected(fd, timeout.nanos > 0 ? core.nowNanos() + timeout.nanos : 0) {
+            Ok(v) => v,
             Err(err) => {
                 c_close(fd);
                 return err;
             },
-        }
-        var i32 soErr = 0;
-        var u32 n = 4;
-        c_getsockopt(fd, SOL_SOCKET, SO_ERROR, mem.cast<u8>(mem.addr(soErr)), mem.addr(n));
+        };
         if soErr != 0 {
             c_close(fd);
             return NetError.Refused(path);
