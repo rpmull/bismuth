@@ -73,6 +73,11 @@ fn sgScan(@localIndex i32 li, @groupId ivec3 gid, MutSlice<i32> out, MutSlice<i3
     }
 }
 
+// halfMix rounds each f16 operation as the CPU does: drivers may
+// reassociate it into one rounding (ANV does) unless it is @precise.
+@precise
+fn halfMix(f16 h) : f16 { h * f16(1.5) + f16(0.25) - h.max(f16(1.0)) }
+
 // smallTypes works with 8- and 16-bit integers and f16 in storage
 // buffers and as values, and with packed int8 dot products.
 @compute(16)
@@ -94,7 +99,7 @@ fn smallTypes(@globalId ivec3 id, Slice<u32> words, Slice<u8> bytes, Slice<i8> s
     sh[2 * i] = u16(bytes[4 * i]) * 257u16 + u16(i);
     sh[2 * i + 1] = (u16(bytes[4 * i + 1]) << 4u16) ^ u16(sbytes[4 * i + 2] & 15i8);
     let h = halves[i];
-    hout[i] = h * f16(1.5) + f16(0.25) - h.max(f16(1.0));
+    hout[i] = halfMix(h);
     fo[i] = h.toF32() * 2.0 + f32(i32(sbytes[4 * i + 3]));
     let p = packHalf2x16(vec2(h.toF32(), -0.5 * h.toF32()));
     pk[i] = p ^ packHalf2x16(unpackHalf2x16(p));
