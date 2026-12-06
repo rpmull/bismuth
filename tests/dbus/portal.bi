@@ -1,5 +1,6 @@
 // examples/screencast against a stand-in for xdg-desktop-portal: a
-// private dbus-daemon (configured in $BI_DBUS_DIR), a connection here
+// private dbus-daemon (configured in $BI_DBUS_DIR, listening on an abstract
+// socket: no path to outgrow sun_path), a connection here
 // that owns org.freedesktop.portal.Desktop and answers the ScreenCast
 // calls as the portal does (requests answered by Response signals, a
 // pipe for OpenPipeWireRemote), and the example run with $BI_BIC
@@ -20,7 +21,7 @@ const CONFIG = r"<!DOCTYPE busconfig PUBLIC `-//freedesktop//DTD D-Bus Bus Confi
  `http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd`>
 <busconfig>
   <type>session</type>
-  <listen>unix:path=DIR/portal-bus</listen>
+  <listen>unix:abstract=bismuth-portal-test-PID</listen>
   <auth>EXTERNAL</auth>
   <policy context=`default`>
     <allow send_destination=`*` eavesdrop=`true`/>
@@ -102,7 +103,7 @@ fn main() {
     let bic = os.env("BI_BIC") ?? "bic";
     let example = os.env("BI_EXAMPLE") ?? "../../examples/screencast/main.bi";
     if fs.makeDir(dir).isErr() && !fs.exists(dir) { panic("cannot make {dir}"); }
-    fs.write("{dir}/portal.conf", CONFIG.replace("`", "\"").replace("DIR", dir)).expect("config");
+    fs.write("{dir}/portal.conf", CONFIG.replace("`", "\"").replace("PID", "{os.pid()}")).expect("config");
     let started = process.start(["dbus-daemon", "--nofork", "--print-address=1", "--config-file={dir}/portal.conf"], { stdout: .pipe, stderr: .discard });
     let daemon = match started {
         Ok(c) => c,
