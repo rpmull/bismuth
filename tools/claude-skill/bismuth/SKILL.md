@@ -726,8 +726,8 @@ fn main() {
   and length multiples of `dev.hostImport().alignment`, kept mapped and
   unchanged until `destroyBuffer` returns, read-only to shaders unless
   `writable: true`. RADV imports only anonymous writable memory, not file
-  mappings (`GfxError.Failed`: read the file into anonymous memory and
-  import that). `hostImport().span(offset, size)` is the aligned range
+  mappings, and Intel's driver no read-only pages (`GfxError.Failed`: read
+  the file into anonymous memory and import that). `hostImport().span(offset, size)` is the aligned range
   around unaligned bytes; `BindingsDesc.storageOffsets`/`storageSizes`
   bind part of a storage buffer (limits: `dev.storageLimits()`).
 

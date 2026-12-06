@@ -116,6 +116,12 @@ fn main() {
         if daemon.readStdout(ref out).expect("daemon output") == 0 { break; }
     }
     let addr = unsafe { core.strFromBytes(mem.cast<u8>(out.asSlice().data()), out.len) }.trim();
+    if addr == "" {
+        // it exits so when the socket path passes 107 bytes
+        print("dbus-daemon printed no address (listening on {dir}/portal-bus)");
+        daemon.wait().expect("wait");
+        return;
+    }
 
     let p = (await dbus.connect(addr)).expect("connect");
     print("portal name: {(await p.requestName("org.freedesktop.portal.Desktop", u32(dbus.NAME_DO_NOT_QUEUE))).expect("name")}");

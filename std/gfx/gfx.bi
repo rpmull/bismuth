@@ -1425,8 +1425,8 @@ impl Device {
     // finished with it. Unavailable where the device cannot import at all
     // (hostImport().supported is false); Failed when the driver refuses this
     // memory: RADV imports only anonymous memory the process may write, not
-    // a file mapping or read-only pages (docs/graphics.md, Buffers over host
-    // memory).
+    // a file mapping or read-only pages, and Intel's driver no read-only
+    // pages (docs/graphics.md, Buffers over host memory).
     fn importBuffer(view self, ImportDesc d) : Buffer ! GfxError unsafe {
         let s = self.p;
         let hi = sysHostImport(s);

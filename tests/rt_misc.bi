@@ -4,6 +4,7 @@
 // capture and input on Xvfb.
 
 import std.os;
+import std.io.fs;
 import rt;
 import rt_bin;
 
@@ -594,9 +595,14 @@ fn testDbus(ref rt.Ctx c, ref rt.T t) {
         let maybe = rt.sub(ref c, t, name);
         if maybe == null { continue; }
         var s = maybe;
-        let dir = rt.tempDir(ref c);
+        // the bus's socket path holds at most 107 bytes, which a runner's
+        // long TMPDIR passes: a short directory of its own
+        let dir = "/tmp/bidbus-{os.pid()}-{name}";
+        rt.removeAll(dir);
+        fs.makeDir(dir).expect("making the bus's directory");
         let List<str> env = ["BI_DBUS_DIR={dir}", "BI_BIC={c.bic}", "BI_EXAMPLE={c.root}/examples/screencast/main.bi"];
         let r = rt.bicRun(c, "{c.tests}/dbus", [], "{name}.bi", [], env);
+        rt.removeAll(dir);
         if !r.ok() {
             ref s.fatal("{name}.bi: {r.status()}\n{r.out}");
         } else if r.out.startsWith("skip: ") {
