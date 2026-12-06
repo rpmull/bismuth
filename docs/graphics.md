@@ -851,7 +851,11 @@ from the heap. It refuses a file mapping, read-only or not, shared or
 private, and anonymous memory made read-only (the kernel's `userptr`
 takes anonymous pages only), and it has no
 `VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT`.
-lavapipe imports all of them, file mappings included. So to give a GPU a
+ANV (Mesa's Intel driver) imports a file mapping the process may write
+(`MAP_PRIVATE` with `PROT_READ | PROT_WRITE`), but its first submit over
+read-only pages loses the device, so on Linux `importBuffer` refuses
+memory the process may not write on an Intel device with
+`GfxError.Failed`. lavapipe imports all of them, file mappings included. So to give a GPU a
 file's bytes without a second copy, a program tries the mapping first and
 falls back to anonymous memory it reads the file into:
 

@@ -398,7 +398,8 @@ fn testGfxEngineGPU(ref rt.Ctx c, ref rt.T t) {
 // over host memory (dev.importBuffer) read and written by compute stages
 // in place, storage bindings at offsets, and a read-only file mapping,
 // which the driver imports (lavapipe) or refuses with GfxError.Failed
-// (RADV). A device that cannot import must say so with
+// (RADV; Intel, whose driver loses the device on read-only pages). A
+// device that cannot import must say so with
 // GfxError.Unavailable. It skips where no backend opens.
 fn testHostMemGPU(ref rt.Ctx c, ref rt.T t) {
     let r = gfxRun(c, ref t, "hostmem.bi", []);

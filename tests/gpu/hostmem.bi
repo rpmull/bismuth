@@ -224,7 +224,8 @@ fn offsetChecks(gfx.Device dev, gfx.Pipeline gat) {
 }
 
 // fileChecks imports a read-only mapping of a file: drivers that import
-// it must read the right words; RADV refuses file mappings (GfxError.Failed).
+// it must read the right words; RADV refuses file mappings and std.gfx
+// read-only pages on Intel (GfxError.Failed).
 fn fileChecks(gfx.Device dev, gfx.Pipeline gat, gfx.HostImport hi) unsafe {
     let a = hi.alignment;
     let path = "{os.env("TMPDIR") ?? os.env("TEMP") ?? "/tmp"}/bismuth-hostmem-{os.pid()}.bin";

@@ -1070,6 +1070,7 @@ struct Vk {
     u64  maxAlloc;          // maxMemoryAllocationSize
     u64  storageAlign;      // limits.minStorageBufferOffsetAlignment
     u32  maxStorageRange;   // limits.maxStorageBufferRange
+    u32  vendor;            // VkPhysicalDeviceProperties.vendorID
 }
 
 fn vkNull<T>() : T unsafe { core.bitcast<T>(mem.null<u8>()) }
@@ -1528,6 +1529,7 @@ fn vkLoadDevice(*Vk v, bool headless, ref str missing) unsafe {
 // alignment and size; it reports whether to enable
 // VK_EXT_external_memory_host.
 fn vkProbeHostImport(*Vk v, *u8 props) : bool unsafe {
+    v[0].vendor = mem.cast<u32>(props)[2];
     v[0].storageAlign = mem.cast<u64>(mem.offset(props, 624))[0];          // limits.minStorageBufferOffsetAlignment
     v[0].maxStorageRange = mem.cast<u32>(mem.offset(props, 324))[0];       // limits.maxStorageBufferRange
     v[0].maxAlloc = 0;
