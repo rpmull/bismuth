@@ -331,7 +331,12 @@ Passes that matter most for library-heavy code:
 Reference counts of strings and `Shared` are plain adds until std starts a
 second thread (`threadStart` sets `rt.threaded` first); programs that never
 start one have the test folded away and contain no `lock`-prefixed
-instruction. Programs exporting C-callable functions set the flag at start.
+instruction outside the panic path. A panic looks for a task to catch it
+only once `taskSpawn` has set `rt.tasks`, so a program that never spawns
+does not link the scheduler either, and a `"{x}"` without a spec calls
+spec-free formatters (`fmtIntPlain`, `fmtUintPlain`, `fmtStrPlain`) that
+leave the spec parser and the float formatter out of programs that format
+no number with one. Programs exporting C-callable functions set the flag at start.
 
 ## Backend (`compiler/mx86`, `compiler/marm64`, `compiler/melf`, `compiler/mpe`, `compiler/mmacho`, `compiler/mbe`)
 

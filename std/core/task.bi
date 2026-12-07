@@ -401,6 +401,9 @@ fn taskUnwinding() : bool unsafe {
 
 fn taskSpawn(fn(*u8) run, int resultSize, fn(*u8) dropResult) : *u8 unsafe {
     schedStart();
+    // before the first task exists: taskPanicExit looks for a task that
+    // catches the panic only once this is set
+    core.static<int>("rt.tasks")[0] = 1;
     let t = mem.alloc<TaskBlock>(1);
     mem.write(t, 0, TaskBlock {
         handles: 1, refs: 2, state: 0, cancelled: 0, unwind: UNWIND_NO, unwound: 0, detached: 0, recover: 0, panicHook: noPanicHook, panicArg: mem.null<u8>(), trap: mem.null<u8>(), panicMsg: "", lock: 0,
@@ -595,7 +598,10 @@ fn panicForwardCall(str msg) unsafe {
 @nounwind
 fn taskPanicExit(str msg) unsafe {
     trapJump(msg);
-    taskPanicCatch(msg);
+    // only a task catches a panic, and taskSpawn makes the first one: a
+    // program that never spawns has the flag folded to zero, and with it
+    // goes the scheduler this call would otherwise link in
+    if core.static<int>("rt.tasks")[0] != 0 { taskPanicCatch(msg); }
     panicForwardCall(msg);
 }
 

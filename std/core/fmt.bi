@@ -157,14 +157,31 @@ fn digitsOf(u64 v, u64 base, bool upper, ref StrBuf b) unsafe {
     ref b.writeBytes(mem.offset(mem.cast<u8>(mem.addr(buf)), i), 64 - i);
 }
 
+// fmtIntPlain and fmtUintPlain are fmtInt and fmtUint with an empty spec.
+// The compiler calls them for a "\{x\}" written without one, so a program
+// that formats no number with a spec does not link the spec parser, the
+// padding or (through the e, f, g and % kinds) the float formatter. They
+// stay calls (@noinline), as fmtInt and fmtUint were at those places.
+@noinline
+fn fmtIntPlain(ref StrBuf b, int v) {
+    if v < 0 {
+        ref b.writeByte(45);
+        digitsOf(u64.wrap(0 - v), 10, false, ref b);
+    } else {
+        digitsOf(u64.wrap(v), 10, false, ref b);
+    }
+}
+
+@noinline
+fn fmtUintPlain(ref StrBuf b, u64 v) { digitsOf(v, 10, false, ref b); }
+
+// fmtStrPlain is fmtStr with an empty spec, unquoted.
+@noinline
+fn fmtStrPlain(ref StrBuf b, view str s) { ref b.write(s); }
+
 fn fmtInt(ref StrBuf b, int v, view str spec) {
     if spec.len == 0 {
-        if v < 0 {
-            ref b.writeByte(45);
-            digitsOf(u64.wrap(0 - v), 10, false, ref b);
-        } else {
-            digitsOf(u64.wrap(v), 10, false, ref b);
-        }
+        fmtIntPlain(ref b, v);
         return;
     }
     let sp = parseSpec(spec);
