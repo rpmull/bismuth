@@ -1414,6 +1414,28 @@ impl Stream {
     }
 }
 
+// waitConnected waits for fd's non-blocking connect to end, until
+// deadline (0: none), and gives its error, 0 once connected. A readiness
+// report can be stale, one meant for the descriptor's last owner (#746):
+// the connect has ended once the socket has a peer or an error.
+fn waitConnected(i32 fd, int deadline) : int ! NetError unsafe {
+    loop {
+        var left = 0;
+        if deadline != 0 {
+            left = deadline - core.nowNanos();
+            if left <= 0 { return NetError.Timeout; }
+        }
+        waitFd(fd, true, left)?;
+        var i32 soErr = 0;
+        var u32 n = 4;
+        c_getsockopt(fd, SOL_SOCKET, SO_ERROR, mem.cast<u8>(mem.addr(soErr)), mem.addr(n));
+        if soErr != 0 { return int(soErr); }
+        var raw = emptyAddr();
+        raw.len = 128;
+        if c_getpeername(fd, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len)) == 0 { return 0; }
+    }
+}
+
 fn streamOf(i32 fd, i32 family) : Stream unsafe { Stream { b: boxNew(fd, family, false) } }
 
 // tcpConnect opens a TCP stream to "host:port", trying each address the
@@ -1464,27 +1486,16 @@ async fn tcpConnect(str addr, Duration timeout = 10.s, SockOptions opts = {}) : 
                 last = connectError(addr, e);
                 continue;
             }
-            var left = 0;
-            if deadline != 0 {
-                left = deadline - core.nowNanos();
-                if left <= 0 {
-                    c_close(fd);
-                    return NetError.Timeout;
-                }
-            }
-            match waitFd(fd, true, left) {
-                Ok(v) => {},
+            let soErr = match waitConnected(fd, deadline) {
+                Ok(v) => v,
                 Err(e) => {
                     c_close(fd);
                     return e;
                 },
-            }
-            var i32 soErr = 0;
-            var u32 n = 4;
-            c_getsockopt(fd, SOL_SOCKET, SO_ERROR, mem.cast<u8>(mem.addr(soErr)), mem.addr(n));
+            };
             if soErr != 0 {
                 c_close(fd);
-                last = connectError(addr, int(soErr));
+                last = connectError(addr, soErr);
                 continue;
             }
         }

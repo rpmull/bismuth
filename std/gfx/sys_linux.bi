@@ -88,6 +88,41 @@ fn sysDropPipeline(*DevState s, *PipelineObj o) { vkDropPipeline(s, o) }
 fn sysDropBindings(*DevState s, *BindingsObj o) { vkDropBindings(s, o) }
 fn sysQueryInit(*DevState s) : void ! GfxError { vkQueryInit(s) }
 fn sysQueryPoll(*DevState s) { vkQueryPoll(s) }
-fn sysImportBuffer(*DevState s, ref BufferObj o, Slice<u8> host) : void ! GfxError { vkImportBuffer(s, ref o, host) }
+// Intel's driver (ANV) takes memory the process may not write, then the
+// kernel can't pin it and the first submit loses the device: refused here
+fn sysImportBuffer(*DevState s, ref BufferObj o, Slice<u8> host) : void ! GfxError unsafe {
+    if vkState(s)[0].vendor == 0x8086 && !writablePages(core.bitcast<int>(host.data()), host.len()) {
+        return GfxError.Failed("importBuffer: Intel's Vulkan driver imports only memory the process may write, not read-only pages or a read-only file mapping (read the file into anonymous memory and import that)");
+    }
+    vkImportBuffer(s, ref o, host)
+}
+
+// writablePages says whether [addr, addr + size) is all mapped writable,
+// as /proc/self/maps lists it (ascending "lo-hi perms ..." lines).
+fn writablePages(int addr, int size) : bool {
+    let maps = fs.readText("/proc/self/maps").or("");
+    var at = addr;
+    for line in maps.lines() {
+        let dash = line.find("-") ?? -1;
+        let sp = line.find(" ") ?? -1;
+        if dash <= 0 || sp <= dash || line.len() < sp + 3 { continue; }
+        let lo = hexNumber(line.sub(0, dash));
+        let hi = hexNumber(line.sub(dash + 1, sp));
+        if hi <= at { continue; }
+        if lo > at || line.byteAt(sp + 2) != u8(119) { return false; }   // a gap, or no 'w'
+        at = hi;
+        if at >= addr + size { return true; }
+    }
+    false
+}
+
+fn hexNumber(str t) : int {
+    var n = 0;
+    for b in t.bytes() {
+        let d = int(b);
+        n = n * 16 + (d <= 57 ? d - 48 : d >= 97 ? d - 87 : d - 55);
+    }
+    n
+}
 fn sysHostImport(*DevState s) : HostImport { vkHostImport(s) }
 fn sysStorageLimits(*DevState s) : StorageLimits { vkStorageLimits(s) }

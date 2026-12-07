@@ -17,6 +17,8 @@
 // The device has every feature it offers on (f16, 8- and 16-bit types and
 // storage, subgroup size control, integer dot products, cooperative
 // matrices). VKCOMPUTE_SUBGROUP=n asks for subgroups of n invocations;
+// a stage whose width is a multiple of its subgroup size runs in full
+// subgroups, as std.gfx asks;
 // VKCOMPUTE_REPEAT=n times n more dispatches and prints the milliseconds
 // each took to stderr; VKCOMPUTE_INFO=1 lists the devices, the one used
 // and its subgroup size and features on stderr; VKCOMPUTE_DEVICE=n runs on
@@ -181,6 +183,14 @@ static double nowMs(void) {
 	return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
 }
 
+// localSizeX is the workgroup width a SPIR-V module's LocalSize gives (0: none).
+static uint32_t localSizeX(const uint32_t *w, size_t n) {
+	for (size_t i = 5; i < n && (w[i] >> 16); i += w[i] >> 16) {
+		if ((w[i] & 0xffff) == 16 && (w[i] >> 16) >= 6 && w[i + 2] == 17) return w[i + 3];
+	}
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 4) { fprintf(stderr, "usage: vkcompute shader.spv entry groups binding...\n"); return 2; }
 	void *lib = dlopen("libvulkan.so.1", RTLD_NOW);
@@ -233,13 +243,13 @@ int main(int argc, char **argv) {
 	}
 	const char *exts[1] = {"VK_KHR_cooperative_matrix"};
 	DevInfo di = {3, &f2, 0, 1, &qi, 0, 0, (uint32_t)coop, exts, 0};
+	uint64_t q11[14] = {50}, q13[27] = {54};
+	uint32_t *p11 = (uint32_t *)q11, *p13 = (uint32_t *)q13;
+	struct { int32_t sType; void *next; uint32_t b[256]; } p2 = {1000059001, p11, {0}};
+	*(void **)(p11 + 2) = p13;
+	VFN(vkGetPhysicalDeviceProperties2, VkHandle, void *);
+	vkGetPhysicalDeviceProperties2(pd, &p2);
 	if (getenv("VKCOMPUTE_INFO")) {
-		uint64_t q11[14] = {50}, q13[27] = {54};
-		uint32_t *p11 = (uint32_t *)q11, *p13 = (uint32_t *)q13;
-		struct { int32_t sType; void *next; uint32_t b[256]; } p2 = {1000059001, p11, {0}};
-		*(void **)(p11 + 2) = p13;
-		VFN(vkGetPhysicalDeviceProperties2, VkHandle, void *);
-		vkGetPhysicalDeviceProperties2(pd, &p2);
 		fprintf(stderr, "%s: api %u.%u, subgroup %u (%u..%u, ops 0x%x), f16 %u int8 %u storage8 %u storage16 %u, dot %u (4x8 signed accelerated %u), coop %u (feature %u), shared %u bytes\n",
 			(char *)props + 20, api >> 22, (api >> 12) & 1023, p11[16], p13[4], p13[5], p11[18], f12.b[7], f12.b[8], f12.b[2], f11.b[0],
 			f13.b[13], p13[18], coop, fcm.b[0], props[128]);
@@ -338,6 +348,10 @@ int main(int argc, char **argv) {
 		rss.size = (uint32_t)atoi(getenv("VKCOMPUTE_SUBGROUP"));
 		ci.stage.next = &rss;
 	}
+	// full subgroups where the width allows, as std.gfx asks: else a driver
+	// may run partly filled ones (Intel: 16 lanes under subgroupSize() 32)
+	uint32_t sg = rss.size ? rss.size : p11[16], width = localSizeX(spv, spvLen / 4);
+	if (f13.b[8] && sg && width && width % sg == 0) ci.stage.flags = 2;
 	FN(vkCreateComputePipelines, VkHandle, VkND, uint32_t, const CompInfo *, const void *, VkND *);
 	CHECK(vkCreateComputePipelines(dev, 0, 1, &ci, 0, &pipeline));
 

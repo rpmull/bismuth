@@ -2032,7 +2032,10 @@ fn binaryResult(ref checker.Checker c, int op, int le, int re, int lt0, int rt0,
         }
         return types.K_UINT;
     }
-    if lt == types.K_UINT || lt == types.K_UFLOAT {
+    // literal op struct (2.0 * v, 1.0 / v): decided by the struct's
+    // opRMul/opRDiv/opRAdd/opRSub, which adapts the literal to its scalar
+    let litOpStruct = (lt == types.K_UINT || lt == types.K_UFLOAT) && c.ty.kind[rt] == types.T_STRUCT && opRMethods(op) != "";
+    if (lt == types.K_UINT || lt == types.K_UFLOAT) && !litOpStruct {
         coerce(ref c, le, c.ty.underRanged(rt), false);
         lt = c.nT[le];
     }
@@ -2107,7 +2110,7 @@ fn binaryResult(ref checker.Checker c, int op, int le, int re, int lt0, int rt0,
         }
         // operator methods: l.opAdd(r), or r.opRMul(l) for scalar * vector
         let name = opMethods(op);
-        if name != "" {
+        if name != "" && !litOpStruct {
             let fi = findOpMethod(ref c, lt, name, rt, re);
             if fi >= 0 {
                 if b >= 0 {

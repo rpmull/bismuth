@@ -259,9 +259,12 @@ fn main() {
   strings, `null`, `_`, enum variants binding their fields, `Ok(v)`/`Err(e)`
   on results, and constants. No nested destructuring.
 - Operators are methods with known names: `opAdd opSub opMul opDiv opMod
-  opNeg`, `opCmp(self, T o) : int` for `< <= > >=`, `format(view self, ref
-  StrBuf b, str spec)` for printing, `next(ref self) : T?` to be iterated
-  with `for`, `drop(ref self)` runs at end of scope.
+  opNeg`; `opRAdd opRSub opRMul opRDiv` take the left operand when it is
+  a number (`2.0 * v` is `v.opRMul(2.0)`; vectors have them all, so
+  `2.0 * v`, `1.0 / v`, `1.0 - v` work); `opCmp(self, T o) : int` for
+  `< <= > >=`, `format(view self, ref StrBuf b, str spec)` for printing,
+  `next(ref self) : T?` to be iterated with `for`, `drop(ref self)` runs
+  at end of scope.
 - Inheritance: `struct Spinner : Component { ... }` extends one struct.
   `virtual fn update(ref self, f32 dt) { }` may be overridden by declaring
   the same method; `virtual fn name(view self) : str;` must be. Families
@@ -727,8 +730,8 @@ fn main() {
   and length multiples of `dev.hostImport().alignment`, kept mapped and
   unchanged until `destroyBuffer` returns, read-only to shaders unless
   `writable: true`. RADV imports only anonymous writable memory, not file
-  mappings (`GfxError.Failed`: read the file into anonymous memory and
-  import that). `hostImport().span(offset, size)` is the aligned range
+  mappings, and Intel's driver no read-only pages (`GfxError.Failed`: read
+  the file into anonymous memory and import that). `hostImport().span(offset, size)` is the aligned range
   around unaligned bytes; `BindingsDesc.storageOffsets`/`storageSizes`
   bind part of a storage buffer (limits: `dev.storageLimits()`).
 
