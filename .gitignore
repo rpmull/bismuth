@@ -7,3 +7,6 @@ editors/vscode/*.vsix
 /out/
 compiler/stdpack.bi
 compiler/version.bi
+# scratch files the run tests write and remove (fs_*, http_*): a run
+# from inside tests/run must not leave one to commit
+tests/**/*.tmp
