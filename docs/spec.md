@@ -443,7 +443,7 @@ print(s.describe());                              // spinner#1
 - **`super.m(...)`** calls the base's version of `m` from a method of a derived struct, with no dispatch: `ref super.update(dt);`.
 - **Passing.** A derived struct is passed by `view` or `ref` wherever its base is expected (`fn draw(view Component c)` takes a `Spinner`), with no copy and no conversion: the base is its prefix. It is not converted to its base by value (`let Component c = spinner;` is an error); a base method taking `self` by copy receives a copy of the base part only.
 - **Families of objects.** `Shared<Spinner>` converts to `Shared<Component>` (and `Weak` likewise), so lists of mixed components are `List<Shared<Component>>`. Calling a virtual method through the handle runs the object's own method, and dropping the last handle drops the whole object, its derived fields included, running each level's `drop` from the most derived down.
-- **Type tests.** `x is Spinner` is a `bool`; `x as Spinner` turns a `Shared<Component>` (or `Shared<Component>?`) into a `Shared<Spinner>?` that is `null` when the object is something else.
+- **Type tests.** `x is Spinner` is a `bool`; `x as Spinner` turns a `Shared<Component>` (or `Shared<Component>?`) into a `Shared<Spinner>?` that is `null` when the object is something else. Both take an unwrapped nullable as it stands: `slot.item! is Spinner` is `(slot.item!) is Spinner`.
 - **Generic bounds.** A struct name is a bound: `fn firstOf<T: Component>(...)` accepts `Component` and the structs extending it.
 - **Assignment through a reference** replaces the base part and keeps the object what it is: in `fn reset(ref Component c) { c = ... }` given a `Spinner`, the spinner's own fields are untouched.
 

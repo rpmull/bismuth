@@ -281,7 +281,8 @@ fn main() {
   `virtual fn update(ref self, f32 dt) { }` may be overridden by declaring
   the same method; `virtual fn name(view self) : str;` must be. Families
   live in `List<Shared<Component>>`; `x is Spinner`, `x as Spinner`
-  (`Shared<Spinner>?`), `super.update(dt)`.
+  (`Shared<Spinner>?`; after an unwrap too, `slot.item! is Spinner`),
+  `super.update(dt)`.
 
 ## Control flow
 
