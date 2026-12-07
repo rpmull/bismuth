@@ -40,7 +40,8 @@ fn copyTree(ref rt.T t, str src, str dst) : bool {
                         },
                     }
                     if !copyTree(ref t, p, "{dst}/{n}") { return false; }
-                } else if n.endsWith(".bi") && n != "stdpack.bi" && n != "version.bi" {
+                } else if (n.endsWith(".bi") && n != "stdpack.bi" && n != "version.bi") || n.endsWith(".js") || n.endsWith(".html") {
+                    // .js and .html: what the web target embeds (core.includeStr)
                     let b = rt.readBytes(p);
                     if b == null {
                         ref t.fatal("cannot read {p}");

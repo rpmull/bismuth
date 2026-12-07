@@ -43,6 +43,7 @@ fn sysOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
         D3D12 => d12Open(s, n),
         D3D11 => d3dOpen(s, n),
         Metal => GfxError.Unavailable("Metal is not available on Windows"),
+        WebGPU => GfxError.Unavailable("WebGPU is the web's (--target web); use Vulkan, D3D12 or D3D11"),
     }
 }
 
@@ -165,3 +166,7 @@ fn sysStorageLimits(*DevState s) : StorageLimits unsafe {
     // keep them aligned for every element type
     match s[0].backend { Vulkan => vkStorageLimits(s), D3D12 => StorageLimits { offsetAlignment: 16, maxRange: 0 }, _ => StorageLimits { offsetAlignment: 16, maxRange: 0 } }
 }
+
+// sysComputeFeatures is for the web's backend (sys_web.bi); compute.bi asks
+// Vulkan and Direct3D itself.
+fn sysComputeFeatures(*DevState s) : ComputeFeatures? { null }

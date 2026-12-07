@@ -25,7 +25,7 @@ fn parseShader(view str data) : ShaderCode ! str {
     if data.len() < 12 || data.sub(0, 8) != "BISHADER" { return "not a shader package"; }
     r.at = 8;
     let version = ref r.int()?;
-    if version != 1 && version != 2 { return "shader package version {version}; this std.gfx reads versions 1 and 2"; }
+    if version < 1 || version > 3 { return "shader package version {version}; this std.gfx reads versions 1 to 3"; }
     let stage = match ref r.int()? {
         0 => ShaderStage.Vertex,
         1 => ShaderStage.Fragment,
@@ -97,6 +97,8 @@ fn parseShader(view str data) : ShaderCode ! str {
             coops[i] = ShaderCoopShape { m: m, n: n, k: k, a: a, b: b, c: scalarOf(ref r.int()?)? };
         }
     }
+    // version 3: the WGSL
+    let wgsl = version >= 3 ? ref r.str()? : "";
     if r.at != data.len() { return "{data.len() - r.at} bytes after the package"; }
     ShaderCode {
         stage: stage, name: name, entry: entry, spirv: spirv, msl: msl, hlsl: hlsl, dxbc: dxbc, metallib: metallib,
@@ -104,7 +106,7 @@ fn parseShader(view str data) : ShaderCode ! str {
         bufferCount: i32(nbuf), buffers: bufs,
         attrCount: i32(nattr), attrs: attrs,
         bindingCount: i32(nbind), bindings: binds,
-        spirvPlain: plain, features: features, subgroupSize: sgSize, workgroupBytes: wgBytes, coopCount: i32(ncoop), coops: coops,
+        spirvPlain: plain, features: features, subgroupSize: sgSize, workgroupBytes: wgBytes, coopCount: i32(ncoop), coops: coops, wgsl: wgsl,
     }
 }
 

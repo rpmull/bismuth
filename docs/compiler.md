@@ -360,7 +360,20 @@ values copies and zeroes its vector registers with VEX forms (whole ymm
 registers) and runs `vzeroupper` before its calls and returns, so SSE
 code after it pays no transition. Registers are assigned by
 iterated register coalescing (George & Appel) with loop-depth-weighted
-spill costs.
+spill costs. A register that does not get one lives in a stack slot,
+stored after each definition. At `-O2`, `-O3` and `-Os` it is loaded once
+for the uses of a stretch of code with no call and no join in it, not
+before each use: the temporary of its definition or first use there
+stays its register to the end of the block and through the blocks that
+follow that block alone, until a call (a float live across a call has no
+register to stay in, x86-64 having no callee-saved xmm register, and a
+bounds check ends a block, so a loop body read its spilled floats from
+the stack several times over). Such a temporary may be spilled in turn,
+back into the same slot with no move of its own, and its uses then get
+temporaries that stay in one block, or one for each use. A copy from or
+to a spilled register, and an operand that could be the slot itself,
+take a temporary only when the register is read again before the next
+call or the end of the block.
 
 Stack slots are shared (`mbe/slots.bi`, at `-O2`, `-O3` and `-Os`, for
 both architectures): lowering gives every local and temporary its own

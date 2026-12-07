@@ -8,7 +8,8 @@
 //
 // Programs run natively, or with BIC_INTERP=1 through the IR interpreter
 // (then only the interpOnly list: the others need threads, files or
-// sockets).
+// sockets), or with BIC_WEB=1 as WebAssembly under node (all but what
+// webSkip names; name.web.out replaces name.out there).
 
 import rt;
 
@@ -24,6 +25,38 @@ fn interpOnly(view str name) : bool {
     false
 }
 
+// webSkip is why a program can't run on the web, or null: the page has no
+// sockets, processes, threads, C libraries or signals, and its memory
+// grows but is never given back.
+fn webSkip(view str name) : str? {
+    let n = rt.trimSuffix(name, ".bi");
+    for p in ["http_", "http3_", "net_", "quic_", "ssh_", "tls_", "ws_"] {
+        if n.startsWith(p) { return "needs sockets"; }
+    }
+    for x in ["netio", "desktop_updater", "reg_stdlib_core", "reg_stdlib_formats", "stream_utils", "task_cancel_servers"] {
+        if n == x { return "needs sockets"; }
+    }
+    for x in ["io_stdin", "process_close_stdout", "process_options", "process_run", "wiki_process"] {
+        if n == x { return "needs processes"; }
+    }
+    for x in ["thread_stack", "set_workers", "sched_busy_yield", "sched_quiet_handoff"] {
+        if n == x { return "needs threads (the web has one)"; }
+    }
+    for x in ["cfnptr", "cfnptr_variadic", "sqlite_basics", "sqlite_tx", "wiki_sqlite"] {
+        if n == x { return "needs C code"; }
+    }
+    for x in ["heap_bismuth_huge", "heap_reclaim", "heap_counters", "os_mem_stats"] {
+        if n == x { return "gives memory back (WebAssembly memory only grows)"; }
+    }
+    match n {
+        "gamepad_pads" => "needs inotify",
+        "panic_trap" => "recovers a panic (no longjmp on the web)",
+        "fiber_stack_trim" => "grows a task's stack past the web's 256 KiB",
+        "os_exe_path" => "the executable is node",
+        _ => null,
+    }
+}
+
 fn testRun(ref rt.Ctx c, ref rt.T t) {
     for f in rt.glob("{c.tests}/run", ".bi") {
         let name = rt.base(f);
@@ -37,13 +70,14 @@ fn testRun(ref rt.Ctx c, ref rt.T t) {
 
 fn runProgram(ref rt.Ctx c, ref rt.T t, str f) {
     // name.<os>.out, where the output differs on this OS
-    let want = rt.readText("{rt.trimSuffix(f, ".bi")}.{c.goos}.out") ?? rt.readText("{rt.trimSuffix(f, ".bi")}.out");
+    let target = c.web ? "web" : c.goos;
+    let want = rt.readText("{rt.trimSuffix(f, ".bi")}.{target}.out") ?? rt.readText("{rt.trimSuffix(f, ".bi")}.out");
     if want == null {
         ref t.skip("no .out file");
         return;
     }
     let o = rt.programOS(f);
-    if o != "" && o != c.goos {
+    if o != "" && o != target {
         ref t.skip("runs on {o} only");
         return;
     }
@@ -57,11 +91,24 @@ fn runProgram(ref rt.Ctx c, ref rt.T t, str f) {
         }
         ref argv.push("--interp");
     }
+    if c.web {
+        let why = webSkip(rt.base(f));
+        if why != null {
+            ref t.skip(why);
+            return;
+        }
+        ref argv.push("--target");
+        ref argv.push("web");
+    }
     ref argv.push("--no-lint");
     ref argv.push(rt.base(f));
     var cm = rt.cmd(argv);
     cm.dir = rt.dirOf(f);
     let r = rt.combined(cm);
+    if c.web && !r.ok() && r.out.contains("needs JavaScript Promise Integration") {
+        ref t.skip("tasks need a node with JavaScript Promise Integration (Node 24 or later; $BIC_NODE names it)");
+        return;
+    }
     if !r.ok() {
         ref t.fatal("{r.status()}\n{r.out}");
         return;
