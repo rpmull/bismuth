@@ -53,6 +53,16 @@ Generated per-type glue: `drop`, `copy`, `eq`, `hash`, `fmt` (interpolation),
 `bytes`/`frombytes` (packed structs with byte order) and `enc`/`dec` (the
 binary wire format).
 
+`eq` compares field by field, except where bytes decide: fields or
+elements that are integers, bools, chars, pointers or payload-free enums
+and touch without padding (`lcall.eqDense`) are one run of bytes, compared
+8 at a time with the last word laid over the run's end, and through
+`memcmp` (`bytesEq`) past 64 bytes. A `[32]u8` is four compares, a struct
+of six integer fields in 24 bytes three. Floats (`-0.0 == 0.0`, a NaN
+differs from itself), strings, collections, nullables, enums with payloads
+and anything beside padding keep their own comparison, so padding bytes
+never count.
+
 ### Inheritance and virtual methods (`cvirt.bi`, `lvirt.bi`)
 
 A struct that extends another starts with the base's whole layout (its

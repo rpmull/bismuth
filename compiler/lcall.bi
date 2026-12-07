@@ -2833,6 +2833,118 @@ fn eqField(ref lower.Lower L, int t, int a, int b, int off, int done) {
     eqCheck(ref L, c, done);
 }
 
+// eqDense reports whether two values of t are equal exactly when their
+// bytes are: t is an integer, bool, char, pointer or payload-free enum, or
+// a struct, tuple or fixed array of such with no padding between or after
+// them. A float is not (-0.0 == 0.0, a NaN differs from itself), nor is a
+// string, a collection, a nullable or an enum with payloads.
+fn eqDense(ref lower.Lower L, int t) : bool {
+    let st = ref L.scalarOf(t);
+    if st >= 0 {
+        let w = if st == ir.I1 || st == ir.I8 { 1 } else if st == ir.I16 { 2 } else if st == ir.I32 { 4 } else if st == ir.I64 || st == ir.PTR { 8 } else { 0 };
+        return w > 0 && ref L.sizeOf(t) == w;
+    }
+    if cexpr.isListT(L.c, t) || cexpr.isMapT(L.c, t) { return false; }
+    let k = L.c.ty.kind[t];
+    if k == types.T_ARRAY {
+        let el = L.c.ty.elem[t];
+        return L.c.ty.n[t] > 0 && eqDense(ref L, el) && ref L.sizeOf(t) == L.c.ty.n[t] * ref L.sizeOf(el);
+    }
+    if k == types.T_STRUCT {
+        let size = ref L.sizeOf(t);
+        let fs = L.c.ty.sFields[L.c.ty.info[t]];
+        var end = 0;
+        for f in fs {
+            let ft = L.c.ty.fType[f];
+            if ref L.fieldOffset(t, f) != end || !eqDense(ref L, ft) { return false; }
+            end += ref L.sizeOf(ft);
+        }
+        return end > 0 && end == size;
+    }
+    if k == types.T_TUPLE {
+        let size = ref L.sizeOf(t);
+        let es = L.c.ty.listOf(t);
+        var end = 0;
+        var i = 0;
+        for e in es {
+            if ref L.tupleOffset(t, i) != end || !eqDense(ref L, e) { return false; }
+            end += ref L.sizeOf(e);
+            i += 1;
+        }
+        return end > 0 && end == size;
+    }
+    false
+}
+
+// the widest bytes a dense run is compared inline as words; a longer one
+// goes to memcmp
+const EQ_INLINE_BYTES = 64;
+
+// eqBytes compares the n bytes at a + off and b + off, n > 0, and leaves
+// for done when they differ: 8 bytes at a time, the last word laid over
+// the end of the run (or 4, 2 and 1 bytes for a run shorter than a word).
+fn eqBytes(ref lower.Lower L, int a, int b, int off, int n, int done) {
+    if n > EQ_INLINE_BYTES {
+        let pa = ref L.ptrAdd(a, off);
+        let pb = ref L.ptrAdd(b, off);
+        let len = ref L.i64(n);
+        let c = lexpr.call3(ref L, ref L.std("bytesEq"), pa, pb, len).v;
+        eqCheck(ref L, c, done);
+        return;
+    }
+    var at = 0;
+    while at < n {
+        let left = n - at;
+        var w = if left >= 8 { 8 } else if left >= 4 { 4 } else if left >= 2 { 2 } else { 1 };
+        var from = at;
+        if left < 8 && n >= 8 {
+            // the tail of a run of a word or more: one word ending at its end
+            w = 8;
+            from = n - 8;
+        } else if left < 4 && left != 2 && left != 1 && n >= 4 {
+            // 3 bytes left of a run of 4 to 7: one 4-byte word ending at its end
+            w = 4;
+            from = n - 4;
+        }
+        let it = if w == 8 { ir.I64 } else if w == 4 { ir.I32 } else if w == 2 { ir.I16 } else { ir.I8 };
+        let pa = ref L.ptrAdd(a, off + from);
+        let pb = ref L.ptrAdd(b, off + from);
+        let x = ref L.load(it, pa);
+        let y = ref L.load(it, pb);
+        let c = lstmt.icmp(ref L, ir.PRED_EQ, x, y);
+        eqCheck(ref L, c, done);
+        at = from + w;
+    }
+}
+
+// eqRun compares the fields ts at offs (in layout order): each stretch of
+// dense fields that touch goes to eqBytes as one run of bytes, every other
+// field to its own comparison.
+fn eqRun(ref lower.Lower L, view List<int> ts, view List<int> offs, int a, int b, int done) {
+    var i = 0;
+    while i < ts.len() {
+        if !eqDense(ref L, ts[i]) {
+            eqField(ref L, ts[i], a, b, offs[i], done);
+            i += 1;
+            continue;
+        }
+        let start = offs[i];
+        var end = start + ref L.sizeOf(ts[i]);
+        var j = i + 1;
+        while j < ts.len() && offs[j] == end && eqDense(ref L, ts[j]) {
+            end += ref L.sizeOf(ts[j]);
+            j += 1;
+        }
+        if j == i + 1 && ref L.scalarOf(ts[i]) >= 0 {
+            // one scalar on its own: its own typed compare
+            eqField(ref L, ts[i], a, b, start, done);
+        } else {
+            eqBytes(ref L, a, b, start, end - start, done);
+        }
+        i = j;
+    }
+}
+
 // genEq returns an i1 comparing values at a and b (short-circuit via a slot).
 fn genEq(ref lower.Lower L, int t, int a, int b) : int {
     let res = ref L.alloca(1, 1);
@@ -2847,10 +2959,13 @@ fn genEq(ref lower.Lower L, int t, int a, int b) : int {
         eqCheck(ref L, r, done);
     } else if k == types.T_STRUCT {
         let fList8 = L.c.ty.sFields[L.c.ty.info[t]];
+        var ts = List<int>();
+        var offs = List<int>();
         for f in fList8 {
-            let off = ref L.fieldOffset(t, f);
-            eqField(ref L, L.c.ty.fType[f], a, b, off, done);
+            ref ts.push(L.c.ty.fType[f]);
+            ref offs.push(ref L.fieldOffset(t, f));
         }
+        eqRun(ref L, ts, offs, a, b, done);
     } else if k == types.T_ENUM {
         let ta = ref L.load(ir.I32, a);
         let tb = ref L.load(ir.I32, b);
@@ -2866,11 +2981,14 @@ fn genEq(ref lower.Lower L, int t, int a, int b) : int {
             ref L.setBlock(isV);
             var i = 0;
             let fList9 = L.c.ty.vFields[vr];
+            var ts = List<int>();
+            var offs = List<int>();
             for f in fList9 {
-                let off = ref L.variantFieldOffset(vr, i);
-                eqField(ref L, L.c.ty.fType[f], a, b, off, done);
+                ref ts.push(L.c.ty.fType[f]);
+                ref offs.push(ref L.variantFieldOffset(vr, i));
                 i += 1;
             }
+            eqRun(ref L, ts, offs, a, b, done);
             let one = ref L.iconst(ir.I1, 1);
             ref L.store(res, one);
             ref L.jump(done);
@@ -2893,18 +3011,25 @@ fn genEq(ref lower.Lower L, int t, int a, int b) : int {
         eqCheck(ref L, ce, done);
     } else if k == types.T_TUPLE {
         var i = 0;
+        var ts = List<int>();
+        var offs = List<int>();
         for e in L.c.ty.listOf(t) {
-            let off = ref L.tupleOffset(t, i);
-            eqField(ref L, e, a, b, off, done);
+            ref ts.push(e);
+            ref offs.push(ref L.tupleOffset(t, i));
             i += 1;
         }
+        eqRun(ref L, ts, offs, a, b, done);
     } else if k == types.T_ARRAY {
         let el = L.c.ty.elem[t];
         let es = ref L.sizeOf(el);
-        var i = 0;
-        while i < L.c.ty.n[t] {
-            eqField(ref L, el, a, b, i * es, done);
-            i += 1;
+        if eqDense(ref L, t) && (L.c.ty.n[t] > 1 || ref L.scalarOf(el) < 0) {
+            eqBytes(ref L, a, b, 0, L.c.ty.n[t] * es, done);
+        } else {
+            var i = 0;
+            while i < L.c.ty.n[t] {
+                eqField(ref L, el, a, b, i * es, done);
+                i += 1;
+            }
         }
     }
     let one = ref L.iconst(ir.I1, 1);
