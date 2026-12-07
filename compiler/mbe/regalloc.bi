@@ -1124,28 +1124,280 @@ fn allocate(ref mir.MFunc mf, bool framePointer, ref List<int> colorsOut) : List
         }
         mf.bl[h].term = mem.take(term);
     }
-    if mf.shareSpills && !mf.trackSpills && mf.spillSlots.len() > 1 { shareSpillSlots(ref mf); }
+    if mf.shareSpills && !mf.trackSpills && mf.spillSlots.len() > 0 {
+        forwardSpills(ref mf);
+        var lv = spillLiveness(mf);
+        dropDeadSpillStores(ref mf, lv);
+        if mf.spillSlots.len() > 1 { shareSpillSlots(ref mf, lv); }
+    }
     colorsOut = mem.take(a.color);
     used
 }
 
-// most spill slots shared in one function (the interference matrix is
-// MAX_SPILL_SLOTS^2 bits); the rest keep their own
+// forwardSpills removes reloads of spilled values a register still holds.
+// rewriteSpills stores a spilled register after every definition and loads
+// it into a new temporary before every use, so once registers are assigned
+// a load often follows a store or a load of the same slot whose register
+// has not changed since (a float live across a call is spilled for all of
+// its life: x86-64 has no callee-saved xmm registers). A register holds a
+// slot when it has all of the slot's value: after a mov between the two
+// (all of the slot), or a copy of a register that holds it, until the slot
+// or the register is written; a call ends every holding (it changes the
+// caller-saved registers, and a setjmp returning again brings back the
+// callee-saved ones as they were). A block starts with what every
+// predecessor ends with, found by iterating over block summaries. A load
+// of a slot into a register that holds it is dropped; into another
+// register of the same class it becomes a copy of one that does. The bits
+// of a register beyond the slot's size (the upper lanes of an xmm register
+// that holds a scalar) may differ from what the load would have left:
+// nothing reads them. No holding names the emitter's own scratch
+// registers, which it changes without saying (arm64's IP0 and IP1; a
+// definition nothing reads may be given one).
+fn forwardSpills(ref mir.MFunc mf) {
+    var isSpill = util.bools(mf.slotSize.len(), false);
+    for x in mf.spillSlots { isSpill[x] = true; }
+    let nb = mf.bl.len();
+    let nr = mir.FIRST_VIRT;
+    let words = (mf.slotSize.len() + 63) / 64;
+    var held = util.ints(nr, HELD_NONE);
+    var scratch = util.ints(words, 0);
+    let hs = mf.blocks;
+    if nb > FORWARD_MAX_BLOCKS {
+        // too many blocks for the tables below: each block on its own
+        for h in hs {
+            var r = 0;
+            while r < nr {
+                held[r] = HELD_NONE;
+                r += 1;
+            }
+            forwardBlock(ref mf, h, isSpill, ref held, ref scratch, 0, true);
+        }
+        return;
+    }
+    // summaries: sum[h * nr + r] is what r holds after block h (HELD_IN:
+    // what it held before, unless the block wrote that slot), wrote the
+    // slots the block writes
+    var sum = util.ints(nb * nr, HELD_NONE);
+    var wrote = util.ints(nb * words, 0);
+    var preds = List<List<int>>();
+    var i = 0;
+    while i < nb {
+        ref preds.push(List<int>());
+        i += 1;
+    }
+    for h in hs {
+        var r = 0;
+        while r < nr {
+            held[r] = HELD_IN;
+            r += 1;
+        }
+        forwardBlock(ref mf, h, isSpill, ref held, ref wrote, h * words, false);
+        r = 0;
+        while r < nr {
+            sum[h * nr + r] = held[r];
+            r += 1;
+        }
+        for t in mf.bl[h].term.succs { ref preds[t].push(h); }
+    }
+    // out[h * nr + r]: what r holds after block h, once seen[h]; the
+    // holdings only shrink from one round to the next
+    var out = util.ints(nb * nr, HELD_NONE);
+    var inn = util.ints(nb * nr, HELD_NONE);
+    var seen = util.bools(nb, false);
+    var changed = true;
+    while changed {
+        changed = false;
+        var bi = 0;
+        while bi < hs.len() {
+            let h = hs[bi];
+            bi += 1;
+            let o = h * nr;
+            var any = false;
+            if bi > 1 {
+                for p in preds[h] {
+                    if !seen[p] { continue; }
+                    var r = 0;
+                    while r < nr {
+                        if !any { held[r] = out[p * nr + r]; } else if held[r] != out[p * nr + r] { held[r] = HELD_NONE; }
+                        r += 1;
+                    }
+                    any = true;
+                }
+                // reached from no block seen yet: later, or never
+                if !any { continue; }
+            } else {
+                var r = 0;
+                while r < nr {
+                    held[r] = HELD_NONE;
+                    r += 1;
+                }
+            }
+            var r = 0;
+            while r < nr {
+                inn[o + r] = held[r];
+                var v = sum[o + r];
+                if v == HELD_IN {
+                    v = held[r];
+                    if v >= 0 && wrote[h * words + v / 64] & (1 << (v % 64)) != 0 { v = HELD_NONE; }
+                }
+                if !seen[h] || out[o + r] != v {
+                    out[o + r] = v;
+                    changed = true;
+                }
+                r += 1;
+            }
+            seen[h] = true;
+        }
+    }
+    for h in hs {
+        var r = 0;
+        while r < nr {
+            held[r] = if seen[h] { inn[h * nr + r] } else { HELD_NONE };
+            r += 1;
+        }
+        forwardBlock(ref mf, h, isSpill, ref held, ref scratch, 0, true);
+    }
+}
+
+// most blocks of a function whose holdings are followed from block to
+// block (three tables of a word for each block and register)
+const FORWARD_MAX_BLOCKS = 16384;
+
+// held[r] is the spill slot register r holds, or one of:
+const HELD_NONE = -1;
+// what it held when the block began (in a block's summary)
+const HELD_IN = -2;
+
+// forwardBlock walks block h from held, leaving in it what each register
+// holds when the block ends and setting in wrote (from word wo) the slots
+// the block writes. With rewrite, it drops or replaces the loads held
+// makes redundant.
+fn forwardBlock(ref mir.MFunc mf, int h, view List<bool> isSpill, ref List<int> held, ref List<int> wrote, int wo, bool rewrite) {
+    let nr = held.len();
+    var out = List<mir.Inst>();
+    var ins0 = mem.take(mf.bl[h].insts);
+    var ii = 0;
+    while ii < ins0.len() {
+        var ins = mem.take(ins0[ii]);
+        if ins.op == mir.M_CALL {
+            var r = 0;
+            while r < nr {
+                held[r] = HELD_NONE;
+                r += 1;
+            }
+        } else if ins.op == mir.M_MOV && ins.a.kind == mir.O_REG && wholeSpillSlot(mf, ins.b, ins.sz, isSpill) {
+            let slot = ins.b.slot;
+            let r = ins.a.reg;
+            if held[r] == slot {
+                if rewrite {
+                    ii += 1;
+                    continue;
+                }
+            } else {
+                var holder = -1;
+                var k = 0;
+                while k < nr {
+                    if held[k] == slot && mf.cls[k] == mf.cls[r] {
+                        holder = k;
+                        break;
+                    }
+                    k += 1;
+                }
+                held[r] = if emitterScratch(mf, r) { HELD_NONE } else { slot };
+                if holder >= 0 && rewrite {
+                    var c = mir.mk(mir.M_COPY, if mf.arm64 && ins.sz == 16 { 16 } else { 8 }, ins.a, mir.regOp(holder));
+                    c.pos = ins.pos;
+                    c.id = ins.id;
+                    ins = c;
+                }
+            }
+        } else {
+            // a copy's destination holds what its source does, when the
+            // copy is as wide as the slot
+            var copied = HELD_NONE;
+            if ins.op == mir.M_COPY && ins.a.kind == mir.O_REG && ins.b.kind == mir.O_REG && ins.b.reg >= 0 && ins.b.reg < nr {
+                let v = held[ins.b.reg];
+                if v >= 0 && mf.slotSize[v] <= copyBytes(mf, ins) { copied = v; }
+            }
+            // a register the instruction writes no longer holds a slot
+            let refs = mir.regRefs(ins);
+            var k = 0;
+            while k < refs.len() {
+                if refs[k + 1] & mir.ROLE_DEF != 0 {
+                    let r = mir.getReg(ins, refs[k]);
+                    if r >= 0 && r < nr { held[r] = HELD_NONE; }
+                }
+                k += 2;
+            }
+            if copied >= 0 && !emitterScratch(mf, ins.a.reg) && ins.a.reg >= 0 && ins.a.reg < nr { held[ins.a.reg] = copied; }
+            // nor does any register hold a slot written since, but the one
+            // stored
+            if ins.a.kind == mir.O_MEM && ins.a.frame == mir.F_SLOT && ins.a.slot >= 0 && ins.a.slot < isSpill.len() && isSpill[ins.a.slot] {
+                let slot = ins.a.slot;
+                wrote[wo + slot / 64] = wrote[wo + slot / 64] | (1 << (slot % 64));
+                var r = 0;
+                while r < nr {
+                    if held[r] == slot { held[r] = HELD_NONE; }
+                    r += 1;
+                }
+                if ins.op == mir.M_MOV && ins.b.kind == mir.O_REG && wholeSpillSlot(mf, ins.a, ins.sz, isSpill) && ins.b.reg >= 0 && ins.b.reg < nr &&
+                    !emitterScratch(mf, ins.b.reg) {
+                    held[ins.b.reg] = slot;
+                }
+            }
+        }
+        ref out.push(mem.take(ins));
+        ii += 1;
+    }
+    mf.bl[h].insts = mem.take(out);
+    // a switch writes its two temporaries
+    let term = mf.bl[h].term;
+    let refs = mir.termRefs(term);
+    var k = 0;
+    while k < refs.len() {
+        if refs[k + 1] & mir.ROLE_DEF != 0 {
+            let r = mir.getTermReg(term, refs[k]);
+            if r >= 0 && r < nr { held[r] = HELD_NONE; }
+        }
+        k += 2;
+    }
+}
+
+// wholeSpillSlot reports whether o is all sz bytes of a spill slot.
+fn wholeSpillSlot(view mir.MFunc mf, view mir.Opnd o, int sz, view List<bool> isSpill) : bool {
+    o.kind == mir.O_MEM && o.frame == mir.F_SLOT && o.slot >= 0 && o.slot < isSpill.len() && isSpill[o.slot] && o.disp == 0 &&
+        o.base == mir.NOREG && o.index == mir.NOREG && sz == mf.slotSize[o.slot]
+}
+
+// copyBytes is how much of its source a register copy moves.
+fn copyBytes(view mir.MFunc mf, view mir.Inst ins) : int {
+    if mf.cls[ins.a.reg] != mir.CLS_XMM { return 8; }
+    if mf.arm64 { return if ins.sz == 16 { 16 } else { 8 }; }
+    if mf.avx { 32 } else { 16 }
+}
+
+fn emitterScratch(view mir.MFunc mf, int r) : bool { mf.arm64 && (r == 16 || r == 17) }
+
+// most spill slots tracked in one function (shareSpillSlots' interference
+// matrix is MAX_SPILL_SLOTS^2 bits); the rest keep their own
 const MAX_SPILL_SLOTS = 2048;
 
-// shareSpillSlots gives spill slots whose registers are never live
-// together one frame slot (as LLVM's StackSlotColoring does): rewriteSpills
-// makes a slot for each spilled register, and a function with many short
-// spilled ranges held them all. A spill slot is only reached by the
-// operands rewriteSpills made: a mov into it (all of it: the register's
-// spill size) and reads of it. Liveness is that of a register: a full
-// store kills, a read makes live, and a store interferes with every slot
-// live after it (and with the slots its instruction reads). Non-
-// interfering slots are coloured greedily, largest first; a group keeps
-// its first slot, as large and aligned as its largest member, and the
-// others become empty.
-fn shareSpillSlots(ref mir.MFunc mf) {
+// SpillLive is the liveness of a function's spill slots. A spill slot is
+// only reached by the operands rewriteSpills made: a mov into it (all of
+// it: the register's spill size) and reads of it. Liveness is that of a
+// register: a full store kills, a read makes live.
+struct SpillLive {
     // tr[slot]: the slot's index among the tracked spill slots, or -1
+    List<int> tr;
+    // the tracked slots
+    List<int> sl;
+    // the words of one set of tracked slots
+    int words;
+    // by block handle, words each: the slots live after the block
+    List<int> liveOut;
+}
+
+fn spillLiveness(view mir.MFunc mf) : SpillLive {
     var tr = util.ints(mf.slotSize.len(), -1);
     var sl = List<int>();
     for x in mf.spillSlots {
@@ -1155,7 +1407,6 @@ fn shareSpillSlots(ref mir.MFunc mf) {
         }
     }
     let nt = sl.len();
-    if nt < 2 { return; }
     let words = (nt + 63) / 64;
     let nb = mf.bl.len();
     // block summaries: ue (read before killed), kill
@@ -1196,6 +1447,75 @@ fn shareSpillSlots(ref mir.MFunc mf) {
             }
         }
     }
+    SpillLive { tr: tr, sl: sl, words: words, liveOut: liveOut }
+}
+
+// dropDeadSpillStores removes the stores of registers into spill slots
+// that nothing reads before the slot is stored again: what forwardSpills
+// leaves of a value whose every use in reach found it in a register.
+// Dropping one changes no slot's liveness (its source is a register, and
+// the slot was dead after it and so before it), so lv stays right.
+fn dropDeadSpillStores(ref mir.MFunc mf, view SpillLive lv) {
+    let words = lv.words;
+    if lv.sl.len() == 0 { return; }
+    var acc = SpillAcc { use: List<int>(), def: List<int>(), kill: List<int>() };
+    var live = util.ints(words, 0);
+    let hs = mf.blocks;
+    for h in hs {
+        let o = h * words;
+        var k = 0;
+        while k < words {
+            live[k] = lv.liveOut[o + k];
+            k += 1;
+        }
+        var dead = List<int>();
+        var ii = mf.bl[h].insts.len() - 1;
+        while ii >= 0 {
+            spillAccesses(mf, mf.bl[h].insts[ii], lv.tr, ref acc);
+            if mf.bl[h].insts[ii].op == mir.M_MOV && mf.bl[h].insts[ii].b.kind == mir.O_REG && acc.kill.len() == 1 && acc.use.len() == 0 &&
+                live[acc.kill[0] / 64] & (1 << (acc.kill[0] % 64)) == 0 {
+                ref dead.push(ii);
+                ii -= 1;
+                continue;
+            }
+            ii -= 1;
+            for t in acc.kill { live[t / 64] = live[t / 64] & ~(1 << (t % 64)); }
+            for t in acc.use { live[t / 64] = live[t / 64] | (1 << (t % 64)); }
+        }
+        if dead.len() == 0 { continue; }
+        // dead lists indices from the last down
+        var out = List<mir.Inst>();
+        var ins0 = mem.take(mf.bl[h].insts);
+        var d = dead.len() - 1;
+        ii = 0;
+        while ii < ins0.len() {
+            if d >= 0 && dead[d] == ii {
+                d -= 1;
+            } else {
+                ref out.push(mem.take(ins0[ii]));
+            }
+            ii += 1;
+        }
+        mf.bl[h].insts = mem.take(out);
+    }
+}
+
+// shareSpillSlots gives spill slots whose registers are never live
+// together one frame slot (as LLVM's StackSlotColoring does): rewriteSpills
+// makes a slot for each spilled register, and a function with many short
+// spilled ranges held them all. A store interferes with every slot live
+// after it (and with the slots its instruction reads). Non-
+// interfering slots are coloured greedily, largest first; a group keeps
+// its first slot, as large and aligned as its largest member, and the
+// others become empty.
+fn shareSpillSlots(ref mir.MFunc mf, view SpillLive lv) {
+    let tr = lv.tr;
+    let sl = lv.sl;
+    let nt = sl.len();
+    if nt < 2 { return; }
+    let words = lv.words;
+    let liveOut = lv.liveOut;
+    var acc = SpillAcc { use: List<int>(), def: List<int>(), kill: List<int>() };
     // interference, walking each block backwards
     var adj = util.ints(nt * words, 0);
     var live = util.ints(words, 0);

@@ -396,7 +396,7 @@ fn TestSpillSlotsShare(ref t.T tt) {
     ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 16, mir.slotOp(s2, 0), r1));
     ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, r0, mir.slotOp(s1, 0)));
     ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 16, r1, mir.slotOp(s2, 0)));
-    regalloc.shareSpillSlots(ref mf);
+    regalloc.shareSpillSlots(ref mf, regalloc.spillLiveness(mf));
     let ins = mf.bl[h].insts;
     let a0 = ins[0].a.slot;
     let a1 = ins[2].a.slot;
@@ -408,4 +408,229 @@ fn TestSpillSlotsShare(ref t.T tt) {
     var used = 0;
     for z in mf.slotSize { used += z; }
     if used != 24 { ref tt.errorf("spill slots: want 24 bytes in all, got {used}"); }
+}
+
+// spillFunc is a function of one block with n 8-byte spill slots.
+fn spillFunc(bool arm64, int n, ref List<int> slotsOut) : mir.MFunc {
+    var mf = mir.newMfunc("spills", arm64);
+    var i = 0;
+    while i < n {
+        let s = ref mf.newSlot(8, 8);
+        ref mf.spillSlots.push(s);
+        ref slotsOut.push(s);
+        i += 1;
+    }
+    let h = ref mf.newBlockH(0, "b0");
+    ref mf.blocks.push(h);
+    mf
+}
+
+fn movString(view mir.Inst ins) : str {
+    let op = if ins.op == mir.M_COPY { "copy" } else if ins.op == mir.M_MOV { "mov" } else if ins.op == mir.M_CALL { "call" } else { "op" };
+    "{op} {mir.opndString(ins.a)}, {mir.opndString(ins.b)}"
+}
+
+fn wantInsts(ref t.T tt, str what, view mir.MFunc mf, view List<mir.Inst> want) {
+    let got = mf.bl[mf.blocks[0]].insts;
+    var same = got.len() == want.len();
+    var i = 0;
+    while same && i < got.len() {
+        same = movString(got[i]) == movString(want[i]) && got[i].op == want[i].op && got[i].sz == want[i].sz;
+        i += 1;
+    }
+    if same { return; }
+    var g = StrBuf.new();
+    for x in got { ref g.write("\n    {movString(x)}"); }
+    var w = StrBuf.new();
+    for x in want { ref w.write("\n    {movString(x)}"); }
+    ref tt.errorf("{what}: got{g.str()}\nwant{w.str()}");
+}
+
+// TestSpillForward: a load of a spill slot a register still holds is
+// dropped (the same register) or becomes a copy (another of its class);
+// a write to the register or to the slot, a call, a load of part of the
+// slot and a register of the other class all keep the load.
+fn TestSpillForward(ref t.T tt) {
+    let rax = mir.regOp(0);
+    let rcx = mir.regOp(1);
+    let rdx = mir.regOp(2);
+    let x0 = mir.regOp(16);
+    let x1 = mir.regOp(17);
+    // a store then loads into the same and another register
+    var sl = List<int>();
+    var mf = spillFunc(false, 2, ref sl);
+    let h = mf.blocks[0];
+    let s0 = mir.slotOp(sl[0], 0);
+    let s1 = mir.slotOp(sl[1], 0);
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, s0, rax));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, rax, s0));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, rcx, s0));
+    // rcx holds s0 now too: after rax changes, rcx is the one to copy
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, rax, mir.immOp(1)));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, rdx, s0));
+    // a float slot: loads into xmm registers, never copied from a gpr
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, x0, s1));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, x1, s1));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, x0, s0));
+    regalloc.forwardSpills(ref mf);
+    var want = List<mir.Inst>();
+    ref want.push(mir.mk(mir.M_MOV, 8, s0, rax));
+    ref want.push(mir.mk(mir.M_COPY, 8, rcx, rax));
+    ref want.push(mir.mk(mir.M_MOV, 8, rax, mir.immOp(1)));
+    ref want.push(mir.mk(mir.M_COPY, 8, rdx, rcx));
+    ref want.push(mir.mk(mir.M_MOV, 8, x0, s1));
+    ref want.push(mir.mk(mir.M_COPY, 8, x1, x0));
+    ref want.push(mir.mk(mir.M_MOV, 8, x0, s0));
+    wantInsts(ref tt, "forwarded loads", mf, want);
+
+    // what ends a fact: a store to the slot from another register, a
+    // write to part of the slot, a call
+    sl = List<int>();
+    mf = spillFunc(false, 1, ref sl);
+    let g = mf.blocks[0];
+    let u0 = mir.slotOp(sl[0], 0);
+    var call = mir.mk(mir.M_CALL, 8, mir.noOp(), mir.noOp());
+    ref call.defs.push(1);
+    ref mf.bl[g].insts.push(mir.mk(mir.M_MOV, 8, u0, rax));
+    ref mf.bl[g].insts.push(mir.mk(mir.M_MOV, 8, u0, rcx));
+    ref mf.bl[g].insts.push(mir.mk(mir.M_MOV, 8, rdx, u0));
+    ref mf.bl[g].insts.push(mir.mk(mir.M_MOV, 4, u0, rax));
+    ref mf.bl[g].insts.push(mir.mk(mir.M_MOV, 8, rcx, u0));
+    ref mf.bl[g].insts.push(mir.mk(mir.M_MOV, 4, rdx, u0));
+    ref mf.bl[g].insts.push(mir.mk(mir.M_MOV, 8, rdx, u0));
+    ref mf.bl[g].insts.push(call);
+    ref mf.bl[g].insts.push(mir.mk(mir.M_MOV, 8, rdx, u0));
+    regalloc.forwardSpills(ref mf);
+    want = List<mir.Inst>();
+    ref want.push(mir.mk(mir.M_MOV, 8, u0, rax));
+    ref want.push(mir.mk(mir.M_MOV, 8, u0, rcx));
+    ref want.push(mir.mk(mir.M_COPY, 8, rdx, rcx));
+    ref want.push(mir.mk(mir.M_MOV, 4, u0, rax));
+    ref want.push(mir.mk(mir.M_MOV, 8, rcx, u0));
+    // a 4-byte load writes rdx, which then holds no slot
+    ref want.push(mir.mk(mir.M_MOV, 4, rdx, u0));
+    ref want.push(mir.mk(mir.M_COPY, 8, rdx, rcx));
+    ref want.push(call);
+    ref want.push(mir.mk(mir.M_MOV, 8, rdx, u0));
+    wantInsts(ref tt, "ended facts", mf, want);
+
+    // a block starts with what every predecessor ends with: b3 follows
+    // b1, which writes rax, and b2, which does not; rcx holds s0 on both
+    // ways
+    sl = List<int>();
+    mf = spillFunc(false, 1, ref sl);
+    let d0 = mf.blocks[0];
+    let d1 = ref mf.newBlockH(1, "b1");
+    let d2 = ref mf.newBlockH(2, "b2");
+    let d3 = ref mf.newBlockH(3, "b3");
+    for x in [d1, d2, d3] { ref mf.blocks.push(x); }
+    ref mf.bl[d0].term.succs.push(d1);
+    ref mf.bl[d0].term.succs.push(d2);
+    ref mf.bl[d1].term.succs.push(d3);
+    ref mf.bl[d2].term.succs.push(d3);
+    let e0 = mir.slotOp(sl[0], 0);
+    ref mf.bl[d0].insts.push(mir.mk(mir.M_MOV, 8, e0, rax));
+    ref mf.bl[d0].insts.push(mir.mk(mir.M_MOV, 8, rcx, e0));
+    ref mf.bl[d1].insts.push(mir.mk(mir.M_MOV, 8, rax, mir.immOp(1)));
+    ref mf.bl[d2].insts.push(mir.mk(mir.M_MOV, 8, rax, e0));
+    ref mf.bl[d3].insts.push(mir.mk(mir.M_MOV, 8, rcx, e0));
+    ref mf.bl[d3].insts.push(mir.mk(mir.M_MOV, 8, rax, e0));
+    regalloc.forwardSpills(ref mf);
+    if mf.bl[d2].insts.len() != 0 { ref tt.errorf("b2's load of a slot rax holds since b0 stayed"); }
+    if mf.bl[d3].insts.len() != 1 || movString(mf.bl[d3].insts[0]) != movString(mir.mk(mir.M_COPY, 8, rax, rcx)) {
+        ref tt.errorf("b3: want only a copy of rcx into rax (b1 wrote rax), got {mf.bl[d3].insts.len()} instructions");
+    }
+
+    // a loop: what holds on the way in must hold around the back edge too
+    sl = List<int>();
+    mf = spillFunc(false, 1, ref sl);
+    let l0 = mf.blocks[0];
+    let l1 = ref mf.newBlockH(1, "b1");
+    ref mf.blocks.push(l1);
+    ref mf.bl[l0].term.succs.push(l1);
+    ref mf.bl[l1].term.succs.push(l1);
+    let f0 = mir.slotOp(sl[0], 0);
+    ref mf.bl[l0].insts.push(mir.mk(mir.M_MOV, 8, f0, rax));
+    ref mf.bl[l1].insts.push(mir.mk(mir.M_MOV, 8, rcx, f0));
+    ref mf.bl[l1].insts.push(mir.mk(mir.M_MOV, 8, rax, mir.immOp(1)));
+    regalloc.forwardSpills(ref mf);
+    if mf.bl[l1].insts.len() != 2 || mf.bl[l1].insts[0].op != mir.M_MOV { ref tt.errorf("a loop's load of a slot whose register the loop writes was forwarded"); }
+
+    // a function of more blocks than are followed from one to the next:
+    // each block on its own
+    sl = List<int>();
+    mf = spillFunc(false, 1, ref sl);
+    let g0 = mf.blocks[0];
+    var last = g0;
+    for n in 1..=regalloc.FORWARD_MAX_BLOCKS {
+        let nx = ref mf.newBlockH(n, "b");
+        ref mf.blocks.push(nx);
+        ref mf.bl[last].term.succs.push(nx);
+        last = nx;
+    }
+    let h0 = mir.slotOp(sl[0], 0);
+    ref mf.bl[g0].insts.push(mir.mk(mir.M_MOV, 8, h0, rax));
+    ref mf.bl[g0].insts.push(mir.mk(mir.M_MOV, 8, rax, h0));
+    ref mf.bl[last].insts.push(mir.mk(mir.M_MOV, 8, rax, h0));
+    regalloc.forwardSpills(ref mf);
+    if mf.bl[g0].insts.len() != 1 || mf.bl[last].insts.len() != 1 {
+        ref tt.errorf("a function too large to follow: want the first block's load dropped and the last's kept, got {mf.bl[g0].insts.len()} and {mf.bl[last].insts.len()} instructions");
+    }
+
+    // arm64: a vector's copy is 16 bytes wide, and the emitter's scratch
+    // registers hold nothing
+    sl = List<int>();
+    mf = spillFunc(true, 1, ref sl);
+    let w = ref mf.newSlot(16, 16);
+    ref mf.spillSlots.push(w);
+    let a0 = mf.blocks[0];
+    let v0 = mir.regOp(32);
+    let v1 = mir.regOp(33);
+    let ip0 = mir.regOp(16);
+    ref mf.bl[a0].insts.push(mir.mk(mir.M_MOV, 16, mir.slotOp(w, 0), v0));
+    ref mf.bl[a0].insts.push(mir.mk(mir.M_MOV, 16, v1, mir.slotOp(w, 0)));
+    ref mf.bl[a0].insts.push(mir.mk(mir.M_MOV, 8, mir.slotOp(sl[0], 0), ip0));
+    ref mf.bl[a0].insts.push(mir.mk(mir.M_MOV, 8, ip0, mir.slotOp(sl[0], 0)));
+    regalloc.forwardSpills(ref mf);
+    want = List<mir.Inst>();
+    ref want.push(mir.mk(mir.M_MOV, 16, mir.slotOp(w, 0), v0));
+    ref want.push(mir.mk(mir.M_COPY, 16, v1, v0));
+    ref want.push(mir.mk(mir.M_MOV, 8, mir.slotOp(sl[0], 0), ip0));
+    ref want.push(mir.mk(mir.M_MOV, 8, ip0, mir.slotOp(sl[0], 0)));
+    wantInsts(ref tt, "arm64", mf, want);
+}
+
+// TestSpillDeadStores: a store of a register into a spill slot nothing
+// reads before the slot's next store (or at all) goes; one a later block
+// reads, or part of a slot, stays.
+fn TestSpillDeadStores(ref t.T tt) {
+    let rax = mir.regOp(0);
+    let rcx = mir.regOp(1);
+    var sl = List<int>();
+    var mf = spillFunc(false, 3, ref sl);
+    let b0 = mf.blocks[0];
+    let b1 = ref mf.newBlockH(1, "b1");
+    ref mf.blocks.push(b1);
+    ref mf.bl[b0].term.succs.push(b1);
+    let s0 = mir.slotOp(sl[0], 0);
+    let s1 = mir.slotOp(sl[1], 0);
+    let s2 = mir.slotOp(sl[2], 0);
+    // s0: stored twice, read after the second; s1: read in b1; s2: never
+    // read, and a store of its low half is not a spill store
+    ref mf.bl[b0].insts.push(mir.mk(mir.M_MOV, 8, s0, rax));
+    ref mf.bl[b0].insts.push(mir.mk(mir.M_MOV, 8, s0, rcx));
+    ref mf.bl[b0].insts.push(mir.mk(mir.M_MOV, 8, s1, rax));
+    ref mf.bl[b0].insts.push(mir.mk(mir.M_MOV, 4, s2, rax));
+    ref mf.bl[b0].insts.push(mir.mk(mir.M_MOV, 8, s2, rax));
+    ref mf.bl[b0].insts.push(mir.mk(mir.M_MOV, 8, rax, s0));
+    ref mf.bl[b1].insts.push(mir.mk(mir.M_MOV, 8, rcx, s1));
+    let lv = regalloc.spillLiveness(mf);
+    regalloc.dropDeadSpillStores(ref mf, lv);
+    var want = List<mir.Inst>();
+    ref want.push(mir.mk(mir.M_MOV, 8, s0, rcx));
+    ref want.push(mir.mk(mir.M_MOV, 8, s1, rax));
+    ref want.push(mir.mk(mir.M_MOV, 4, s2, rax));
+    ref want.push(mir.mk(mir.M_MOV, 8, rax, s0));
+    wantInsts(ref tt, "dead stores", mf, want);
+    if mf.bl[b1].insts.len() != 1 { ref tt.errorf("b1's load was dropped"); }
 }
