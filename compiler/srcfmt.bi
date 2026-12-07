@@ -86,15 +86,20 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
     // the line each line's statement starts on, through continuation lines
     // and brackets opened on earlier lines
     var chain = List<int>();
+    // the level each line was written at
+    var lineLevel = List<int>();
     var blankRun = 0;
     var i = 0;
     while i < sc.lines.len() {
         ref chain.push(i);
+        ref lineLevel.push(0);
         // the level this line's own brackets open at
         var level = 0;
         // a wrapped statement or declaration header's block opens at the
         // statement's level
         var headerBlock = false;
+        // the line ends with a `{` that is not a lambda's (`=> {`)
+        var endsBlock = false;
         if sc.lines[i].verbatim {
             ref out.push(sc.lines[i].text);
             blankRun = 0;
@@ -116,13 +121,15 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
             } else if stCh.len() > 0 {
                 level = stLevel[stLevel.len() - 1] + 1;
             }
+            endsBlock = sc.lines[i].last == "\{" && !trimSpace(trimmed.sub(0, trimmed.len() - 1)).endsWith("=>");
             if !sc.lines[i].commentOnly && lc == 0 && sc.lines[i].first != "\{" && prevCode >= 0 && continues(sc.lines[prevCode], sc.lines[i]) {
                 level += 1;
                 chain[i] = chain[prevCode];
-                headerBlock = sc.lines[i].last == "\{" && !trimSpace(trimmed.sub(0, trimmed.len() - 1)).endsWith("=>") && isHeader(sc.lines[chain[i]].text);
+                headerBlock = endsBlock && isHeader(sc.lines[chain[i]].text);
             }
             ref out.push("{repeatStr(unit, level)}{trimmed}");
         }
+        lineLevel[i] = level;
         // a bracket opened after this line closed one from an earlier line
         // belongs to that line: `"C"] {` ending a list that began on the
         // for line opens the for's body at the for's level (#247); so does
@@ -132,14 +139,27 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
         //         b {
         //         body
         //     }
+        // The statement's level is its first line's, however deep the
+        // header's last line sits: one that closes brackets opened on a
+        // continuation line is two levels in (#772):
+        //     if a ||
+        //         f(b,
+        //             c) {
+        //         body
+        //     }
         var openLevel = if headerBlock { level - 1 } else { level };
         var k = 0;
         while k < sc.lines[i].evOpen.len() {
             let ch = sc.lines[i].evCh[k];
             if sc.lines[i].evOpen[k] {
+                var at = openLevel;
+                if ch == 123 && endsBlock && k == sc.lines[i].evOpen.len() - 1 && chain[i] != i && lineLevel[chain[i]] < at &&
+                    isHeader(sc.lines[chain[i]].text) {
+                    at = lineLevel[chain[i]];
+                }
                 ref stCh.push(ch);
                 ref stLine.push(i);
-                ref stLevel.push(openLevel);
+                ref stLevel.push(at);
                 ref stChain.push(chain[i]);
                 k += 1;
                 continue;
