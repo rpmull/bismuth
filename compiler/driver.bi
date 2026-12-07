@@ -11,7 +11,7 @@ import ccall;
 import sbuild;
 import lower;
 import bindgen;
-import mcpp.transpile as transpile;
+import xlang;
 import srcfmt;
 import tsgen;
 import minstall.bicinstall;
@@ -56,7 +56,8 @@ usage:
                                 types marked @ts, as std.encoding.json writes them
   bic fmt   [-w|-l|--check] [paths...]   format source (stdin without paths)
   bic bindgen [flags] header.h   write Bismuth declarations for a C header
-  bic transpile [flags] [dir]    transpile a C++ project to optimized Bismuth (alias: cpp2bi)
+  bic transpile [flags] [dir]    transpile C++, Go or Rust to optimized Bismuth
+                                (--lang; aliases cpp2bi, go2bi, rs2bi)
   bic lsp                       run the language server (bils) on stdio
   bic make [args...]            run bimake, the build tool for a project's
                                 BiMakeLists.txt (bic make --help; docs/bimake.md)
@@ -315,7 +316,7 @@ fn main() {
         i += 1;
     }
     if cmd == "bindgen" { os.exit(bindgen.bindgenMain(rest)); }
-    if cmd == "transpile" || cmd == "cpp2bi" { os.exit(transpile.transpileMain(rest)); }
+    if xlang.langOfCommand(cmd) != "" { os.exit(xlang.transpileMain(cmd, rest)); }
     if cmd == "fmt" { os.exit(srcfmt.fmtMain(rest)); }
     if cmd == "install" || cmd == "uninstall" || cmd == "upgrade" { os.exit(bicinstall.installMain(cmd, rest)); }
     if cmd == "lsp" { os.exit(lspserver.lspMain(rest, "")); }

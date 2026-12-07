@@ -15,6 +15,8 @@ import tests.tool_lsp_target;
 import tests.tool_profile;
 import tests.tool_shaderbin;
 import tests.tool_transpile;
+import tests.tool_transpile_go;
+import tests.tool_transpile_rust;
 import tests.tool_ts;
 
 fn register(ref t.Suite s) {
@@ -30,6 +32,8 @@ fn register(ref t.Suite s) {
     tool_profile.register(ref s);
     tool_shaderbin.register(ref s);
     tool_transpile.register(ref s);
+    tool_transpile_go.register(ref s);
+    tool_transpile_rust.register(ref s);
     tool_ts.register(ref s);
 }
 
@@ -47,6 +51,8 @@ fn run(str name, ref t.T tt) : bool {
     if tool_profile.run(name, ref tt) { return true; }
     if tool_shaderbin.run(name, ref tt) { return true; }
     if tool_transpile.run(name, ref tt) { return true; }
+    if tool_transpile_go.run(name, ref tt) { return true; }
+    if tool_transpile_rust.run(name, ref tt) { return true; }
     if tool_ts.run(name, ref tt) { return true; }
     false
 }
