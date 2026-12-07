@@ -549,6 +549,11 @@ arithmetic, `mem.alloc` and unsafe C calls go inside `unsafe { }`;
 `fn f() : T unsafe { ... }` makes a body unsafe but stays safe to call,
 `unsafe fn f()` makes callers need `unsafe`.
 
+`@inline` before `fn` inlines a small hot helper at every call (bic
+otherwise inlines only within a budget at `-O2`/`-O3`/`-Os`); `@noinline`
+keeps a rare path (a cache fill, an error) a call so the function around
+it stays small enough to inline.
+
 ## Concurrency
 
 ```bismuth

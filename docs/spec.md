@@ -253,6 +253,34 @@ fn reset(ref Player p) { p.hp = 100; }
 
 Such a function's `return` takes no value: `return 5;` in it is an error. `return f();` is allowed when `f` itself returns `void`.
 
+### Inlining
+
+At `-O2`, `-O3` and `-Os` bic inlines small functions into their callers on its own: one called from a single place, a small one called inside a loop, and any other within a size budget. Two attributes before `fn` change that:
+
+- **`@inline`** inlines the function at every call with a larger budget (about three times the usual one at `-O2`), whatever the size of the caller. Put it on a small function on a hot path that would otherwise stay a call: a helper called several times from one function, or one whose vector or struct result goes through memory when it is a call.
+- **`@noinline`** keeps the function a call everywhere. Put it on a rarely taken path (filling a cache, building an error) so that the function it sits in stays small enough to be inlined.
+
+```bismuth
+@inline
+fn cached(ref List<f32> table, int i) : f32 {
+    if table[i] < 0.0 { return fill(ref table, i); }
+    table[i]
+}
+
+@noinline
+fn fill(ref List<f32> table, int i) : f32 {
+    table[i] = f32(i).sqrt();
+    table[i]
+}
+
+fn main() {
+    var List<f32> table = [-1.0, -1.0, -1.0, -1.0];
+    print("{cached(ref table, 2) + cached(ref table, 3) + cached(ref table, 2)}");
+}
+```
+
+Nothing is inlined at `-O0`, `-O1` or `-Og` (`--debug`), and a function whose result is returned through memory (a struct too big for registers) stays a call at every level.
+
 ### Default and named arguments
 
 ```bismuth
