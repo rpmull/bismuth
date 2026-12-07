@@ -1031,23 +1031,26 @@ fn boxWaitSeq(*SockBox b, i32 fd, bool write, int seq, int timeoutNs) : void ! N
 // boxClose marks the socket closed: new calls fail with NetError.Closed.
 // Without calls in progress it closes the socket now; otherwise it wakes
 // them (shutdown ends blocking reads and writes, the poller wakes waiting
-// tasks) and the last one closes it.
+// tasks) and the last one closes it. It holds the socket as a call of its
+// own while it wakes them (the closed bit and one call, in one step): a
+// woken call that ends on another thread would otherwise close the
+// descriptor first, and the shutdown and the poller's close would land on
+// whichever socket was given its number next.
 fn boxClose(*SockBox b) unsafe {
     let at = mem.addr(b[0].use);
     var u = 0;
     loop {
         u = core.atomicLoad(at);
         if (u & 1) != 0 { return; }
-        if core.atomicCas(at, u, u + 1) { break; }
+        if core.atomicCas(at, u, u + 3) { break; }
     }
-    if u == 0 {
-        boxFinish(b);
-        return;
+    if u != 0 {
+        let fd = i32.wrap(core.atomicLoad(mem.addr(b[0].fd)));
+        if !mem.isNull(b[0].ssl) { tls.closeNotifyNow(b[0].ssl); }
+        c_shutdown(fd, 2);
+        core.pollClose(int(fd));
     }
-    let fd = i32.wrap(core.atomicLoad(mem.addr(b[0].fd)));
-    if !mem.isNull(b[0].ssl) { tls.closeNotifyNow(b[0].ssl); }
-    c_shutdown(fd, 2);
-    core.pollClose(int(fd));
+    boxLeave(b);
 }
 
 // boxFinish closes the descriptor (once nothing uses it).
