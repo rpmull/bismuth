@@ -4,14 +4,14 @@
 # from its Bismuth sources with the latest released bic and checked to
 # reproduce itself (tools/ci/bootstrap.sh), the compiler's own tests and the
 # programs on Linux, then on Windows with the Windows build of bic
-# compiling them to native .exe files there, and on arm64 Linux (the
-# Raspberry Pi 5 runner, mulab-pi5) with the linux-arm64 build compiling them
-# to native arm64 executables. On Linux and Windows, the release packages
+# compiling them to native .exe files there, and, with its box ticked, on
+# arm64 Linux (the Raspberry Pi 5 runner, mulab-pi5) with the linux-arm64
+# build compiling them to native arm64 executables. On Linux and Windows, the release packages
 # are installed, reinstalled, upgraded and uninstalled as a user would
 # (tools/ci/test-install.sh, test-install.ps1), against a temporary home
 # and, on Windows, a throwaway registry key. macOS joins with its box
-# ticked (the mesh's macOS runner is not always up, and a job no runner
-# takes stays queued).
+# ticked (the mesh's macOS and arm64 runners are not always up, and a job
+# no runner takes fails the run).
 #
 # It runs on the mesh's own git (git.philab.io): its runners are the hosts
 # enabled under git settings › runners, which run each step on the host
@@ -23,6 +23,10 @@ name: ci
 on:
   workflow_dispatch:
     inputs:
+      linux-arm64:
+        description: Also test on Linux arm64 (needs the Raspberry Pi 5 runner, mulab-pi5)
+        type: boolean
+        default: false
       macos:
         description: Also test on macOS (needs the macOS runner)
         type: boolean
@@ -134,6 +138,7 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci\test-install.ps1 out
   arm64:
     needs: linux
+    if: github.event_name == 'workflow_dispatch' && (inputs.linux-arm64 == true || inputs.linux-arm64 == 'true')
     # the mesh's arm64 Linux runner, a Raspberry Pi 5 (Cortex-A76, ARMv8.2);
     # the Pi 4 (mulab-pi, ARMv8.0) is retired
     runs-on: mulab-pi5

@@ -256,18 +256,17 @@ fn leave(*Term t) unsafe {
 
 // closeTerm marks the terminal closed: with no call in progress it closes
 // the handles now, else it wakes the calls (sysWake) and the last one
-// closes them.
+// closes them. It holds the terminal as a call of its own while it wakes
+// them, so a woken call ending on another thread cannot close the handles
+// (and let the OS give their numbers away) before sysWake is done.
 fn closeTerm(*Term t) unsafe {
     let at = mem.addr(t[0].use);
     var u = 0;
     loop {
         u = core.atomicLoad(at);
         if (u & 1) != 0 { return; }
-        if core.atomicCas(at, u, u + 1) { break; }
+        if core.atomicCas(at, u, u + 3) { break; }
     }
-    if u == 0 {
-        sysFinish(t);
-        return;
-    }
-    sysWake(t);
+    if u != 0 { sysWake(t); }
+    leave(t);
 }
