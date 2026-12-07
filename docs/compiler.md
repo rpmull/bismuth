@@ -388,7 +388,16 @@ StackSlotColoring does): spill slots of registers never live together
 get one, at the same optimization levels and not under `-g`, whose
 variable locations name spill slots. Together this took `quic.newCore`'s
 frame from 53.7 KB to 12.7 KB and `ssh.onKexEcdh`'s from 44.2 KB to
-8.6 KB. A value moved out of a variable that is dropped later (the move
+8.6 KB. Before the spill slots are shared, and under the same conditions,
+the allocator takes out the reloads spilling leaves behind: a spilled
+register is stored after each definition and loaded before each use, so a
+load often follows a store or a load of the same slot whose register
+still has the value. A register holds a slot from a move between the two
+(or a copy of a register that holds it) until either is written or a call
+is made; a block starts with what all its predecessors end with. A load
+into a register that holds the slot is dropped, one into another register
+of its class becomes a register copy, and a store that nothing reads
+before the slot's next one is dropped with them. A value moved out of a variable that is dropped later (the move
 zeroes it, and the drop reads the zeroes) still keeps its own space.
 
 The ELF writer emits a
