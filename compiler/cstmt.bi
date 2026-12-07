@@ -1321,6 +1321,7 @@ fn fixedPlace(view checker.Checker c, int e0) : str {
     if k == ast.N_FIELD {
         let mk = c.nKind[e];
         if mk == checker.MK_RCFIELD || (mk == checker.MK_CFIELD && !isPlaceExpr(c, c.tr.a[e])) { return ""; }
+        if isSharedType(c, c.tyOf(c.tr.a[e])) { return ""; } // the handle's object (#776)
         return fixedPlace(c, c.tr.a[e]);
     }
     if k != ast.N_NAME && k != ast.N_SELF { return ""; }
@@ -1640,6 +1641,13 @@ fn checkMutablePlace(ref checker.Checker c, int e, int p, str what) {
             return;
         }
         if c.nKind[e] == checker.MK_CFIELD && !isPlaceExpr(c, c.tr.a[e]) { return; }
+        // a field of a Shared<T>'s object: the handle is what a let
+        // binding or a view fixes, not the object it points to, which a
+        // ref method call could already change (#776)
+        if isSharedType(c, c.tyOf(c.tr.a[e])) {
+            checkParWrite(ref c, e, p);
+            return;
+        }
         checkMutablePlace(ref c, c.tr.a[e], p, what);
         return;
     }

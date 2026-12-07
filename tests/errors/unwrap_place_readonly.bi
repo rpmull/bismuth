@@ -1,13 +1,13 @@
 // x! of a nullable place is a place (#774), as writable as x is: not
 // through a let binding or a view parameter, not from a parallel for's
 // other iterations, and not when x is a value (a call's result, a result
-// type, x?.f).
+// type, x?.f). A Shared<T>? unwrapped is a handle, and its object's fields
+// may be written through a let binding or a view as through any handle
+// (#776): w.q!.hp and fixed.q!.hp are accepted.
 // error: 25:5: error: cannot assign to w: it is a view parameter
 // error: 26:16: error: cannot mutate w: it is a view parameter
-// error: 27:5: error: cannot assign to w: it is a view parameter
 // error: 28:18: error: cannot pass by ref w: it is a view parameter
 // error: 34:5: error: cannot assign to fixed: it is a let binding (use var)
-// error: 35:5: error: cannot assign to fixed: it is a let binding (use var)
 // error: 37:30: error: parallel for: iterations may only write to their own element; acc is shared
 // error: 38:5: error: cannot assign to this expression
 // error: 40:5: error: cannot assign to this expression

@@ -33,7 +33,7 @@ specific and usually say what to write instead.
 | `print(x)`, `print("a", b)` | `print` takes one `str`: `print("{x}")`; `eprint` for stderr |
 | `[256]u8 mem;` field left to zero itself, `[4]u8{}` | A field with no default must be given in every literal; write `[256]u8 mem = [0; 256];` (`[value; count]`; the element type comes from the field) |
 | `xs.len` on a `List` then `.len()` on an array | `List`/`Map`/`str` have `len()` (and `.len` works on them too); fixed arrays `[3]int` only have `.len`, and no list methods |
-| `let p = new P {}; p.hp = 5;` | `let` bindings are fully immutable, handles too: `var p = new P {};` |
+| `let xs = [1]; ref xs.push(2);` | `let` bindings are fully immutable (fields, elements): `var xs`. A `Shared` handle fixes only the handle: `let p = new P {}; p.hp = 5;` is fine, `p = new P {};` is not |
 | `null` in a plain `T` | Only `T?` can be null; check it (`if x != null`, `x?.f`, `x ?? d`) before use |
 | Ignoring a returned `T ! E` | An unused result is an error: `?`, `.or(v)`, `.expect("why")` or `match` |
 | `for x in xs { ref xs.push(..) }` | A loop over a collection can't grow or shrink it; collect changes, apply after |
@@ -529,8 +529,8 @@ struct Particle { vec3 pos; f32 life; }
 
 fn main() {
     let root = new Node { name: "root", children: List<Shared<Node>>() };
-    var leaf = new Node { name: "leaf", children: List<Shared<Node>>(), parent: root.weak() };
-    leaf.name = "leaf2";                  // writes through the handle need a var
+    let leaf = new Node { name: "leaf", children: List<Shared<Node>>(), parent: root.weak() };
+    leaf.name = "leaf2";                  // writes the object; the let fixes only the handle
     print("{leaf.name}'s parent: {leaf.parent?.get()?.name ?? "none"}");
 
     let frame = Arena(1.mb);

@@ -180,6 +180,8 @@ speed += 0.5;
 name = "other";              // error: name is a let binding
 ```
 
+A `let` binding, a `view` parameter or anything reached through one fixes its value, including every field and element inside it. A `Shared<T>` handle's value is the handle, not the object it points to: through a `let` handle, or one reached through a view, the object's fields may be assigned and its `ref` methods called (`let p = new Player {}; p.hp = 5;`), while the handle itself cannot be replaced (`p = new Player {};` is an error). A write into a `T` through a handle that other threads hold is checked as Shared state says.
+
 ### Copy or reference
 
 Every argument is passed by copy unless you write `ref`. A copy belongs to the function, which may change it freely; the caller never sees the change. A `ref` parameter is a mutable reference to the caller's value.
