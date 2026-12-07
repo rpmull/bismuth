@@ -343,7 +343,14 @@ no number with one. Programs exporting C-callable functions set the flag at star
 Instruction selection fuses compares into branches and `cmov`s, folds
 loads, immediates and address arithmetic into x86 operands, uses `lea` and
 magic-number division, emits jump tables for dense switches and inlines
-small memory copies. Vector values live in XMM registers (the float
+small memory copies. A scalar float select on a strict compare of its own
+two operands (`a < b ? a : b` and the three like it: what `min`, `max` and
+`clampTo` are) is one `minss`/`maxss` (`minsd`/`maxsd`), whose answer for
+a NaN or for equal operands is its second operand, as the select's is; a
+clamp between two constants is a `maxss` and a `minss`. `T.clamp(x)` of a
+float to an integer type whose bounds the float type holds exactly is
+lowered to those two selects and one conversion that cannot be out of
+range. Vector values live in XMM registers (the float
 class): `f32x2` loads and stores are `movsd`, 16-byte ones `movups`;
 arithmetic is the packed SSE2 forms (`addps` .. `sqrtpd`, `xorps`/`andps`
 with lane masks for negation and absolute value, `cmpps` for
