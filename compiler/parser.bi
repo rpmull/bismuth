@@ -1648,6 +1648,15 @@ impl Parser {
         ref self.postfix(ref tr, p0, false)
     }
 
+    // typeTestAt reports whether tokens k and k + 1 are `is` or `as` and a
+    // type's name: what binary() takes as a type test of the operand before.
+    fn typeTestAt(view self, int k) : bool {
+        if self.kindAt(k) != lexer.T_IDENT || self.kindAt(k + 1) != lexer.T_IDENT { return false; }
+        let w = self.textAt(k);
+        let n = self.textAt(k + 1);
+        (w == "is" || w == "as") && n != "is" && n != "as"
+    }
+
     // canStartExprAt reports whether token k could start an operand: it
     // tells a postfix ? (error propagation) from a ternary.
     fn canStartExprAt(view self, int k) : bool {
@@ -1783,8 +1792,9 @@ impl Parser {
                 let n = ref tr.node(ast.N_TRY, ps);
                 tr.a[n] = x;
                 x = n;
-            } else if k == lexer.P_BANG && (!self.canStartExprAt(1) || self.kindAt(1) == lexer.P_LBRACK || self.kindAt(1) == lexer.P_MINUS) {
-                // x!, x![i], x! - 1: no expression follows a binary !
+            } else if k == lexer.P_BANG &&
+                (!self.canStartExprAt(1) || self.kindAt(1) == lexer.P_LBRACK || self.kindAt(1) == lexer.P_MINUS || self.typeTestAt(1)) {
+                // x!, x![i], x! - 1, x! is T, x! as T: no expression follows a binary !
                 ref self.adv();
                 let n = ref tr.node(ast.N_UNWRAP, ps);
                 tr.a[n] = x;
