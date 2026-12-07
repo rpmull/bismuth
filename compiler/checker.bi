@@ -1084,10 +1084,14 @@ impl Checker {
         let names = self.stdList(rel);
         var files = List<str>();
         var any = false;
+        // on the web, a module with a web port named for it (std/window's
+        // window_web.bi) leaves out every _linux and _unix file
+        let last = rel.rfind("/");
+        let whole = self.targetOS() == "web" && names.contains("{last == null ? rel : rel.sub(last + 1, rel.len())}_web.bi");
         for n in names {
             if n.len() < 3 || n.sub(n.len() - 3, n.len()) != ".bi" { continue; }
             any = true;
-            if self.wantsFile(n) { ref files.push(n); }
+            if self.wantsFileIn(n, names, whole) { ref files.push(n); }
         }
         if !any { return -1; }
         let sorted = sortStrs(files);
@@ -1106,9 +1110,16 @@ impl Checker {
     // name_linux.bi, name_windows.bi, name_darwin.bi and name_unix.bi are
     // for their OS only, and name_amd64.bi and name_arm64.bi (also after
     // an OS, name_darwin_arm64.bi) for their CPU only.
-    fn wantsFile(view self, view str n) : bool {
+    fn wantsFile(view self, view str n) : bool { self.wantsFileIn(n, List<str>(), false) }
+
+    // wantsFileIn is wantsFile with the module's other file names: on the
+    // web (wasm32), name_web.bi is taken, and where a module has none,
+    // its name_linux.bi and name_unix.bi (the runtime there emulates the
+    // C library and Linux they call); webWhole (the module has a
+    // {module}_web.bi) leaves out every name_linux.bi and name_unix.bi.
+    fn wantsFileIn(view self, view str n, view List<str> names, bool webWhole) : bool {
         var base = n.sub(0, n.len() - 3);
-        for a in ["amd64", "arm64"] {
+        for a in ["amd64", "arm64", "wasm32"] {
             let suf = "_{a}";
             if base.len() > suf.len() && base.sub(base.len() - suf.len(), base.len()) == suf {
                 if a != self.targetArch() { return false; }
@@ -1116,9 +1127,14 @@ impl Checker {
             }
         }
         let t = self.targetOS();
-        for o in ["linux", "windows", "darwin", "unix"] {
+        for o in ["linux", "windows", "darwin", "unix", "web"] {
             let suf = "_{o}";
             if base.len() > suf.len() && base.sub(base.len() - suf.len(), base.len()) == suf {
+                if t == "web" && (o == "linux" || o == "unix") {
+                    if webWhole { return false; }
+                    let stem = base.sub(0, base.len() - suf.len());
+                    return !names.contains("{stem}_web.bi");
+                }
                 if o == "unix" { return t == "linux" || t == "darwin"; }
                 return o == t;
             }
@@ -1141,6 +1157,7 @@ impl Checker {
             var cands = List<str>();
             ref cands.push("{base}.bi");
             ref cands.push("{base}_{self.targetOS()}.bi");
+            if self.targetOS() == "web" { ref cands.push("{base}_linux.bi"); }
             if self.targetOS() != "windows" { ref cands.push("{base}_unix.bi"); }
             for cand in cands {
                 if path == "" && self.userExists(cand) {

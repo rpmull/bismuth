@@ -620,15 +620,15 @@ let fs = gfx.loadShader("shaders/waterFs.bishader")?;
 let pip = dev.pipeline({ vertex: vs, fragment: fs })?;
 ```
 
-A package is little-endian: `BISHADER`, version 2 (u32), the stage; the
+A package is little-endian: `BISHADER`, version 3 (u32), the stage; the
 name, entry, SPIR-V, MSL, HLSL, DXBC and metallib, each a u32 length and
 its bytes; the workgroup size; then the vertex buffers (stride, instance),
 attributes (location, buffer, offset, format) and bindings (kind, slot,
 size, set, binding, metal, hlsl), each a u32 count and i32s, with
 `ShaderCode`'s enum values; then (version 2) the plain SPIR-V, the
 features, the subgroup size, the workgroup bytes and the cooperative
-matrix shapes (a count, then m, n, k, a, b, c). std.gfx reads versions 1
-and 2.
+matrix shapes (a count, then m, n, k, a, b, c); then (version 3) the
+WGSL. std.gfx reads versions 1 to 3.
 
 ### In the renderer (#16)
 

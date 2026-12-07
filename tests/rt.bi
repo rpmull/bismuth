@@ -40,6 +40,7 @@ struct Ctx {
     str tests = "";        // root/tests
     bool verbose = false;
     bool interp = false;   // BIC_INTERP set: run programs in the IR interpreter
+    bool web = false;      // BIC_WEB set: run them as WebAssembly (--target web) under node
     List<regex.Regex> filter = [];
     str goos = "";         // linux, windows or darwin
     str goarch = "";       // amd64 or arm64
@@ -339,7 +340,7 @@ fn trimSuffix(view str s, view str suffix) : str {
 // programOS returns the OS a test program named name_<os>.bi is for, or "".
 fn programOS(view str file) : str {
     let b = trimSuffix(base(file), ".bi");
-    for o in ["windows", "linux", "darwin"] {
+    for o in ["windows", "linux", "darwin", "web"] {
         if b.endsWith("_".concat(o)) { return o; }
     }
     ""

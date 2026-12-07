@@ -8,8 +8,9 @@ import std.io.fs;
 
 // OS and ARCH are the target the program was built for (bic's --target and
 // --arch), as constants, in the names Rust's std::env::consts and uname
-// use: OS is "linux", "windows" or "macos" (os_linux.bi, os_windows.bi,
-// os_darwin.bi), ARCH "x86_64" or "aarch64" (os_amd64.bi, os_arm64.bi).
+// use: OS is "linux", "windows", "macos" or "web" (os_linux.bi, os_windows.bi,
+// os_darwin.bi, os_web.bi), ARCH "x86_64", "aarch64" or "wasm32" (os_amd64.bi,
+// os_arm64.bi, os_wasm32.bi).
 // IS_WINDOWS and IS_UNIX test OS.
 const IS_WINDOWS = OS == "windows";
 const IS_UNIX = OS != "windows";
