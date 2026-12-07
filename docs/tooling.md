@@ -195,10 +195,10 @@ hand, copy `tools/claude-skill/bismuth` (and `docs/` into it) to
 
 Each release also publishes the skill, with the docs, as the `bismuth`
 plugin of the Claude plugin marketplace at
-`https://github.com/pmghartman/phosphorus-plugin`
+`https://github.com/pmghartman/phosphorus-marketplace`
 (`tools/ci/publish-plugin.sh`), for Claude apps that don't run
 `bic install`. In Claude Code: `/plugin marketplace add
-https://github.com/pmghartman/phosphorus-plugin`, then `/plugin install
+https://github.com/pmghartman/phosphorus-marketplace`, then `/plugin install
 bismuth@phosphorus`, with auto-update on for the marketplace; in
 claude.ai, Claude Desktop or Cowork: Customize, Plugins, Add marketplace,
 then install Bismuth. With both the plugin and `bic install`'s copy,

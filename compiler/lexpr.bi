@@ -1067,6 +1067,7 @@ fn strLitExpr(ref lower.Lower L, int v) : lower.Lval {
         var t = L.c.finalType(x);
         if t == types.K_UINT { t = types.K_I64; }
         let val = placePtr(ref L, x);
+        if spec == "" && fmtPlain(ref L, sb, t, val) { continue; }
         let sp = ref L.strLit(spec);
         fmtInto(ref L, sb, t, val, sp, false);
     }
@@ -1089,12 +1090,42 @@ fn formatToStr(ref lower.Lower L, int t, int p) : int {
     let sb = ref L.allocaT(sbT);
     let s = ref L.sizeOf(sbT);
     ref L.memzero(sb, s);
-    let empty = ref L.strLit("");
-    fmtInto(ref L, sb, t, p, empty, false);
+    if !fmtPlain(ref L, sb, t, p) {
+        let empty = ref L.strLit("");
+        fmtInto(ref L, sb, t, p, empty, false);
+    }
     let take = ref L.method(sbT, "take");
     var args = List<int>();
     ref args.push(sb);
     lcall.callFiVals(ref L, take, args).v
+}
+
+// fmtPlain formats the str or integer at p (type t) into the StrBuf at sb
+// as an empty spec does, without std's spec-taking formatters (fmtStr,
+// fmtInt, fmtUint), which link the spec parser and the float formatter
+// into the program; false, with nothing emitted, for any other type.
+fn fmtPlain(ref lower.Lower L, int sb, int t, int p) : bool {
+    let v = L.c.ty.numBase(t);
+    if L.c.ty.kind[v] != types.T_PRIM { return false; }
+    if v == types.K_STR {
+        call2(ref L, ref L.std("fmtStrPlain"), sb, p);
+        return true;
+    }
+    if v >= types.K_I8 && v <= types.K_I64 {
+        let st = ref L.scalarOf(v);
+        let ld = ref L.load(st, p);
+        let x = lstmt.toI64(ref L, ld, v);
+        call2(ref L, ref L.std("fmtIntPlain"), sb, x);
+        return true;
+    }
+    if v >= types.K_U8 && v <= types.K_U64 {
+        let st = ref L.scalarOf(v);
+        let ld = ref L.load(st, p);
+        let x = lstmt.toI64(ref L, ld, v);
+        call2(ref L, ref L.std("fmtUintPlain"), sb, x);
+        return true;
+    }
+    false
 }
 
 // fmtInto formats the value at p (type t) into the StrBuf at sb.

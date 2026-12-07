@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Publishes the Claude skill for Bismuth as the bismuth plugin of the
-# Claude plugin marketplace on GitHub (pmghartman/phosphorus-plugin), which
+# Claude plugin marketplace on GitHub (pmghartman/phosphorus-marketplace), which
 # claude.ai, Claude Desktop and Claude Code add. The release workflow runs it
 # after publishing:
 #
 #   VERSION=0.1.1400 GH_TOKEN=... tools/ci/publish-plugin.sh
 #
-# REPO           the marketplace repository (default pmghartman/phosphorus-plugin)
+# REPO           the marketplace repository (default pmghartman/phosphorus-marketplace)
 # GH_TOKEN       a token that may push to it; unset, nothing is published
 # PLUGIN_REMOTE  a git URL or path to publish to instead (to try it locally)
 #
@@ -15,7 +15,7 @@
 # entry in marketplace.json, and leaves everything else as it is.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-repo=${REPO:-pmghartman/phosphorus-plugin}
+repo=${REPO:-pmghartman/phosphorus-marketplace}
 remote=${PLUGIN_REMOTE:-https://github.com/$repo.git}
 : "${VERSION:?VERSION is the version just released}"
 [ -n "${GH_TOKEN:-}" ] || { echo "::warning::no PLUGIN_GITHUB_TOKEN secret: the bismuth plugin is not published"; exit 0; }
