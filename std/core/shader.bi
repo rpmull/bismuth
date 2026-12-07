@@ -32,6 +32,7 @@ struct ShaderCode {
     i32 workgroupBytes;  // compute: the bytes of its @workgroup memory
     i32 coopCount;       // compute: the cooperative matrix shapes it multiplies (mulAdd)
     [4]ShaderCoopShape coops;
+    str wgsl;     // WGSL source for WebGPU (std.gfx on the web); a stage WGSL can't express gets a stub naming why
 }
 
 // ShaderFeature is something a stage needs of the device beyond what

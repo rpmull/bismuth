@@ -9,6 +9,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestReindent");
     ref s.add("TestMatchAndOneLine");
     ref s.add("TestTabsAndCRLF");
+    ref s.add("TestStringTrailingSpace");
     ref s.add("TestErrors");
     ref s.add("TestRepoSourcesKeepTokens");
 }
@@ -17,6 +18,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestReindent" { TestReindent(ref tt); return true; }
     if name == "TestMatchAndOneLine" { TestMatchAndOneLine(ref tt); return true; }
     if name == "TestTabsAndCRLF" { TestTabsAndCRLF(ref tt); return true; }
+    if name == "TestStringTrailingSpace" { TestStringTrailingSpace(ref tt); return true; }
     if name == "TestErrors" { TestErrors(ref tt); return true; }
     if name == "TestRepoSourcesKeepTokens" { TestRepoSourcesKeepTokens(ref tt); return true; }
     false
@@ -140,6 +142,20 @@ fn TestTabsAndCRLF(ref t.T tt) {
         return;
     }
     if got.out != "fn f() \{\r\n\tx();\r\n\}\r\n" { ref tt.errorf("got {got.out.replace("\r", "\\r").replace("\t", "\\t")}"); }
+}
+
+// The white space ending a line inside a multi-line string is the
+// string's: formatting keeps it, on the string's first line too, while the
+// code lines around it lose theirs.
+fn TestStringTrailingSpace(ref t.T tt) {
+    let src = "fn f() \{   \nlet s = \"a \nb  \nc\";  \nlet r = r\"x \ny\";\n\}\n";
+    let got = srcfmt.source(src);
+    if !got.ok {
+        ref tt.errorf(srcfmt.errorText(got));
+        return;
+    }
+    let want = "fn f() \{\n    let s = \"a \nb  \nc\";\n    let r = r\"x \ny\";\n\}\n";
+    if got.out != want { ref tt.errorf("got\n{got.out.replace(" \n", "·\n")}want\n{want.replace(" \n", "·\n")}"); }
 }
 
 fn TestErrors(ref t.T tt) {

@@ -3565,11 +3565,17 @@ fn shaderCode(ref lower.Lower L, int call, view List<int> finals) : lower.Lval {
     shSetInt(ref L, tmp, st, "stage", m.stage);
     shSetStr(ref L, tmp, st, "name", m.name);
     shSetStr(ref L, tmp, st, "entry", m.entryName());
-    shSetStr(ref L, tmp, st, "spirv", bytesStr(o.spirv));
-    shSetStr(ref L, tmp, st, "msl", o.msl);
-    shSetStr(ref L, tmp, st, "hlsl", o.hlsl);
-    shSetStr(ref L, tmp, st, "dxbc", bytesStr(o.dxbc));
-    shSetStr(ref L, tmp, st, "metallib", bytesStr(o.metallib));
+    // a program carries the code its target's GPU APIs read: WGSL on the
+    // web, SPIR-V, MSL and HLSL (and DXBC, a Metal library) elsewhere
+    if L.c.targetOS() == "web" {
+        shSetStr(ref L, tmp, st, "wgsl", o.wgsl);
+    } else {
+        shSetStr(ref L, tmp, st, "spirv", bytesStr(o.spirv));
+        shSetStr(ref L, tmp, st, "msl", o.msl);
+        shSetStr(ref L, tmp, st, "hlsl", o.hlsl);
+        shSetStr(ref L, tmp, st, "dxbc", bytesStr(o.dxbc));
+        shSetStr(ref L, tmp, st, "metallib", bytesStr(o.metallib));
+    }
     shSetInt(ref L, tmp, st, "groupX", m.wg0);
     shSetInt(ref L, tmp, st, "groupY", m.wg1);
     shSetInt(ref L, tmp, st, "groupZ", m.wg2);
@@ -3612,7 +3618,7 @@ fn shaderCode(ref lower.Lower L, int call, view List<int> finals) : lower.Lval {
         shSetInt(ref L, p, es, "hlsl", m.bHLSL[bi]);
         i += 1;
     }
-    shSetStr(ref L, tmp, st, "spirvPlain", bytesStr(o.spirvPlain));
+    if L.c.targetOS() != "web" { shSetStr(ref L, tmp, st, "spirvPlain", bytesStr(o.spirvPlain)); }
     shSetInt(ref L, tmp, st, "features", o.features);
     shSetInt(ref L, tmp, st, "subgroupSize", m.subgroupSize);
     shSetInt(ref L, tmp, st, "workgroupBytes", m.wgBytes);

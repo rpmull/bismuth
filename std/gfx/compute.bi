@@ -63,6 +63,7 @@ fn computeFeaturesOf(*DevState s) : ComputeFeatures unsafe {
             maxSubgroupSize: 32, subgroupVote: true, subgroupArithmetic: true, subgroupBallot: true, subgroupShuffle: true,
             subgroupExtendedTypes: true, maxWorkgroupBytes: 32768, maxWorkgroupInvocations: 1024,
         },
+        WebGPU => sysComputeFeatures(s) ?? ComputeFeatures { maxWorkgroupBytes: 16384, maxWorkgroupInvocations: 256 },
         // shader model 5.0: groupshared memory and barriers only
         _ => ComputeFeatures { maxWorkgroupBytes: 32768, maxWorkgroupInvocations: 1024 },
     }

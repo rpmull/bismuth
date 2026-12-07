@@ -16,7 +16,7 @@ const USAGE = "bic transpile — transpile a C++ project to optimized Bismuth
 
 usage:
   bic transpile [flags] [dir]        transpile C++ project at dir (default: .)
-  bic transpile --file in.cpp [-o out.bi]   transpile a single C++ file
+  bic transpile [--file] in.cpp [-o out.bi]   transpile a single C++ file
 
 flags:
   -o, --out path          output directory (default: <dir>/bismuth_out; or file with --file)
@@ -287,6 +287,10 @@ fn transpileMain(view List<str> argv) : int {
     }
 
     if customStrips.len() > 0 { o.stripPrefixes = customStrips; }
+    // a file given where the project directory goes is --file
+    if o.singleFile == "" && posArgs.len() > 0 && fs.exists(posArgs[0]) && !fs.isDirPath(posArgs[0]) {
+        o.singleFile = posArgs[0];
+    }
 
     if o.singleFile != "" {
         let srcRes = fs.readText(o.singleFile);

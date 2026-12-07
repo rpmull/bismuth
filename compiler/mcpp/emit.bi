@@ -98,6 +98,128 @@ fn escapeBiStr(view str raw) : str {
     b.str()
 }
 
+// printfLine turns printf's format (args[at], a string literal) and the
+// arguments after it into one interpolated Bismuth string. It returns
+// whether the format ended in a newline (dropped: print adds one) and the
+// string, or null when the format isn't a literal or uses a conversion
+// this can't express (`*` widths, %n).
+fn printfLine(ref Emitter em, view List<int> args, int at) : (bool, str)? {
+    let f = em.tree.exprs[args[at]];
+    if f.kind != cppast.EK_STR { return null; }
+    var fmt = f.text;
+    let nl = fmt.endsWith("\\n");
+    if nl { fmt = fmt.sub(0, fmt.len() - 2); }
+    var b = StrBuf.new();
+    ref b.writeByte(34);
+    var next = at + 1;
+    var i = 0;
+    while i < fmt.len() {
+        let c = fmt.byteAt(i);
+        if c == 123 || c == 125 {
+            ref b.writeByte(92);
+            ref b.writeByte(c);
+            i += 1;
+            continue;
+        }
+        if c != 37 {
+            ref b.writeByte(c);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= fmt.len() { return null; }
+        if fmt.byteAt(i) == 37 {
+            ref b.writeByte(37);
+            i += 1;
+            continue;
+        }
+        var left = false;
+        var zero = false;
+        var plus = false;
+        var alt = false;
+        while i < fmt.len() {
+            let g = fmt.byteAt(i);
+            if g == 45 { left = true; } else if g == 48 { zero = true; } else if g == 43 { plus = true; } else if g == 35 { alt = true; } else if g != 32 { break; }
+            i += 1;
+        }
+        var width = "";
+        while i < fmt.len() && fmt.byteAt(i) >= 48 && fmt.byteAt(i) <= 57 {
+            width = "{width}{fmt.sub(i, i + 1)}";
+            i += 1;
+        }
+        var prec = "";
+        var hasPrec = false;
+        if i < fmt.len() && fmt.byteAt(i) == 46 {
+            hasPrec = true;
+            i += 1;
+            while i < fmt.len() && fmt.byteAt(i) >= 48 && fmt.byteAt(i) <= 57 {
+                prec = "{prec}{fmt.sub(i, i + 1)}";
+                i += 1;
+            }
+            if prec == "" { prec = "0"; }
+        }
+        // length modifiers say nothing in Bismuth: every integer prints whole
+        while i < fmt.len() && "hljztLq".contains(fmt.sub(i, i + 1)) { i += 1; }
+        if i >= fmt.len() || next >= args.len() { return null; }
+        let conv = fmt.sub(i, i + 1);
+        i += 1;
+        var kind = "";
+        var arg = printfArg(ref em, args[next]);
+        next += 1;
+        match conv {
+            "d" => {},
+            "i" => {},
+            "u" => {},
+            "s" => {},
+            "p" => {},
+            "x" => { kind = "x"; },
+            "X" => { kind = "X"; },
+            "o" => { kind = "o"; },
+            "f" => { if !hasPrec { hasPrec = true; prec = "6"; } },
+            "F" => { if !hasPrec { hasPrec = true; prec = "6"; } },
+            "e" => { kind = "e"; },
+            "E" => { kind = "e"; },
+            "g" => { kind = "g"; },
+            "G" => { kind = "g"; },
+            "c" => {
+                let a = em.tree.exprs[args[next - 1]];
+                if a.kind != cppast.EK_CHAR { arg = "char(u32({arg}))"; }
+            },
+            _ => { return null; },
+        }
+        if conv == "s" { hasPrec = false; }
+        var spec = StrBuf.new();
+        if width != "" {
+            if left { ref spec.write("<"); } else if !zero { ref spec.write(">"); }
+        }
+        if plus { ref spec.write("+"); }
+        if alt { ref spec.write("#"); }
+        if zero && !left && width != "" { ref spec.write("0"); }
+        ref spec.write(width);
+        if hasPrec { ref spec.write(".{prec}"); }
+        ref spec.write(kind);
+        let sp = spec.str();
+        ref b.write("\{{arg}{sp == "" ? "" : ":{sp}"}\}");
+    }
+    if next != args.len() { return null; }
+    ref b.writeByte(34);
+    (nl, b.str())
+}
+
+// printfArg is one printf argument as Bismuth: a C string from c_str()
+// is the str itself, and anything but a plain name or field goes in
+// parentheses so a `:` in it can't start a format spec.
+fn printfArg(ref Emitter em, int eid) : str {
+    var a = emitExpr(ref em, eid);
+    if a.endsWith(".cstr()") { a = a.sub(0, a.len() - 7); }
+    for k in 0..a.len() {
+        let c = a.byteAt(k);
+        let plain = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 46;
+        if !plain { return "({a})"; }
+    }
+    a
+}
+
 fn escapeRawStr(view str raw) : str {
     var b = StrBuf.new();
     for i in 0..raw.len() {
@@ -497,7 +619,21 @@ fn emitSpecialCall(ref Emitter em, view cppast.CppExpr e) : str? {
             return q.endsWith("::max") ? "{bt}.max" : "{bt}.min";
         }
         if (q == "printf" || q == "std::printf") && e.args.len() >= 1 {
+            let line = printfLine(ref em, e.args, 0);
+            if line != null { return line.0 ? "print({line.1})" : "printRaw({line.1})"; }
             return "print({emitArgList(ref em, e.args, List<bool>())})";
+        }
+        if (q == "fprintf" || q == "std::fprintf") && e.args.len() >= 2 {
+            let target = emitExpr(ref em, e.args[0]);
+            let line = printfLine(ref em, e.args, 1);
+            if line != null {
+                if target == "stderr" && line.0 { return "eprint({line.1})"; }
+                if target == "stdout" { return line.0 ? "print({line.1})" : "printRaw({line.1})"; }
+            }
+        }
+        if (q == "puts" || q == "std::puts") && e.args.len() == 1 {
+            let a = emitExpr(ref em, e.args[0]);
+            return "print({a.endsWith(".cstr()") ? a.sub(0, a.len() - 7) : a})";
         }
         if (q == "std::filesystem::exists" || q == "fs::exists") && e.args.len() == 1 {
             typemap.addImport(ref em.stdImports, "std.io.fs");

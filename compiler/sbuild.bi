@@ -15,6 +15,7 @@ import mshader.sir;
 import mshader.slayout;
 import mshader.spirv;
 import mshader.stext;
+import mshader.swgsl;
 import shaderbin;
 
 struct B {
@@ -215,12 +216,25 @@ fn compileShader(ref checker.Checker c, int fi, int st, view List<int> wg, int a
         let hlslWhy = stext.unsupported(info.features, b.m.wgBytes, true);
         if err == "" { hlsl = hlslWhy != "" ? stext.stub(b.m, true, hlslWhy) : stext.emitHLSL(ref c.sh, b.m, ref err); }
     }
+    // WGSL lacks some of what Vulkan, Metal and Direct3D have: a stage
+    // using it gets a stub, which fails only when a WebGPU program loads it
+    var wgsl = "";
+    if err == "" {
+        let wgslWhy = swgsl.unsupported(info.features);
+        if wgslWhy != "" {
+            wgsl = swgsl.stub(b.m, wgslWhy);
+        } else {
+            var werr = "";
+            wgsl = swgsl.emitWGSL(ref c.sh, b.m, ref werr);
+            if werr != "" { wgsl = swgsl.stub(b.m, werr); }
+        }
+    }
     if err != "" {
         ref c.errf(fd, "shader {name}: {err}");
         return -1;
     }
     var o = sir.Out {
-        m: b.m, spirv: spv, spirvPlain: plain, features: info.features, coops: info.coops, msl: msl, hlsl: hlsl, dxbc: List<u8>(), metallib: List<u8>(), bufStride: List<int>(),
+        m: b.m, spirv: spv, spirvPlain: plain, features: info.features, coops: info.coops, msl: msl, hlsl: hlsl, wgsl: wgsl, dxbc: List<u8>(), metallib: List<u8>(), bufStride: List<int>(),
         bufInstance: List<bool>(), attrLocation: List<int>(), attrBuffer: List<int>(), attrOffset: List<int>(), attrFormat: List<int>(),
     };
     if st == sir.VERTEX {

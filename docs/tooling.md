@@ -439,11 +439,69 @@ made at run time); a program that loads unsigned third-party dylibs
 with `codesign --entitlements` by hand. `--sign-identity` needs macOS;
 elsewhere build the bundle and sign it on a Mac.
 
+## The web target
+
+```sh
+bic build --target web game.bi          # game.html, game.js and game.wasm
+bic build --target web -o out/app.js app.bi    # app.js and app.wasm: no page
+bic build --target web -o app.wasm app.bi      # the module alone
+bic run --target web tool.bi -- args    # runs it with node (BIC_NODE names node)
+```
+
+`--target web` (also `wasm`) compiles a program to WebAssembly as
+emscripten does: `NAME.wasm`, `NAME.js`, a runtime that loads it and
+gives it the C library std calls (files in memory in a browser, the real
+ones under node; stdout and stderr to the page or the console), and
+`NAME.html`, a page that runs it with a `#canvas` for std.window and
+std.gfx and an `#output` for what it prints (`?arg=x&arg=y` in its URL are
+its arguments). Browsers fetch the module only over HTTP, so serve the
+folder (`python3 -m http.server`, then open
+`http://localhost:8000/NAME.html`; localhost counts as secure, which
+WebGPU needs) rather than opening the file. A page of your own sets `var Bismuth = { arguments,
+canvas, print, printErr, onExit }` before `<script src="NAME.js">`;
+`Bismuth.ready` is a promise for the exit status. Sections of the runtime
+a program doesn't use (std.window, std.gfx) are left out of its `.js`.
+
+Pointers are 32 bits and the program's memory grows to 4 GiB. Tasks
+(`spawn`, `await`, channels, sleeps) run on one thread, as fibers on
+JavaScript Promise Integration (Chrome 137 or later, Node 24 or later;
+without it `spawn` fails saying so); a wait lets the page run.
+`os.startThread`, processes, sockets, `dl` and `signals` are not there.
+On the web, std's `x_web.bi` files replace `x_linux.bi` and `x_unix.bi`,
+and a module with a web port named for it (`window_web.bi`) uses none of
+its Linux files.
+
+std.window's window is the page's canvas (its CSS size times
+`devicePixelRatio`); keys, the mouse, the wheel, focus, text input,
+pointer lock and fullscreen (both after a click, the browser's rule) and
+the cursor work. std.gfx draws with WebGPU (`Backend.WebGPU`): each stage
+runs as the WGSL `bic shader` writes beside its other forms
+(`ShaderCode.wgsl`), and `dev.commit()` waits for the page's next
+animation frame. Stages using what WebGPU lacks (subgroups, f16,
+cooperative matrices, storage images) get a WGSL stub, and a pipeline
+made from one fails naming what is missing; occlusion queries and
+`importBuffer` are not there either.
+
+A C++, Go or Rust program transpiled to Bismuth (`bic transpile`,
+`bic go2bi`, `bic rs2bi`) builds for the web like any other, which makes
+bic an emscripten for those languages, with Bismuth in between:
+
+```sh
+bic transpile hello.cpp -o hello.bi          # or a project: bic transpile src -o bi
+bic build --target web -o web/hello hello.bi # web/hello.wasm, .js, .html
+bic run --target web hello.bi                # or run it under node
+```
+
+`BIC_WEB=1 bic run tests/runner.bi -- --bic ./bic -run TestRun` runs
+`tests/run`'s programs this way (a `name.web.out` holds the output where
+the web's differs), skipping those that need what a page lacks.
+
 ## bic shader
 
 `bic shader [-o dir] [--entry fn] file.bi` writes each shader stage in a
 program (or only `fn`) to `dir` as `<fn>.bishader`, a package
-`gfx.loadShader` reads, and as `.spv`, `.metal` and `.hlsl`, with `.dxbc`
+`gfx.loadShader` reads, and as `.spv`, `.metal`, `.hlsl` and `.wgsl`
+(WebGPU's, for `--target web`), with `.dxbc`
 on Windows and `.metallib` on a Mac with Xcode. `bic build` and `bic run`
 put the same binaries in the program's `ShaderCode`s when the host can
 make them for the target, cached under the user's cache folder
@@ -727,18 +785,77 @@ Diagnostics are published in position order.
 ```sh
 bic transpile [flags] [dir]             # transpile a C++ project (default: .) to <dir>/bismuth_out
 bic cpp2bi -o out/ .                    # alias for bic transpile
-bic transpile --file Foo.cpp -o foo.bi  # transpile a single C++ source/header file
+bic transpile Foo.cpp -o foo.bi         # a single C++ source/header file (also --file Foo.cpp)
 ```
 
 `bic transpile` converts a C++17/20 project into idiomatic, optimized Bismuth modules with zero external compiler dependencies:
 
 - Pairs matching `.h`/`.hpp` headers and `.cpp`/`.cc` sources into Bismuth modules (attaching out-of-line `Class::Method` bodies, inheriting parameter defaults and doc comments, and translating `#include` dependencies into `import` statements).
 - Converts `CMakeLists.txt` into `BiMakeLists.txt` and generates `all.bi` for library modules.
-- Maps C++ primitives, STL containers (`std::vector` -> `List`, `std::unordered_map` -> `Map`, `std::optional` -> `T?`, `std::variant` -> tagged `enum`, `std::shared_ptr` -> `Shared<T>?`), `nlohmann::json`, and GLM math types/functions to native Bismuth equivalents.
+- Maps C++ primitives, STL containers (`std::vector` -> `List`, `std::unordered_map` -> `Map`, `std::optional` -> `T?`, `std::variant` -> tagged `enum`, `std::shared_ptr` -> `Shared<T>?`), `nlohmann::json`, and GLM math types/functions to native Bismuth equivalents; `printf`, `fprintf` to `stdout`/`stderr` and `puts` with a literal format become `print`, `printRaw` and `eprint` of an interpolated string (`%5d` -> `{n:>5}`, `%.2f` -> `{x:.2}`, `%x` -> `{n:x}`), the same text C prints.
 - Applies Bismuth optimization passes (`let` vs `var`, `view self` vs `ref self`, `for i in a..b`, `for x in xs`, `List<T>.withCapacity(n)`, string interpolation, implicit returns, boilerplate elimination) unless `--no-opt` is set.
 - Formats output with `bic fmt` (unless `--no-fmt`), runs an iterative in-process `bic check` auto-fix pass for missing `ref`, `var`, imports, casts, and unhandled results (unless `--no-check`), and writes `MIGRATION_REPORT.md` (unless `--no-report`).
 
 Flags: `-o/--out DIR`, `--pkg PREFIX`, `--strip-prefix PREFIX` (default `src`, `include`), `--exclude DIR`, `--file FILE`, `--no-opt`, `--no-fmt`, `--no-check`, `--max-fix-passes N`, `--report PATH`, `--no-report`, `-v/--verbose`.
+
+## bic go2bi
+
+```sh
+bic go2bi [flags] [dir]                 # a Go module (default: .) to <dir>/bismuth_out
+bic go2bi --file main.go -o main.bi     # one Go file
+bic transpile --lang go ...             # the same, through bic transpile
+```
+
+`bic go2bi` turns a Go module into Bismuth: one module per package folder
+(`store/` -> `store.bi`), a `BiMakeLists.txt` (`add_executable` for
+`package main`) and `MIGRATION_REPORT.md`, listing what it could not map.
+
+- `(T, error)` results become `T ! str` and the `if err != nil { return
+  ..., err }` idiom `?`; interfaces become enums of the types that
+  implement them (a type switch a `match`); pointers become nullable
+  values; generics, embedding, `iota`, closures and `defer` carry over.
+- Goroutines become tasks, channels `Chan<T>`, `select` a
+  `tryRecv`/`trySend` loop; `recover()` in a deferred function becomes
+  `core.panicTrap`.
+- `fmt` verbs become interpolation printing as Go does.
+- Unless `--no-check`, an in-process `bic check` repair loop fixes what
+  the translation can't see (`let` that must be `var`, needless `!`).
+
+Flags: those of `bic transpile` (`-o/--out`, `--file`, `--pkg`,
+`--exclude`, `--no-opt`, `--no-fmt`, `--no-check`, `--max-fix-passes N`,
+`--report PATH`, `--no-report`, `-v/--verbose`).
+
+## bic rs2bi
+
+```sh
+bic rs2bi                               # the crate in . to ./bismuth_out
+bic rs2bi path/to/crate -o out          # another crate and output directory
+bic rs2bi --file main.rs -o main.bi     # one file
+bic transpile --lang rust ...           # the same, through bic transpile
+```
+
+`bic rs2bi` turns a Cargo crate (its library, `src/main.rs`,
+`src/bin/*.rs`, `[[bin]]`s and `mod x;` files) into Bismuth: each Rust
+module a module (the library's root `<crate>.bi`, its children under
+`<crate>/`, each binary `<bin>.bi`), `rsrt.bi` with the support code it
+used, a `BiMakeLists.txt` and `MIGRATION_REPORT.md`; then `bic check` with
+automatic fixes, as `bic transpile` does.
+
+- `&T` becomes `view` and `&mut T` `ref`; `Option<T>` `T?`; `Result<T, E>`
+  `T ! E` (with `?` kept, and `impl From` where `?` converts); `Vec`
+  `List`, `HashMap` `Map`, and `HashSet`, `BTreeMap`, `BTreeSet` and
+  `VecDeque` std.collections' kinds.
+- A trait used as `dyn` becomes a base struct with `virtual` methods, and
+  `Box<dyn T>` `Shared<T>`; other traits are duck-typed. `Display` and
+  `Debug` impls become `format`, operator traits `opAdd`, `opCmp` and the
+  rest.
+- `thread::spawn`, `Arc<Mutex<T>>`, atomics and mpsc channels become
+  `spawn`, `Mutex`, `Atomic` and `Chan`.
+- The report lists what was not translated (closures returned with
+  captures, slice patterns, `macro_rules!`, external crates, `#[cfg(test)]`
+  code) and what to review (integer overflow wraps; assignment copies).
+
+Flags: those of `bic go2bi`.
 
 ## Editors
 

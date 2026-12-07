@@ -66,7 +66,7 @@ fn rootVarOfExpr(view cppast.CppAst tree, int eid) : str {
 
 fn isMutatingAssignOp(view str op) : bool {
     op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" ||
-    op == "&=" || op == "|=" || op == "^=" || op == "<<=" || op == ">>="
+        op == "&=" || op == "|=" || op == "^=" || op == "<<=" || op == ">>="
 }
 
 fn scanExprMutations(view cppast.CppAst tree, int eid, view project.SymbolIndex sym, view Map<str, int> classFields, ref Map<str, int> mutVars, ref bool mutSelf) {

@@ -20,6 +20,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCppHeaderSourceMerge");
     ref s.add("TestCppAutofix");
     ref s.add("TestCppEndToEndCompile");
+    ref s.add("TestCppPrintf");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -29,6 +30,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCppHeaderSourceMerge" { TestCppHeaderSourceMerge(ref tt); return true; }
     if name == "TestCppAutofix" { TestCppAutofix(ref tt); return true; }
     if name == "TestCppEndToEndCompile" { TestCppEndToEndCompile(ref tt); return true; }
+    if name == "TestCppPrintf" { TestCppPrintf(ref tt); return true; }
     false
 }
 
@@ -308,5 +310,28 @@ int main() \{
     toolutil.compileFile("{outDir}/main.bi", toolutil.hostOS(), ref diags);
     if diags != "" {
         ref tt.errorf("compileFile failed on transpiled main.bi:\n{diags}");
+    }
+}
+
+// printf, fprintf and puts with a literal format become print, printRaw
+// and eprint of the interpolated string C would print.
+fn TestCppPrintf(ref t.T tt) {
+    let cpp = "#include <cstdio>
+#include <string>
+int main() \{
+    int n = 42; double d = 3.5; std::string s = \"bi\";
+    printf(\"[%5d] [%-5d] [%05d] [%x] \{%.2f\}\\n\", n, n, n, 255, d);
+    printf(\"%s=%f %c%%\", s.c_str(), d, 'z');
+    printf(\"%s\\n\", n > 3 ? \"big\" : \"small\");
+    fprintf(stderr, \"err %ld\\n\", (long)n);
+    puts(\"done\");
+    return 0;
+\}
+";
+    let sr = transpile.transpileSource(cpp, "fmt.cpp", transpile.defaultOptions());
+    let out = sr.source;
+    for want in ["print(\"[\{n:>5\}] [\{n:<5\}] [\{n:05\}] [\{255:x\}] \\\{\{d:.2\}\\\}\")",
+        "printRaw(\"\{s\}=\{d:.6\} \{('z')\}%\")", "print(\"\{(n > 3 ? \"big\" : \"small\")\}\")", "eprint(\"err ", "print(\"done\")"] {
+        if !out.contains(want) { ref tt.errorf("missing {want}:\n{out}"); }
     }
 }

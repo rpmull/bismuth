@@ -133,20 +133,20 @@ impl Parser {
 
 fn isTypeKeyword(view str s) : bool {
     s == "void" || s == "bool" || s == "char" || s == "short" || s == "int" || s == "long" ||
-    s == "float" || s == "double" || s == "signed" || s == "unsigned" || s == "auto" ||
-    s == "wchar_t" || s == "char8_t" || s == "char16_t" || s == "char32_t" || s == "size_t"
+        s == "float" || s == "double" || s == "signed" || s == "unsigned" || s == "auto" ||
+        s == "wchar_t" || s == "char8_t" || s == "char16_t" || s == "char32_t" || s == "size_t"
 }
 
 fn isDeclQualifier(view str s) : bool {
     s == "const" || s == "volatile" || s == "constexpr" || s == "consteval" || s == "constinit" ||
-    s == "static" || s == "inline" || s == "extern" || s == "explicit" || s == "mutable" ||
-    s == "virtual" || s == "typename"
+        s == "static" || s == "inline" || s == "extern" || s == "explicit" || s == "mutable" ||
+        s == "virtual" || s == "typename"
 }
 
 fn isBuiltinTypeWord(view str s) : bool {
     s == "void" || s == "bool" || s == "char" || s == "short" || s == "int" || s == "long" ||
-    s == "float" || s == "double" || s == "signed" || s == "unsigned" || s == "wchar_t" ||
-    s == "char8_t" || s == "char16_t" || s == "char32_t"
+        s == "float" || s == "double" || s == "signed" || s == "unsigned" || s == "wchar_t" ||
+        s == "char8_t" || s == "char16_t" || s == "char32_t"
 }
 
 fn isCastKeyword(view str s) : bool {
@@ -1357,7 +1357,7 @@ fn parseExprStop(ref Parser p, bool stopOnComma) : int {
 
 fn isAssignOp(view str s) : bool {
     s == "=" || s == "+=" || s == "-=" || s == "*=" || s == "/=" || s == "%=" ||
-    s == "&=" || s == "|=" || s == "^=" || s == "<<=" || s == ">>="
+        s == "&=" || s == "|=" || s == "^=" || s == "<<=" || s == ">>="
 }
 
 fn parseAssignExpr(ref Parser p) : int {
