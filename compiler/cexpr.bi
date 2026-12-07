@@ -83,6 +83,7 @@ fn check1(ref checker.Checker c, int e, int want) : int {
             let w = c.ty.numBase(uw);
             if c.ty.isFloat(w) {
                 checkFloatLitFits(ref c, e, w);
+                checkRangedFloatLit(ref c, e, uw, cconst.floatLitVal(c, e));
                 return litTarget(ref c, uw);
             }
         }
@@ -375,9 +376,24 @@ fn checkIntLit(ref checker.Checker c, int v, int want) : int {
                 ref c.errf(v, "{text} does not fit in {rangeDesc(c, w)}");
             }
         }
+        if !c.ty.isInt(w) { checkRangedFloatLit(ref c, v, w, val < 0 ? f64(u64.wrap(val)) : f64(val)); }
         return w;
     }
     types.K_UINT
+}
+
+// checkRangedFloatLit reports the literal e (value f, negated when a
+// minus sign is on it) given the ranged float type t when it is outside
+// t's range: let Unit u = 1.5 with type Unit = f32 in 0.0..=1.0.
+fn checkRangedFloatLit(ref checker.Checker c, int e, int t, f64 f) {
+    if c.ty.kind[t] != types.T_RANGED { return; }
+    let ri = c.ty.info[t];
+    if !c.ty.rIsF[ri] { return; }
+    let neg = c.negLit == e;
+    let x = neg ? -f : f;
+    if x >= c.ty.rFLo[ri] && x <= c.ty.rFHi[ri] { return; }
+    let text = c.tr.kind[e] == ast.N_INT ? c.tr.s2.get(e) : c.tr.s[e];
+    ref c.errf(e, "{neg ? "-" : ""}{text} does not fit in {c.ty.name[t]} ({goFloatV(c.ty.rFLo[ri])}..={goFloatV(c.ty.rFHi[ri])})");
 }
 
 fn rangeDesc(view checker.Checker c, int t) : str {
@@ -396,6 +412,8 @@ fn isContextual(view checker.Checker c, int e) : bool {
         return true;
     }
     if k == ast.N_STRUCTLIT { return c.tr.a[e] < 0; }
+    // .Ok(v), .Circle(1.0): the enum comes from the expected type
+    if k == ast.N_CALL { return c.tr.a[e] >= 0 && c.tr.kind[c.tr.a[e]] == ast.N_ENUMSHORT; }
     if k == ast.N_UNARY { return c.tr.a[e] == lexer.P_MINUS && isContextual(c, c.tr.b[e]); }
     if k == ast.N_PAREN { return isContextual(c, c.tr.a[e]); }
     if k == ast.N_BINARY { return isContextual(c, c.tr.b[e]) && isContextual(c, c.tr.c[e]); }
@@ -1821,10 +1839,14 @@ fn checkUnary(ref checker.Checker c, int u, int want) : int {
     let op = c.tr.a[u];
     let x = c.tr.b[u];
     if op == lexer.P_MINUS {
-        if c.tr.kind[x] == ast.N_INT { c.negLit = x; }
+        let lit = c.tr.kind[x] == ast.N_INT || c.tr.kind[x] == ast.N_FLOAT;
+        if lit { c.negLit = x; }
         let t = check(ref c, x, want);
         c.negLit = -1;
         if t == types.K_UINT || t == types.K_UFLOAT { return t; }
+        // a negative literal enters a ranged type as a positive one does
+        // (checked above as the negative value): let Temp cold = -5
+        if lit && c.ty.kind[t] == types.T_RANGED { return t; }
         if c.ty.isNumeric(t) {
             if !c.ty.isSigned(t) && !c.ty.isFloat(t) {
                 ref c.errf(u, "cannot negate unsigned {c.typeStr(t)}");
@@ -1938,7 +1960,7 @@ fn checkBinary(ref checker.Checker c, int b, int want) : int {
         rt = check(ref c, r, operandWant(ref c, lt, op, false));
         if lw >= 0 && c.ty.isInt(lw) {
             let res = binaryResult(ref c, op, l, r, lt, rt, b, b);
-            checkLitArithFits(ref c, b, op, l, r, lw);
+            if isLitArith(c, l) && isLitArith(c, r) { checkLitArithFits(ref c, b, op, l, r, lw); }
             return res;
         }
     }
@@ -1962,6 +1984,23 @@ fn checkLitArithFits(ref checker.Checker c, int b, int op, int l, int r, int t) 
     if !cconst.fitsInt(c, v, t) {
         ref c.errf(b, "{c.cvI[v]} does not fit in {rangeDesc(c, t)}");
     }
+}
+
+// isLitArith reports whether e is arithmetic on untyped literals alone
+// (numbers, untyped constants, and ternaries choosing between them): the
+// expressions whose folded value must fit the type they are given. Typed
+// operands wrap, as (F ? LO : HI) - (F ? HI : LO) of u8 constants does.
+fn isLitArith(view checker.Checker c, int e) : bool {
+    let k = c.tr.kind[e];
+    if k == ast.N_INT || k == ast.N_FLOAT { return true; }
+    if k == ast.N_PAREN { return isLitArith(c, c.tr.a[e]); }
+    if k == ast.N_UNARY { return isLitArith(c, c.tr.b[e]); }
+    if k == ast.N_BINARY || k == ast.N_TERNARY { return isLitArith(c, c.tr.b[e]) && isLitArith(c, c.tr.c[e]); }
+    if k == ast.N_NAME {
+        let s = if e < c.nSym.len() { c.nSym[e] } else { -1 };
+        return s >= 0 && c.syUntyped[s];
+    }
+    false
 }
 
 fn isCmp(int op) : bool {

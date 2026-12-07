@@ -83,6 +83,16 @@ fn argExpr(view checker.Checker c, int a) : int {
     a
 }
 
+// litFloatKind is K_F32 or K_F64 when the checker gave the literal e a
+// float type, else 0 (an integer, or not checked yet).
+fn litFloatKind(view checker.Checker c, int e) : int {
+    if e >= c.nT.len() { return 0; }
+    let t = c.nT[e];
+    if t < 0 || !c.ty.isFloat(t) { return 0; }
+    let k = c.ty.kindOf(c.ty.numBase(t));
+    k == types.K_F32 || k == types.K_F64 ? k : 0
+}
+
 // constEval folds e to a constant if possible (-1 if not). e must already
 // be checked for nodes that need type information (sizeof, consts).
 fn constEval(ref checker.Checker c, int e) : int {
@@ -90,9 +100,21 @@ fn constEval(ref checker.Checker c, int e) : int {
     let k = c.tr.kind[e];
     if k == ast.N_INT {
         let v = c.tr.a[e];
+        // an integer literal given a float type is a float, as at run
+        // time: const f64 THIRD = 1 / 3 is 0.333..., not 0
+        let ft = litFloatKind(c, e);
+        if ft != 0 {
+            let f = v < 0 ? f64(u64.wrap(v)) : f64(v);
+            return ref c.constFloat(ft == types.K_F32 ? f64(f32(f)) : f);
+        }
         return ref c.constInt(v, v < 0);
     }
-    if k == ast.N_FLOAT { return ref c.constFloat(floatLitVal(c, e)); }
+    if k == ast.N_FLOAT {
+        // an f32 literal is rounded to f32 before it is used, so f32
+        // constant arithmetic rounds at each step as at run time
+        let f = floatLitVal(c, e);
+        return ref c.constFloat(litFloatKind(c, e) == types.K_F32 ? f64(f32(f)) : f);
+    }
     if k == ast.N_BOOL { return ref c.constBool(c.tr.a[e] == 1); }
     if k == ast.N_CHAR {
         let v = ref c.newConst(checker.CV_CHAR);
@@ -411,6 +433,7 @@ fn constBinary(ref checker.Checker c, view str op, int l, int r, bool uns, bool 
         if op == "-" { return ref c.constFloat(a - b); }
         if op == "*" { return ref c.constFloat(a * b); }
         if op == "/" { return ref c.constFloat(a / b); }
+        if op == "%" { return ref c.constFloat(a % b); }
         if op == "==" { return ref c.constBool(a == b); }
         if op == "!=" { return ref c.constBool(a != b); }
         if op == "<" { return ref c.constBool(a < b); }

@@ -71,7 +71,9 @@ fn isNumericT(view checker.Checker c, int t) : bool { t >= 0 && c.ty.isNumeric(t
 // ---------------------------------------------------------------- scopes
 
 fn pushScope(ref checker.Checker c) : int {
-    c.scope = ref c.newScope(c.scope);
+    // outside a function (a constant's or a field default's ternary, if
+    // or match) the new scope still sees the module's names
+    c.scope = ref c.newScope(c.curScope());
     c.scope
 }
 
