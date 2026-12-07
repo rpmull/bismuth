@@ -673,11 +673,12 @@ fn main() {
 
 ### Vector and matrix math
 
-Vectors and matrices are primitive types with operators, swizzles and SIMD-backed storage.
+Vectors and matrices are primitive types with operators, swizzles and SIMD-backed storage. `+ - * /` take two vectors (component-wise) or a vector and a scalar of its element type on either side; each is one vector operation, the scalar splatted.
 
 ```bismuth
 let v = vec3(1, 2, 3);
 let w = v * 2.0 + vec3(0, 1, 0);
+let h = 0.5 * v;                    // a scalar on either side, also 1.0 / v, 1.0 - v
 let flat = v.xz;                    // vec2(1, 3)
 let rgba = vec4(v.zyx, 1.0);        // swizzle in constructors
 let d = dot(v, w);

@@ -20,6 +20,9 @@ impl vec2 {
     fn opDiv(self, vec2 o) : vec2 { vec2 { x: self.x / o.x, y: self.y / o.y } }
     fn opDiv(self, f32 s) : vec2 { vec2 { x: self.x / s, y: self.y / s } }
     fn opRMul(self, f32 s) : vec2 { vec2 { x: s * self.x, y: s * self.y } }
+    fn opRDiv(self, f32 s) : vec2 { vec2 { x: s / self.x, y: s / self.y } }
+    fn opRAdd(self, f32 s) : vec2 { vec2 { x: s + self.x, y: s + self.y } }
+    fn opRSub(self, f32 s) : vec2 { vec2 { x: s - self.x, y: s - self.y } }
     fn opNeg(self) : vec2 { vec2 { x: -self.x, y: -self.y } }
     fn dot(self, vec2 o) : f32 { self.x * o.x + self.y * o.y }
     fn lengthSq(self) : f32 { self.dot(self) }
@@ -72,6 +75,9 @@ impl vec3 {
     fn opDiv(self, vec3 o) : vec3 { vec3 { x: self.x / o.x, y: self.y / o.y, z: self.z / o.z } }
     fn opDiv(self, f32 s) : vec3 { vec3 { x: self.x / s, y: self.y / s, z: self.z / s } }
     fn opRMul(self, f32 s) : vec3 { vec3 { x: s * self.x, y: s * self.y, z: s * self.z } }
+    fn opRDiv(self, f32 s) : vec3 { vec3 { x: s / self.x, y: s / self.y, z: s / self.z } }
+    fn opRAdd(self, f32 s) : vec3 { vec3 { x: s + self.x, y: s + self.y, z: s + self.z } }
+    fn opRSub(self, f32 s) : vec3 { vec3 { x: s - self.x, y: s - self.y, z: s - self.z } }
     fn opNeg(self) : vec3 { vec3 { x: -self.x, y: -self.y, z: -self.z } }
     fn dot(self, vec3 o) : f32 { self.x * o.x + self.y * o.y + self.z * o.z }
     fn lengthSq(self) : f32 { self.dot(self) }
@@ -153,6 +159,9 @@ impl vec4 {
     fn opDiv(self, vec4 o) : vec4 { vec4 { x: self.x / o.x, y: self.y / o.y, z: self.z / o.z, w: self.w / o.w } }
     fn opDiv(self, f32 s) : vec4 { vec4 { x: self.x / s, y: self.y / s, z: self.z / s, w: self.w / s } }
     fn opRMul(self, f32 s) : vec4 { vec4 { x: s * self.x, y: s * self.y, z: s * self.z, w: s * self.w } }
+    fn opRDiv(self, f32 s) : vec4 { vec4 { x: s / self.x, y: s / self.y, z: s / self.z, w: s / self.w } }
+    fn opRAdd(self, f32 s) : vec4 { vec4 { x: s + self.x, y: s + self.y, z: s + self.z, w: s + self.w } }
+    fn opRSub(self, f32 s) : vec4 { vec4 { x: s - self.x, y: s - self.y, z: s - self.z, w: s - self.w } }
     fn opNeg(self) : vec4 { vec4 { x: -self.x, y: -self.y, z: -self.z, w: -self.w } }
     fn dot(self, vec4 o) : f32 { self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w }
     fn lengthSq(self) : f32 { self.dot(self) }
@@ -531,6 +540,9 @@ impl ivec2 {
     fn opDiv(self, ivec2 o) : ivec2 { ivec2 { x: self.x / o.x, y: self.y / o.y } }
     fn opDiv(self, i32 s) : ivec2 { ivec2 { x: self.x / s, y: self.y / s } }
     fn opRMul(self, i32 s) : ivec2 { ivec2 { x: s * self.x, y: s * self.y } }
+    fn opRDiv(self, i32 s) : ivec2 { ivec2 { x: s / self.x, y: s / self.y } }
+    fn opRAdd(self, i32 s) : ivec2 { ivec2 { x: s + self.x, y: s + self.y } }
+    fn opRSub(self, i32 s) : ivec2 { ivec2 { x: s - self.x, y: s - self.y } }
     fn opNeg(self) : ivec2 { ivec2 { x: -self.x, y: -self.y } }
     fn dot(self, ivec2 o) : i32 { self.x * o.x + self.y * o.y }
     fn xx(self) : ivec2 { ivec2 { x: self.x, y: self.x } }
@@ -572,6 +584,9 @@ impl ivec3 {
     fn opDiv(self, ivec3 o) : ivec3 { ivec3 { x: self.x / o.x, y: self.y / o.y, z: self.z / o.z } }
     fn opDiv(self, i32 s) : ivec3 { ivec3 { x: self.x / s, y: self.y / s, z: self.z / s } }
     fn opRMul(self, i32 s) : ivec3 { ivec3 { x: s * self.x, y: s * self.y, z: s * self.z } }
+    fn opRDiv(self, i32 s) : ivec3 { ivec3 { x: s / self.x, y: s / self.y, z: s / self.z } }
+    fn opRAdd(self, i32 s) : ivec3 { ivec3 { x: s + self.x, y: s + self.y, z: s + self.z } }
+    fn opRSub(self, i32 s) : ivec3 { ivec3 { x: s - self.x, y: s - self.y, z: s - self.z } }
     fn opNeg(self) : ivec3 { ivec3 { x: -self.x, y: -self.y, z: -self.z } }
     fn dot(self, ivec3 o) : i32 { self.x * o.x + self.y * o.y + self.z * o.z }
     fn cross(self, ivec3 o) : ivec3 { ivec3 { x: self.y * o.z - self.z * o.y, y: self.z * o.x - self.x * o.z, z: self.x * o.y - self.y * o.x } }

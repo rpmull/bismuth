@@ -2080,6 +2080,9 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
         if name == "opMul" { return arith(ref c, ref b, "*", xs[0], xs[1], p); }
         if name == "opDiv" { return arith(ref c, ref b, "/", xs[0], xs[1], p); }
         if name == "opRMul" { return arith(ref c, ref b, "*", xs[1], xs[0], p); }
+        if name == "opRDiv" { return arith(ref c, ref b, "/", xs[1], xs[0], p); }
+        if name == "opRAdd" { return arith(ref c, ref b, "+", xs[1], xs[0], p); }
+        if name == "opRSub" { return arith(ref c, ref b, "-", xs[1], xs[0], p); }
         if name == "opNeg" { return ref c.sh.unary("-", xs[0]); }
         if isSwizzle(name) && xs.len() == 1 {
             var comps = List<int>();

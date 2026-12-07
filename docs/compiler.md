@@ -20,7 +20,8 @@ layout, how to build it and how to run its tests).
   type; there are no implicit conversions otherwise), monomorphized
   generics (each instantiation is checked separately after cloning the
   generic body), overloaded methods (`vec3.new(f32)` / `vec3.new(f32, f32,
-  f32)`), operator methods (`opAdd`, `opMul`, `opRMul`, `opNeg`, `opCmp`),
+  f32)`), operator methods (`opAdd`, `opMul`, `opNeg`, `opCmp`, and `opRAdd`
+  `opRSub` `opRMul` `opRDiv` for a number on the left: `2.0 * v`),
   smart-pointer `deref`, flow-sensitive null narrowing of locals and local field paths (`if x != null`,
   `if x == null { return; }`), match exhaustiveness, `ref` checks at call
   sites, the `parallel for` independence rule, and the iteration protocol
