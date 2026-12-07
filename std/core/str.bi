@@ -32,6 +32,10 @@ fn strEq(view str a, view str b) : bool unsafe {
     memcmp(pa, pb, n) == 0
 }
 
+// bytesEq: the n bytes at a and at b are the same (what the generated ==
+// of a long run of integer fields or elements calls)
+fn bytesEq(*u8 a, *u8 b, int n) : bool unsafe { memcmp(a, b, n) == 0 }
+
 fn strCmp(view str a, view str b) : int unsafe {
     let na = core.strLen(a);
     let nb = core.strLen(b);

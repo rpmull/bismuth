@@ -53,6 +53,16 @@ Generated per-type glue: `drop`, `copy`, `eq`, `hash`, `fmt` (interpolation),
 `bytes`/`frombytes` (packed structs with byte order) and `enc`/`dec` (the
 binary wire format).
 
+`eq` compares field by field, except where bytes decide: fields or
+elements that are integers, bools, chars, pointers or payload-free enums
+and touch without padding (`lcall.eqDense`) are one run of bytes, compared
+8 at a time with the last word laid over the run's end, and through
+`memcmp` (`bytesEq`) past 64 bytes. A `[32]u8` is four compares, a struct
+of six integer fields in 24 bytes three. Floats (`-0.0 == 0.0`, a NaN
+differs from itself), strings, collections, nullables, enums with payloads
+and anything beside padding keep their own comparison, so padding bytes
+never count.
+
 ### Inheritance and virtual methods (`cvirt.bi`, `lvirt.bi`)
 
 A struct that extends another starts with the base's whole layout (its
@@ -343,7 +353,14 @@ no number with one. Programs exporting C-callable functions set the flag at star
 Instruction selection fuses compares into branches and `cmov`s, folds
 loads, immediates and address arithmetic into x86 operands, uses `lea` and
 magic-number division, emits jump tables for dense switches and inlines
-small memory copies. Vector values live in XMM registers (the float
+small memory copies. A scalar float select on a strict compare of its own
+two operands (`a < b ? a : b` and the three like it: what `min`, `max` and
+`clampTo` are) is one `minss`/`maxss` (`minsd`/`maxsd`), whose answer for
+a NaN or for equal operands is its second operand, as the select's is; a
+clamp between two constants is a `maxss` and a `minss`. `T.clamp(x)` of a
+float to an integer type whose bounds the float type holds exactly is
+lowered to those two selects and one conversion that cannot be out of
+range. Vector values live in XMM registers (the float
 class): `f32x2` loads and stores are `movsd`, 16-byte ones `movups`;
 arithmetic is the packed SSE2 forms (`addps` .. `sqrtpd`, `xorps`/`andps`
 with lane masks for negation and absolute value, `cmpps` for
