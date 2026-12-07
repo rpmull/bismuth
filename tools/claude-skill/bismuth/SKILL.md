@@ -350,7 +350,10 @@ fn main() {
   set; a `--library` has its own runtime, so it hands its panics to its
   host with `core.panicForward(hook)` (the host's `export c fn` that
   panics). `docs/stdlib.md`, Panics.
-- `x!` unwraps a nullable or crashes (the linter flags it). Narrowing works
+- `x!` unwraps a nullable or crashes (the linter flags it). Of a nullable
+  variable, field or element it is the storage itself, so it can be written
+  through: `w.target!.hp = 5;`, `w.count! += 1;`, `ref w.items!.push(x);`,
+  `heal(ref w.target!);` (each panics when it is null). Narrowing works
   for locals and copy parameters in `if x != null`, `while x != null`, the
   else of `if x == null`, and after `if x == null { return; }`.
 

@@ -11,6 +11,7 @@ import checker;
 import cexpr;
 import cconst;
 import cnarrow;
+import cstmt;
 import mir.ir;
 import lower;
 import lstmt;
@@ -491,6 +492,23 @@ fn addrOf(ref lower.Lower L, int e) : int {
         if L.c.tr.a[e] == 22 { return scalar(ref L, L.c.tr.b[e]); }
     } else if k == ast.N_PLACE {
         return L.c.tr.a[e];
+    } else if k == ast.N_UNWRAP {
+        let x = L.c.tr.a[e];
+        let xt = L.c.finalType(x);
+        if L.c.ty.kind[xt] == types.T_NULLABLE && cstmt.isPlaceExpr(L.c, x) {
+            // x! of a nullable place: its value sits at the start of the
+            // T?, so the place is x's own address once x is known to hold one
+            let p = addrOf(ref L, x);
+            let okB = ref L.newBlock();
+            let badB = ref L.newBlock();
+            let has = lstmt.nullHas(ref L, p, xt);
+            ref L.branch(has, okB, badB);
+            ref L.setBlock(badB);
+            L.curPos = e;
+            panicMsg(ref L, "unwrapped a null value");
+            ref L.setBlock(okB);
+            return p;
+        }
     }
     // not a place: materialize
     placePtr(ref L, e)
