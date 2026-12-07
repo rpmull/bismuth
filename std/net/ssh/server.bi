@@ -461,6 +461,10 @@ fn sessionRequest(*Core c, int id, view str kind, ref Reader r) : bool ! SshErro
         let ok = !ch[0].started && ch[0].kind == "session";
         if ok {
             ch[0].started = true;
+            ch[0].startCols = ch[0].cols;
+            ch[0].startRows = ch[0].rows;
+            ch[0].startPxWidth = ch[0].pxWidth;
+            ch[0].startPxHeight = ch[0].pxHeight;
             ch[0].mode = kind;
             ch[0].command = command;
             ch[0].handles += 1;
@@ -484,7 +488,8 @@ async fn runSession(Channel ch) unsafe {
     core.syncUnlock(c[0].sync);
     let s = Session {
         channel: ch, user: user, mode: st.mode, command: st.command, pty: st.pty, term: st.term,
-        cols: st.cols, rows: st.rows, modes: st.modes, pxWidth: st.pxWidth, pxHeight: st.pxHeight, envNames: st.envNames, envValues: st.envValues,
+        cols: st.startCols, rows: st.startRows, modes: st.modes, pxWidth: st.startPxWidth, pxHeight: st.startPxHeight, envNames: st.envNames,
+        envValues: st.envValues,
     };
     c[0].scfg.session(s);
     // a handler cancelled at a wait unwound: this body gets no unwind
