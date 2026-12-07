@@ -12,7 +12,10 @@
 // -run does, a regular expression per "/"-separated level
 // (-run 'TestRun/basics|TestErrors'). BIC_INTERP=1 runs tests/run's
 // programs in the IR interpreter (the ones that need no threads, files or
-// sockets). The exit status is 1 when a test failed, 2 for bad arguments.
+// sockets). BIC_WEB=1 runs them as WebAssembly (bic run --target web,
+// under node; $BIC_NODE names it), against name.web.out where there is
+// one, skipping what the web has no way to do (sockets, processes,
+// threads, C libraries). The exit status is 1 when a test failed, 2 for bad arguments.
 // Temporary files go to $TMPDIR/bitests-PID-N, removed at the end.
 //
 // The tests, by area:
@@ -29,7 +32,7 @@
 //   rt_debug.bi     DWARF (ELF x86-64 and arm64, Mach-O), PDB, gdb, lldb
 //   rt_gpu.bi       shaders on the CPU, in the interpreter and on Vulkan
 //                   (VK_ICD_FILENAMES can name a lavapipe ICD)
-//   rt_targets.bi   Windows, macOS and arm64 Linux images of every program
+//   rt_targets.bi   Windows, macOS, arm64 Linux and web images of every program
 //   rt_selfhost.bi  the self-hosted compiler reproducing itself
 //   rt_ts.bi        bic ts: tests/ts/*.bi against .d.ts, and through tsc
 //
@@ -111,6 +114,7 @@ fn main() {
     }
     c.tests = "{c.root}/tests";
     c.interp = (os.env("BIC_INTERP") ?? "") != "";
+    c.web = (os.env("BIC_WEB") ?? "") != "";
     if filter != "" {
         for part in filter.split("/") {
             match regex.compile(part) {
@@ -173,7 +177,7 @@ fn tests() : List<str> {
         "TestComputeShaderGPU", "TestWorkgroupGPU", "TestSubgroupGPU", "TestCoopMatrixGPU", "TestGfxComputeGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestGfxMoreGPU", "TestGfxEngineGPU", "TestHostMemGPU", "TestUIFrameGPU", "TestUIDrawGPU",
         "TestSelfHost", "TestSelfHostExpectations",
         "TestSqliteNoLib", "TestSqliteCrossBuilds", "TestSqliteBundled",
-        "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages",
+        "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages", "TestWebImages",
         "TestTLS", "TestTLSCrossBuilds", "TestQUICInterop",
         "TestDbus", "TestX11", "TestDbusX11CrossBuilds"] {
         ref l.push(n);
@@ -237,6 +241,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestMacImages" { rt_targets.testMacImages(ref c, ref t); }
     else if name == "TestWindowPrograms" { rt_targets.testWindowPrograms(ref c, ref t); }
     else if name == "TestARM64LinuxImages" { rt_targets.testARM64LinuxImages(ref c, ref t); }
+    else if name == "TestWebImages" { rt_targets.testWebImages(ref c, ref t); }
     else if name == "TestSelfHost" { rt_selfhost.testSelfHost(ref c, ref t); }
     else if name == "TestSelfHostExpectations" { rt_selfhost.testSelfHostExpectations(ref c, ref t); }
     else { ref t.fatal("no such test"); }

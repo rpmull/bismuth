@@ -931,10 +931,42 @@ fn hasStore(view List<mir.Inst> l, int t) : bool {
     false
 }
 
-// rewriteSpills inserts loads/stores for spilled vregs.
-fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
+// SpillRanges is what rewriteSpills keeps from one round to the next about
+// the temporaries that hold a spilled register for more than one
+// instruction.
+struct SpillRanges {
+    // the slot of the spilled register a temporary holds
+    util.IntMap home;
+    // 1: the temporary is used in blocks after the one that made it;
+    // 2: in that one only
+    util.IntMap lvl;
+    // the block that made it
+    util.IntMap born;
+}
+
+fn newSpillRanges() : SpillRanges { SpillRanges { home: util.IntMap.new(), lvl: util.IntMap.new(), born: util.IntMap.new() } }
+
+// rewriteSpills inserts loads/stores for spilled vregs: a store after each
+// definition, a load before a use. With ranges (the optimizing levels) a
+// spilled register is loaded once for the uses of a stretch of code with
+// no call and no join in it: the temporary of its first use or of its
+// definition there stays its register to the end of the block and through
+// the blocks that have that one as their only predecessor, until a call (a
+// float live across a call is spilled for all of its life, x86-64 having
+// no callee-saved xmm register, and was loaded before every use; every
+// bounds check ends a block). A temporary used by more than one
+// instruction may be spilled itself: its register's slot is then where it
+// lives, its own loads and stores go, and its uses are rewritten in turn,
+// with temporaries that stay within a block when it crossed blocks and
+// with one for each use otherwise, as without ranges.
+fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled, ref SpillRanges sr, bool ranges) {
     var slotOf = util.IntMap.new();
     for s in spilled {
+        let hm = sr.home.get(s);
+        if hm >= 0 {
+            ref slotOf.put(s, hm);
+            continue;
+        }
         let w = spillSize(mf, s);
         // a ymm slot is only 16-byte aligned: the frame is (vmovdqu)
         let sl = ref mf.newSlot(w, if w > 16 { 16 } else { w });
@@ -942,37 +974,141 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
         ref slotOf.put(s, sl);
         if mf.trackSpills { ref mf.spill.put(s, sl); }
     }
-    let hs = mf.blocks;
-    for h in hs {
+    // a block after its only predecessor, whose temporaries it takes over
+    let nb = mf.bl.len();
+    var order = List<int>();
+    var npred = util.ints(nb, 0);
+    var pred = util.ints(nb, -1);
+    if ranges {
+        var seen = util.bools(nb, false);
+        var stack = List<int>();
+        if mf.blocks.len() > 0 { ref stack.push(mf.blocks[0]); }
+        while stack.len() > 0 {
+            let h = stack[stack.len() - 1];
+            ref stack.truncate(stack.len() - 1);
+            if seen[h] { continue; }
+            seen[h] = true;
+            ref order.push(h);
+            for t in mf.bl[h].term.succs {
+                npred[t] += 1;
+                pred[t] = h;
+                if !seen[t] { ref stack.push(t); }
+            }
+        }
+        for h in mf.blocks {
+            if !seen[h] {
+                ref order.push(h);
+                for t in mf.bl[h].term.succs {
+                    npred[t] += 1;
+                    pred[t] = h;
+                }
+            }
+        }
+    } else {
+        for h in mf.blocks { ref order.push(h); }
+    }
+    var done = util.bools(nb, false);
+    // by block: the spilled registers a temporary holds when it ends
+    var endKeys = List<List<int>>();
+    var endVals = List<List<int>>();
+    if ranges {
+        var i = 0;
+        while i < nb {
+            ref endKeys.push(List<int>());
+            ref endVals.push(List<int>());
+            i += 1;
+        }
+    }
+    for h in order {
         var out = List<mir.Inst>();
         var ins0 = mem.take(mf.bl[h].insts);
+        // cur: the temporary that holds a spilled register here (curKeys:
+        // the registers it has had an entry for)
+        var cur = util.IntMap.new();
+        var curKeys = List<int>();
+        if ranges && npred[h] == 1 && pred[h] != h && done[pred[h]] && h != mf.blocks[0] {
+            let p = pred[h];
+            var i = 0;
+            while i < endKeys[p].len() {
+                ref cur.put(endKeys[p][i], endVals[p][i]);
+                ref curKeys.push(endKeys[p][i]);
+                i += 1;
+            }
+        }
+        // again[i]: the spilled register instruction i copies, or could
+        // read from its slot, is read again before the block's next call
+        // or its end: worth a temporary
+        var again = util.bools(ins0.len(), false);
+        if ranges { readAgain(mf, ins0, mf.bl[h].term, slotOf, ref again); }
         var ii = 0;
         while ii < ins0.len() {
             var ins = mem.take(ins0[ii]);
+            let more = again[ii];
             ii += 1;
-            // direct memory forms for copies
+            if ownSlotMove(mf, ins, slotOf, sr.home) { continue; }
+            // direct memory forms for copies, but through a temporary when
+            // the register is read again
             if ins.op == mir.M_COPY {
                 let sd = slotOf.get(ins.a.reg) >= 0;
                 let ss = slotOf.get(ins.b.reg) >= 0;
                 if sd && !ss {
-                    ref out.push(spillMovKeep(ins, mir.slotOp(slotOf.get(ins.a.reg), 0), ins.b, spillSize(mf, ins.a.reg), ref mf));
+                    let r = ins.a.reg;
+                    if more && ranges && (sr.home.get(r) < 0 || sr.lvl.get(r) == 1) {
+                        let t = ref mf.newLike(r);
+                        mf.noSpill[t] = true;
+                        ref sr.born.put(t, h);
+                        ref cur.put(r, t);
+                        ref curKeys.push(r);
+                        let st = spillMov(spillSize(mf, r), mir.slotOp(slotOf.get(r), 0), mir.regOp(t), ins.pos, ref mf);
+                        ins.a.reg = t;
+                        ref out.push(mem.take(ins));
+                        ref out.push(st);
+                        continue;
+                    }
+                    ref out.push(spillMovKeep(ins, mir.slotOp(slotOf.get(r), 0), ins.b, spillSize(mf, r), ref mf));
+                    // the temporary that held the register is out of date
+                    if curKeys.len() > 0 { ref cur.put(r, -1); }
                     continue;
                 }
                 if ss && !sd {
-                    ref out.push(spillMovKeep(ins, ins.a, mir.slotOp(slotOf.get(ins.b.reg), 0), spillSize(mf, ins.b.reg), ref mf));
+                    let r = ins.b.reg;
+                    var t = if curKeys.len() > 0 { cur.get(r) } else { -1 };
+                    if t >= 0 {
+                        keepTemp(ref mf, ref sr, t, slotOf.get(r), h);
+                    } else if more && ranges && (sr.home.get(r) < 0 || sr.lvl.get(r) == 1) {
+                        t = ref mf.newLike(r);
+                        mf.noSpill[t] = true;
+                        ref sr.born.put(t, h);
+                        ref cur.put(r, t);
+                        ref curKeys.push(r);
+                        ref out.push(spillMov(spillSize(mf, r), mir.regOp(t), mir.slotOp(slotOf.get(r), 0), ins.pos, ref mf));
+                    }
+                    if t >= 0 {
+                        ins.b.reg = t;
+                        ref out.push(mem.take(ins));
+                    } else {
+                        ref out.push(spillMovKeep(ins, ins.a, mir.slotOp(slotOf.get(r), 0), spillSize(mf, r), ref mf));
+                    }
                     continue;
                 }
             }
             // use a spilled source directly as a memory operand where possible
             // (not of the shifts by an imm8, VEX has only their register
-            // form, nor of the extracts, whose c is ModRM.reg)
+            // form, nor of the extracts, whose c is ModRM.reg), unless a
+            // temporary holds it or is worth making
             if ins.op == mir.M_VEX && ins.sse & (insts.VEX_EXT | insts.VEX_STORE) == 0 && ins.c.kind == mir.O_REG {
                 let slot = slotOf.get(ins.c.reg);
-                if slot >= 0 && !regIn(ins.a, ins.c.reg) && !regIn(ins.b, ins.c.reg) { ins.c = mir.slotOp(slot, 0); }
+                if slot >= 0 && !regIn(ins.a, ins.c.reg) && !regIn(ins.b, ins.c.reg) && (curKeys.len() == 0 || cur.get(ins.c.reg) < 0) &&
+                    !(more && ranges && (sr.home.get(ins.c.reg) < 0 || sr.lvl.get(ins.c.reg) == 1)) {
+                    ins.c = mir.slotOp(slot, 0);
+                }
             }
             if ins.b.kind == mir.O_REG {
                 let slot = slotOf.get(ins.b.reg);
-                if slot >= 0 && canFoldSpill(ins) && !regIn(ins.a, ins.b.reg) && !inList(ins.uses, ins.b.reg) { ins.b = mir.slotOp(slot, 0); }
+                if slot >= 0 && canFoldSpill(ins) && !regIn(ins.a, ins.b.reg) && !inList(ins.uses, ins.b.reg) &&
+                    (curKeys.len() == 0 || cur.get(ins.b.reg) < 0) && !(more && ranges && (sr.home.get(ins.b.reg) < 0 || sr.lvl.get(ins.b.reg) == 1)) {
+                    ins.b = mir.slotOp(slot, 0);
+                }
             }
             var pre = List<mir.Inst>();
             var post = List<mir.Inst>();
@@ -988,13 +1124,34 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
                 if slot < 0 { continue; }
                 var t = temps.get(r);
                 if t < 0 {
-                    t = ref mf.newLike(r);
-                    mf.noSpill[t] = true;
+                    // the temporary that holds the register, when the
+                    // instruction reads it (in any operand); a new one
+                    // otherwise. A spilled temporary's own stay in their block
+                    // (lvl 1) or are one for each instruction (lvl 2).
+                    let ranged = ranges && (sr.home.get(r) < 0 || sr.lvl.get(r) == 1);
+                    let reads = readsReg(ins, refs, r);
+                    t = if ranged && reads && curKeys.len() > 0 { cur.get(r) } else { -1 };
+                    if t >= 0 {
+                        keepTemp(ref mf, ref sr, t, slot, h);
+                    } else {
+                        t = ref mf.newLike(r);
+                        mf.noSpill[t] = true;
+                        if reads { ref pre.push(spillMov(spillSize(mf, r), mir.regOp(t), mir.slotOp(slot, 0), ins.pos, ref mf)); }
+                        if ranged {
+                            ref sr.born.put(t, h);
+                            ref cur.put(r, t);
+                            ref curKeys.push(r);
+                        }
+                    }
                     ref temps.put(r, t);
                 }
                 mir.setReg(ref ins, sl, t);
-                if role & mir.ROLE_USE != 0 && !hasLoad(pre, t) { ref pre.push(spillMov(spillSize(mf, r), mir.regOp(t), mir.slotOp(slot, 0), ins.pos, ref mf)); }
                 if role & mir.ROLE_DEF != 0 && !hasStore(post, t) { ref post.push(spillMov(spillSize(mf, r), mir.slotOp(slot, 0), mir.regOp(t), ins.pos, ref mf)); }
+            }
+            // no temporary lives across a call
+            if ins.op == mir.M_CALL && curKeys.len() > 0 {
+                cur = util.IntMap.new();
+                ref curKeys.clear();
             }
             for x in pre { ref out.push(x); }
             ref out.push(mem.take(ins));
@@ -1015,17 +1172,133 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
             if role & mir.ROLE_DEF != 0 { panic("backend: spilled terminator def {mir.vregString(r)}"); }
             var t = temps.get(r);
             if t < 0 {
-                t = ref mf.newLike(r);
-                mf.noSpill[t] = true;
+                t = if curKeys.len() > 0 { cur.get(r) } else { -1 };
+                if t >= 0 {
+                    keepTemp(ref mf, ref sr, t, slot, h);
+                } else {
+                    t = ref mf.newLike(r);
+                    mf.noSpill[t] = true;
+                    ref pre.push(spillMov(spillSize(mf, r), mir.regOp(t), mir.slotOp(slot, 0), 0, ref mf));
+                }
                 ref temps.put(r, t);
-                ref pre.push(spillMov(spillSize(mf, r), mir.regOp(t), mir.slotOp(slot, 0), 0, ref mf));
             }
             mir.setTermReg(ref term, sl, t);
         }
         mf.bl[h].term = mem.take(term);
         for x in pre { ref out.push(x); }
         mf.bl[h].insts = mem.take(out);
+        done[h] = true;
+        // what the blocks after this one alone start with: the temporaries
+        // of the registers spilled for the first time
+        for r in curKeys {
+            let t = cur.get(r);
+            if t >= 0 && sr.home.get(r) < 0 {
+                ref endKeys[h].push(r);
+                ref endVals[h].push(t);
+                ref cur.put(r, -1);
+            }
+        }
     }
+}
+
+// readAgain sets again[i] when the spilled register that instruction i of
+// a block copies from or to, or reads in an operand that may be its slot
+// instead (b, or a VEX instruction's c), is read after i and before the
+// block's next call, next write of all of it, or end.
+fn readAgain(view mir.MFunc mf, view List<mir.Inst> insts, view mir.Term term, view util.IntMap slotOf, ref List<bool> again) {
+    var later = util.IntMap.new();
+    var any = false;
+    let tr = mir.termRefs(term);
+    var k = 0;
+    while k < tr.len() {
+        let r = mir.getTermReg(term, tr[k]);
+        if tr[k + 1] & mir.ROLE_USE != 0 && slotOf.get(r) >= 0 {
+            ref later.put(r, 1);
+            any = true;
+        }
+        k += 2;
+    }
+    var i = insts.len() - 1;
+    while i >= 0 {
+        let ins = insts[i];
+        if ins.op == mir.M_CALL && any {
+            later = util.IntMap.new();
+            any = false;
+        }
+        if any {
+            var q = -1;
+            if ins.op == mir.M_COPY && slotOf.get(ins.a.reg) >= 0 && slotOf.get(ins.b.reg) < 0 {
+                q = ins.a.reg;
+            } else if ins.b.kind == mir.O_REG && slotOf.get(ins.b.reg) >= 0 {
+                q = ins.b.reg;
+            } else if ins.op == mir.M_VEX && ins.c.kind == mir.O_REG && slotOf.get(ins.c.reg) >= 0 {
+                q = ins.c.reg;
+            }
+            again[i] = q >= 0 && later.get(q) >= 0;
+        }
+        let refs = mir.regRefs(ins);
+        k = 0;
+        while k < refs.len() {
+            let r = mir.getReg(ins, refs[k]);
+            if slotOf.get(r) >= 0 && !readsReg(ins, refs, r) { ref later.put(r, -1); }
+            k += 2;
+        }
+        k = 0;
+        while k < refs.len() {
+            let r = mir.getReg(ins, refs[k]);
+            if refs[k + 1] & mir.ROLE_USE != 0 && slotOf.get(r) >= 0 {
+                ref later.put(r, 1);
+                any = true;
+            }
+            k += 2;
+        }
+        i -= 1;
+    }
+}
+
+// keepTemp notes that temporary t, of the spilled register in slot, is
+// used again, in block h: it may be spilled now, back into slot.
+fn keepTemp(ref mir.MFunc mf, ref SpillRanges sr, int t, int slot, int h) {
+    mf.noSpill[t] = false;
+    ref sr.home.put(t, slot);
+    if sr.born.get(t) != h {
+        ref sr.lvl.put(t, 1);
+    } else if sr.lvl.get(t) < 0 {
+        ref sr.lvl.put(t, 2);
+    }
+}
+
+// readsReg reports whether ins reads register r in any of its operands
+// (refs: its register references).
+fn readsReg(view mir.Inst ins, view List<int> refs, int r) : bool {
+    var k = 0;
+    while k < refs.len() {
+        if refs[k + 1] & mir.ROLE_USE != 0 && mir.getReg(ins, refs[k]) == r { return true; }
+        k += 2;
+    }
+    false
+}
+
+// ownSlotMove reports whether ins loads or stores a spilled temporary
+// from or to the slot that is now its home: nothing to do.
+fn ownSlotMove(view mir.MFunc mf, view mir.Inst ins, view util.IntMap slotOf, view util.IntMap home) : bool {
+    if ins.op != mir.M_MOV { return false; }
+    var r = -1;
+    var slot = -1;
+    if ins.a.kind == mir.O_REG && wholeSlot(mf, ins.b, ins.sz) {
+        r = ins.a.reg;
+        slot = ins.b.slot;
+    } else if ins.b.kind == mir.O_REG && wholeSlot(mf, ins.a, ins.sz) {
+        r = ins.b.reg;
+        slot = ins.a.slot;
+    }
+    r >= 0 && home.get(r) == slot && slotOf.get(r) == slot
+}
+
+// wholeSlot reports whether o is all sz bytes of a frame slot.
+fn wholeSlot(view mir.MFunc mf, view mir.Opnd o, int sz) : bool {
+    o.kind == mir.O_MEM && o.frame == mir.F_SLOT && o.slot >= 0 && o.slot < mf.slotSize.len() && o.disp == 0 && o.base == mir.NOREG &&
+        o.index == mir.NOREG && sz == mf.slotSize[o.slot]
 }
 
 // isRegMove reports whether ins copies one register to another.
@@ -1070,13 +1343,14 @@ fn allocate(ref mir.MFunc mf, bool framePointer, ref List<int> colorsOut) : List
     }
     var used = util.bools(mir.FIRST_VIRT, false);
     var round = 0;
+    var sr = newSpillRanges();
     while true {
-        if round > 30 { panic("backend: register allocation did not converge in {mf.name}"); }
+        if round > 60 { panic("backend: register allocation did not converge in {mf.name}"); }
         let li = liveness(ref mf);
         let spilled = run(ref a, ref mf, li);
         mf.raRounds += 1;
         if spilled.len() == 0 { break; }
-        rewriteSpills(ref mf, spilled);
+        rewriteSpills(ref mf, spilled, ref sr, mf.shareSpills);
         round += 1;
     }
     // Rewrite to physical registers.

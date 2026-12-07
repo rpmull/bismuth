@@ -9,6 +9,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestReindent");
     ref s.add("TestMatchAndOneLine");
     ref s.add("TestTabsAndCRLF");
+    ref s.add("TestStringTrailingSpace");
     ref s.add("TestErrors");
     ref s.add("TestRepoSourcesKeepTokens");
 }
@@ -17,6 +18,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestReindent" { TestReindent(ref tt); return true; }
     if name == "TestMatchAndOneLine" { TestMatchAndOneLine(ref tt); return true; }
     if name == "TestTabsAndCRLF" { TestTabsAndCRLF(ref tt); return true; }
+    if name == "TestStringTrailingSpace" { TestStringTrailingSpace(ref tt); return true; }
     if name == "TestErrors" { TestErrors(ref tt); return true; }
     if name == "TestRepoSourcesKeepTokens" { TestRepoSourcesKeepTokens(ref tt); return true; }
     false
@@ -117,6 +119,14 @@ fn TestMatchAndOneLine(ref t.T tt) {
     if !got4.ok || got4.out != want4 { ref tt.errorf("wrapped declarations, got:\n{got4.out}\nwant:\n{want4}"); }
     let again4 = srcfmt.source(want4);
     if !again4.ok || again4.out != want4 { ref tt.errorf("wrapped declarations not idempotent:\n{again4.out}"); }
+    // a header whose last line closes brackets opened on a continuation
+    // line: the block still opens at the statement's level (#772)
+    let in6 = "fn h(bool a, bool b, bool c) : int \{\nif !a || !b ||\n(c && (!a || !b ||\n!c)) \{\nreturn 1;\n\}\nif a ||\nf(b,\nc) \{\nreturn 2;\n\} else if b &&\ng(a, [c,\nc]) \{\nreturn 3;\n\}\nwhile a ||\nf(b,\nc) && b \{\nbreak;\n\}\n0\n\}\n";
+    let want6 = "fn h(bool a, bool b, bool c) : int \{\n    if !a || !b ||\n        (c && (!a || !b ||\n                !c)) \{\n        return 1;\n    \}\n    if a ||\n        f(b,\n            c) \{\n        return 2;\n    \} else if b &&\n        g(a, [c,\n            c]) \{\n        return 3;\n    \}\n    while a ||\n        f(b,\n            c) && b \{\n        break;\n    \}\n    0\n\}\n";
+    let got6 = srcfmt.source(in6);
+    if !got6.ok || got6.out != want6 { ref tt.errorf("brackets closed by a header's last line, got:\n{got6.out}\nwant:\n{want6}"); }
+    let again6 = srcfmt.source(want6);
+    if !again6.ok || again6.out != want6 { ref tt.errorf("brackets closed by a header's last line not idempotent:\n{again6.out}"); }
     // a statement that starts with an enum variant (`.other`, `.Ok(v)`)
     // after a finished statement or a block's brace is not a method chain;
     // a leading . after an unfinished expression still is
@@ -140,6 +150,20 @@ fn TestTabsAndCRLF(ref t.T tt) {
         return;
     }
     if got.out != "fn f() \{\r\n\tx();\r\n\}\r\n" { ref tt.errorf("got {got.out.replace("\r", "\\r").replace("\t", "\\t")}"); }
+}
+
+// The white space ending a line inside a multi-line string is the
+// string's: formatting keeps it, on the string's first line too, while the
+// code lines around it lose theirs.
+fn TestStringTrailingSpace(ref t.T tt) {
+    let src = "fn f() \{   \nlet s = \"a \nb  \nc\";  \nlet r = r\"x \ny\";\n\}\n";
+    let got = srcfmt.source(src);
+    if !got.ok {
+        ref tt.errorf(srcfmt.errorText(got));
+        return;
+    }
+    let want = "fn f() \{\n    let s = \"a \nb  \nc\";\n    let r = r\"x \ny\";\n\}\n";
+    if got.out != want { ref tt.errorf("got\n{got.out.replace(" \n", "·\n")}want\n{want.replace(" \n", "·\n")}"); }
 }
 
 fn TestErrors(ref t.T tt) {

@@ -946,6 +946,7 @@ struct Out {
     List<int> coops;        // its cooperative matrix mulAdd shapes: m, n, k and the A, B, C scalars, 6 per shape
     str msl;
     str hlsl;
+    str wgsl;               // WGSL for WebGPU (a stub saying why where it can't run)
     List<u8> dxbc;
     List<u8> metallib;
     List<int> bufStride;

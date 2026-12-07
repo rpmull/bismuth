@@ -600,6 +600,152 @@ fn TestSpillForward(ref t.T tt) {
     wantInsts(ref tt, "arm64", mf, want);
 }
 
+// slotLoads, slotStores and slotFolds count, in block h, the whole-slot
+// loads of spill slot `slot` into a register, the stores of a register
+// into it, and the other instructions that read it as their operand b.
+fn slotLoads(view mir.MFunc mf, int h, int slot) : int {
+    var n = 0;
+    for ins in mf.bl[h].insts {
+        if ins.op == mir.M_MOV && ins.a.kind == mir.O_REG && ins.b.kind == mir.O_MEM && ins.b.frame == mir.F_SLOT && ins.b.slot == slot { n += 1; }
+    }
+    n
+}
+
+fn slotStores(view mir.MFunc mf, int h, int slot) : int {
+    var n = 0;
+    for ins in mf.bl[h].insts {
+        if ins.op == mir.M_MOV && ins.b.kind == mir.O_REG && ins.a.kind == mir.O_MEM && ins.a.frame == mir.F_SLOT && ins.a.slot == slot { n += 1; }
+    }
+    n
+}
+
+fn slotFolds(view mir.MFunc mf, int h, int slot) : int {
+    var n = 0;
+    for ins in mf.bl[h].insts {
+        if ins.op != mir.M_MOV && ins.b.kind == mir.O_MEM && ins.b.frame == mir.F_SLOT && ins.b.slot == slot { n += 1; }
+    }
+    n
+}
+
+fn wantSlotUse(ref t.T tt, str what, view mir.MFunc mf, int h, int slot, int loads, int stores, int folds) {
+    let l = slotLoads(mf, h, slot);
+    let s = slotStores(mf, h, slot);
+    let f = slotFolds(mf, h, slot);
+    if l == loads && s == stores && f == folds { return; }
+    var g = StrBuf.new();
+    for x in mf.bl[h].insts { ref g.write("\n    {mir.instString(x)}"); }
+    ref tt.errorf("{what}: want {loads} loads, {stores} stores, {folds} folded reads of the slot, got {l}, {s}, {f}:{g.str()}");
+}
+
+// rangeBlock fills block h of a function whose register v will be spilled:
+// v is set, changed, read, and after a call read and changed again.
+fn rangeBlock(ref mir.MFunc mf, int h, int v) {
+    let rax = mir.regOp(0);
+    let rcx = mir.regOp(1);
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, mir.regOp(v), mir.immOp(1)));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_ALU, 8, mir.regOp(v), rax));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_ALU, 8, rcx, mir.regOp(v)));
+    ref mf.bl[h].insts.push(mir.mk0(mir.M_CALL, 8));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_ALU, 8, rcx, mir.regOp(v)));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_ALU, 8, mir.regOp(v), rax));
+}
+
+// TestSpillRanges: with ranges, a spilled register is loaded once for the
+// uses of a stretch without a call or a join (its definition's temporary
+// serves them, in the block and in the blocks that follow it alone); a
+// call ends the stretch and a join starts a new one. The temporary of a
+// stretch may be spilled in turn, back into the register's slot, with no
+// move of its own; without ranges every use has its own load or reads the
+// slot.
+fn TestSpillRanges(ref t.T tt) {
+    let rax = mir.regOp(0);
+    let rcx = mir.regOp(1);
+    // one block, without ranges: each change of v loads and stores it,
+    // each read is the slot
+    var mf = mir.newMfunc("ranges", false);
+    var h = ref mf.newBlockH(0, "b0");
+    ref mf.blocks.push(h);
+    var v = ref mf.newVreg(mir.CLS_GPR);
+    rangeBlock(ref mf, h, v);
+    var sr = regalloc.newSpillRanges();
+    regalloc.rewriteSpills(ref mf, [v], ref sr, false);
+    var slot = mf.spillSlots[0];
+    wantSlotUse(ref tt, "without ranges", mf, h, slot, 2, 3, 2);
+
+    // with ranges: the temporary that set v serves the change and the read
+    // before the call; after it, one load for the read and the change
+    mf = mir.newMfunc("ranges", false);
+    h = ref mf.newBlockH(0, "b0");
+    ref mf.blocks.push(h);
+    v = ref mf.newVreg(mir.CLS_GPR);
+    rangeBlock(ref mf, h, v);
+    sr = regalloc.newSpillRanges();
+    regalloc.rewriteSpills(ref mf, [v], ref sr, true);
+    slot = mf.spillSlots[0];
+    wantSlotUse(ref tt, "with ranges", mf, h, slot, 1, 3, 0);
+    let first = mf.bl[h].insts[0].a.reg;
+    if first == v || mf.noSpill[first] { ref tt.errorf("the temporary of a stretch with more than one use may be spilled: got noSpill {mf.noSpill[first]} for {mir.vregString(first)}"); }
+    if sr.home.get(first) != slot || sr.lvl.get(first) != 2 {
+        ref tt.errorf("that temporary's home: want slot {slot}, level 2 (one block), got {sr.home.get(first)}, level {sr.lvl.get(first)}");
+    }
+    // spilled in turn: its store into the slot goes, its uses load the slot
+    // one by one (or read it), and no new slot is made
+    let nslots = mf.slotSize.len();
+    regalloc.rewriteSpills(ref mf, [first], ref sr, true);
+    if mf.slotSize.len() != nslots { ref tt.errorf("a spilled temporary lives in its register's slot: {mf.slotSize.len() - nslots} new slots"); }
+    wantSlotUse(ref tt, "the stretch's temporary spilled", mf, h, slot, 2, 3, 1);
+    for ins in mf.bl[h].insts {
+        let refs = mir.regRefs(ins);
+        var k = 0;
+        while k < refs.len() {
+            if mir.getReg(ins, refs[k]) == first { ref tt.errorf("the spilled temporary is still named: {mir.instString(ins)}"); }
+            k += 2;
+        }
+    }
+
+    // blocks: b0 sets v and branches to b1 and b2, which read it and meet
+    // in b3, which reads it. b1 and b2 follow b0 alone and use its
+    // temporary; b3 is a join and reads the slot.
+    mf = mir.newMfunc("ranges", false);
+    let b0 = ref mf.newBlockH(0, "b0");
+    let b1 = ref mf.newBlockH(1, "b1");
+    let b2 = ref mf.newBlockH(2, "b2");
+    let b3 = ref mf.newBlockH(3, "b3");
+    for b in [b0, b1, b2, b3] { ref mf.blocks.push(b); }
+    v = ref mf.newVreg(mir.CLS_GPR);
+    ref mf.bl[b0].insts.push(mir.mk(mir.M_MOV, 8, mir.regOp(v), mir.immOp(1)));
+    var br = mir.newTerm(mir.T_BR);
+    ref br.succs.push(b1);
+    ref br.succs.push(b2);
+    mf.bl[b0].term = br;
+    ref mf.bl[b1].insts.push(mir.mk(mir.M_ALU, 8, rcx, mir.regOp(v)));
+    ref mf.bl[b1].insts.push(mir.mk(mir.M_ALU, 8, rax, mir.regOp(v)));
+    mf.bl[b1].term = mir.jmpTerm(b3);
+    // b2 calls first: the temporary does not reach its read
+    ref mf.bl[b2].insts.push(mir.mk0(mir.M_CALL, 8));
+    ref mf.bl[b2].insts.push(mir.mk(mir.M_ALU, 8, rcx, mir.regOp(v)));
+    mf.bl[b2].term = mir.jmpTerm(b3);
+    ref mf.bl[b3].insts.push(mir.mk(mir.M_ALU, 8, rcx, mir.regOp(v)));
+    mf.bl[b3].term = mir.newTerm(mir.T_RET);
+    sr = regalloc.newSpillRanges();
+    regalloc.rewriteSpills(ref mf, [v], ref sr, true);
+    slot = mf.spillSlots[0];
+    let t0 = mf.bl[b0].insts[0].a.reg;
+    wantSlotUse(ref tt, "the block that sets v", mf, b0, slot, 0, 1, 0);
+    wantSlotUse(ref tt, "a block after it alone", mf, b1, slot, 0, 0, 0);
+    if mf.bl[b1].insts.len() != 2 || mf.bl[b1].insts[0].b.reg != t0 || mf.bl[b1].insts[1].b.reg != t0 {
+        ref tt.errorf("a block after the setting block alone reads the temporary that set v ({mir.vregString(t0)})");
+    }
+    wantSlotUse(ref tt, "a block after it alone, past a call", mf, b2, slot, 0, 0, 1);
+    wantSlotUse(ref tt, "a join", mf, b3, slot, 0, 0, 1);
+    if sr.lvl.get(t0) != 1 { ref tt.errorf("a temporary read in a later block: want level 1, got {sr.lvl.get(t0)}"); }
+    // spilled in turn: b1's two reads share one load, a temporary that
+    // stays in b1
+    regalloc.rewriteSpills(ref mf, [t0], ref sr, true);
+    wantSlotUse(ref tt, "the crossing temporary spilled, where it was set", mf, b0, slot, 0, 1, 0);
+    wantSlotUse(ref tt, "the crossing temporary spilled, where it was read twice", mf, b1, slot, 1, 0, 0);
+}
+
 // TestSpillDeadStores: a store of a register into a spill slot nothing
 // reads before the slot's next store (or at all) goes; one a later block
 // reads, or part of a slot, stays.

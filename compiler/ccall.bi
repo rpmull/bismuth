@@ -3148,6 +3148,8 @@ fn checkAllocator(ref checker.Checker c) {
         }
     }
     var t = -1;
+    // the web's default: Bismuth's allocator unless the program has one
+    if c.allocOpt == "web" { c.allocOpt = if found >= 0 { "" } else { "bismuth" }; }
     if c.allocOpt == "bismuth" {
         if found >= 0 {
             ref c.errf(found, "@allocator {c.tr.s[found]} and --allocator=bismuth both pick the allocator; drop one");
