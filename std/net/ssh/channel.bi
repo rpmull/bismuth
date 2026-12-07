@@ -60,6 +60,13 @@ struct ChanState {
     str mode = "";
     str command = "";
     bool started = false;
+    // the terminal's size when the session's request was accepted: what
+    // its handler's Session says, whatever window changes came before the
+    // handler ran (those are Resize events)
+    int startCols = 0;
+    int startRows = 0;
+    int startPxWidth = 0;
+    int startPxHeight = 0;
     // what Channel.next hands out, in arrival order: recorded from the
     // start (evOn) until a channel nobody calls next on has EV_MAX of
     // them, after which its first next rebuilds them from the state
