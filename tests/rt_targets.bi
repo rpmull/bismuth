@@ -1,5 +1,5 @@
 // rt_targets: cross builds (tests/targets_test.go): every sample and test
-// program must compile for Windows, macOS and arm64 Linux, and the images
+// program must compile for Windows, macOS, arm64 Linux and the web, and the images
 // must be well formed (read by rt_bin.bi, as Go's PE, Mach-O and ELF
 // readers read them for the Go harness). Running them is CI's job, on
 // Windows and macOS hosts; arm64 programs also run here under
@@ -219,5 +219,28 @@ fn testARM64LinuxImages(ref rt.Ctx c, ref rt.T t) {
         let r = rt.output(cm);
         rt.removeAll(dir);
         if !r.ok() || r.out != want { ref t.errorf("{name} on arm64: {r.ok() ? "<nil>" : r.status()}\n{r.out}"); }
+    }
+}
+
+// testWebImages: every program builds for the web (bic build --target web)
+// into a WebAssembly module (magic and version 1), its loader and its page.
+// Running them is BIC_WEB=1's job (rt_run.bi).
+fn testWebImages(ref rt.Ctx c, ref rt.T t) {
+    for f in programs(c, ref t, "web") {
+        let name = short(c, f);
+        let dir = rt.tempDir(ref c);
+        if !rt.build(c, ref t, ["--target", "web"], f, "{dir}/prog") { return; }
+        let wasm = rt.readBytes("{dir}/prog.wasm");
+        if wasm == null {
+            ref t.fatal("{name}: no prog.wasm");
+            return;
+        }
+        let List<u8> head = [0, 97, 115, 109, 1, 0, 0, 0];
+        if wasm.len() < 8 || wasm.sub(0, 8).toList() != head { ref t.errorf("{name}: not a WebAssembly 1 module"); }
+        let js = rt.readText("{dir}/prog.js") ?? "";
+        if !js.contains("prog.wasm") { ref t.errorf("{name}: prog.js doesn't load prog.wasm"); }
+        let page = rt.readText("{dir}/prog.html") ?? "";
+        if !page.contains("prog.js") { ref t.errorf("{name}: prog.html doesn't load prog.js"); }
+        rt.removeAll(dir);
     }
 }

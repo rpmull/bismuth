@@ -196,6 +196,7 @@ tools/ci/package.sh VERSION [OUT]                    # bic, bils and bimake for 
 (cd compiler && ../bic run --no-lint unittest.bi)    # the compiler's unit tests (-v, -run SUBSTRING)
 ./bic run tests/runner.bi -- --bic ./bic             # programs, errors, cross builds, debug info, C interop, GPU, TLS, self-hosting (-v, -run REGEXP)
 BIC_INTERP=1 ./bic run tests/runner.bi -- --bic ./bic   # tests/run's programs through the IR interpreter
+BIC_WEB=1 ./bic run tests/runner.bi -- --bic ./bic -run TestRun   # tests/run's programs as WebAssembly under node (Node 24 for tasks)
 tools/ci/check-programs.sh ./bic [flags]             # every sample and test program against its .out, natively
 ```
 

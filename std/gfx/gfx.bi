@@ -41,10 +41,11 @@
 //
 // Backends: Vulkan 1.3 (dynamic rendering) on Linux and Windows
 // (vulkan.bi), Direct3D 12 and Direct3D 11 on Windows (d3d12_windows.bi,
-// d3d11_windows.bi), Metal on macOS (sys_darwin.bi). Every API is loaded
+// d3d11_windows.bi), Metal on macOS (sys_darwin.bi), WebGPU on the web
+// (sys_web.bi, --target web: stages run as their WGSL). Every API is loaded
 // at run time, so a program starts on any machine and open() says what is
 // missing. Backend.Auto picks the first that works: Vulkan, then D3D12,
-// then D3D11 on Windows; Metal on macOS. BISMUTH_GFX=vulkan|d3d12|d3d11|metal
+// then D3D11 on Windows; Metal on macOS; WebGPU on the web. BISMUTH_GFX=vulkan|d3d12|d3d11|metal|webgpu
 // overrides Auto.
 //
 // Not thread-safe: creating and destroying objects, passes and commit
@@ -54,7 +55,7 @@
 import std.window;
 import std.os;
 
-enum Backend { Auto, Vulkan, D3D11, Metal, D3D12 }
+enum Backend { Auto, Vulkan, D3D11, Metal, D3D12, WebGPU }
 
 enum GfxError {
     Unavailable(str why),    // the backend's library or driver is not there
@@ -1167,6 +1168,7 @@ fn backendFromEnv(Backend b) : Backend {
         "d3d11" => Backend.D3D11,
         "d3d12" => Backend.D3D12,
         "metal" => Backend.Metal,
+        "webgpu" => Backend.WebGPU,
         _ => Backend.Auto,
     }
 }

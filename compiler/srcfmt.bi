@@ -10,8 +10,9 @@
 //   - a line that continues an expression (it starts with `.`, `?.` or a
 //     binary operator, or the previous line ended with one, `=`, `->` or
 //     `=>`) gets one extra level;
-//   - trailing whitespace goes, runs of blank lines collapse to one, the file
-//     starts with code and ends with exactly one newline.
+//   - trailing whitespace goes (but not a string's: a line that ends
+//     inside a multi-line string keeps it), runs of blank lines collapse to one,
+//     the file starts with code and ends with exactly one newline.
 //
 // Spacing inside a line is left as written, so aligned columns in struct
 // fields and match arms stay aligned. The inside of multi-line strings and
@@ -51,6 +52,9 @@ struct LineInfo {
     // verbatim: the line starts inside a block comment or string, so it is
     // copied unchanged.
     bool verbatim;
+    // strEnd: the line ends inside a string, so its trailing white space is
+    // the string's and stays
+    bool strEnd;
     bool blank;
     // commentOnly: nothing but a comment on the line
     bool commentOnly;
@@ -101,11 +105,13 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
         // the line ends with a `{` that is not a lambda's (`=> {`)
         var endsBlock = false;
         if sc.lines[i].verbatim {
-            ref out.push(sc.lines[i].text);
+            // inside a string or block comment: unchanged, but for the white
+            // space after the code that ends it
+            ref out.push(sc.lines[i].strEnd ? sc.lines[i].text : trimRight(sc.lines[i].text));
             blankRun = 0;
             if stCh.len() > 0 { level = stLevel[stLevel.len() - 1] + 1; }
         } else {
-            let trimmed = trimSpace(sc.lines[i].text);
+            let trimmed = sc.lines[i].strEnd ? trimLeft(sc.lines[i].text) : trimSpace(sc.lines[i].text);
             if trimmed == "" {
                 blankRun += 1;
                 i += 1;
@@ -321,7 +327,7 @@ fn newScanner(view str src) : Scanner {
     var lines = List<LineInfo>();
     for t in splitNL(src) {
         ref lines.push(LineInfo {
-            text: t, verbatim: false, blank: trimSpace(t) == "", commentOnly: false, leadClose: 0, first: "", last: "",
+            text: t, verbatim: false, strEnd: false, blank: trimSpace(t) == "", commentOnly: false, leadClose: 0, first: "", last: "",
             evOpen: List<bool>(), evCh: List<int>(),
         });
     }
@@ -415,6 +421,7 @@ fn scan(ref Scanner sc) : bool {
                     break;
                 }
                 if src.byteAt(i) == 10 {
+                    sc.lines[sc.ln].strEnd = true;
                     ref sc.newline(true);
                     sc.code = true;
                 }
@@ -494,6 +501,7 @@ fn skipString(ref Scanner sc, int i0, ref str err) : int {
         if c == 92 {
             i += 2;
             if i - 1 < n && src.byteAt(i - 1) == 10 {
+                sc.lines[sc.ln].strEnd = true;
                 ref sc.newline(true);
                 sc.code = true;
             }
@@ -527,6 +535,7 @@ fn skipString(ref Scanner sc, int i0, ref str err) : int {
             }
             if i < n && src.byteAt(i) == 125 { i += 1; }
         } else if c == 10 {
+            sc.lines[sc.ln].strEnd = true;
             ref sc.newline(true);
             sc.code = true;
             i += 1;
@@ -682,6 +691,28 @@ fn spaceEndLen(view str s, int e) : int {
     if e >= 2 && int(s.byteAt(e - 2)) >= 192 && spaceLen(s, e - 2) == 2 { return 2; }
     if e >= 3 && int(s.byteAt(e - 3)) >= 224 && spaceLen(s, e - 3) == 3 { return 3; }
     0
+}
+
+// trimLeft drops the white space a line starts with.
+fn trimLeft(view str s) : str {
+    var a = 0;
+    while a < s.len() {
+        let k = spaceLen(s, a);
+        if k == 0 { break; }
+        a += k;
+    }
+    s.sub(a, s.len())
+}
+
+// trimRight drops the white space a line ends with.
+fn trimRight(view str s) : str {
+    var e = s.len();
+    while e > 0 {
+        let k = spaceEndLen(s, e);
+        if k == 0 { break; }
+        e -= k;
+    }
+    s.sub(0, e)
 }
 
 // trimSpace is strings.TrimSpace.

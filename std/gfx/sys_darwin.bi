@@ -1425,3 +1425,7 @@ fn sysClose(*DevState s) unsafe {
     mem.drop(mem.cast<List<MtlDoomed>>(mem.addr(m[0].doomed)), 1);
     free(mem.cast<u8>(m));
 }
+
+// sysComputeFeatures is for the web's backend (sys_web.bi); compute.bi asks
+// Metal itself.
+fn sysComputeFeatures(*DevState s) : ComputeFeatures? { null }
