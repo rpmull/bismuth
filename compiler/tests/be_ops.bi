@@ -412,6 +412,26 @@ fn floatOps(ref t.T tt, str arch) {
                 let c = ref o.m.fcmp(b, p, o.m.param(0), o.m.param(1));
                 ref o.m.ret(b, ref o.m.op3(b, ir.OP_SELECT, ft, c, o.m.param(0), o.m.param(1)));
             }
+            // the arms exchanged (x < y ? y : x is a max, x > y ? y : x a min:
+            // one minss/maxss on x86-64 for the strict compares), and a
+            // clamp against a constant with the compare used twice
+            let fxname = "fcmpfselx_{h.pn(p)}_{h.tn(ft)}";
+            if ref o.begin(fxname, [ft, ft], ft) {
+                let b = o.m.entry();
+                let c = ref o.m.fcmp(b, p, o.m.param(0), o.m.param(1));
+                ref o.m.ret(b, ref o.m.op3(b, ir.OP_SELECT, ft, c, o.m.param(1), o.m.param(0)));
+            }
+            let fcname = "fcmpfselc_{h.pn(p)}_{h.tn(ft)}";
+            let fcsig = h.sig([ft], ft);
+            if ref o.begin(fcname, [ft], ft) {
+                let b = o.m.entry();
+                let k = ref o.m.cf(b, ft, f64(2.5));
+                let c = ref o.m.fcmp(b, p, o.m.param(0), k);
+                let s1 = ref o.m.op3(b, ir.OP_SELECT, ft, c, o.m.param(0), k);
+                let s2 = ref o.m.op3(b, ir.OP_SELECT, ft, c, k, o.m.param(0));
+                ref o.m.ret(b, ref o.m.op2(b, ir.OP_FSUB, ft, s1, s2));
+            }
+            let k25 = eval.fbits(ft, f64(2.5));
             for x in vec {
                 for y in vec {
                     let want = h.fold1(ir.OP_FCMP, ir.I1, ft, p, [x, y]);
@@ -420,6 +440,67 @@ fn floatOps(ref t.T tt, str arch) {
                     ref o.add(b2name, bsig, [x, y], want, "");
                     ref o.add(sname, ssig, [x, y], if want == 1 { 4369 } else { 8738 }, "");
                     ref o.add(fsname, fssig, [x, y], if want == 1 { x } else { y }, "");
+                    ref o.add(fxname, fssig, [x, y], if want == 1 { y } else { x }, "");
+                }
+                let wc = h.fold1(ir.OP_FCMP, ir.I1, ft, p, [x, k25]);
+                let d1 = if wc == 1 { x } else { k25 };
+                let d2 = if wc == 1 { k25 } else { x };
+                ref o.add(fcname, fcsig, [x], h.fold1(ir.OP_FSUB, ft, ft, 0, [d1, d2]), "");
+            }
+        }
+        // clamps between constants, both nestings and each way the compares
+        // may be written, with the bounds in order (one maxss and one minss
+        // on x86-64), equal, and out of order (where they are not a clamp
+        // and must stay the selects they are)
+        let bounds = [[f64(0.0), f64(1.0)], [f64(-3.25), f64(2.0)], [f64(1.0), f64(1.0)], [f64(2.0), f64(-1.0)],
+            [eval.f64From(-9223372036854775807 - 1), f64(0.0)], [f64(0.0), eval.f64From(-9223372036854775807 - 1)]];
+        for bi, bd in bounds {
+            for form in 0..8 {
+                let name = "fclamp{bi}_{form}_{h.tn(ft)}";
+                let sig = h.sig([ft], ft);
+                let kb = eval.fbits(ft, bd[0]);
+                let hb = eval.fbits(ft, bd[1]);
+                // forms 0..3: x < K ? K : m, m the smaller of x and H;
+                // forms 4..7: x > H ? H : m, m the larger of x and K;
+                // bit 0 writes the outer compare the other way round, bit 1 the inner
+                let outerLow = form < 4;
+                if ref o.begin(name, [ft], ft) {
+                    let b = o.m.entry();
+                    let x = o.m.param(0);
+                    let kc = ref o.m.cf(b, ft, bd[0]);
+                    let hc = ref o.m.cf(b, ft, bd[1]);
+                    let oc = if outerLow { kc } else { hc };
+                    let ic = if outerLow { hc } else { kc };
+                    // inner: x > ic ? ic : x (smaller) or x < ic ? ic : x (larger)
+                    var inner = 0;
+                    if (form & 2) == 0 {
+                        let c2 = ref o.m.fcmp(b, if outerLow { ir.PRED_FGT } else { ir.PRED_FLT }, x, ic);
+                        inner = ref o.m.op3(b, ir.OP_SELECT, ft, c2, ic, x);
+                    } else {
+                        let c2 = ref o.m.fcmp(b, if outerLow { ir.PRED_FLT } else { ir.PRED_FGT }, x, ic);
+                        inner = ref o.m.op3(b, ir.OP_SELECT, ft, c2, x, ic);
+                    }
+                    var c1 = 0;
+                    if (form & 1) == 0 {
+                        c1 = ref o.m.fcmp(b, if outerLow { ir.PRED_FLT } else { ir.PRED_FGT }, x, oc);
+                    } else {
+                        c1 = ref o.m.fcmp(b, if outerLow { ir.PRED_FGT } else { ir.PRED_FLT }, oc, x);
+                    }
+                    ref o.m.ret(b, ref o.m.op3(b, ir.OP_SELECT, ft, c1, oc, inner));
+                }
+                for x in vec {
+                    let ob = if outerLow { kb } else { hb };
+                    let ib = if outerLow { hb } else { kb };
+                    var inner = 0;
+                    if (form & 2) == 0 {
+                        let t2 = h.fold1(ir.OP_FCMP, ir.I1, ft, if outerLow { ir.PRED_FGT } else { ir.PRED_FLT }, [x, ib]);
+                        inner = if t2 == 1 { ib } else { x };
+                    } else {
+                        let t2 = h.fold1(ir.OP_FCMP, ir.I1, ft, if outerLow { ir.PRED_FLT } else { ir.PRED_FGT }, [x, ib]);
+                        inner = if t2 == 1 { x } else { ib };
+                    }
+                    let t1 = h.fold1(ir.OP_FCMP, ir.I1, ft, if outerLow { ir.PRED_FLT } else { ir.PRED_FGT }, [x, ob]);
+                    ref o.add(name, sig, [x], if t1 == 1 { ob } else { inner }, "");
                 }
             }
         }

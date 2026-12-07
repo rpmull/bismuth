@@ -2943,6 +2943,26 @@ fn cmovIns(int cc, int sz, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
     ins
 }
 
+// clampInner: when m is a select between x and a float constant on a strict
+// compare of the two that gives the smaller of them (wantMin) or the larger,
+// the constant; else -1.
+fn clampInner(view ir.Func f, int m, int x, bool wantMin) : int {
+    if f.vOp[m] != ir.OP_SELECT || f.vType[m] != f.vType[x] { return -1; }
+    let c = f.vArgs[m][0];
+    let a = f.vArgs[m][1];
+    let b = f.vArgs[m][2];
+    if f.vOp[c] != ir.OP_FCMP { return -1; }
+    let u = f.vArgs[c][0];
+    let w = f.vArgs[c][1];
+    let p = f.vAuxInt[c];
+    if (p != ir.PRED_FLT && p != ir.PRED_FGT) || u == w || !((a == u && b == w) || (a == w && b == u)) { return -1; }
+    let h = if a == x { b } else if b == x { a } else { -1 };
+    if h < 0 || f.vOp[h] != ir.OP_CONST || f.vType[h] != f.vType[x] { return -1; }
+    // u < w ? u : w and u > w ? w : u pick the smaller
+    if ((p == ir.PRED_FLT) == (a == u)) != wantMin { return -1; }
+    h
+}
+
 fn genSelect(ref FB fb, view ir.Func f, int v) {
     let c = f.vArgs[v][0];
     let a = f.vArgs[v][1];
@@ -2971,6 +2991,45 @@ fn genSelect(ref FB fb, view ir.Func f, int v) {
     if ir.isFP(f.vType[v]) {
         // mask = cond ? ~0 : 0; d = (a & mask) | (b & ~mask)
         let vec = ir.isVec(f.vType[v]);
+        // min and max: a select between the two operands of its own strict
+        // compare is what minss/maxss compute (dst < src ? dst : src, or >,
+        // with src for an unordered pair and for equal operands, as the
+        // select gives its second arm), so x < y ? x : y, x > y ? x : y and
+        // both with the arms exchanged are one instruction, dst the arm
+        // taken when the compare holds
+        if !vec && f.vOp[c] == ir.OP_FCMP && f.vType[f.vArgs[c][0]] == f.vType[v] {
+            let x = f.vArgs[c][0];
+            let y = f.vArgs[c][1];
+            let p = f.vAuxInt[c];
+            if (p == ir.PRED_FLT || p == ir.PRED_FGT) && x != y && ((a == x && b == y) || (a == y && b == x)) {
+                let isMin = (p == ir.PRED_FLT) == (a == x);
+                let rd = reg(ref fb, f, a);
+                let rs = reg(ref fb, f, b);
+                copy(ref fb, d, rd);
+                emit(ref fb, sseIns(sseArith(if isMin { ir.OP_FMIN } else { ir.OP_FMAX }, f.vType[v]), mir.regOp(d), mir.regOp(rs)));
+                return;
+            }
+            // the outer half of a clamp between constants, x < K ? K : m
+            // with m the smaller of x and a constant H >= K (as clampTo and
+            // v < lo ? lo : (v > hi ? hi : v) are): m is x when x < K and
+            // at least K otherwise, so this is maxss(K, m), m for NaN as
+            // the select gives; and x > K ? K : (the larger of x and H <= K)
+            // is minss(K, m)
+            let xk = if y == a { x } else if x == a { y } else { -1 };
+            if (p == ir.PRED_FLT || p == ir.PRED_FGT) && xk >= 0 && xk != a && f.vOp[a] == ir.OP_CONST {
+                // true when the compare reads x < K, false when x > K
+                let below = (p == ir.PRED_FLT) == (y == a);
+                let h = clampInner(f, b, xk, below);
+                let k = f.vAuxFloat[a];
+                if h >= 0 && ((below && k <= f.vAuxFloat[h]) || (!below && k >= f.vAuxFloat[h])) {
+                    let rd = reg(ref fb, f, a);
+                    let rs = reg(ref fb, f, b);
+                    copy(ref fb, d, rd);
+                    emit(ref fb, sseIns(sseArith(if below { ir.OP_FMAX } else { ir.OP_FMIN }, f.vType[v]), mir.regOp(d), mir.regOp(rs)));
+                    return;
+                }
+            }
+        }
         let ra = reg(ref fb, f, a);
         let rb = reg(ref fb, f, b);
         let m = newReg(ref fb, f.vType[v]);

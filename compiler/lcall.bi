@@ -1660,6 +1660,29 @@ fn wrapClampCheck(ref lower.Lower L, int call) : lower.Lval {
     var above = -1;
     var inner = -1;
     let vt = L.vtype(v);
+    if b == "clamp" && !isF && ir.isFloat(vt) {
+        // A float clamped to an integer type whose bounds a float type holds
+        // exactly (f32 up to 2^24, f64 up to 2^53; the value's own type
+        // when it does): clamping to integer bounds and truncating toward
+        // zero commute, so this is the larger of the value and the low
+        // bound (the low bound for NaN: the compare is false), the smaller
+        // of that and the high bound, and one conversion that is never out
+        // of range. On x86-64 the selects are maxss and minss.
+        let wide = vt == ir.F64 || ilo < -16777216 || ihi > 16777216;
+        let lim = if wide { 9007199254740992 } else { 16777216 };
+        if ilo <= ihi && ilo >= -lim && ihi <= lim {
+            let ct = if wide { ir.F64 } else { ir.F32 };
+            var cv = v;
+            if ct != vt { cv = ref L.emit1(ir.OP_FPEXT, ir.F64, v); }
+            let lc = ref L.fconst(ct, f64(ilo));
+            let gt = lstmt.fcmp(ref L, ir.PRED_FGT, cv, lc);
+            let c1 = ref L.emit3(ir.OP_SELECT, ct, gt, cv, lc);
+            let hc = ref L.fconst(ct, f64(ihi));
+            let lt = lstmt.fcmp(ref L, ir.PRED_FLT, c1, hc);
+            let c2 = ref L.emit3(ir.OP_SELECT, ct, lt, c1, hc);
+            return scal(lexpr.numCast(ref L, c2, if wide { types.K_F64 } else { types.K_F32 }, nb));
+        }
+    }
     if isF || ir.isFloat(vt) {
         var fv = v;
         if !ir.isFloat(vt) { fv = lexpr.numCast(ref L, v, from, types.K_F64); } else if vt == ir.F32 { fv = ref L.emit1(ir.OP_FPEXT, ir.F64, v); }
