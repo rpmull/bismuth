@@ -390,6 +390,17 @@ fn optimizeWith(ref Ctx c, int level) : str {
     inline.globalOpt(ref c);
     inline.computeAttrs(ref c);
     eachFunc(ref c, ST_CLEANUP);
+    // the cleanup folds tests of globals nothing writes (std's rt.tasks
+    // in a program that never spawns), which can leave whole subsystems
+    // unreferenced: drop them, then look again for globals whose only
+    // writers went with them (rt.threaded when the scheduler is gone)
+    if inline.globalDCE(ref c) {
+        ref c.refresh();
+        if inline.globalOpt(ref c) {
+            inline.computeAttrs(ref c);
+            eachFunc(ref c, ST_CLEANUP);
+        }
+    }
 
     var rounds = 1;
     if level >= 3 { rounds = 2; }
