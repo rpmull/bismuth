@@ -15,7 +15,9 @@
 // sockets). BIC_WEB=1 runs them as WebAssembly (bic run --target web,
 // under node; $BIC_NODE names it), against name.web.out where there is
 // one, skipping what the web has no way to do (sockets, processes,
-// threads, C libraries). The exit status is 1 when a test failed, 2 for bad arguments.
+// threads, C libraries). BIC_TEST_PROGRESS=1 prints each top-level test
+// as it starts and its time when it ends, so a step killed for time shows
+// which test was running. The exit status is 1 when a test failed, 2 for bad arguments.
 // Temporary files go to $TMPDIR/bitests-PID-N, removed at the end.
 //
 // The tests, by area:
@@ -115,6 +117,7 @@ fn main() {
     c.tests = "{c.root}/tests";
     c.interp = (os.env("BIC_INTERP") ?? "") != "";
     c.web = (os.env("BIC_WEB") ?? "") != "";
+    let progress = !c.verbose && (os.env("BIC_TEST_PROGRESS") ?? "") != "";
     if filter != "" {
         for part in filter.split("/") {
             match regex.compile(part) {
@@ -134,10 +137,15 @@ fn main() {
         let maybe = rt.begin(ref c, name);
         if maybe == null { continue; }
         var t = maybe;
+        if progress {
+            print("running {name}");
+            core.flushStdout();
+        }
         // one runner's GPU tests at a time on a host (#690)
         let lock = name.endsWith("GPU") ? unsafe { rt_sys.gpuLock() } : i32(-1);
         dispatch(name, ref c, ref t);
         unsafe { rt_sys.gpuUnlock(lock); }
+        if progress { print("{name} done in {rt.secs(t.started)}"); }
         rt.end(ref c, ref t);
     }
     rt.removeAll(c.tmpRoot);
