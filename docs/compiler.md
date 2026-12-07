@@ -120,7 +120,13 @@ dispatch:
   and wrapping a `str` into a `str?` (`nullMarkSome`) turns a null data
   pointer that unsafe code made from zeroed memory into `""`. JSON and
   the binary wire format read and write `str?` as before (the wire keeps
-  its flag byte); debug info describes `str?` as a `str`.
+  its flag byte); debug info describes `str?` as a `str`. Since a present
+  one has the bytes of the `T` itself, a `T` with a place that is passed to
+  a `view` parameter of such a `T?` is viewed where it is
+  (`lexpr.nicheViewArg`), as a `view T` parameter views it: no `T?` of its
+  own is made, so no handle or `str` block is counted up and down around
+  the call. (A `str` place with a null data pointer is passed as `""`.) A
+  `T?` with a flag still gets a copy of the argument for the call.
 - **Assignment** into a struct with virtual methods drops and replaces
   only the static type's part and keeps the vtable pointer, so writing a
   `Component` through a `ref Component` that holds a `Spinner` leaves a
