@@ -66,7 +66,11 @@ fn runtimeFor(view str wasmName, view List<wmod.Import> imports) : str {
             continue;
         }
         if line.startsWith("// @end ") { continue; }
-        ref b.write(line);
+        // the source's comments, blank lines and indentation go: no line of
+        // runtime.js is inside a template literal, so none of them matter
+        let t = line.trimStart();
+        if t == "" || t.startsWith("//") { continue; }
+        ref b.write(t);
         ref b.writeChar('\n');
     }
     b.str()

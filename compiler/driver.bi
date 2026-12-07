@@ -315,7 +315,11 @@ fn runWeb(ref ir.Module m, view str file, view str out, view List<str> progArgs)
         return 1;
     }
     let node = os.env("BIC_NODE") ?? "node";
-    var List<str> argv = [node, "--stack-size=4000", "--wasm-stack-switching-stack-size=8000", "--no-warnings", js];
+    // --no-liftoff: V8 runs a function called once (main, with the loops
+    // the optimizer inlined into it) in its baseline compiler for good, as
+    // it can't replace a running frame; optimized from the start, loop-heavy
+    // programs run up to 2.4 times faster (bench/matmul, nbody, mandel)
+    var List<str> argv = [node, "--no-liftoff", "--stack-size=4000", "--wasm-stack-switching-stack-size=8000", "--no-warnings", js];
     ref argv.append(progArgs);
     var code = 1;
     match process.start(argv, process.Options {}) {

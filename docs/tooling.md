@@ -492,6 +492,19 @@ bic build --target web -o web/hello hello.bi # web/hello.wasm, .js, .html
 bic run --target web hello.bi                # or run it under node
 ```
 
+Speed: the wasm is the native build's optimized IR (loops versioned out
+of their bounds checks, the same inlining), so under V8's optimizing
+compiler bench/matmul runs within about 20% of clang -O2's wasm, and the runtime
+the page loads is the JavaScript the program imports, about 42 KB (13 KB
+gzipped). V8 first runs every function in its baseline compiler and
+switches a function to optimized code at its next call, never in the
+middle of one: loops in a function that is called once and runs long,
+such as `main` with the work the optimizer inlined into it, stay in
+baseline code, up to 2.4 times slower. `bic run --target web` starts node
+with `--no-liftoff` for that reason; in a page, put the long-running work
+in functions the main loop calls (a frame function, say), as a game's
+loop does anyway.
+
 `BIC_WEB=1 bic run tests/runner.bi -- --bic ./bic -run TestRun` runs
 `tests/run`'s programs this way (a `name.web.out` holds the output where
 the web's differs), skipping those that need what a page lacks.
