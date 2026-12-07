@@ -1407,6 +1407,10 @@ fn contextualFits(ref checker.Checker c, int e, int pt) : bool {
     if k == ast.N_STRUCTLIT {
         return w >= 0 && (c.ty.kind[w] == types.T_STRUCT || c.ty.kind[w] == types.T_CNAMED);
     }
+    if k == ast.N_CALL && c.tr.a[e] >= 0 && c.tr.kind[c.tr.a[e]] == ast.N_ENUMSHORT {
+        if c.ty.hasTypeParams(pt) { return true; }
+        return contextualFits(ref c, c.tr.a[e], pt);
+    }
     if k == ast.N_ENUMSHORT {
         if w >= 0 && c.ty.kind[w] == types.T_ENUM {
             ref c.resolveEnum(w);
