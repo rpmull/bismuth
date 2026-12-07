@@ -428,6 +428,10 @@ fn argVal(ref lower.Lower L, int e, int mode, int t) : int {
             ref args.push(recvFromPtr(ref L, d, h));
             return lcall.callFiVals(ref L, d, args).v;
         }
+        let to = L.c.conv(e);
+        if to >= 0 && L.c.ty.kind[to] == types.T_NULLABLE && L.c.ty.elem[to] == L.c.tyOf(e) && L.c.nicheNullable(to) {
+            return nicheViewArg(ref L, e, to);
+        }
         return placePtr(ref L, e);
     }
     if t == types.K_VOID {
@@ -438,6 +442,33 @@ fn argVal(ref lower.Lower L, int e, int mode, int t) : int {
     }
     if ref L.isAgg(t) { return ownedPtr(ref L, e); }
     scalar(ref L, e)
+}
+
+// nicheViewArg is the address passed for e, a T, to a view parameter of
+// type `to`, a T? with no flag (checker.nicheNullable): a present T? has
+// T's own bytes, so a T that has a place is viewed where it is, as a view
+// T parameter views it, and is not copied into a T? of its own (which
+// counted a handle up and down again around every such call). A str made
+// from zeroed memory by unsafe code has no data pointer, which would read
+// as null there: the empty str is passed in its place.
+fn nicheViewArg(ref lower.Lower L, int e, int to) : int {
+    let old = ldebug.setPos(ref L, e);
+    let from = L.c.tyOf(e);
+    let r = raw(ref L, e);
+    var p = -1;
+    if !r.agg || r.owned {
+        p = placeOfLval(ref L, convert(ref L, r, from, to), to);
+    } else if L.c.strNullable(to) {
+        let empty = ref L.strLit("");
+        let d = ref L.load(ir.PTR, r.v);
+        let z = ref L.iconst(ir.PTR, 0);
+        let isZ = lstmt.icmp(ref L, ir.PRED_EQ, d, z);
+        p = ref L.emit3(ir.OP_SELECT, ir.PTR, isZ, empty, r.v);
+    } else {
+        p = r.v;
+    }
+    L.fs.pos = old;
+    p
 }
 
 // ---------------------------------------------------------------- places

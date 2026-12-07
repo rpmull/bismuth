@@ -210,6 +210,8 @@ let preview = healed(player, 10);     // player unchanged
 
 Copies are explicit in cost: the compiler warns when a copy parameter is larger than 64 bytes and the body only reads it, and suggests `view`. A parameter the body changes (assigns to it or a part of it, passes it by `ref`, calls a `ref` method on it) or hands on whole (returns it, stores it in a field or a collection, binds it to a local, passes it by copy) needs its own copy, so it gets no warning.
 
+A `T` passed to a `view T?` parameter is viewed where it is when `T` is a `Shared` or `Weak` handle or a `str`. For any other `T` the call makes a `T?` holding a copy of it, which for a `List`, a `Map` or a struct holding one copies the elements: take such a parameter as `view T` where it is never null, or keep the value in a `T?` to begin with.
+
 A `Shared<T>` handle passes as a `view T` (or as a `view` of a struct `T` extends): the callee reads the object the handle holds, with no copy, so `describe(player)` works whether `player` is a `Player` or a `Shared<Player>`. A `ref T` or copy `T` parameter still needs a `T` place or value.
 
 ## Functions

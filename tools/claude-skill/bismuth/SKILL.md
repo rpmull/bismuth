@@ -210,7 +210,9 @@ fn main() {
   pass big ones by `view` (the compiler warns over 64 bytes when the body
   only reads the parameter; one it changes or hands on whole, by return,
   a field or a push, rightly stays a copy) and clone explicitly where you
-  mean it (`xs.clone()`).
+  mean it (`xs.clone()`). A `T` handed to a `view T?` parameter is viewed
+  in place only for `Shared`, `Weak` and `str`; a `List`, `Map` or struct
+  is copied into a `T?` for the call, so take `view T` when never null.
 - Two `ref` arguments of one call must not overlap (`f(ref xs, ref xs[0])`
   is an error).
 - `ref` method calls: `ref p.takeHit(3);`, `ref m.set(k, v);`. A `?` after
