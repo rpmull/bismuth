@@ -35,12 +35,13 @@ on:
         description: Test on Windows x64
         type: boolean
         default: true
+      # arm64 Linux and macOS are off unless the mesh has a runner for them:
+      # a job no runner takes fails after 15 minutes, and the release with it
+      # (mulab-pi5 is off the mesh; tick the box once it is back)
       linux-arm64:
-        description: Test on Linux arm64 (the Raspberry Pi 5 runner)
+        description: Test on Linux arm64 (needs the Raspberry Pi 5 runner, mulab-pi5)
         type: boolean
-        default: true
-      # off unless the mesh has a runner for it: a job no runner takes stays
-      # queued, and the release waits on it
+        default: false
       macos:
         description: Test on macOS (needs the macOS runner)
         type: boolean
