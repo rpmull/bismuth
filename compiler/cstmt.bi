@@ -613,7 +613,7 @@ fn rootSym(view checker.Checker c, int e) : int {
     if e < 0 { return -1; }
     let k = c.tr.kind[e];
     if k == ast.N_NAME || k == ast.N_SELF { return c.nSym[e]; }
-    if k == ast.N_FIELD || k == ast.N_INDEX || k == ast.N_PAREN { return rootSym(c, c.tr.a[e]); }
+    if k == ast.N_FIELD || k == ast.N_INDEX || k == ast.N_PAREN || k == ast.N_UNWRAP { return rootSym(c, c.tr.a[e]); }
     -1
 }
 
@@ -625,13 +625,15 @@ fn rootSym(view checker.Checker c, int e) : int {
 
 // pathRoot is the variable a place path starts at (narrowed variables
 // mapped to the variable they narrow), or -1 when e is not a place path.
+// x! is the storage x holds (the value inside a T?, or the object its
+// handle points to), so it is no step: w.q!.items is the path w.q.items.
 fn pathRoot(view checker.Checker c, int e) : int {
     if e < 0 { return -1; }
     let k = c.tr.kind[e];
     var s = -1;
     if k == ast.N_NAME || k == ast.N_SELF {
         s = c.nSym[e];
-    } else if k == ast.N_FIELD || k == ast.N_PAREN {
+    } else if k == ast.N_FIELD || k == ast.N_PAREN || k == ast.N_UNWRAP {
         s = pathRoot(c, c.tr.a[e]);
     } else if k == ast.N_INDEX && c.nStr.get(e) != "ptr" {
         s = pathRoot(c, c.tr.a[e]);
@@ -648,7 +650,7 @@ fn pathSteps(view checker.Checker c, int e0) : List<int> {
         let k = c.tr.kind[e];
         if k == ast.N_FIELD || k == ast.N_INDEX {
             ref r.push(e);
-        } else if k != ast.N_PAREN {
+        } else if k != ast.N_PAREN && k != ast.N_UNWRAP {
             break;
         }
         e = c.tr.a[e];
@@ -693,6 +695,7 @@ fn pathName(view checker.Checker c, int e) : str {
     if k == ast.N_NAME { return c.tr.s[e]; }
     if k == ast.N_SELF { return "self"; }
     if k == ast.N_PAREN { return pathName(c, c.tr.a[e]); }
+    if k == ast.N_UNWRAP { return "{pathName(c, c.tr.a[e])}!"; }
     if k == ast.N_FIELD { return "{pathName(c, c.tr.a[e])}.{c.tr.s[e]}"; }
     if k == ast.N_INDEX { return "{pathName(c, c.tr.a[e])}[...]"; }
     "value"
@@ -1576,6 +1579,13 @@ fn isPlaceExpr(view checker.Checker c, int e) : bool {
         return bi == "ptr" || bi == "array" || c.nInst[e] >= 0 || bi == "slice";
     }
     if k == ast.N_UNARY { return c.tr.a[e] == lexer.P_STAR; }
+    if k == ast.N_UNWRAP {
+        // x! of a nullable place is the storage x holds: the value inside
+        // the T?, checked against null where it is used (#774). A result's
+        // value is taken out of it, so r! is a value.
+        let t = c.tyOf(c.tr.a[e]);
+        return t >= 0 && c.ty.isNullable(t) && isPlaceExpr(c, c.tr.a[e]);
+    }
     false
 }
 
@@ -1598,7 +1608,7 @@ fn requireMutable(ref checker.Checker c, int e, int p) {
 
 fn checkMutablePlace(ref checker.Checker c, int e, int p, str what) {
     let k = c.tr.kind[e];
-    if k == ast.N_PAREN {
+    if k == ast.N_PAREN || k == ast.N_UNWRAP {
         checkMutablePlace(ref c, c.tr.a[e], p, what);
         return;
     }

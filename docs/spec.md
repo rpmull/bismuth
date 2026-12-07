@@ -512,6 +512,8 @@ if me != null {
 let sure = me!;                    // crash if null; flagged by the linter
 ```
 
+`x!` of a nullable variable, field or element is the storage `x` holds, not a copy of it: the value inside the `T?`, or the object a `Shared<T>?` points to. So it can be assigned to and through (`w.target!.hp = 5`, `w.count! += 1`), passed by `ref` (`heal(ref w.target!)`), take a mutating method (`ref w.items!.push(x)`) and be looped over by `ref`, wherever `x` itself may be changed, and each of these panics when `x` is null, before anything is stored. It is the same place to the rules above: a view of `w.target!.name` next to a `ref w` whose callee can change `w.target`, or a change to `w.target` inside a loop over `w.target!.items`, is refused as it is without the `!`. `x!` of a value (a call's result, `x?.f`) and of a result (`r!`) is a value.
+
 A `T?` is the value followed by a flag byte (padded to `T`'s alignment),
 except for the reference-counted handles `Shared<T>?` and `Weak<T>?`, which
 are one word with null as the zero pointer, so a tree of `Shared<Node>?`
