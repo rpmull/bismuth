@@ -17,7 +17,8 @@
 //     }
 //
 // The OS halves are window_linux.bi (which picks wayland_linux.bi or
-// x11_linux.bi), window_windows.bi and window_darwin.bi. Sizes are in
+// x11_linux.bi), window_windows.bi, window_darwin.bi and, on the web
+// (--target web), window_web.bi: the page's canvas. Sizes are in
 // framebuffer pixels; mouse positions in pixels from the top-left corner of
 // the drawable area. Keys are physical positions (Key.A is the key left of
 // S on any layout), as games want them, with the scancode beside them (the
@@ -237,7 +238,8 @@ enum Event {
 // (display: xcb_connection_t*, window: the xcb window id), NATIVE_WAYLAND
 // (display: the wl_display*, window: the wl_surface*), NATIVE_WIN32
 // (display: the HINSTANCE, window: the HWND) or NATIVE_COCOA (display: the
-// NSWindow, window: its content NSView). On Wayland, asking for it hands
+// NSWindow, window: its content NSView) or NATIVE_WEB (the page's canvas,
+// which the runtime holds: both null). On Wayland, asking for it hands
 // the surface to the caller: the window stops attaching its own
 // (shared-memory) buffers, and the renderer's presents show it.
 struct Native {
@@ -250,6 +252,7 @@ const NATIVE_XCB = 1;
 const NATIVE_WIN32 = 2;
 const NATIVE_COCOA = 3;
 const NATIVE_WAYLAND = 4;
+const NATIVE_WEB = 5;      // the page's canvas (--target web): display and window are null
 
 // State is the heap half of a Window: the OS callbacks (WndProc, Cocoa
 // delegates) find it by address, so it never moves.

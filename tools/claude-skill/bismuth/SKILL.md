@@ -1,6 +1,6 @@
 ---
 name: bismuth
-description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16, cooperative matrices, core.bitcast, @precise), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
+description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen, transpile, go2bi, rs2bi, --target web for WebAssembly), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16, cooperative matrices, core.bitcast, @precise), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
 ---
 
 # Bismuth
@@ -8,7 +8,8 @@ description: The Bismuth programming language (.bi files) and its compiler bic. 
 Bismuth (`.bi`) is a strictly typed, brace-delimited, compiled language for
 games, engines, tools and servers. `bic` compiles a program and the
 standard library (embedded in bic) straight to a native executable: ELF on
-Linux, PE on Windows, Mach-O on macOS, cross-compiling with `--target`.
+Linux, PE on Windows, Mach-O on macOS, cross-compiling with `--target`;
+`--target web` makes WebAssembly with a JS runtime and an HTML page.
 No garbage collector: values live on the stack or inline, heap objects are
 reference counted, and there are arenas for bulk data.
 
@@ -51,12 +52,17 @@ bic run main.bi [args...]      # compile and run; arguments after the file go to
 bic build main.bi              # write ./main (main.exe for --target windows); -o path
 bic build --debug main.bi      # -Og -g; --release (= default -O2); -O0..-O3, -Os; --unchecked drops checks
 bic build --target windows main.bi   # cross: linux, windows or macos; --arch arm64 (Linux, macOS)
+bic build --target web main.bi # main.html + main.js + main.wasm (-o x.js: no page); serve over HTTP
+bic run --target web main.bi   # run the WebAssembly under node (24+ for tasks)
 bic check main.bi              # type-check only, fastest feedback; use it constantly
 bic ir main.bi                 # print the optimized IR
 bic fmt -w .                   # format every .bi file under . (-l lists, --check fails CI)
 bic ts -o api.d.ts api.bi      # TypeScript declarations for types marked @ts
 bic bindgen lib.h -o lib.bi    # Bismuth declarations for a C header
-bic shader -o out game.bi      # compile @vertex/@fragment/@compute stages to SPIR-V, MSL, HLSL
+bic transpile . -o out/        # transpile a C++ project to optimized Bismuth (alias: cpp2bi)
+bic go2bi . -o out/            # a Go module to Bismuth (--file x.go for one file)
+bic rs2bi . -o out/            # a Cargo crate to Bismuth (--file x.rs for one file)
+bic shader -o out game.bi      # compile @vertex/@fragment/@compute stages to SPIR-V, MSL, HLSL, WGSL
 bic lsp                        # language server on stdio (also the bils binary)
 bic version                    # this bic and the installed one
 ```
@@ -67,6 +73,13 @@ There is no `bic test`: a test is a program whose `main` checks with
 `assert(cond, "msg")` (or returns an error), run with `bic run`; a failed
 assert panics and the program exits non-zero. One file is the entry point;
 it imports the rest.
+
+On the web (`--target web`, docs/tooling.md "The web target") pointers are
+32 bits, tasks run on one thread (JSPI fibers), and threads, processes,
+sockets and `dl` are not there; std.window is the page's canvas and
+std.gfx is WebGPU (`Backend.WebGPU`), running each stage's WGSL. A stage
+using subgroups, f16, cooperative matrices or storage images can't run
+there: its pipeline fails naming why.
 
 ## Program shape
 
@@ -659,7 +672,7 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 | `std.sync`, `std.stream` | more task coordination, stream utilities |
 | `std.actions` | subscribable actions: an `Action<T>` field with `subscribe` `unsubscribe` `emit` |
 | `std.io.compression.*` | `deflate` `zlib` `gzip` `lz4` |
-| `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.audio`, `std.gamepad`, `std.noise`, `std.collision` | windows and input, GPU rendering (Vulkan, D3D11/12, Metal), images (`Image.load`: PNG, JPEG, BMP, TGA, PSD, GIF, PNM, HDR), 3D models, immediate-mode GUI, audio, gamepads, noise, collision |
+| `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.audio`, `std.gamepad`, `std.noise`, `std.collision` | windows and input, GPU rendering (Vulkan, D3D11/12, Metal, WebGPU), images (`Image.load`: PNG, JPEG, BMP, TGA, PSD, GIF, PNM, HDR), 3D models, immediate-mode GUI, audio, gamepads, noise, collision |
 | `std.interop.dl`, `std.interop.com`, `std.interop.winrt`, `std.interop.objc` | C libraries at run time, COM (calling and implementing), WinRT, Objective-C |
 
 ## C interop, layout, shaders

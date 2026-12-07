@@ -11,6 +11,7 @@ import ccall;
 import sbuild;
 import lower;
 import bindgen;
+import xlang;
 import srcfmt;
 import tsgen;
 import minstall.bicinstall;
@@ -35,6 +36,7 @@ import mir.verify;
 import mir.print as irp;
 import mopt.opt;
 import mbe.backend;
+import mwasm.web;
 import std.io.fs;
 import std.os;
 import std.os.process;
@@ -55,6 +57,8 @@ usage:
                                 types marked @ts, as std.encoding.json writes them
   bic fmt   [-w|-l|--check] [paths...]   format source (stdin without paths)
   bic bindgen [flags] header.h   write Bismuth declarations for a C header
+  bic transpile [flags] [dir]    transpile C++, Go or Rust to optimized Bismuth
+                                (--lang; aliases cpp2bi, go2bi, rs2bi)
   bic lsp                       run the language server (bils) on stdio
   bic make [args...]            run bimake, the build tool for a project's
                                 BiMakeLists.txt (bic make --help; docs/bimake.md)
@@ -70,7 +74,9 @@ flags (before or after the file; for run, what follows the file is the program's
   -Os          optimize for size; -Og: for debugging (the same as -O1)
   -g           debug information (DWARF; a .pdb beside Windows executables)
                and frame pointers
-  --target os  linux, windows or macos (default: this machine's)
+  --target os  linux, windows, macos or web (default: this machine's); web
+               writes NAME.wasm, NAME.js (the loader and runtime) and
+               NAME.html, and run runs it under node (docs/tooling.md)
   --arch cpu   amd64 (x86-64) or arm64 (AArch64: Linux and macOS); the
                default is arm64 on arm64 Linux and Apple Silicon building
                for this machine, and amd64 elsewhere
@@ -152,18 +158,25 @@ fn parseTarget(view str s, ref str err) : str {
     if t == "linux" { return "linux"; }
     if t == "windows" || t == "win" { return "windows"; }
     if t == "macos" || t == "darwin" || t == "mac" { return "darwin"; }
-    err = "unknown target \"{s}\" (linux, windows or macos)";
+    if t == "web" || t == "wasm" || t == "wasm32" || t == "browser" { return "web"; }
+    err = "unknown target \"{s}\" (linux, windows, macos or web)";
     ""
 }
 
 fn targetName(view str t) : str {
     if t == "darwin" { return "macOS"; }
     if t == "windows" { return "Windows"; }
+    if t == "web" { return "web"; }
     "Linux"
 }
 
 fn parseArch(view str s, view str target, ref str err) : str {
     let a = s.toLower();
+    if target == "web" {
+        if a == "" || a == "wasm32" || a == "wasm" { return "wasm32"; }
+        err = "--target web builds wasm32 (not {s})";
+        return "";
+    }
     if a == "" {
         // arm64 code for this machine; x86-64 for any other
         if osys.hostArch() == "arm64" && hostOS() == target && (target == "linux" || target == "darwin") { return "arm64"; }
@@ -181,7 +194,7 @@ fn parseArch(view str s, view str target, ref str err) : str {
     ""
 }
 
-fn archName(view str a) : str { if a == "arm64" { "arm64" } else { "x86-64" } }
+fn archName(view str a) : str { if a == "arm64" || a == "wasm32" { a } else { "x86-64" } }
 
 fn canRun(view str target, view str arch) : bool {
     if hostOS() != target { return false; }
@@ -283,6 +296,40 @@ fn libName(view str file, view str target) : str {
     "lib{n}.so"
 }
 
+// runWeb is bic run --target web: the program built to a temporary
+// folder and run by node (Node.js 22 or later; $BIC_NODE names another).
+fn runWeb(ref ir.Module m, view str file, view str out, view List<str> progArgs) : int {
+    var tmpDir = "";
+    var js = out;
+    if js == "" {
+        sweepRunDirs();
+        osys.mkdirTemp("", "bic-run-{osys.pid()}-", ref tmpDir);
+        js = "{tmpDir}/{exeName(file, "linux")}.js";
+    } else if !js.endsWith(".js") && !js.endsWith(".mjs") {
+        js = "{js}.js";
+    }
+    let werr = web.write(ref m, web.pathsFor(js), exeName(file, "linux"));
+    if werr != "" {
+        ew("codegen: {werr}\n");
+        removeRunDir(tmpDir);
+        return 1;
+    }
+    let node = os.env("BIC_NODE") ?? "node";
+    // --no-liftoff: V8 runs a function called once (main, with the loops
+    // the optimizer inlined into it) in its baseline compiler for good, as
+    // it can't replace a running frame; optimized from the start, loop-heavy
+    // programs run up to 2.4 times faster (bench/matmul, nbody, mandel)
+    var List<str> argv = [node, "--no-liftoff", "--stack-size=4000", "--wasm-stack-switching-stack-size=8000", "--no-warnings", js];
+    ref argv.append(progArgs);
+    var code = 1;
+    match process.start(argv, process.Options {}) {
+        Ok(ch) => { code = waitCode(ch); },
+        Err(_) => { ew("bic: bic run --target web runs the program with node (Node.js 22 or later), which isn't on PATH; $BIC_NODE may name it, or open {exeName(file, "linux")}.html from bic build --target web in a browser\n"); },
+    }
+    removeRunDir(tmpDir);
+    code
+}
+
 fn isTTY() : bool { unsafe { core.isatty(2) != 0 } }
 
 // runArgv is an interpreted program's argv: the source file in place of
@@ -313,6 +360,7 @@ fn main() {
         i += 1;
     }
     if cmd == "bindgen" { os.exit(bindgen.bindgenMain(rest)); }
+    if xlang.langOfCommand(cmd) != "" { os.exit(xlang.transpileMain(cmd, rest)); }
     if cmd == "fmt" { os.exit(srcfmt.fmtMain(rest)); }
     if cmd == "install" || cmd == "uninstall" || cmd == "upgrade" { os.exit(bicinstall.installMain(cmd, rest)); }
     if cmd == "lsp" { os.exit(lspserver.lspMain(rest, "")); }
@@ -349,7 +397,7 @@ fn main() {
     if fl.app && target == "windows" { gui = true; }
     let file = fl.args[0];
     let tty = isTTY();
-    let interpret = cmd == "run" && (fl.interp || !canRun(target, arch));
+    let interpret = cmd == "run" && (fl.interp || (!canRun(target, arch) && target != "web"));
     if interpret && !fl.interp && tty {
         ew("bic: {hostOS()}/{osys.hostArch()} can't run {targetName(target)} {archName(arch)} code; interpreting {file}\n");
     }
@@ -399,6 +447,8 @@ fn main() {
     if cmd == "shader" && !c.hasErrors() { sbuild.checkPackageLimits(ref c, fl.entry); }
     // --interp runs with the C library's heap
     if !interpret { c.allocOpt = fl.allocator; }
+    // the web has no C heap: Bismuth's allocator, on pages the runtime maps
+    if target == "web" && fl.allocator == "" { c.allocOpt = "web"; }
     if !c.hasErrors() && !interpret { ccall.checkAllocator(ref c); }
     if timing { t0 = phase("check", t0); }
     var m = ir.newModule();
@@ -435,7 +485,8 @@ fn main() {
     if true { let done = mem.take(c); }
     var oc = opt.newCtx(mem.take(m), prof.level, prof.size);
     // SIMD vectors are lowered for x86-64 (SSE2, AVX2) and arm64 (NEON)
-    oc.vectorize = true;
+    // (wasm32 runs them as scalars so far)
+    oc.vectorize = target != "web";
     let e = opt.optimizeWith(ref oc, prof.level);
     if e != "" {
         ew("optimizer: {e}\n");
@@ -457,6 +508,7 @@ fn main() {
             scalarize.scalarizeWide(ref m);
             os.exit(interp.runInterp(m, runArgv(file, progArgs)));
         }
+        if target == "web" { os.exit(runWeb(ref m, file, fl.out, progArgs)); }
         var exe = fl.out;
         var tmpDir = "";
         if exe == "" {
@@ -534,6 +586,17 @@ fn main() {
         }
         removeRunDir(tmpDir);
         os.exit(code);
+    }
+    if cmd == "build" && target == "web" {
+        if fl.library { die("--target web builds a program (the module exports its export fns too): drop --library"); }
+        let out = if fl.out == "" { "{exeName(file, "linux")}.html" } else { fl.out };
+        let werr = web.write(ref m, web.pathsFor(out), exeName(file, "linux"));
+        if werr != "" {
+            ew("codegen: {werr}\n");
+            os.exit(1);
+        }
+        if timing { phase("backend", t0); }
+        return;
     }
     if cmd == "build" {
         var exe = fl.out;
@@ -616,7 +679,7 @@ fn tsMain(ref checker.Checker c, view str file, view str out, bool tty) : int {
 
 // shaderMain writes every shader stage of a checked program (or just
 // entry) to dir as a shader package, <fn>.bishader, and as <fn>.spv,
-// <fn>.metal and <fn>.hlsl (a port of cmd/bic/shader.go).
+// <fn>.metal, <fn>.hlsl and <fn>.wgsl (a port of cmd/bic/shader.go).
 fn shaderMain(view checker.Checker c, view str dir0, view str entry) : int {
     let dir = if dir0 == "" { "." } else { "{dir0}" };
     if !makeDirAll(dir) {
@@ -663,6 +726,8 @@ fn shaderMain(view checker.Checker c, view str dir0, view str entry) : int {
         ref exts.push("metal");
         if !writeOut("{base}.hlsl", o.hlsl.bytes()) { return 1; }
         ref exts.push("hlsl");
+        if !writeOut("{base}.wgsl", o.wgsl.bytes()) { return 1; }
+        ref exts.push("wgsl");
         if o.dxbc.len() > 0 {
             if !writeOut("{base}.dxbc", o.dxbc) { return 1; }
             ref exts.push("dxbc");
@@ -718,7 +783,7 @@ fn putBytes(ref List<u8> b, view List<u8> s) {
 fn shaderPackage(view sir.Out o) : List<u8> {
     var b = List<u8>();
     for x in "BISHADER".bytes() { ref b.push(x); }
-    putI32(ref b, 2);
+    putI32(ref b, 3);
     putI32(ref b, o.m.stage);
     putBytes(ref b, o.m.name.bytes());
     putBytes(ref b, o.m.entryName().bytes());
@@ -768,6 +833,8 @@ fn shaderPackage(view sir.Out o) : List<u8> {
         for j in 0..6 { putI32(ref b, j < 3 ? o.coops[k + j] : sir.coopScalar(o.coops[k + j])); }
         k += 6;
     }
+    // version 3: the WGSL (or its stub)
+    putBytes(ref b, o.wgsl.bytes());
     b
 }
 

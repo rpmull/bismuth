@@ -126,3 +126,7 @@ fn hexNumber(str t) : int {
 }
 fn sysHostImport(*DevState s) : HostImport { vkHostImport(s) }
 fn sysStorageLimits(*DevState s) : StorageLimits { vkStorageLimits(s) }
+
+// sysComputeFeatures is for the web's backend (sys_web.bi); compute.bi asks
+// Vulkan itself.
+fn sysComputeFeatures(*DevState s) : ComputeFeatures? { null }
