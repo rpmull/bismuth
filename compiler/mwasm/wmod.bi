@@ -16,6 +16,7 @@ import mir.scalarize;
 import mwasm.wbin as wb;
 import mwasm.wfunc as wf;
 import mwasm.wptr;
+import mwasm.wloop;
 
 const DATA_BASE = 1024;
 const PAGE = 65536;
@@ -51,6 +52,9 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
     var out = Output { wasm: List<u8>(), imports: List<Import>(), exports: List<str>() };
     // no SIMD lowering yet: vectors become scalars
     scalarize.scalarizeModule(ref m);
+    // the hot loops of main and what only it runs, as functions of their
+    // own that V8 can tier up (#780)
+    wloop.outlineLoops(ref m);
 
     var md = wf.newMod();
     for n in wf.builtinNames() { ref md.builtin.put(n, 1); }

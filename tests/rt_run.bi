@@ -50,7 +50,7 @@ fn webSkip(view str name) : str? {
     }
     match n {
         "gamepad_pads" => "needs inotify",
-        "panic_trap" => "recovers a panic (no longjmp on the web)",
+        "panic_trap" | "unwrap_place" => "recovers a panic (no longjmp on the web)",
         "fiber_stack_trim" => "grows a task's stack past the web's 256 KiB",
         "os_exe_path" => "the executable is node",
         _ => null,

@@ -499,11 +499,17 @@ the page loads is the JavaScript the program imports, about 42 KB (13 KB
 gzipped). V8 first runs every function in its baseline compiler and
 switches a function to optimized code at its next call, never in the
 middle of one: loops in a function that is called once and runs long,
-such as `main` with the work the optimizer inlined into it, stay in
-baseline code, up to 2.4 times slower. `bic run --target web` starts node
-with `--no-liftoff` for that reason; in a page, put the long-running work
-in functions the main loop calls (a frame function, say), as a game's
-loop does anyway.
+such as `main` with the work the optimizer inlined into it, would stay in
+baseline code, up to 2.4 times slower. So in a function that runs at most
+once (`main`, and what only it calls outside a loop), bic moves the body
+of each outermost loop that holds other loops into a wasm function of its
+own: each outer iteration is a call, and V8 optimizes that function after
+the first few (bench/matmul 838 to 290 ms, nbody 884 to 325 under node's
+default tiering). A single loop with no loop inside is left as it is, and
+so stays baseline code when nothing calls it again; `bic run --target web`
+still starts node with `--no-liftoff`, and in a page such work belongs in
+functions the main loop calls (a frame function, say), as a game's loop
+does anyway.
 
 `BIC_WEB=1 bic run tests/runner.bi -- --bic ./bic -run TestRun` runs
 `tests/run`'s programs this way (a `name.web.out` holds the output where
