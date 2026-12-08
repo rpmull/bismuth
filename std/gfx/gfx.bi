@@ -527,6 +527,7 @@ struct PassDesc {
     Image      resolve = Image {};    // a single-sample render target of color's size and format
     bool       sort = false;          // draw in order of sort key (enc.setSortKey), then pipeline, then bindings
     int        layer = 0;             // the layer (cube face) of the Cube and D2Array targets drawn into; D2 targets have one
+    str        label = "";            // names the pass in Stats.gpuPasses
 }
 
 // Stats counts the last committed frame's work.
@@ -537,6 +538,16 @@ struct Stats {
     int uniformBytes;
     int dispatches;
     f64 gpuMs;           // with Options.timing: the GPU time of the latest frame the GPU finished; -1 when not known
+    List<PassTime> gpuPasses = List<PassTime>();   // with Options.timing (Vulkan): that frame's passes in order, each timed from the end of the one before
+}
+
+// PassTime is one pass's GPU time in Stats.gpuPasses: from the end of the
+// pass before it (the frame's start for the first), so the copies and
+// barriers between passes count to the pass after them.
+struct PassTime {
+    str  label;          // PassDesc.label, or beginCompute's
+    bool compute;
+    f64  ms;
 }
 
 fn noStats() : Stats { Stats { passes: 0, encoders: 0, draws: 0, uniformBytes: 0, dispatches: 0, gpuMs: -1.0 } }
@@ -1150,6 +1161,7 @@ struct DevState {
     Stats   stats;
     Stats   last;
     f64     gpuMs;            // the backend's latest GPU frame time, or -1
+    List<PassTime> gpuPasses; // that frame's passes, where the backend times them
     int     sourceCompiles;   // shaders compiled from HLSL or MSL text
     Sorter  sorter;           // sorted passes' streams and scratch (sort.bi)
 }
@@ -1211,6 +1223,7 @@ fn newState(Options o, int width, int height, bool headless) : *DevState unsafe 
         stats: noStats(),
         last: noStats(),
         gpuMs: -1.0,
+        gpuPasses: List<PassTime>(),
         sorter: newSorter(),
     });
     p
@@ -2089,13 +2102,13 @@ impl Device {
     // beginCompute starts a compute pass: encoders record dispatches of
     // compute pipelines into it. What a compute pass writes is visible to
     // the passes after it, and to readBuffer once committed.
-    fn beginCompute(view self) unsafe {
+    fn beginCompute(view self, str label = "") unsafe {
         let s = self.p;
         if s[0].inPass { panic("gfx: beginCompute while a pass is open"); }
         var [8]Image colors;
         var [8]PixelFormat formats;
         var rec = PassRec {
-            desc: PassDesc {}, compute: true, firstEnc: s[0].usedEncs, encCount: 0, width: 0, height: 0,
+            desc: PassDesc { label: label }, compute: true, firstEnc: s[0].usedEncs, encCount: 0, width: 0, height: 0,
             colorFormat: PixelFormat.None, depthFormat: PixelFormat.None, ncolors: 0, colors: colors, colorFormats: formats,
             samples: 1, sorted: 0, sortedCount: 0,
         };
@@ -2164,6 +2177,7 @@ impl Device {
         s[0].inFrame = false;
         s[0].last = s[0].stats;
         s[0].last.gpuMs = s[0].gpuMs;
+        s[0].last.gpuPasses = s[0].gpuPasses;
         s[0].stats = noStats();
         s[0].frame += 1;
     }

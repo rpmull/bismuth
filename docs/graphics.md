@@ -652,6 +652,7 @@ Notes on the choices:
 | `PassDesc.sort`, `enc.setSortKey(key)` | a sorted pass: draws go in order of sort key, then pipeline, then bindings, each with the state it was recorded with |
 | `Options.parallel` (default on), `BISMUTH_GFX_THREADS=1` | a pass with several encoders and at least 1,024 draws is translated on the `parallel for` pool: Vulkan secondary command buffers, Direct3D 12 command lists, a Metal parallel render command encoder |
 | `Options.timing`, `Stats.gpuMs`, `Stats.dispatches` | the GPU time of the latest frame the GPU has finished, from timestamp queries (Vulkan, Direct3D 12 and 11; on Direct3D 11 from the frame's first pass, so updates and copies before it are not counted) or the command buffers' GPU times (Metal); -1 without |
+| `PassDesc.label`, `beginCompute(label)`, `Stats.gpuPasses` | with `Options.timing` on Vulkan, each pass of that frame in order as a `PassTime { label, compute, ms }`, timed from the end of the pass before it (the frame's start for the first), so the copies and barriers between passes count to the pass after them; the first 126 passes of a frame; empty on the other backends |
 
 How each part works:
 
