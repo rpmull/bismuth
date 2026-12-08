@@ -11,7 +11,7 @@ in counter n = 12
 deferred, n = 12
 w (2.0, 5.0, 6.0) xz (1.0, 3.0) dot 30.0 len 5.0
 rgba (3.0, 2.0, 1.0, 1.0)
-rc root tags 2 refs 2
+rc root tags 2 refs 2 held 1
 [Hello, World] upper HELLO, WORLD parts ["a", "b", "", "c"]
 parse Ok(42) Err(ParseError.Invalid("x1")) Ok(2.5)
 longest quick

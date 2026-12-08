@@ -75,8 +75,9 @@ fn main() {
     print("rgba {rgba:.1}");
 
     let tree = new SceneNode { name: "root", tags: ["a", "b"] };
-    let t2 = tree;
-    print("rc {tree.name} tags {tree.tags.len} refs {tree.refCount()}");
+    var holders = List<Shared<SceneNode>>();
+    ref holders.push(tree);
+    print("rc {tree.name} tags {tree.tags.len} refs {tree.refCount()} held {holders.len()}");
 
     let s = "  Hello, World  ";
     print("[{s.trim()}] upper {s.trim().toUpper()} parts {"a,b,,c".split(",")}");

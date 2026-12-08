@@ -122,6 +122,10 @@ struct Lfn {
     List<int> gtNodes;
     List<int> gtBlocks;
     List<int> gtFrames;
+    // handle copies lowered as the local they copy (#777): the N_LET
+    // nodes (lstmt.markBorrows) and the symbols they bind
+    util.IntMap borrowLets;
+    util.IntMap borrowSyms;
 }
 
 fn newLfn(int fnIdx, int b, int allocaAt) : Lfn {
@@ -130,6 +134,7 @@ fn newLfn(int fnIdx, int b, int allocaAt) : Lfn {
         allocaAt: allocaAt, inst: -1, isMain: false, pos: 0, orphan: List<bool>(), tail: -1,
         movedP: List<int>(), movedB: List<int>(), unwind: false, noUnwind: 0,
         nextLabel: "", gtNames: List<str>(), gtNodes: List<int>(), gtBlocks: List<int>(), gtFrames: List<int>(),
+        borrowLets: util.IntMap.new(), borrowSyms: util.IntMap.new(),
     }
 }
 

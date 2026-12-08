@@ -322,7 +322,7 @@ fn storeMoveLocalIf(ref lower.Lower L, int dst, int e, bool outer0) {
     if L.c.tr.kind[inner] == ast.N_NAME && L.c.nSym[inner] >= 0 && L.c.syKind[L.c.nSym[inner]] == checker.S_VAR && wrap != -2 && (inner == e || L.c.conv(e) < 0) {
         let s = L.c.nSym[inner];
         let t = L.c.tyOf(inner);
-        if ref L.isAgg(t) && ref L.c.needsDrop(t) && L.c.syNarrowOf[s] < 0 && !L.c.syBinding[s] && !L.c.syReduce[s] && (!L.c.syIsParam[s] || L.c.syMode[s] == ast.M_VALUE) {
+        if ref L.isAgg(t) && ref L.c.needsDrop(t) && L.c.syNarrowOf[s] < 0 && !L.c.syBinding[s] && !L.c.syReduce[s] && (!L.c.syIsParam[s] || L.c.syMode[s] == ast.M_VALUE) && L.fs.borrowSyms.get(s) < 0 {
             let p = L.fs.locals.get(s);
             let sf = lstmt.scopeFrame(L);
             if p >= 0 && (outer || (sf >= 0 && L.fs.frames[sf].aPtr.contains(p) && !frameHasDefer(L.fs.frames[sf]))) {

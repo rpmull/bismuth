@@ -381,6 +381,120 @@ fn bindParam(ref lower.Lower L, int f, int pi, int s, int t, int mode, bool noAl
     pi + 1
 }
 
+// markBorrows finds the handle copies of a function body that need not
+// count (#777): let c = h or var c = h, where h is a local or a by-value
+// or view parameter of the function holding a Shared<T>, and neither h nor c is
+// ever assigned as a whole, passed by ref, the receiver of a ref method of
+// the handle itself, or read by a lambda. h then holds the object for as
+// long as c exists (c's scope lies inside h's), so c is lowered as h's
+// own slot: the count is not raised for it nor dropped at its end. A
+// copy taken from c (stored, passed by value, returned) counts as one
+// taken from h. Only refCount() could tell.
+fn markBorrows(ref lower.Lower L, int body) {
+    var disq = util.IntMap.new();
+    var own = util.IntMap.new();
+    var lets = List<int>();
+    if L.fs.inst >= 0 {
+        for p in L.c.fiParams[L.fs.inst] { ref own.put(p, 1); }
+    }
+    var stack = List<int>();
+    ref stack.push(body);
+    while stack.len() > 0 {
+        let n = stack[stack.len() - 1];
+        ref stack.truncate(stack.len() - 1);
+        if n < 0 || n >= L.c.nT.len() { continue; }
+        let k = L.c.tr.kind[n];
+        if k == ast.N_LAMBDA {
+            borrowNames(L, n, ref disq);
+            continue;
+        }
+        if k == ast.N_LET {
+            if L.c.l1(n).len() == 0 && L.c.nSym[n] >= 0 {
+                ref own.put(L.c.nSym[n], 1);
+                ref lets.push(n);
+            }
+        } else if k == ast.N_ASSIGN {
+            borrowDisq(L, L.c.tr.b[n], ref disq);
+        } else if k == ast.N_REF {
+            borrowDisq(L, L.c.tr.a[n], ref disq);
+        } else if k == ast.N_CALL && L.c.tr.f[n] == 1 && L.c.l3(n).len() == 0 && L.c.nRecv.get(n) >= 0 {
+            borrowDisq(L, L.c.nRecv.get(n), ref disq);
+        }
+        let vs = checker.valueSlots(k);
+        if vs & 16 == 0 { ref stack.push(L.c.tr.e.get(n)); }
+        if vs & 8 == 0 { ref stack.push(L.c.tr.d.get(n)); }
+        if vs & 4 == 0 { ref stack.push(L.c.tr.c[n]); }
+        if vs & 2 == 0 { ref stack.push(L.c.tr.b[n]); }
+        if vs & 1 == 0 { ref stack.push(L.c.tr.a[n]); }
+        var i = 0;
+        while i < L.c.tr.count2(n) {
+            ref stack.push(L.c.tr.kid2(n, i));
+            i += 1;
+        }
+        i = 0;
+        while i < L.c.tr.count(n) {
+            ref stack.push(L.c.tr.kid(n, i));
+            i += 1;
+        }
+    }
+    for v in lets {
+        let s = L.c.nSym[v];
+        let x = L.c.tr.b[v];
+        if x < 0 || L.c.tr.kind[x] != ast.N_NAME || L.c.conv(x) >= 0 { continue; }
+        let h = L.c.nSym[x];
+        if h < 0 || disq.get(s) >= 0 || disq.get(h) >= 0 || own.get(h) < 0 { continue; }
+        let t = L.c.syType[s];
+        if t != L.c.syType[h] || !cstmt.isSharedType(L.c, t) { continue; }
+        if L.c.syKind[h] != checker.S_VAR || L.c.syNarrowOf[h] >= 0 || L.c.syBinding[h] || L.c.syReduce[h] || L.c.syParElem[h] { continue; }
+        if L.c.syIsParam[h] && L.c.syMode[h] == ast.M_REF { continue; }
+        if L.c.syNarrowOf[s] >= 0 || L.c.syBinding[s] || L.c.syReduce[s] { continue; }
+        ref L.fs.borrowLets.put(v, 1);
+        ref L.fs.borrowSyms.put(s, 1);
+    }
+}
+
+// borrowDisq rules out the local place e names as a whole (unparenthesized).
+fn borrowDisq(view lower.Lower L, int e0, ref util.IntMap disq) {
+    var e = e0;
+    while e >= 0 && L.c.tr.kind[e] == ast.N_PAREN { e = L.c.tr.a[e]; }
+    if e >= 0 && L.c.tr.kind[e] == ast.N_NAME && L.c.nSym[e] >= 0 {
+        var s = L.c.nSym[e];
+        ref disq.put(s, 1);
+        while s >= 0 && L.c.syNarrowOf[s] >= 0 {
+            s = L.c.syNarrowOf[s];
+            ref disq.put(s, 1);
+        }
+    }
+}
+
+// borrowNames rules out every local a lambda reads.
+fn borrowNames(view lower.Lower L, int n0, ref util.IntMap disq) {
+    var stack = List<int>();
+    ref stack.push(n0);
+    while stack.len() > 0 {
+        let n = stack[stack.len() - 1];
+        ref stack.truncate(stack.len() - 1);
+        if n < 0 || n >= L.c.nT.len() { continue; }
+        if L.c.tr.kind[n] == ast.N_NAME { borrowDisq(L, n, ref disq); }
+        let vs = checker.valueSlots(L.c.tr.kind[n]);
+        if vs & 16 == 0 { ref stack.push(L.c.tr.e.get(n)); }
+        if vs & 8 == 0 { ref stack.push(L.c.tr.d.get(n)); }
+        if vs & 4 == 0 { ref stack.push(L.c.tr.c[n]); }
+        if vs & 2 == 0 { ref stack.push(L.c.tr.b[n]); }
+        if vs & 1 == 0 { ref stack.push(L.c.tr.a[n]); }
+        var i = 0;
+        while i < L.c.tr.count2(n) {
+            ref stack.push(L.c.tr.kid2(n, i));
+            i += 1;
+        }
+        i = 0;
+        while i < L.c.tr.count(n) {
+            ref stack.push(L.c.tr.kid(n, i));
+            i += 1;
+        }
+    }
+}
+
 // markGotos registers the goto marks of block b, whose scope is the
 // innermost frame: the IR block each starts (#799). It returns what
 // unmarkGotos takes to drop them again.
@@ -408,6 +522,7 @@ fn unmarkGotos(ref lower.Lower L, int gt0) {
 }
 
 fn genBody(ref lower.Lower L, int body, int ret) {
+    markBorrows(ref L, body);
     if L.c.tr.kind[body] == ast.N_BLOCK {
         let gt0 = markGotos(ref L, body);
         var i = 0;
@@ -614,6 +729,14 @@ fn letStmt(ref lower.Lower L, int v) {
         return;
     }
     let s = L.c.nSym[v];
+    if L.fs.borrowLets.get(v) >= 0 {
+        // a handle copy that its source outlives: the source's own slot
+        // (#777), no count up now and no drop at the end of the scope
+        let p = lexpr.placePtr(ref L, x);
+        ref L.fs.locals.put(s, p);
+        ldebug.addVar(ref L, s, L.c.syType[s], p, true, 0);
+        return;
+    }
     let slot = localSlot(ref L, s);
     if x < 0 {
         zeroInit(ref L, slot, L.c.syType[s]);
