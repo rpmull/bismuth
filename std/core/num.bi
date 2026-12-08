@@ -240,10 +240,14 @@ fn sqrt<T: Float>(T x) : T { x.sqrt() }
 // on every target; a plain a * b + c is never fused
 fn fma<T: Float>(T a, T b, T c) : T { a.fma(b, c) }
 fn lerp<T>(T a, T b, f32 t) : T { a + (b - a) * t }
+// swap only moves memory, whatever T holds: t is taken out as well, since
+// a plain `b = t` copies t (a last-use move skips types holding a Shared
+// handle or with clone hooks of their own), and a list of such would be
+// cloned element by element and the original dropped (#809)
 fn swap<T>(ref T a, ref T b) {
-    let t = mem.take(a);
+    var t = mem.take(a);
     a = mem.take(b);
-    b = t;
+    b = mem.take(t);
 }
 
 // ---------------------------------------------------------------- fused multiply-add
