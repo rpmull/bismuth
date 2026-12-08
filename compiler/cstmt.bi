@@ -96,7 +96,7 @@ fn declareLocal(ref checker.Checker c, str name, int t, bool mutable, int p) : i
 // statement; anything else is an expression statement (Go wraps those in
 // ExprStmt).
 fn isStmtKind(int k) : bool {
-    k == ast.N_LET || k == ast.N_ASSIGN || k == ast.N_EXPRSTMT || k == ast.N_RETURN || k == ast.N_BREAK || k == ast.N_CONTINUE ||
+    k == ast.N_LET || k == ast.N_ASSIGN || k == ast.N_EXPRSTMT || k == ast.N_RETURN || k == ast.N_BREAK || k == ast.N_CONTINUE || k == ast.N_LABELED || k == ast.N_GOTO ||
         k == ast.N_DEFER || k == ast.N_WHILE || k == ast.N_FORRANGE || k == ast.N_FORIN || k == ast.N_ASSERT
 }
 
@@ -108,16 +108,210 @@ fn stmtExprOf(view checker.Checker c, int s) : int {
     s
 }
 
+// forgetNarrowing undoes, for the code after a goto mark, the narrowing of
+// the scopes from the current one up to (not including) base: a goto that
+// lands there skipped the checks that made it (#799).
+fn forgetNarrowing(ref checker.Checker c, int base) {
+    var names = List<str>();
+    var roots = List<int>();
+    var seen = util.StrMap.new();
+    var paths = List<str>();
+    var seenP = util.StrMap.new();
+    var sc = c.scope;
+    while sc >= 0 && sc != base {
+        let syms = c.scSyms[sc];
+        var i = 0;
+        while i <= syms.mask {
+            if syms.used[i] && !seen.has(syms.keys[i]) {
+                ref seen.put(syms.keys[i], 1);
+                let sy = syms.vals[i];
+                if sy >= 0 && c.syNarrowOf[sy] >= 0 {
+                    ref names.push(syms.keys[i]);
+                    ref roots.push(c.syNarrowOf[sy]);
+                }
+            }
+            i += 1;
+        }
+        let ps = c.scPaths[sc];
+        i = 0;
+        while i <= ps.mask {
+            if ps.used[i] && !seenP.has(ps.keys[i]) && !ps.keys[i].startsWith("cstmt:") && !ps.keys[i].startsWith("cnarrow:") {
+                ref seenP.put(ps.keys[i], 1);
+                ref paths.push(ps.keys[i]);
+            }
+            i += 1;
+        }
+        sc = c.scParent[sc];
+    }
+    if names.len() == 0 && paths.len() == 0 { return; }
+    pushScope(ref c);
+    var k = 0;
+    while k < names.len() {
+        ref c.scopePut(c.scope, names[k], roots[k]);
+        k += 1;
+    }
+    for key in paths {
+        c.scHasPaths[c.scope] = true;
+        ref c.scPaths[c.scope].put(key, -2);
+    }
+}
+
+// labelFor is the innermost labelled loop or block named name around the
+// current point, -1 for none.
+fn labelFor(view checker.Checker c, view str name) : int {
+    var i = c.lblNames.len() - 1;
+    while i >= 0 {
+        if c.lblNames[i] == name { return i; }
+        i -= 1;
+    }
+    -1
+}
+
+// checkLabeled checks `name: loop` or `name: { block }` (#799). It reports
+// whether the statement diverges: not when a break name leaves it.
+fn checkLabeled(ref checker.Checker c, int s) : bool {
+    let inner = c.tr.a[s];
+    if inner < 0 { return false; } // a goto mark: checkBlock handles it
+    let name = c.tr.s[s];
+    let prev = labelFor(c, name);
+    if prev >= 0 && c.lblCtx[prev] == c.cur { ref c.errf(s, "label {name} is already used by an enclosing loop or block"); }
+    let k = c.tr.kind[inner];
+    let isLoop = k == ast.N_WHILE || k == ast.N_FORRANGE || k == ast.N_FORIN;
+    let idx = c.lblNames.len();
+    ref c.lblNames.push(name);
+    ref c.lblLoop.push(if isLoop { loopDepth(c) } else { -1 });
+    ref c.lblCtx.push(c.cur);
+    ref c.lblDefer.push(inDefer(c));
+    stateSet(ref c, "cstmt:lbl{idx}:brk", 0);
+    var stops = false;
+    if isLoop {
+        stops = checkStmt(ref c, inner);
+    } else {
+        checkBlock(ref c, inner, types.K_VOID, false);
+        discardTail(ref c, inner);
+        stops = c.hasFlag(inner, checker.NF_DIVERGES) && stateGet(c, "cstmt:lbl{idx}:brk") == 0;
+    }
+    ref c.lblNames.truncate(idx);
+    ref c.lblLoop.truncate(idx);
+    ref c.lblCtx.truncate(idx);
+    ref c.lblDefer.truncate(idx);
+    stops
+}
+
+// checkLabelJump checks break name or continue name (s), and marks the
+// loop or block it leaves as left by a break.
+fn checkLabelJump(ref checker.Checker c, int s, bool isBreak) {
+    let name = c.tr.s[s];
+    let what = if isBreak { "break" } else { "continue" };
+    let i = labelFor(c, name);
+    if i < 0 {
+        ref c.errf(s, "{what} {name}: no loop or block named {name} around it (label one with `{name}: for ...`)");
+        return;
+    }
+    if c.lblCtx[i] != c.cur {
+        ref c.errf(s, "{what} {name}: cannot leave a lambda, task or parallel for body");
+        return;
+    }
+    if inDefer(c) > c.lblDefer[i] {
+        ref c.errf(s, "{what} is not allowed inside defer");
+        return;
+    }
+    let li = c.lblLoop[i];
+    if !isBreak {
+        if li < 0 { ref c.errf(s, "continue {name}: {name} is a block, not a loop (break {name} leaves it)"); }
+        return;
+    }
+    if li >= 0 {
+        stateSet(ref c, "cstmt:loop{li}:brk", 1);
+    } else {
+        stateSet(ref c, "cstmt:lbl{i}:brk", 1);
+    }
+}
+
+// checkGoto checks goto name: a forward jump to a mark later in this block
+// or an enclosing one, not past a let or var of that block (#799).
+fn checkGoto(ref checker.Checker c, int s) {
+    let name = c.tr.s[s];
+    var g = c.gtNames.len() - 1;
+    while g >= 0 && c.gtNames[g] != name { g -= 1; }
+    if g < 0 {
+        ref c.errf(s, "goto {name}: no label {name}: in this block or an enclosing one");
+        return;
+    }
+    let d = c.gtDepth[g];
+    let cur = c.blkIdx[d];
+    let at = c.gtIdx[g];
+    if at <= cur {
+        ref c.errf(s, "goto {name}: goto only jumps forward; to go back, label a loop and continue it (`{name}: loop \{ ... continue {name}; ... \}`)");
+        return;
+    }
+    if inDefer(c) > 0 { ref c.errf(s, "goto is not allowed inside defer"); }
+    // a mark in a block outside the lambda, task or parallel for body
+    if c.blkCtx[d] != c.cur {
+        ref c.errf(s, "goto {name}: cannot leave a lambda, task or parallel for body");
+        return;
+    }
+    let b = c.blkStack[d];
+    var k = cur + 1;
+    while k < at {
+        let st = c.tr.kid(b, k);
+        if c.tr.kind[st] == ast.N_LET {
+            ref c.errf(s, "goto {name} jumps over a let or var (line {c.lineOf(st)}): declare it before the goto, or after the label");
+            return;
+        }
+        k += 1;
+    }
+}
+
 // checkBlock checks a block. want is the expected value type (-1 if any);
 // it returns the block's type.
 fn checkBlock(ref checker.Checker c, int b, int want, bool fnBody) : int {
     let saveScope = c.scope;
     pushScope(ref c);
+    let baseScope = c.scope;
     var diverged = false;
     let n = c.tr.count(b);
+    // the goto marks of this block, ahead of every statement in it (#799)
+    let depth = c.blkStack.len();
+    ref c.blkStack.push(b);
+    ref c.blkIdx.push(0);
+    ref c.blkCtx.push(c.cur);
+    let gt0 = c.gtNames.len();
+    var j0 = 0;
+    while j0 < n {
+        let s = c.tr.kid(b, j0);
+        if c.tr.kind[s] == ast.N_LABELED {
+            let nm = c.tr.s[s];
+            var q = gt0;
+            while q < c.gtNames.len() {
+                if c.gtNames[q] == nm { ref c.errf(s, "label {nm} is already used in this block"); }
+                q += 1;
+            }
+            ref c.gtNames.push(nm);
+            ref c.gtDepth.push(depth);
+            ref c.gtIdx.push(j0);
+        }
+        j0 += 1;
+    }
+    defer {
+        ref c.gtNames.truncate(gt0);
+        ref c.gtDepth.truncate(gt0);
+        ref c.gtIdx.truncate(gt0);
+        ref c.blkStack.truncate(depth);
+        ref c.blkIdx.truncate(depth);
+        ref c.blkCtx.truncate(depth);
+    }
     var i = 0;
     while i < n {
         let s = c.tr.kid(b, i);
+        c.blkIdx[depth] = i;
+        if c.tr.kind[s] == ast.N_LABELED {
+            // a goto may land here: it is reachable, and what was narrowed
+            // after the goto may not hold on its path
+            diverged = false;
+            ref c.nFlags.set(b, c.nFlags.get(b) & ~checker.NF_DIVERGES);
+            forgetNarrowing(ref c, baseScope);
+        }
         if diverged {
             ref c.warnf(stmtPos(s), "unreachable code");
             diverged = false; // warn once
@@ -278,6 +472,16 @@ fn checkStmt1(ref checker.Checker c, int s) : bool {
     }
     if k == ast.N_RETURN {
         checkReturn(ref c, s);
+        return true;
+    }
+    if k == ast.N_LABELED { return checkLabeled(ref c, s); }
+    if k == ast.N_GOTO {
+        checkGoto(ref c, s);
+        return true;
+    }
+    if (k == ast.N_BREAK || k == ast.N_CONTINUE) && c.tr.s[s] != "" {
+        checkLabelJump(ref c, s, k == ast.N_BREAK);
+        if inDefer(c) > 0 && c.tr.s[s] == "" { ref c.errf(s, "break is not allowed inside defer"); }
         return true;
     }
     if k == ast.N_BREAK {

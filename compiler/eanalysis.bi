@@ -1152,7 +1152,7 @@ impl Analysis {
         let k = self.c.tr.kind[n];
         if k == ast.N_NAME || k == ast.N_SELF || k == ast.N_INT || k == ast.N_FLOAT || k == ast.N_STR || k == ast.N_CHAR || k == ast.N_BOOL ||
             k == ast.N_NULL || k == ast.N_ENUMSHORT || k == ast.N_PWILD || k == ast.N_PNULL || k == ast.N_PINT || k == ast.N_PSTR ||
-            k == ast.N_BREAK || k == ast.N_CONTINUE {
+            k == ast.N_BREAK || k == ast.N_CONTINUE || k == ast.N_GOTO {
             return;
         }
         if k == ast.N_FIELD {

@@ -367,6 +367,21 @@ struct Checker {
     // local in that level's statement and no loop lies between the two;
     // stmtUse and stmtCount follow the statement of each local's latest use.
     List<int> moveStmts = List<int>();
+    // labels (#799): the labelled loops and blocks around the current point
+    // (name, its loop's index or -1 for a block, context, defer depth), and
+    // the goto marks of the blocks being checked (name, the block's depth in
+    // blkStack, its statement index, context, defer depth); blkStack and
+    // blkIdx are those blocks and the statement each is at
+    List<str> lblNames = List<str>();
+    List<int> lblLoop = List<int>();
+    List<int> lblCtx = List<int>();
+    List<int> lblDefer = List<int>();
+    List<str> gtNames = List<str>();
+    List<int> gtDepth = List<int>();
+    List<int> gtIdx = List<int>();
+    List<int> blkStack = List<int>();
+    List<int> blkIdx = List<int>();
+    List<int> blkCtx = List<int>();
     int moveLoops = 0;
     util.IntMap declLevel = util.IntMap.new();
     util.IntMap declLoops = util.IntMap.new();

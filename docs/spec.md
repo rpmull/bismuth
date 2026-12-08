@@ -403,6 +403,39 @@ enum Shape {
 
 A loop over a collection that is a variable or field (`for x in xs`, `for k, v in m`, `for x in s.items`) holds the addresses of its elements, so the body may not change the collection: calling a `ref` method on it (`ref xs.push(...)`, `ref m.remove(k)`), passing it by `ref`, or assigning it or anything that holds it (`s = ...` in a loop over `s.items`) is an error, since growing, shrinking or replacing it frees the storage the loop is reading. Writing its elements (`xs[i] = ...`, `for x in ref xs`) is fine. Collect the changes and apply them after the loop, or loop over a copy (`for x in xs.clone()`). Indexes other than two different integer literals count as the same element, so `for x in ll[i]` may not change `ll[j]` either. What a `ref` method of a struct that holds the collection does to it is not checked. Passing by `ref` a struct that holds the collection through a field (`g(ref c)` or `ref c.m()` in a loop over `c.ty.items[i]`) is an error when `g` or `m` may change the collection, as worked out for overlapping arguments above. Calling a function value read from a local, a field or an element (`h.cb()`, `fs[i]()`) whose lambdas change the collection is an error too.
 
+### Labels and goto
+
+`name:` before a loop or a block labels it. `break name;` leaves that loop or block, and `continue name;` starts that loop's next iteration, from inside any loops and blocks nested in it; a plain `break` or `continue` still means the innermost loop. A label before anything else (or at the end of a block) is a mark that `goto name;` jumps to. A `goto` only jumps forward, to a mark later in its own block or in a block around it: never backward (label a loop and `continue` it for that), never into a block, and never past a `let` or `var` of the mark's block (declare it before the goto or after the mark). None of these jumps leave a lambda, a task or a `parallel for` body or a `defer`. On the way out they run the `defer`s and drops of every scope they leave, as `break` does. Narrowing (Errors and nulls) does not carry past a mark: what the skipped code checked may not hold on the jump's path.
+
+```bismuth
+fn find(List<List<int>> grid, int want) : (int, int)? {
+    var (int, int)? at = null;
+    rows: for i, row in grid {
+        for j, v in row {
+            if v < 0 { continue rows; }     // skip the rest of this row
+            if v == want {
+                at = (i, j);
+                break rows;                 // out of both loops
+            }
+        }
+    }
+    at
+}
+
+fn describe(int x) : str {
+    var b = StrBuf.new();
+    if x < 0 { goto negative; }
+    ref b.write("non-negative");
+    goto done;
+    negative:
+    ref b.write("negative");
+    done:
+    b.str()
+}
+```
+
+Every jump a reducible control flow graph needs is one of these, and the code between a forward `goto` and its mark may be any statements. A region with more than one way in (an irreducible graph, as compiled code can have) is written as a state variable and a `loop` around a `match` on it, each arm setting the state and `continue`-ing.
+
 ### Slices
 
 A `Slice<T>` is a read-only view into elements owned elsewhere: it indexes, iterates and has `len`, `sub` and the other reading methods, but writing an element through it (`s[i] = v`, `s[i] += 1`, `for x in ref s`, passing `ref s[i]`) is an error, wherever the slice came from (a parameter, a function's result, a struct field). A `MutSlice<T>` is the same view with write access: element writes, `for x in ref s`, `reverseInPlace` and `sortInPlace`, and every `Slice` method besides. `xs.asSlice()` always gives a `Slice`; `xs.asMutSlice()` gives a `MutSlice` and needs a list that may itself be changed (a `var`, a `ref` parameter or one taken by value): on a view parameter, a let binding, a loop or match binding, an element of a `Slice` or a field reached through `view self` it is an error. `sub` keeps the kind it is called on. A `MutSlice<T>` converts to a `Slice<T>` implicitly (as an argument, including to a generic `Slice<T>` parameter, a result, an assigned value or a struct field), never the other way, so a function that only reads takes a `Slice<T>` and one that writes takes a `MutSlice<T>`.

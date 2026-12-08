@@ -381,13 +381,41 @@ fn bindParam(ref lower.Lower L, int f, int pi, int s, int t, int mode, bool noAl
     pi + 1
 }
 
+// markGotos registers the goto marks of block b, whose scope is the
+// innermost frame: the IR block each starts (#799). It returns what
+// unmarkGotos takes to drop them again.
+fn markGotos(ref lower.Lower L, int b) : int {
+    let gt0 = L.fs.gtNames.len();
+    var j = 0;
+    while j < L.c.tr.count(b) {
+        let s = L.c.tr.kid(b, j);
+        if L.c.tr.kind[s] == ast.N_LABELED {
+            ref L.fs.gtNames.push(L.c.tr.s[s]);
+            ref L.fs.gtNodes.push(s);
+            ref L.fs.gtBlocks.push(ref L.newBlock());
+            ref L.fs.gtFrames.push(L.fs.frames.len() - 1);
+        }
+        j += 1;
+    }
+    gt0
+}
+
+fn unmarkGotos(ref lower.Lower L, int gt0) {
+    ref L.fs.gtNames.truncate(gt0);
+    ref L.fs.gtNodes.truncate(gt0);
+    ref L.fs.gtBlocks.truncate(gt0);
+    ref L.fs.gtFrames.truncate(gt0);
+}
+
 fn genBody(ref lower.Lower L, int body, int ret) {
     if L.c.tr.kind[body] == ast.N_BLOCK {
+        let gt0 = markGotos(ref L, body);
         var i = 0;
         while i < L.c.tr.count(body) {
             stmt(ref L, L.c.tr.kid(body, i));
             i += 1;
         }
+        unmarkGotos(ref L, gt0);
         let tail = L.c.tr.a[body];
         if tail >= 0 {
             returnExpr(ref L, tail);
@@ -502,6 +530,24 @@ fn stmt(ref lower.Lower L, int s) {
             return;
         }
         returnExpr(ref L, L.c.tr.a[s]);
+    } else if k == ast.N_LABELED {
+        labeledStmt(ref L, s);
+    } else if k == ast.N_GOTO {
+        var g = L.fs.gtNames.len() - 1;
+        while g >= 0 && L.fs.gtNames[g] != L.c.tr.s[s] { g -= 1; }
+        if g >= 0 {
+            exitTo(ref L, L.fs.gtFrames[g] + 1);
+            ref L.jump(L.fs.gtBlocks[g]);
+        }
+    } else if (k == ast.N_BREAK || k == ast.N_CONTINUE) && L.c.tr.s[s] != "" {
+        // break name / continue name: the frame of the labelled loop or block
+        var li = L.fs.frames.len() - 1;
+        while li >= 0 && L.fs.frames[li].label != L.c.tr.s[s] { li -= 1; }
+        if li >= 0 {
+            let target = if k == ast.N_BREAK { L.fs.frames[li].brk } else { L.fs.frames[li].cont };
+            exitTo(ref L, li + 1);
+            ref L.jump(target);
+        }
     } else if k == ast.N_BREAK {
         let li = loopIndex(L);
         let target = L.fs.frames[li].brk;
@@ -694,11 +740,13 @@ fn blockInto(ref lower.Lower L, int b, int dst) {
     let isTail = L.fs.tail == b;
     L.fs.tail = -1;
     pushFrame(ref L, lower.FR_SCOPE);
+    let gt0 = markGotos(ref L, b);
     var i = 0;
     while i < L.c.tr.count(b) {
         stmt(ref L, L.c.tr.kid(b, i));
         i += 1;
     }
+    unmarkGotos(ref L, gt0);
     let tail = L.c.tr.a[b];
     if tail >= 0 {
         if dst >= 0 && L.c.tyOf(tail) != types.K_NEVER && L.c.finalType(tail) != types.K_VOID {
@@ -783,6 +831,40 @@ fn loopFrame(ref lower.Lower L, int brk, int cont) {
     let n = L.fs.frames.len() - 1;
     L.fs.frames[n].brk = brk;
     L.fs.frames[n].cont = cont;
+    // the label a labelled loop's statement left for it (#799)
+    L.fs.frames[n].label = L.fs.nextLabel;
+    L.fs.nextLabel = "";
+}
+
+// labeledStmt lowers name: before a statement (#799): a goto mark starts
+// the block gotos to it jump to; a labelled loop names its loop frame; a
+// labelled block gets a frame whose brk is the block after it.
+fn labeledStmt(ref lower.Lower L, int s) {
+    var g = L.fs.gtNodes.len() - 1;
+    while g >= 0 && L.fs.gtNodes[g] != s { g -= 1; }
+    if g >= 0 {
+        ref L.jump(L.fs.gtBlocks[g]);
+        ref L.setBlock(L.fs.gtBlocks[g]);
+    }
+    let inner = L.c.tr.a[s];
+    if inner < 0 { return; }
+    let k = L.c.tr.kind[inner];
+    if k == ast.N_WHILE || k == ast.N_FORRANGE || k == ast.N_FORIN {
+        L.fs.nextLabel = L.c.tr.s[s];
+        stmt(ref L, inner);
+        L.fs.nextLabel = "";
+        return;
+    }
+    let exit = ref L.newBlock();
+    pushFrame(ref L, lower.FR_LABEL);
+    let n = L.fs.frames.len() - 1;
+    L.fs.frames[n].brk = exit;
+    L.fs.frames[n].label = L.c.tr.s[s];
+    blockInto(ref L, inner, -1);
+    popFrame(ref L);
+    ref L.jump(exit);
+    ref L.setBlock(exit);
+    if L.m.funcs[L.fs.fi].bPreds[exit].len() == 0 { L.fs.b = -1; }
 }
 
 fn whileStmt(ref lower.Lower L, int v) {

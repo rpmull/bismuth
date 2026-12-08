@@ -314,6 +314,11 @@ fn main() {
 `defer stmt;` runs when the scope exits, on every path (`return`, `?`,
 `break`).
 
+Labels (Go style, no `'`): `rows: for ...` then `break rows;` or
+`continue rows;` from nested loops; `done: { ... break done; ... }`
+leaves a block. `goto name;` jumps only forward to a mark `name:` later in
+the same or an enclosing block, never past a `let`/`var` of that block.
+
 ## Errors and nulls
 
 ```bismuth

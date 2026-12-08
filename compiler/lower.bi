@@ -46,6 +46,8 @@ const FR_LOOP = 3;
 // variant or interpolated string being built: dropped only by an exit out
 // of a later part (a `?` in a later argument, #515, #521)
 const FR_ARGS = 4;
+// a labelled block: break name leaves it (brk)
+const FR_LABEL = 5;
 
 // Lframe is a scope of drops and defers. actions: (ptr, type) drops or
 // defer statements (aDefer >= 0); temps: registered temporaries; stubs:
@@ -69,12 +71,14 @@ struct Lframe {
     int cont;
     int startB;
     int startIdx;
+    // a labelled loop's or block's name, for break name and continue name
+    str label;
 }
 
 fn newFrame(int kind) : Lframe {
     Lframe {
         kind: kind, aPtr: List<int>(), aType: List<int>(), aDefer: List<int>(), tPtr: List<int>(), tType: List<int>(),
-        sB: List<int>(), sNext: List<int>(), brk: -1, cont: -1, startB: -1, startIdx: 0,
+        sB: List<int>(), sNext: List<int>(), brk: -1, cont: -1, startB: -1, startIdx: 0, label: "",
     }
 }
 
@@ -110,6 +114,14 @@ struct Lfn {
     // blocks and cleanup code, which get none
     bool unwind;
     int noUnwind;
+    // labels (#799): the name the next loop frame takes, and the goto marks
+    // of the blocks being lowered (name, node, IR block, the frame index of
+    // the block's scope)
+    str nextLabel;
+    List<str> gtNames;
+    List<int> gtNodes;
+    List<int> gtBlocks;
+    List<int> gtFrames;
 }
 
 fn newLfn(int fnIdx, int b, int allocaAt) : Lfn {
@@ -117,6 +129,7 @@ fn newLfn(int fnIdx, int b, int allocaAt) : Lfn {
         fi: fnIdx, b: b, ctx: -1, ret: types.K_VOID, sret: -1, env: -1, frames: List<Lframe>(), locals: util.IntMap.new(), bind: util.IntMap.new(),
         allocaAt: allocaAt, inst: -1, isMain: false, pos: 0, orphan: List<bool>(), tail: -1,
         movedP: List<int>(), movedB: List<int>(), unwind: false, noUnwind: 0,
+        nextLabel: "", gtNames: List<str>(), gtNodes: List<int>(), gtBlocks: List<int>(), gtFrames: List<int>(),
     }
 }
 

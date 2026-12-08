@@ -1,0 +1,13 @@
+2,1 none
+negative end | non-negative end | non-negative positive end
+11 1 0
+5
+consumed 80
+defer in block 0
+after block 0
+at skip 0
+not left 0
+end 0
+defer in block 1
+at skip 1
+end 1

@@ -94,6 +94,13 @@ const N_ERROR = 85;
 const N_PLACE = 86;
 // N_REPEATLIT is [value; count], a fixed array of count copies of value: a value, b count.
 const N_REPEATLIT = 87;
+// N_LABELED is `name:` before a statement (s the name): a = the loop or
+// block that break name and continue name leave or repeat, or -1 for a
+// plain mark that goto name jumps forward to.
+const N_LABELED = 88;
+// N_GOTO is `goto name;` (s the name). N_BREAK and N_CONTINUE keep a label
+// they name in s too.
+const N_GOTO = 89;
 
 // Node fields beyond kind, a..d, s, pos and the child list:
 //   e     a further slot (type parameters, guards, iterator lists)

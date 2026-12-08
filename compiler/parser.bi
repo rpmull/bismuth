@@ -940,6 +940,33 @@ impl Parser {
             return -1;
         }
         if k == lexer.K_LET || k == lexer.K_VAR { return ref self.letStmt(ref tr); }
+        // name: before a loop or a block labels it for break name and
+        // continue name; before anything else (or the block's end) it is a
+        // mark that goto name jumps forward to
+        if k == lexer.T_IDENT && self.kindAt(1) == lexer.P_COLON {
+            let n = ref tr.node(ast.N_LABELED, ps);
+            tr.s[n] = self.text();
+            ref self.adv();
+            ref self.adv();
+            let k2 = self.kind();
+            let par = self.isIdentText("parallel") && self.kindAt(1) == lexer.K_FOR;
+            if k2 == lexer.K_FOR || k2 == lexer.K_WHILE || k2 == lexer.K_LOOP || par {
+                let st = ref self.parseStmt(ref tr);
+                tr.a[n] = if st < -1 { -st - 2 } else { st };
+            } else if k2 == lexer.P_LBRACE {
+                tr.a[n] = ref self.parseBlock(ref tr);
+                ref self.accept(lexer.P_SEMI);
+            }
+            return n;
+        }
+        if self.isIdentText("goto") && self.kindAt(1) == lexer.T_IDENT && self.kindAt(2) == lexer.P_SEMI {
+            let n = ref tr.node(ast.N_GOTO, ps);
+            ref self.adv();
+            tr.s[n] = self.text();
+            ref self.adv();
+            ref self.adv();
+            return n;
+        }
         if k == lexer.K_RETURN {
             let n = ref tr.node(ast.N_RETURN, ps);
             ref self.adv();
@@ -950,6 +977,8 @@ impl Parser {
         if k == lexer.K_BREAK || k == lexer.K_CONTINUE {
             let n = ref tr.node(if k == lexer.K_BREAK { ast.N_BREAK } else { ast.N_CONTINUE }, ps);
             ref self.adv();
+            // break name / continue name: the labelled loop or block
+            if self.kind() == lexer.T_IDENT { tr.s[n] = ref self.ident(); }
             ref self.expect(lexer.P_SEMI, "';'");
             return n;
         }

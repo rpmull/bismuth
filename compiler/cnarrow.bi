@@ -418,6 +418,8 @@ fn narrowedPath(ref checker.Checker c, int m, int t) : int {
     while sc >= 0 {
         let nt = c.scPaths[sc].get(key);
         if nt >= 0 { return nt; }
+        // a goto mark forgets the narrowings before it (cstmt.forgetNarrowing)
+        if nt == -2 { return t; }
         sc = c.scParent[sc];
     }
     t
