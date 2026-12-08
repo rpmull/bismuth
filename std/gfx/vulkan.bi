@@ -2735,7 +2735,9 @@ fn vkUpdateRegion(*DevState s, *ImageObj o, ImageRegion r, Slice<u8> data) unsaf
 }
 
 // vkCopyImage records a copy of region r of image a into image b at t;
-// within one image, both sides are in the GENERAL layout.
+// within one image, both sides are in the GENERAL layout. A depth image's
+// copy takes its every aspect, after the depth writes of the passes before
+// it and before the depth tests of those after it.
 fn vkCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion t) unsafe {
     let v = vkState(s);
     vkFrame(v);
@@ -2743,23 +2745,28 @@ fn vkCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion
     let x = mem.cast<VkImgObj>(a[0].be);
     let y = mem.cast<VkImgObj>(b[0].be);
     let same = x[0].image == y[0].image;
+    let depth = isDepth(a[0].format);
     let i32 srcLayout = same ? 1 : LAYOUT_TRANSFER_SRC;
     let i32 dstLayout = same ? 1 : LAYOUT_TRANSFER_DST;
     let storage = x[0].rest == LAYOUT_GENERAL || y[0].rest == LAYOUT_GENERAL;
-    let u32 written = ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE | (storage ? ACCESS_SHADER_WRITE : 0);
-    let u32 before = STAGE_SHADERS | STAGE_TRANSFER | STAGE_COLOR_OUTPUT;
-    vkImageBarrier(v, cb, x[0].image, 1, x[0].rest, srcLayout, written, ACCESS_TRANSFER_READ | (same ? ACCESS_TRANSFER_WRITE : 0), before, STAGE_TRANSFER);
-    if !same { vkImageBarrier(v, cb, y[0].image, 1, y[0].rest, dstLayout, written, ACCESS_TRANSFER_WRITE, before, STAGE_TRANSFER); }
+    let u32 written = ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE | (storage ? ACCESS_SHADER_WRITE : 0) | (depth ? ACCESS_DEPTH_WRITE : 0);
+    let u32 before = STAGE_SHADERS | STAGE_TRANSFER | STAGE_COLOR_OUTPUT | (depth ? STAGE_LATE_TESTS : 0);
+    let u32 afterAccess = ACCESS_SHADER_READ | (depth ? ACCESS_DEPTH_READ | ACCESS_DEPTH_WRITE : 0);
+    let u32 afterStage = STAGE_SHADERS | (depth ? STAGE_EARLY_TESTS | STAGE_LATE_TESTS : 0);
+    let ax = depth ? x[0].aspect : u32(1);
+    let ay = depth ? y[0].aspect : u32(1);
+    vkImageBarrier(v, cb, x[0].image, ax, x[0].rest, srcLayout, written, ACCESS_TRANSFER_READ | (same ? ACCESS_TRANSFER_WRITE : 0), before, STAGE_TRANSFER);
+    if !same { vkImageBarrier(v, cb, y[0].image, ay, y[0].rest, dstLayout, written, ACCESS_TRANSFER_WRITE, before, STAGE_TRANSFER); }
     var c = VkImageCopy {
-        src: VkImageSubresourceLayers { aspectMask: 1, mipLevel: u32.wrap(r.level), baseArrayLayer: u32.wrap(r.layer), layerCount: 1 },
+        src: VkImageSubresourceLayers { aspectMask: ax, mipLevel: u32.wrap(r.level), baseArrayLayer: u32.wrap(r.layer), layerCount: 1 },
         srcOffset: [i32.wrap(r.x), i32.wrap(r.y), 0],
-        dst: VkImageSubresourceLayers { aspectMask: 1, mipLevel: u32.wrap(t.level), baseArrayLayer: u32.wrap(t.layer), layerCount: 1 },
+        dst: VkImageSubresourceLayers { aspectMask: ay, mipLevel: u32.wrap(t.level), baseArrayLayer: u32.wrap(t.layer), layerCount: 1 },
         dstOffset: [i32.wrap(t.x), i32.wrap(t.y), 0],
         extent: VkExtent3D { width: u32.wrap(r.width), height: u32.wrap(r.height), depth: 1 },
     };
     v[0].cmdCopyImage(cb, x[0].image, srcLayout, y[0].image, dstLayout, 1, mem.addr(c));
-    vkImageBarrier(v, cb, x[0].image, 1, srcLayout, x[0].rest, ACCESS_TRANSFER_READ | ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS);
-    if !same { vkImageBarrier(v, cb, y[0].image, 1, dstLayout, y[0].rest, ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_SHADERS); }
+    vkImageBarrier(v, cb, x[0].image, ax, srcLayout, x[0].rest, ACCESS_TRANSFER_READ | ACCESS_TRANSFER_WRITE, afterAccess, STAGE_TRANSFER, afterStage);
+    if !same { vkImageBarrier(v, cb, y[0].image, ay, dstLayout, y[0].rest, ACCESS_TRANSFER_WRITE, afterAccess, STAGE_TRANSFER, afterStage); }
 }
 
 // vkReadImageAsync records a copy of region r of an image into a
