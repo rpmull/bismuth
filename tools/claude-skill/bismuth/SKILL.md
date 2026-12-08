@@ -557,7 +557,9 @@ fn main() {
 Copies of a `Shared<T>` share one object: `a == b` and `a.ptrEq(b)` are
 true for handles to the same object. A `Shared<T>` passes where a
 `view T` or `view T?` is expected, and a `Shared<T>` place as `ref T`
-(`bump(ref w.h)`), so helpers take `ref T`/`view T?`, not the handle. A view into an object behind a handle
+(`bump(ref w.h)`), so helpers take `ref T`/`view T?`, not the handle (one taking
+a `Shared<T>` by value that it only reads, never reassigns, returns or captures, costs no
+count updates: the caller lends it). A view into an object behind a handle
 (`g(w.q.items[0], ref w)`, `for s in w.q.items`) that the call or body
 could free through another handle to it reads a copy; a `for` over a `Map`
 or `for x in ref` there is refused: loop over a copy. Raw pointers `*T`, pointer
