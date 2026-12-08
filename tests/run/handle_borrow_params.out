@@ -1,0 +1,23 @@
+read 1 counted 1 rc 1
+bump 2 both 4 chain 6
+kept rc 4 2 2
+drop swap
+swapped 11 lambda 2 taken h rc 4
+drop t1
+temp 5 then
+drop t3
+drop t2
+both temps 3 then
+drop tmp
+drop tmp
+args 5 true rc 4
+drop t4
+method 6 10 rc 4
+drop t5
+fn value 2 7 rc 4
+drop t6
+tasks 4 6 rc 4
+loop 6000 rc 4
+end rc 3
+drop held
+drop h

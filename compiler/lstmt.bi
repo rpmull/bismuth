@@ -327,14 +327,17 @@ fn genFunc(ref lower.Lower L, int fi) {
         L.fs.sret = L.m.funcs[f].paramValues[L.m.funcs[f].params.len() - 1];
     }
     var nparam = 0;
+    let bm = borrowMask(ref L, fi);
+    var off = 0;
     if L.c.hasSelf(fd) {
         nparam += 1;
-        pi = bindParam(ref L, f, pi, L.c.fiSelfSym[fi], L.c.fiSelf[fi], L.c.tr.c[fd], noAlias, nparam);
+        off = 1;
+        pi = bindParam(ref L, f, pi, L.c.fiSelfSym[fi], L.c.fiSelf[fi], L.c.tr.c[fd], noAlias, nparam, false);
     }
     var i = 0;
     while i < L.c.fiParams[fi].len() {
         nparam += 1;
-        pi = bindParam(ref L, f, pi, L.c.fiParams[fi][i], L.c.fiPTypes[fi][2 * i + 1], L.c.fiPTypes[fi][2 * i], noAlias, nparam);
+        pi = bindParam(ref L, f, pi, L.c.fiParams[fi][i], L.c.fiPTypes[fi][2 * i + 1], L.c.fiPTypes[fi][2 * i], noAlias, nparam, (bm >> (i + off)) & 1 == 1);
         i += 1;
     }
     genBody(ref L, L.c.fiBody[fi], fret);
@@ -357,7 +360,7 @@ const NO_IR = 1000000000;
 
 // bindParam gives parameter symbol s (type t, mode) its storage from IR
 // parameter pi and returns the next parameter index.
-fn bindParam(ref lower.Lower L, int f, int pi, int s, int t, int mode, bool noAlias, int nparam) : int {
+fn bindParam(ref lower.Lower L, int f, int pi, int s, int t, int mode, bool noAlias, int nparam, bool borrowed) : int {
     let pv = L.m.funcs[f].paramValues[pi];
     if mode != ast.M_VALUE {
         ref L.fs.locals.put(s, pv);
@@ -371,6 +374,14 @@ fn bindParam(ref lower.Lower L, int f, int pi, int s, int t, int mode, bool noAl
         ref L.store(slot, pv);
         ref L.fs.locals.put(s, slot);
         ldebug.addVar(ref L, s, t, slot, false, nparam);
+        return pi + 1;
+    }
+    if borrowed {
+        // the caller's handle, which it drops (borrowMask): maybe its own
+        // local, so possibly the same memory as another such parameter
+        ref L.fs.locals.put(s, pv);
+        ldebug.addVar(ref L, s, t, pv, true, nparam);
+        ref L.fs.borrowSyms.put(s, 1);
         return pi + 1;
     }
     // owned aggregate in caller-provided memory
@@ -397,6 +408,33 @@ fn markBorrows(ref lower.Lower L, int body) {
     if L.fs.inst >= 0 {
         for p in L.c.fiParams[L.fs.inst] { ref own.put(p, 1); }
     }
+    scanBorrows(L, body, ref disq, ref own, ref lets, false);
+    for v in lets {
+        let s = L.c.nSym[v];
+        let x = L.c.tr.b[v];
+        if x < 0 || L.c.tr.kind[x] != ast.N_NAME || L.c.conv(x) >= 0 { continue; }
+        let h = L.c.nSym[x];
+        if h < 0 || disq.get(s) >= 0 || disq.get(h) >= 0 || own.get(h) < 0 { continue; }
+        let t = L.c.syType[s];
+        if t != L.c.syType[h] || !cstmt.isSharedType(L.c, t) { continue; }
+        if L.c.syKind[h] != checker.S_VAR || L.c.syNarrowOf[h] >= 0 || L.c.syBinding[h] || L.c.syReduce[h] || L.c.syParElem[h] { continue; }
+        if L.c.syIsParam[h] && L.c.syMode[h] == ast.M_REF { continue; }
+        if L.c.syNarrowOf[s] >= 0 || L.c.syBinding[s] || L.c.syReduce[s] { continue; }
+        ref L.fs.borrowLets.put(v, 1);
+        ref L.fs.borrowSyms.put(s, 1);
+    }
+    swap(ref L.fs.borrowDisq, ref disq);
+    swap(ref L.fs.borrowOwn, ref own);
+}
+
+// scanBorrows walks a function body for markBorrows and borrowMask: it
+// rules out (disq) every local assigned as a whole, passed by ref, the
+// receiver of a ref method of the handle itself or read by a lambda,
+// records the body's lets (own, lets) and, with moves, also every local
+// a return or a block's value may move out or a builtin is given (mem.take
+// moves it out, mem.addr exposes its slot), and marks an unsafe block
+// (disq key -2).
+fn scanBorrows(view lower.Lower L, int body, ref util.IntMap disq, ref util.IntMap own, ref List<int> lets, bool moves) {
     var stack = List<int>();
     ref stack.push(body);
     while stack.len() > 0 {
@@ -419,6 +457,13 @@ fn markBorrows(ref lower.Lower L, int body) {
             borrowDisq(L, L.c.tr.a[n], ref disq);
         } else if k == ast.N_CALL && L.c.tr.f[n] == 1 && L.c.l3(n).len() == 0 && L.c.nRecv.get(n) >= 0 {
             borrowDisq(L, L.c.nRecv.get(n), ref disq);
+        } else if moves && (k == ast.N_RETURN || k == ast.N_BLOCK) {
+            borrowDisq(L, L.c.tr.a[n], ref disq);
+        } else if moves && k == ast.N_UNSAFE {
+            ref disq.put(-2, 1);
+        } else if moves && k == ast.N_CALL && L.c.nKind[n] == checker.CK_BUILTIN {
+            // a builtin may take the place itself (mem.take, mem.addr, mem.forget)
+            for a in L.c.l1(n) { borrowDisq(L, a, ref disq); }
         }
         let vs = checker.valueSlots(k);
         if vs & 16 == 0 { ref stack.push(L.c.tr.e.get(n)); }
@@ -437,20 +482,79 @@ fn markBorrows(ref lower.Lower L, int body) {
             i += 1;
         }
     }
-    for v in lets {
-        let s = L.c.nSym[v];
-        let x = L.c.tr.b[v];
-        if x < 0 || L.c.tr.kind[x] != ast.N_NAME || L.c.conv(x) >= 0 { continue; }
-        let h = L.c.nSym[x];
-        if h < 0 || disq.get(s) >= 0 || disq.get(h) >= 0 || own.get(h) < 0 { continue; }
-        let t = L.c.syType[s];
-        if t != L.c.syType[h] || !cstmt.isSharedType(L.c, t) { continue; }
-        if L.c.syKind[h] != checker.S_VAR || L.c.syNarrowOf[h] >= 0 || L.c.syBinding[h] || L.c.syReduce[h] || L.c.syParElem[h] { continue; }
-        if L.c.syIsParam[h] && L.c.syMode[h] == ast.M_REF { continue; }
-        if L.c.syNarrowOf[s] >= 0 || L.c.syBinding[s] || L.c.syReduce[s] { continue; }
-        ref L.fs.borrowLets.put(v, 1);
-        ref L.fs.borrowSyms.put(s, 1);
+}
+
+// borrowMask is the by-value Shared<T> parameters function instance fi
+// only borrows (#777 step two), as bits of the call's lowered values
+// (self first): the body never assigns one as a whole, passes it by ref,
+// makes it the receiver of a ref method of the handle, lets a lambda
+// read it, returns it, makes it a block's value or gives it to a builtin
+// (mem.take), and has no unsafe code. The caller keeps such an argument and drops it after the call
+// (or lends its own local, lendable); the callee neither drops it nor
+// moves it out, so a copy it takes (stored, passed on, returned) counts
+// up as one taken from a local would. Functions some caller cannot know
+// (virtual, overriding, extern, exported, variadic, async, unsafe) borrow
+// nothing. Worked out once per instance, so every caller and the callee
+// agree.
+fn borrowMask(ref lower.Lower L, int fi) : int {
+    if fi < 0 { return 0; }
+    let have = L.paramBorrow.get(fi);
+    if have >= 0 { return have; }
+    let m = computeBorrowMask(L, fi);
+    ref L.paramBorrow.put(fi, m);
+    m
+}
+
+fn computeBorrowMask(view lower.Lower L, int fi) : int {
+    if fi >= L.c.fiDecl.len() || !L.c.fiChecked[fi] { return 0; }
+    let fd = L.c.fiDecl[fi];
+    let fl = L.c.tr.f[fd];
+    if fl & (ast.FN_EXTERNC | ast.FN_EXPORTC | ast.FN_VIRTUAL | ast.FN_VARIADIC | ast.FN_UNSAFE | ast.FN_ASYNC) != 0 { return 0; }
+    let body = L.c.fiBody[fi];
+    if body < 0 || L.c.tr.kind[body] == ast.N_UNSAFE { return 0; }
+    var off = 0;
+    if L.c.hasSelf(fd) {
+        off = 1;
+        // a method of a struct that extends another may override a virtual one
+        let st = L.c.fiSelf[fi];
+        if st < 0 || L.c.ty.kind[st] != types.T_STRUCT || L.c.ty.sBase[L.c.ty.info[st]] >= 0 { return 0; }
     }
+    let ps = L.c.fiParams[fi];
+    if ps.len() + off > 62 { return 0; }
+    var cand = 0;
+    var i = 0;
+    while i < ps.len() {
+        let s = ps[i];
+        if L.c.fiPTypes[fi][2 * i] == ast.M_VALUE && cstmt.isSharedType(L.c, L.c.fiPTypes[fi][2 * i + 1]) && L.c.syType[s] == L.c.fiPTypes[fi][2 * i + 1] && L.c.syNarrowOf[s] < 0 && !L.c.syBinding[s] && !L.c.syReduce[s] && !L.c.syParElem[s] {
+            cand = cand | (1 << (i + off));
+        }
+        i += 1;
+    }
+    if cand == 0 { return 0; }
+    var disq = util.IntMap.new();
+    var own = util.IntMap.new();
+    var lets = List<int>();
+    scanBorrows(L, body, ref disq, ref own, ref lets, true);
+    if disq.get(-2) >= 0 { return 0; }
+    i = 0;
+    while i < ps.len() {
+        if disq.get(ps[i]) >= 0 { cand = cand & ~(1 << (i + off)); }
+        i += 1;
+    }
+    cand
+}
+
+// lendable reports whether argument e is a local of the function being
+// lowered that may be lent to a parameter the callee only borrows: the
+// conditions markBorrows asks of the handle a copy is lowered as, so
+// nothing changes the local's slot while the call runs.
+fn lendable(view lower.Lower L, int e, int t) : bool {
+    if e < 0 || L.c.tr.kind[e] != ast.N_NAME || L.c.conv(e) >= 0 { return false; }
+    let h = L.c.nSym[e];
+    if h < 0 || L.fs.borrowOwn.get(h) < 0 || L.fs.borrowDisq.get(h) >= 0 { return false; }
+    if L.c.syType[h] != t || L.c.syKind[h] != checker.S_VAR || L.c.syNarrowOf[h] >= 0 || L.c.syBinding[h] || L.c.syReduce[h] || L.c.syParElem[h] { return false; }
+    if L.c.syIsParam[h] && L.c.syMode[h] == ast.M_REF { return false; }
+    L.fs.locals.get(h) >= 0
 }
 
 // borrowDisq rules out the local place e names as a whole (unparenthesized).
