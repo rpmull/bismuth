@@ -1,0 +1,9 @@
+swap
+swapped 0 2
+0 3 2 7 4
+x 4 y 3
+end
+drop 3
+drop 4
+drop 1
+drop 2
