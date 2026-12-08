@@ -351,6 +351,8 @@ struct Checker {
     // argument's node to the handle's deref function instance (argVal
     // passes the address of the value the handle holds)
     util.IntMap viewDeref = util.IntMap.new();
+    // a Shared<T>? argument passed as a view T? (#775): its deref method
+    util.IntMap viewOptDeref = util.IntMap.new();
     // generic aliases (type Pair<T> = ...): 1 while one expands, 0 once checked
     util.IntMap aliasExpanding = util.IntMap.new();
     // core.includeStr calls: the call's node to the constant holding the

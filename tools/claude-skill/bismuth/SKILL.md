@@ -543,8 +543,9 @@ fn main() {
 ```
 
 Copies of a `Shared<T>` share one object: `a == b` and `a.ptrEq(b)` are
-true for handles to the same object, and a `Shared<T>` passes where a
-`view T` is expected. Raw pointers `*T`, pointer
+true for handles to the same object. A `Shared<T>` passes where a
+`view T` or `view T?` is expected, and a `Shared<T>` place as `ref T`
+(`bump(ref w.h)`), so helpers take `ref T`/`view T?`, not the handle. Raw pointers `*T`, pointer
 arithmetic, `mem.alloc` and unsafe C calls go inside `unsafe { }`;
 `fn f() : T unsafe { ... }` makes a body unsafe but stays safe to call,
 `unsafe fn f()` makes callers need `unsafe`.

@@ -88,6 +88,18 @@ fn place(ref checker.Checker c, ref Writes w, int e, int pos, str fname) {
     if t >= 0 { addWrite(ref w, t, pos, fname); }
 }
 
+// refPlace notes a place passed by ref: a Shared<T> place passed as a
+// ref T writes the object it points to (#775).
+fn refPlace(ref checker.Checker c, ref Writes w, int e, str fname) {
+    let hd = c.viewDeref.get(e);
+    let ht = hd >= 0 ? derefElem(c, hd) : -1;
+    if ht >= 0 {
+        addWrite(ref w, ht, e, fname);
+    } else {
+        place(ref c, ref w, e, e, fname);
+    }
+}
+
 fn addCallee(ref Writes w, ref util.IntMap seen, int fi) {
     if fi >= 0 && seen.get(fi) < 0 {
         ref seen.put(fi, 1);
@@ -135,9 +147,9 @@ fn scanNode(ref checker.Checker c, int n, str fname, int fi, ref Writes w, ref u
             var ax = a;
             if c.tr.kind[ax] == ast.N_NAMEDARG { ax = c.tr.a[ax]; }
             if c.tr.kind[ax] == ast.N_REF {
-                place(ref c, ref w, c.tr.a[ax], c.tr.a[ax], fname);
+                refPlace(ref c, ref w, c.tr.a[ax], fname);
             } else if i < modes.len() && modes[i] == ast.M_REF && i < finals.len() && finals[i] >= 0 {
-                place(ref c, ref w, finals[i], finals[i], fname);
+                refPlace(ref c, ref w, finals[i], fname);
             }
             i += 1;
         }

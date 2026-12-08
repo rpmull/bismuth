@@ -214,7 +214,7 @@ Copies are explicit in cost: the compiler warns when a copy parameter is larger 
 
 A `T` passed to a `view T?` parameter is viewed where it is when `T` is a `Shared` or `Weak` handle or a `str`. For any other `T` the call makes a `T?` holding a copy of it, which for a `List`, a `Map` or a struct holding one copies the elements: take such a parameter as `view T` where it is never null, or keep the value in a `T?` to begin with.
 
-A `Shared<T>` handle passes as a `view T` (or as a `view` of a struct `T` extends): the callee reads the object the handle holds, with no copy, so `describe(player)` works whether `player` is a `Player` or a `Shared<Player>`. A `ref T` or copy `T` parameter still needs a `T` place or value.
+A `Shared<T>` handle passes as a `view T` (or as a `view` of a struct `T` extends): the callee reads the object the handle holds, with no copy, so `describe(player)` works whether `player` is a `Player` or a `Shared<Player>`. A `Shared<T>` place passes by `ref` as a `ref T` (`heal(ref w.target, 5)`): the callee changes the object the handle points to, not the handle, so a `let` handle will do, and the overlap rules above apply as to any `ref` argument. A `Shared<T>?` (or a `Shared<T>`) passes as a `view T?`: null stays null, and a present handle's object is read without counting a reference. A copy `T` parameter still needs a `T` value.
 
 ## Functions
 

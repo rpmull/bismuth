@@ -1674,6 +1674,14 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
             ref c.setConv(a, pt);
         } else if mode == ast.M_VIEW && viewOfShared(ref c, a, pt) {
             // a Shared<T> handle passed as a view T: the value it holds
+        } else if mode == ast.M_VIEW && viewOfSharedOpt(ref c, a, pt) {
+            // a Shared<T>? passed as a view T?: null, or the value it holds
+        } else if mode == ast.M_REF && refs[ii] && cstmt.isPlaceExpr(c, a) && refOfShared(ref c, a, pt) {
+            // a Shared<T> place passed by ref as a T: the object it points
+            // to, which a let or view handle does not fix (#775, #776)
+            cstmt.noteChange(ref c, a, call, ii);
+            cstmt.checkIterChangeByHandle(ref c, a, call, ii);
+            continue;
         } else {
             // a view argument is read in place, not handed on
             let saveView = c.cwViewArg;
@@ -1748,6 +1756,33 @@ fn viewOfShared(ref checker.Checker c, int a, int pt) : bool {
     if at < 0 || pt < 0 || at == pt || cvirt.stdHandle(ref c, at) != "Shared" { return false; }
     let et = c.out1;
     if et != pt && !cvirt.structUpcast(c, et, pt) { return false; }
+    let d = findMethodQuiet(ref c, at, "deref");
+    if d < 0 { return false; }
+    ref c.viewDeref.put(a, d);
+    true
+}
+
+// viewOfSharedOpt reports whether argument a, a Shared<T>? (or Shared<T>), is passed to
+// a view T? parameter pt, and notes the handle's deref for argVal, which
+// passes null, or the object's bytes as a T? the callee reads (#775).
+fn viewOfSharedOpt(ref checker.Checker c, int a, int pt) : bool {
+    let at = c.tyOf(a);
+    if at < 0 || pt < 0 || at == pt || c.ty.kind[pt] != types.T_NULLABLE { return false; }
+    // a Shared<T> is a present one
+    let ht = c.ty.kind[at] == types.T_NULLABLE ? c.ty.elem[at] : at;
+    if cvirt.stdHandle(ref c, ht) != "Shared" || c.out1 != c.ty.elem[pt] { return false; }
+    let d = findMethodQuiet(ref c, ht, "deref");
+    if d < 0 { return false; }
+    ref c.viewOptDeref.put(a, d);
+    true
+}
+
+// refOfShared reports whether argument a, a Shared<T> place, is passed to
+// a ref T parameter pt, and notes the handle's deref for argVal, which
+// passes the object's address (#775).
+fn refOfShared(ref checker.Checker c, int a, int pt) : bool {
+    let at = c.tyOf(a);
+    if at < 0 || pt < 0 || at == pt || cvirt.stdHandle(ref c, at) != "Shared" || c.out1 != pt { return false; }
     let d = findMethodQuiet(ref c, at, "deref");
     if d < 0 { return false; }
     ref c.viewDeref.put(a, d);

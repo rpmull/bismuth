@@ -417,8 +417,20 @@ fn discard(ref lower.Lower L, int e) {
 
 // argVal lowers an argument for a parameter of the given mode and type.
 fn argVal(ref lower.Lower L, int e, int mode, int t) : int {
-    if mode == ast.M_REF { return addrOf(ref L, e); }
+    if mode == ast.M_REF {
+        let d = L.c.viewDeref.get(e);
+        if d >= 0 {
+            // a Shared<T> place passed as a ref T: its object (#775)
+            let h = addrOf(ref L, e);
+            var args = List<int>();
+            ref args.push(recvFromPtr(ref L, d, h));
+            return lcall.callFiVals(ref L, d, args).v;
+        }
+        return addrOf(ref L, e);
+    }
     if mode == ast.M_VIEW {
+        let od = L.c.viewOptDeref.get(e);
+        if od >= 0 { return viewOfSharedOpt(ref L, e, od, t); }
         let d = L.c.viewDeref.get(e);
         if d >= 0 {
             // a Shared<T> passed as a view T: the address of its value
@@ -469,6 +481,37 @@ fn nicheViewArg(ref lower.Lower L, int e, int to) : int {
     }
     L.fs.pos = old;
     p
+}
+
+// viewOfSharedOpt passes e, a Shared<T>?, to a view T? parameter of type
+// t (#775): a T? on the stack holding the object's bytes and a set flag,
+// or a clear one for null. The callee only reads it and it is never
+// dropped, so the object's own fields are not copied or counted; the
+// handle is held to the end of the statement, as for a view T.
+fn viewOfSharedOpt(ref lower.Lower L, int e, int d, int t) : int {
+    let h = placePtr(ref L, e);
+    // a Shared<T> (not a T?) is never null
+    let word = L.c.ty.kind[L.c.tyOf(e)] == types.T_NULLABLE ? ref L.load(ir.PTR, h) : ref L.iconst(ir.PTR, 1);
+    let z = ref L.iconst(ir.PTR, 0);
+    let isNull = lstmt.icmp(ref L, ir.PRED_EQ, word, z);
+    // deref only computes the object's address from the handle's pointer
+    var args = List<int>();
+    ref args.push(recvFromPtr(ref L, d, h));
+    let obj = lcall.callFiVals(ref L, d, args).v;
+    let et = L.c.ty.elem[t];
+    let es = ref L.sizeOf(et);
+    let tmp = ref L.allocaT(t);
+    let blank = ref L.allocaT(et);
+    ref L.memzero(blank, es);
+    let src = ref L.emit3(ir.OP_SELECT, ir.PTR, isNull, blank, obj);
+    ref L.memcpy(tmp, src, es);
+    // a T? without a flag (a str, a handle) is null as zeroed bytes
+    if !L.c.nicheNullable(t) {
+        let present = lstmt.icmp(ref L, ir.PRED_NE, word, z);
+        let fp = ref L.ptrAdd(tmp, lstmt.nullableHasOff(ref L, t));
+        ref L.store(fp, present);
+    }
+    tmp
 }
 
 // ---------------------------------------------------------------- places
