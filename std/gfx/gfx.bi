@@ -1814,11 +1814,18 @@ impl Device {
         sysUpdateRegion(s, o, r, packed.asSlice());
     }
 
+    // copiesDepth reports whether copyImage takes depth images (any
+    // region of them): on Vulkan. The other backends copy depth only as
+    // whole levels, which copyImage does not offer yet.
+    fn copiesDepth(view self) : bool unsafe { self.p[0].backend == Backend.Vulkan }
+
     // copyImage copies a region of src into dst at to's x, y, level and
     // layer (its width and height are from's), on the GPU, ahead of the
-    // next pass. The images have the same format and are neither
-    // multisampled nor depth images; src and dst may be one image, with
-    // different levels or layers.
+    // next pass. The images have the same format and are single-sample;
+    // depth images (their depth, and stencil with it) only where
+    // copiesDepth() is true. src and dst may be one image, with different
+    // levels or layers. A depth image copied into keeps the depth for a
+    // later pass that loads it (depthAction .Load) and for sampling.
     fn copyImage(view self, Image src, ImageRegion from, Image dst, ImageRegion to) unsafe {
         let s = self.p;
         let a = s[0].images.get(src.id);
@@ -1826,7 +1833,8 @@ impl Device {
         if mem.isNull(a) || mem.isNull(b) { panic("gfx: copyImage of a destroyed image"); }
         if s[0].inPass { panic("gfx: copyImage inside a pass"); }
         if a[0].format != b[0].format { panic("gfx: copyImage from {a[0].format} to {b[0].format}: the formats differ"); }
-        if a[0].samples > 1 || b[0].samples > 1 || isDepth(a[0].format) { panic("gfx: copyImage copies single-sample color images"); }
+        if a[0].samples > 1 || b[0].samples > 1 { panic("gfx: copyImage copies single-sample images"); }
+        if isDepth(a[0].format) && !self.copiesDepth() { panic("gfx: copyImage of a depth image on {s[0].backend} (copiesDepth() is false)"); }
         let r = match regionOf(a, from) {
             Ok(r) => r,
             Err(e) => panic("gfx: copyImage from: {e}"),

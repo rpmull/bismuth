@@ -474,6 +474,76 @@ fn depthChecks(gfx.Device dev) {
     check(true, "a sampled depth image is a depth target again");
 }
 
+// sampled is a depth image drawn through the sprite shader: its depth in red
+fn sampled(gfx.Device dev, gfx.Image z, int S) : List<u8> {
+    let smp = dev.sampler({ filter: .Nearest }).expect("sampler");
+    let svb = fullScreen(dev);
+    let sbind = dev.bindings({ vertex: [svb], images: [z], samplers: [smp] }).expect("bindings");
+    let spip = dev.pipeline({ vertex: core.shader(gfx.spriteVs), fragment: core.shader(gfx.spriteFs), colorFormat: .Rgba8 }).expect("sprite pipeline");
+    let out = target(dev, S, S);
+    dev.beginPass({ color: out });
+    var enc = dev.encoder();
+    ref enc.setPipeline(spip);
+    ref enc.setBindings(sbind);
+    ref enc.setUniforms(0, gfx.Transform { mvp: mat4.identity() });
+    ref enc.draw(0, 3);
+    dev.endPass();
+    dev.commit();
+    dev.readImage(out).expect("readImage")
+}
+
+// copyImage of depth images: a region of one depth target copied into
+// another reads as the source's depth, and depth-tests a later pass
+fn depthCopyChecks(gfx.Device dev) {
+    if !dev.copiesDepth() {
+        check(true, "depth copies (skipped: copiesDepth() is false)");
+        return;
+    }
+    let S = 8;
+    let rt = target(dev, S, S);
+    let a = dev.image({ width: S, height: S, format: .Depth32F, renderTarget: true }).expect("depth target a");
+    let b = dev.image({ width: S, height: S, format: .Depth32F, renderTarget: true }).expect("depth target b");
+    var vs = List<gfx.ColorVertex>();
+    quad(ref vs, -1.0, -1.0, 1.0, 1.0, 0.25, vec4(1.0, 0.0, 0.0, 1.0));
+    quad(ref vs, -1.0, -1.0, 1.0, 1.0, 0.5, vec4(0.0, 1.0, 0.0, 1.0));
+    let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(vs) }).expect("vertex buffer");
+    let bind = dev.bindings({ vertex: [vb] }).expect("bindings");
+    let zpip = dev.pipeline({
+        vertex: core.shader(gfx.colorVs), fragment: core.shader(gfx.colorFs), colorFormat: .Rgba8, depthFormat: .Depth32F,
+        depthCompare: .Less, depthWrite: true,
+    }).expect("depth pipeline");
+    // a: 0.25 everywhere; b: cleared to 1
+    dev.beginPass({ color: rt, depth: a });
+    var enc = dev.encoder();
+    ref enc.setPipeline(zpip);
+    ref enc.setBindings(bind);
+    ref enc.setUniforms(0, gfx.Transform { mvp: mat4.identity() });
+    ref enc.draw(0, 6);
+    dev.endPass();
+    dev.beginPass({ color: rt, depth: b });
+    dev.endPass();
+    // the left half of a, rows 2..8, into b at (0, 2)
+    dev.copyImage(a, { x: 0, y: 2, width: S / 2, height: S - 2 }, b, { x: 0, y: 2 });
+    var px = sampled(dev, b, S);
+    let l = pixel(px, S, 1, 5)[0];
+    let rr = pixel(px, S, 6, 5)[0];
+    let top = pixel(px, S, 1, 0)[0];
+    check(l >= 62 && l <= 66 && rr == 255 && top == 255, "a copied depth region reads as the source's ({l} {rr} {top})");
+    // a pass that loads b: the 0.5 quad passes only where b is still 1
+    dev.beginPass({ color: rt, depth: b, action: .Load });
+    enc = dev.encoder();
+    ref enc.setPipeline(zpip);
+    ref enc.setBindings(bind);
+    ref enc.setUniforms(0, gfx.Transform { mvp: mat4.identity() });
+    ref enc.draw(6, 6);
+    dev.endPass();
+    px = sampled(dev, b, S);
+    let l2 = pixel(px, S, 1, 5)[0];
+    let r2 = pixel(px, S, 6, 5)[0];
+    let t2 = pixel(px, S, 1, 0)[0];
+    check(l2 >= 62 && l2 <= 66 && r2 >= 126 && r2 <= 130 && t2 >= 126 && t2 <= 130, "a copied depth region depth-tests the next pass ({l2} {r2} {t2})");
+}
+
 // columnPass draws 16 one-pixel columns, each with its own uniform block,
 // pipeline (c % 2) and bindings (red or blue by (c / 2) % 2), recorded in
 // a scrambled key order over nenc encoders, reps times each.
@@ -641,6 +711,7 @@ fn main() {
     mipChecks(dev);
     msaaChecks(dev);
     depthChecks(dev);
+    depthCopyChecks(dev);
     sortChecks(dev);
     dev.close();
     timingChecks();
