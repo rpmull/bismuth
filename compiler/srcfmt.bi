@@ -271,6 +271,8 @@ fn continues(view LineInfo prev, view LineInfo ln) : bool {
     // block is an enum variant starting the next one, not a method chain
     if ln.first == "." && (prev.last == ";" || prev.last == "\{" || prev.last == "\}" || prev.last == ",") { return false; }
     if contStart(ln.first) { return true; }
+    // `name:` alone is a goto mark, a statement of its own (#799)
+    if prev.last == ":" && isLabelLine(prev.text) { return false; }
     if contEnd(prev.last) {
         // `x?` at the end of a statement-less line is a try, not a ternary;
         // it only continues when the next line looks like an expression
@@ -278,6 +280,20 @@ fn continues(view LineInfo prev, view LineInfo ln) : bool {
         return true;
     }
     false
+}
+
+// isLabelLine reports whether text is a label and nothing else (`done:`).
+fn isLabelLine(view str text) : bool {
+    let t = text.trim();
+    if t.len() < 2 || t.byteAt(t.len() - 1) != 58 { return false; }
+    var i = 0;
+    while i < t.len() - 1 {
+        let c = t.byteAt(i);
+        let ok = c == 95 || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (i > 0 && c >= 48 && c <= 57);
+        if !ok { return false; }
+        i += 1;
+    }
+    true
 }
 
 // ---------------------------------------------------------------- scanning

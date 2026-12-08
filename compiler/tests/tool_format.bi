@@ -8,6 +8,7 @@ import std.io.fs;
 fn register(ref t.Suite s) {
     ref s.add("TestReindent");
     ref s.add("TestMatchAndOneLine");
+    ref s.add("TestLabels");
     ref s.add("TestTabsAndCRLF");
     ref s.add("TestStringTrailingSpace");
     ref s.add("TestErrors");
@@ -17,6 +18,7 @@ fn register(ref t.Suite s) {
 fn run(str name, ref t.T tt) : bool {
     if name == "TestReindent" { TestReindent(ref tt); return true; }
     if name == "TestMatchAndOneLine" { TestMatchAndOneLine(ref tt); return true; }
+    if name == "TestLabels" { TestLabels(ref tt); return true; }
     if name == "TestTabsAndCRLF" { TestTabsAndCRLF(ref tt); return true; }
     if name == "TestStringTrailingSpace" { TestStringTrailingSpace(ref tt); return true; }
     if name == "TestErrors" { TestErrors(ref tt); return true; }
@@ -85,6 +87,19 @@ b;
     if got.out != want { ref tt.errorf("got:\n{got.out}\nwant:\n{want}"); }
     let again = srcfmt.source(got.out);
     if again.out != got.out { ref tt.errorf("not idempotent:\n{again.out}"); }
+}
+
+// a goto mark alone on its line is a statement, not an unfinished
+// expression the next line continues (#799)
+fn TestLabels(ref t.T tt) {
+    let input = "fn f() \{\nif a \{ goto done; \}\nrows: for x in xs \{\nbreak rows;\n\}\ndone:\nx();\n\}\n";
+    let want = "fn f() \{\n    if a \{ goto done; \}\n    rows: for x in xs \{\n        break rows;\n    \}\n    done:\n    x();\n\}\n";
+    let got = srcfmt.source(input);
+    if !got.ok {
+        ref tt.errorf(srcfmt.errorText(got));
+        return;
+    }
+    if got.out != want { ref tt.errorf("got:\n{got.out}\nwant:\n{want}"); }
 }
 
 fn TestMatchAndOneLine(ref t.T tt) {

@@ -23,9 +23,9 @@ fn classify(int x) : str {
     ref s.write("positive ");
     goto done;
     negative:
-        ref s.write("negative ");
+    ref s.write("negative ");
     done:
-        ref s.write("end");
+    ref s.write("end");
     s.str()
 }
 fn blockExit(int x) : int {
@@ -66,7 +66,7 @@ fn run(int mode) {
     }
     print("after block {mode}");
     skip:
-        print("at skip {mode}");
+    print("at skip {mode}");
     outer: for i in 0..3 {
         let c = Noisy { name: "c{i}".repeat(40) };
         for j in 0..3 {
