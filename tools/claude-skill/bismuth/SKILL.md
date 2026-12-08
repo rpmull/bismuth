@@ -133,8 +133,12 @@ fn main() {
 Conversions are explicit and checked: `f32(n)`, `int(x)` (float to int
 truncates toward zero, panics if it doesn't fit), `u8(300)` is a compile
 error for a constant and a panic at run time; `u8.wrap(300)` is 44,
-`u8.clamp(x)`, `u8.check(x)` returns `u8 ! RangeError`. Ranged and
-distinct types:
+`u8.clamp(x)` (saturates; a float's NaN gives the minimum), `u8.check(x)`
+returns `u8 ! RangeError`. Integer `+ - *` wrap at run time in every build;
+`/` and `%` panic on zero. Never-panicking forms: `a.wrapDiv(b)`
+`a.wrapRem(b)` (by zero: 0, `a`), `a.shlWide(n)` `a.shrWide(n)` (counts past
+the width give 0 or the sign; `<<` takes counts modulo the width), and
+`wrapAdd` `wrapSub` `wrapMul` `wrapNeg`. Ranged and distinct types:
 
 ```bismuth
 type Hp = int in 0..=100;          // checked wherever a value enters it

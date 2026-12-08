@@ -58,7 +58,36 @@ impl<T: Int> T {
     fn leadingZeros(self) : int { core.clz(self) }
     fn trailingZeros(self) : int { core.ctz(self) }
     fn swapBytes(self) : T { core.bswap(self) }
+
+    // Machine-exact forms (#805), none of which panics in any build. +, -
+    // and * (and unary - on signed types) wrap in two's complement on
+    // every target; wrapAdd, wrapSub, wrapMul and wrapNeg are them by name.
+    fn wrapAdd(self, T o) : T { self + o }
+    fn wrapSub(self, T o) : T { self - o }
+    fn wrapMul(self, T o) : T { self * o }
+    fn wrapNeg(self) : T { T(0) - self }
+    // wrapDiv and wrapRem divide with a result for every divisor: by zero
+    // the quotient is 0 and the remainder self (self == q * o + r still
+    // holds), and MIN / -1 is MIN with remainder 0, as / and % give it.
+    fn wrapDiv(self, T o) : T { o == T(0) ? T(0) : self / o }
+    fn wrapRem(self, T o) : T { o == T(0) ? self : self % o }
+    // shlWide and shrWide shift by any count n, where << and >> take n
+    // modulo the width: from the width up (or below 0) a left shift and an
+    // unsigned right shift give 0 and a signed right shift the sign (0 or
+    // -1), as PowerPC's slw, srw and sraw.
+    fn shlWide(self, int n) : T {
+        if n < 0 || n >= intBits<T>() { return T(0); }
+        self << T.wrap(n)
+    }
+    fn shrWide(self, int n) : T {
+        let w = intBits<T>();
+        if n < 0 || n >= w { return self >> T.wrap(w - 1) >> T(1); }
+        self >> T.wrap(n)
+    }
 }
+
+// intBits is integer type T's width in bits.
+fn intBits<T>() : int unsafe { mem.size<T>() * 8 }
 
 // units on integer literals: 4.mb, 90.deg, 2.s
 impl int {

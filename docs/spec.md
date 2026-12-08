@@ -110,6 +110,15 @@ let e = u8.wrap(300);   // ok, explicit wrapping
 
 A float converts to an integer type by truncating toward zero, and panics when the truncated value does not fit (or is NaN): `u8(255.9)` is 255, `u8(256.0)` panics. `T.clamp(x)` and `T.check(x)` treat a float the same way, and NaN as below the range. Shift counts are taken modulo the operand's width, in constants as at run time, and constants of type `u64` above `int`'s range divide, compare and shift right as unsigned.
 
+Integer `+`, `-`, `*` and unary `-` wrap in two's complement at run time, in every build and on every target (`i32` 2147483647 + 1 is -2147483648); a constant expression that overflows its type is a compile-time error instead. `/` and `%` panic on a zero divisor, and the most negative value divided by -1 is itself, with remainder 0. For code that must mean exactly what a machine does (a decompiler's output), these never panic in any build:
+
+| Form | Result |
+|---|---|
+| `a.wrapAdd(b)` `a.wrapSub(b)` `a.wrapMul(b)` `a.wrapNeg()` | `+ - *` and negation, wrapping (also on unsigned types) |
+| `a.wrapDiv(b)` `a.wrapRem(b)` | `/` and `%`; by zero the quotient is 0 and the remainder `a` |
+| `a.shlWide(n)` `a.shrWide(n)` | shift by any `int` count: from the width up (or below 0), 0, or the sign for a signed right shift (PowerPC's `slw`, `srw`, `sraw`) |
+| `T.clamp(f)` | a float to `T`, truncated and saturated to `T`'s range, NaN to `T`'s minimum (`i32.clamp(x)` is PowerPC's `fctiwz`; `i32.clamp(x.roundEven())` its `fctiw`) |
+
 Float arithmetic is IEEE 754 in round-to-nearest-even, each operation rounded once, in the order written, on every target: `a * b + c` rounds the product, then the sum, and the optimizer never fuses the two into one rounding or reorders them, so a program computes the same bits on x86-64, arm64 and the web. A fused multiply-add is asked for by name: `fma(a, b, c)` or `a.fma(b, c)` on `f32` and `f64` is `a * b + c` rounded once, bit for bit what C's `fma` and `fmaf` give, also on every target (the web, which has no such instruction, included). GPU shaders may fuse unless the function is `@precise` (Shaders).
 
 ### Ranged and distinct types
