@@ -490,9 +490,9 @@ fn main() {
     // free it before the optimizer and backend, which use the most memory
     if true { let done = mem.take(c); }
     var oc = opt.newCtx(mem.take(m), prof.level, prof.size);
-    // SIMD vectors are lowered for x86-64 (SSE2, AVX2) and arm64 (NEON)
-    // (wasm32 runs them as scalars so far)
-    oc.vectorize = target != "web";
+    // SIMD vectors are lowered for x86-64 (SSE2, AVX2), arm64 (NEON) and
+    // wasm32 (simd128: functions it cannot lower run as scalars)
+    oc.vectorize = true;
     let e = opt.optimizeWith(ref oc, prof.level);
     if e != "" {
         ew("optimizer: {e}\n");

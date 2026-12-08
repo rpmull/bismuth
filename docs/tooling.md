@@ -468,7 +468,13 @@ an `extern c fn` by `@link(js: "gfx.js")` or `--link-js gfx.js`, a file
 that sets `env.NAME = function (...) { ... }` (docs/c-interop.md, "The
 web").
 
-Pointers are 32 bits and the program's memory grows to 4 GiB. Tasks
+Pointers are 32 bits and the program's memory grows to 4 GiB. Vector
+types (`vec4`, `float4`, `[4]f32` math the vectorizers make) are
+WebAssembly SIMD (`v128`, every browser since 2021 and node 16): `f32x4`
+arithmetic, `i32x4` add, subtract, bit ops and shifts, splats, shuffles
+and lanes. A function using a vector operation simd128 lacks (an `i32x8`,
+integer multiply, a vector call) computes its vectors lane by lane
+instead, with the same results. Tasks
 (`spawn`, `await`, channels, sleeps) run on one thread, as fibers on
 JavaScript Promise Integration (Chrome 137 or later, Node 24 or later;
 without it `spawn` fails saying so); a wait lets the page run.

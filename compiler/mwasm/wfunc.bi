@@ -23,6 +23,7 @@ import util;
 import mir.ir;
 import mir.analysis;
 import mwasm.wbin as wb;
+import mwasm.wsimd as ws;
 
 // value classes for reordering
 const CLS_PURE = 0;
@@ -373,7 +374,10 @@ impl Gen {
 
     fn zeroOf(ref self, int t) {
         let w = wt(t);
-        if w == wb.T_I64 {
+        if w == wb.T_V128 {
+            ws.simd(ref self.out, ws.V_CONST);
+            for i in 0..16 { ref self.out.byte(0); }
+        } else if w == wb.T_I64 {
             ref self.i64c(0);
         } else if w == wb.T_F32 {
             ref self.out.byte(wb.OP_F32_CONST);
@@ -577,6 +581,116 @@ fn storeOp(int t) : (int, int) {
     }
 }
 
+// emitVec emits a vector value, a lane of one or a vector store, as v128
+// (mwasm/wsimd.bi says which functions keep their vectors).
+fn emitVec(view ir.Func f, ref Gen g, ref Mod m, int v) {
+    let o = f.vOp[v];
+    let t = f.vType[v];
+    let args = f.vArgs[v];
+    if o == ir.OP_LOAD {
+        let off = addrOf(f, ref g, ref m, args[0]);
+        ws.simd(ref g.out, if t == ir.F32X2 { ws.V_LOAD64_ZERO } else { ws.V_LOAD });
+        ref g.out.memarg(0, off);
+        return;
+    }
+    if o == ir.OP_STORE {
+        let xt = f.vType[resolve(f, args[1])];
+        let off = addrOf(f, ref g, ref m, args[0]);
+        emitValue(f, ref g, ref m, args[1]);
+        ws.simd(ref g.out, if xt == ir.F32X2 { ws.V_STORE64_LANE } else { ws.V_STORE });
+        ref g.out.memarg(0, off);
+        if xt == ir.F32X2 { ref g.out.byte(0); }
+        return;
+    }
+    if o == ir.OP_VEXTRACT {
+        let st = f.vType[resolve(f, args[0])];
+        emitValue(f, ref g, ref m, args[0]);
+        ws.simd(ref g.out, ws.extractOp(st));
+        ref g.out.byte(f.vAuxInt[v]);
+        return;
+    }
+    if o == ir.OP_COPY || o == ir.OP_BITCAST {
+        emitValue(f, ref g, ref m, args[0]);
+        return;
+    }
+    if o == ir.OP_UNDEF {
+        ref g.zeroOf(t);
+        return;
+    }
+    if o == ir.OP_VSPLAT || o == ir.OP_VBUILD {
+        emitValue(f, ref g, ref m, args[0]);
+        ws.simd(ref g.out, ws.splatOp(t));
+        if o == ir.OP_VBUILD {
+            var k = 1;
+            while k < args.len() {
+                if resolve(f, args[k]) != resolve(f, args[0]) {
+                    emitValue(f, ref g, ref m, args[k]);
+                    ws.simd(ref g.out, ws.replaceOp(t));
+                    ref g.out.byte(k);
+                }
+                k += 1;
+            }
+        }
+        return;
+    }
+    if o == ir.OP_SELECT {
+        emitValue(f, ref g, ref m, args[1]);
+        emitValue(f, ref g, ref m, args[2]);
+        emitValue(f, ref g, ref m, args[0]);
+        ref g.out.byte(0x1C);   // select with a type: v128
+        ref g.out.u32(1);
+        ref g.out.byte(wb.T_V128);
+        return;
+    }
+    if o == ir.OP_VSHUFFLE {
+        emitValue(f, ref g, ref m, args[0]);
+        emitValue(f, ref g, ref m, args[1]);
+        ws.simd(ref g.out, ws.V_SHUFFLE);
+        for b in ws.shuffleBytes(t, f.vAuxInt[v]) { ref g.out.byte(b); }
+        return;
+    }
+    if o >= ir.OP_SHL && o <= ir.OP_ASHR {
+        emitValue(f, ref g, ref m, args[0]);
+        emitValue(f, ref g, ref m, args[1]);
+        if wt(f.vType[resolve(f, args[1])]) == wb.T_I64 { ref g.op(wb.OP_I32_WRAP_I64); }
+        ws.simd(ref g.out, if o == ir.OP_SHL { ws.V_I32X4_SHL } else if o == ir.OP_LSHR { ws.V_I32X4_SHR_U } else { ws.V_I32X4_SHR_S });
+        return;
+    }
+    if o == ir.OP_FMIN || o == ir.OP_FMAX {
+        // the IR's rule, lane by lane: a NaN operand gives the other one;
+        // else x < y ? x : y (fmax: x > y)
+        let d = t == ir.F64X2;
+        let sx = ref g.newLocal(wb.T_V128);
+        let sy = ref g.newLocal(wb.T_V128);
+        emitValue(f, ref g, ref m, args[0]);
+        ref g.lset(sx);
+        emitValue(f, ref g, ref m, args[1]);
+        ref g.lset(sy);
+        ref g.lget(sx);
+        ref g.lget(sy);
+        ref g.lget(sx);
+        ref g.lget(sy);
+        ws.simd(ref g.out, if o == ir.OP_FMIN { if d { ws.V_F64X2_LT } else { ws.V_F32X4_LT } } else { if d { ws.V_F64X2_GT } else { ws.V_F32X4_GT } });
+        ref g.lget(sy);
+        ref g.lget(sy);
+        ws.simd(ref g.out, if d { ws.V_F64X2_NE } else { ws.V_F32X4_NE });
+        ws.simd(ref g.out, ws.V_OR);
+        ws.simd(ref g.out, ws.V_BITSELECT);
+        return;
+    }
+    for a in args { emitValue(f, ref g, ref m, a); }
+    if o == ir.OP_ADD { ws.simd(ref g.out, ws.V_I32X4_ADD); return; }
+    if o == ir.OP_SUB { ws.simd(ref g.out, ws.V_I32X4_SUB); return; }
+    if o == ir.OP_AND { ws.simd(ref g.out, ws.V_AND); return; }
+    if o == ir.OP_OR { ws.simd(ref g.out, ws.V_OR); return; }
+    if o == ir.OP_XOR { ws.simd(ref g.out, ws.V_XOR); return; }
+    if o >= ir.OP_FADD && o <= ir.OP_FABS {
+        ws.simd(ref g.out, ws.floatOp(t, o));
+        return;
+    }
+    ref m.errors.push("{f.name}: v{v}: {ir.opName(o)} of {ir.typeName(t)} is not supported on wasm32");
+}
+
 // atomicOps are the threads proposal's (0xFE) load, store, add, exchange
 // and compare-exchange of type t's width, and is the alignment (log2);
 // load is -1 for a float, which has none (a plain access stands in).
@@ -624,6 +738,10 @@ fn emitOp(view ir.Func f, ref Gen g, ref Mod m, int v) {
     let o = f.vOp[v];
     let t = f.vType[v];
     let args = f.vArgs[v];
+    if ir.isVec(t) || o == ir.OP_VEXTRACT || (o == ir.OP_STORE && ir.isVec(f.vType[resolve(f, args[1])])) {
+        emitVec(f, ref g, ref m, v);
+        return;
+    }
     if o == ir.OP_ADD || o == ir.OP_SUB || o == ir.OP_MUL || o == ir.OP_AND || o == ir.OP_OR || o == ir.OP_XOR {
         emitValue(f, ref g, ref m, args[0]);
         emitValue(f, ref g, ref m, args[1]);

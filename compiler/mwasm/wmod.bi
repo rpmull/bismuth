@@ -11,7 +11,9 @@
 // instead of defining one, with passive data that __wasm_init_memory copies
 // in once (#796); global 2 is each instance's thread-local block. A function's
 // address is its slot in the exported table (0 is null); a pointer stored
-// in data is 8 bytes, the slot or address zero-extended.
+// in data is 8 bytes, the slot or address zero-extended. Vector values are
+// v128 (simd128, mwasm.wsimd) in functions wsimd can lower whole; the rest
+// are scalarized first (#806).
 
 import util;
 import mir.ir;
@@ -21,6 +23,7 @@ import mwasm.wfunc as wf;
 import mwasm.wptr;
 import mwasm.wloop;
 import mwasm.wobj;
+import mwasm.wsimd;
 
 const DATA_BASE = 1024;
 const PAGE = 65536;
@@ -57,8 +60,13 @@ fn isImport(view ir.Func f) : bool { f.linkage == ir.LINK_IMPORT || f.blocks.len
 
 fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Output {
     var out = Output { wasm: List<u8>(), imports: List<Import>(), exports: List<str>() };
-    // no SIMD lowering yet: vectors become scalars
-    scalarize.scalarizeModule(ref m);
+    // vectors stay v128 where wsimd selects all of a function's; the rest
+    // become scalars (#806)
+    var fi = 0;
+    while fi < m.funcs.len() {
+        if !isImport(m.funcs[fi]) && scalarize.hasVectors(m.funcs[fi]) && !wsimd.lowerable(m.funcs[fi]) { scalarize.scalarize(ref m.funcs[fi]); }
+        fi += 1;
+    }
     // the hot loops of main and what only it runs, as functions of their
     // own that V8 can tier up (#780)
     wloop.outlineLoops(ref m);

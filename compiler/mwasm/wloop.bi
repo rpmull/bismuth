@@ -21,6 +21,7 @@
 import util;
 import mir.ir;
 import mir.analysis;
+import mir.scalarize;
 
 const MAX_INPUTS = 200;
 
@@ -50,7 +51,8 @@ fn outlineLoops(ref ir.Module m) {
     var fi = 0;
     var made = 0;
     while fi < nf {
-        if runsOnce(m, fi, calls, taken, caller, callBlock, ref memo, 0) {
+        // (a region's values cross in 8-byte slots: no vectors)
+        if runsOnce(m, fi, calls, taken, caller, callBlock, ref memo, 0) && !scalarize.hasVectors(m.funcs[fi]) {
             var guard = 0;
             while guard < 64 && outlineOne(ref m, fi, made) {
                 made += 1;
