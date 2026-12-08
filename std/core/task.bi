@@ -878,7 +878,7 @@ fn startThreadStack(fn() f, int stackBytes) unsafe {
     assert(stackBytes >= 0, "startThreadStack: negative stack size");
     let b = mem.alloc<ThreadFn>(1);
     mem.write(b, 0, ThreadFn { f: f });
-    threadStartStack(4, mem.cast<u8>(b), stackBytes);
+    threadSpawnFn(mem.cast<u8>(b), stackBytes);
 }
 
 fn threadFnMain(*u8 arg) : *u8 unsafe {

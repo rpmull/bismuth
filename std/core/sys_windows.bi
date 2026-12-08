@@ -175,6 +175,10 @@ export c fn bicFnThread(*u8 arg) : u32 unsafe {
 // with an 8 MB stack, as Linux and macOS give their main thread.
 fn threadStart(int which, *u8 arg) unsafe { threadStartStack(which, arg, 0); }
 
+// threadSpawnFn starts a startThread function (threadFnMain) on a thread
+// with a stack of stack bytes (0: the default).
+fn threadSpawnFn(*u8 arg, int stack) unsafe { threadStartStack(4, arg, stack); }
+
 // threadStartStack is threadStart with a stack of stack bytes reserved
 // (0: 8 MB).
 fn threadStartStack(int which, *u8 arg, int stack) unsafe {

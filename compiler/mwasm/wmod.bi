@@ -6,7 +6,10 @@
 // which the runtime grows page by page (__heap_base). C functions the IR
 // imports become imports from module "env", which the JS runtime
 // provides; memcpy, memset, memcmp, strlen and the C math functions wasm
-// has instructions for are lowered in the module instead. A function's
+// has instructions for are lowered in the module instead. A program that
+// starts threads (it imports __bi_thread_spawn) imports a shared memory
+// instead of defining one, with passive data that __wasm_init_memory copies
+// in once (#796); global 2 is each instance's thread-local block. A function's
 // address is its slot in the exported table (0 is null); a pointer stored
 // in data is 8 bytes, the slot or address zero-extended.
 
@@ -21,6 +24,7 @@ import mwasm.wobj;
 
 const DATA_BASE = 1024;
 const PAGE = 65536;
+const MAX_PAGES = 65536;
 
 struct Options {
     int stackSize = 4194304;    // 4 MiB shadow stack
@@ -42,6 +46,8 @@ struct Output {
     List<str> exports;
     int heapBase = 0;
     int stackTop = 0;
+    int pages = 0;          // the memory's initial size
+    bool threaded = false;  // shared (imported) memory and passive data
     str err = "";
 }
 
@@ -220,6 +226,20 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
         ref fnNames.push("__wasm_call_ctors");
         idx += 1;
     }
+    // a program that starts threads (#796) has a shared memory, which it
+    // imports so that each thread's instance uses it, and fills it once,
+    // on its first thread (__wasm_init_memory: the data is passive)
+    var threaded = false;
+    for i in importFuncs {
+        if m.funcs[i].name == "__bi_thread_spawn" { threaded = true; }
+    }
+    out.threaded = threaded;
+    let initMemIdx = if threaded { idx } else { -1 };
+    if threaded {
+        ref fnNames.push("__wasm_init_memory");
+        idx += 1;
+    }
+    let nExtra = (if ctorIdx >= 0 { 1 } else { 0 }) + (if threaded { 1 } else { 0 });
 
     // data layout
     var addr = DATA_BASE;
@@ -248,11 +268,12 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
         }
         ref lay.segAddr.push(sa);
     }
-    // the objects' globals follow __stack_pointer and __heap_base
+    // the objects' globals follow __stack_pointer, __heap_base and
+    // __bi_tls_base
     var objGlobals = 0;
     for oi, ob in objs {
         if !ob.linked { continue; }
-        lay.gBase[oi] = 2 + objGlobals;
+        lay.gBase[oi] = 3 + objGlobals;
         objGlobals += ob.gType.len();
     }
     let dataEnd = alignUp(addr, 16);
@@ -260,6 +281,7 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
     let heapBase = alignUp(stackTop, PAGE);
     out.heapBase = heapBase;
     out.stackTop = stackTop;
+    out.pages = (heapBase + o.initialHeap) / PAGE;
     md.spGlobal = 0;
 
     // types of the imports and functions
@@ -327,7 +349,7 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
 
     // code (compiling may intern more types, for call_indirect)
     var code = wb.Buf.new();
-    ref code.u32(definedFuncs.len() + nHelpers + shims.len() + objFnTypes.len() + (if ctorIdx >= 0 { 1 } else { 0 }));
+    ref code.u32(definedFuncs.len() + nHelpers + shims.len() + objFnTypes.len() + nExtra);
     for i in definedFuncs {
         wptr.widen(ref m.funcs[i]);
         let r = wf.compileFunc(m.funcs[i], ref md);
@@ -399,7 +421,16 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
     ref w.section(wb.SEC_TYPE, sec);
 
     sec = wb.Buf.new();
-    ref sec.u32(importFuncs.len() + objImpName.len());
+    ref sec.u32(importFuncs.len() + objImpName.len() + (if threaded { 1 } else { 0 }));
+    if threaded {
+        // memory 0: shared, up to 4 GiB
+        ref sec.name("env");
+        ref sec.name("memory");
+        ref sec.byte(2);
+        ref sec.byte(3);
+        ref sec.u32(out.pages);
+        ref sec.u32(MAX_PAGES);
+    }
     for k, i in importFuncs {
         ref sec.name("env");
         ref sec.name(m.funcs[i].name);
@@ -415,12 +446,13 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
     ref w.section(wb.SEC_IMPORT, sec);
 
     sec = wb.Buf.new();
-    ref sec.u32(funcTypes.len() + nHelpers + shims.len() + objFnTypes.len() + (if ctorIdx >= 0 { 1 } else { 0 }));
+    ref sec.u32(funcTypes.len() + nHelpers + shims.len() + objFnTypes.len() + nExtra);
     for t in funcTypes { ref sec.u32(t); }
     for t in helperTypes { ref sec.u32(t); }
     for n in shims { ref sec.u32(ref md.typeOf(shimParams(n), [wb.T_I32])); }
     for t in objFnTypes { ref sec.u32(t); }
     if ctorIdx >= 0 { ref sec.u32(ref md.typeOf(List<int>(), List<int>())); }
+    if threaded { ref sec.u32(ref md.typeOf(List<int>(), List<int>())); }
     ref w.section(wb.SEC_FUNCTION, sec);
 
     sec = wb.Buf.new();
@@ -430,14 +462,16 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
     ref sec.u32(tableFuncs.len());
     ref w.section(wb.SEC_TABLE, sec);
 
-    sec = wb.Buf.new();
-    ref sec.u32(1);
-    ref sec.byte(0);
-    ref sec.u32((heapBase + o.initialHeap) / PAGE);
-    ref w.section(wb.SEC_MEMORY, sec);
+    if !threaded {
+        sec = wb.Buf.new();
+        ref sec.u32(1);
+        ref sec.byte(0);
+        ref sec.u32(out.pages);
+        ref w.section(wb.SEC_MEMORY, sec);
+    }
 
     sec = wb.Buf.new();
-    ref sec.u32(2 + objGlobals);
+    ref sec.u32(3 + objGlobals);
     ref sec.byte(wb.T_I32);
     ref sec.byte(1);
     ref sec.byte(wb.OP_I32_CONST);
@@ -447,6 +481,11 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
     ref sec.byte(0);
     ref sec.byte(wb.OP_I32_CONST);
     ref sec.s64(heapBase);
+    ref sec.byte(wb.OP_END);
+    ref sec.byte(wb.T_I32);
+    ref sec.byte(1);
+    ref sec.byte(wb.OP_I32_CONST);
+    ref sec.s64(0);
     ref sec.byte(wb.OP_END);
     for ob in objs {
         if !ob.linked { continue; }
@@ -494,6 +533,16 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
         ref exps.u32(ctorIdx);
         nexp += 1;
     }
+    if threaded {
+        ref exps.name("__wasm_init_memory");
+        ref exps.byte(0);
+        ref exps.u32(initMemIdx);
+        nexp += 1;
+    }
+    ref exps.name("__bi_tls_base");
+    ref exps.byte(3);
+    ref exps.u32(wf.TLS_GLOBAL);
+    nexp += 1;
     ref sec.u32(nexp);
     ref sec.append(exps);
     ref w.section(wb.SEC_EXPORT, sec);
@@ -525,27 +574,14 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
     for gi, g in m.globals {
         if g.data.len() > 0 || g.relOff.len() > 0 { ref segs.push(gi); }
     }
-    var nObjSegs = 0;
-    for ob in objs {
-        if ob.linked { nObjSegs += ob.segStart.len(); }
-    }
-    sec = wb.Buf.new();
-    ref sec.u32(segs.len() + nObjSegs);
-    ref w.section(wb.SEC_DATACOUNT, sec);
-
-    ref w.section(wb.SEC_CODE, code);
-
-    sec = wb.Buf.new();
-    ref sec.u32(segs.len() + nObjSegs);
+    // the segments: the objects', then the globals'
+    var segAt = List<int>();
+    var segBytes = List<List<u8>>();
     for oi, ob in objs {
         if !ob.linked { continue; }
         for k in 0..ob.segStart.len() {
-            ref sec.u32(0);
-            ref sec.byte(wb.OP_I32_CONST);
-            ref sec.s64(lay.segAddr[oi][k]);
-            ref sec.byte(wb.OP_END);
-            ref sec.u32(ob.segLen[k]);
-            ref sec.bytes(wobj.sliceOf(ob.data, ob.segStart[k], ob.segStart[k] + ob.segLen[k]));
+            ref segAt.push(lay.segAddr[oi][k]);
+            ref segBytes.push(wobj.sliceOf(ob.data, ob.segStart[k], ob.segStart[k] + ob.segLen[k]));
         }
     }
     for gi in segs {
@@ -569,12 +605,50 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
                 j += 1;
             }
         }
-        ref sec.u32(0);
-        ref sec.byte(wb.OP_I32_CONST);
-        ref sec.s64(md.globalAddr.get(g.name));
-        ref sec.byte(wb.OP_END);
-        ref sec.u32(bytes.len());
-        ref sec.bytes(bytes);
+        ref segAt.push(md.globalAddr.get(g.name));
+        ref segBytes.push(bytes);
+    }
+    if threaded {
+        // __wasm_init_memory: memory.init and data.drop each segment
+        var h = wb.Buf.new();
+        ref h.u32(0);
+        for k, a in segAt {
+            ref h.byte(wb.OP_I32_CONST);
+            ref h.s64(a);
+            ref h.byte(wb.OP_I32_CONST);
+            ref h.s64(0);
+            ref h.byte(wb.OP_I32_CONST);
+            ref h.s64(segBytes[k].len());
+            ref h.fc(8);
+            ref h.u32(k);
+            ref h.byte(0);
+            ref h.fc(9);
+            ref h.u32(k);
+        }
+        op(ref h, wb.OP_END);
+        ref code.u32(h.len());
+        ref code.append(h);
+    }
+
+    sec = wb.Buf.new();
+    ref sec.u32(segAt.len());
+    ref w.section(wb.SEC_DATACOUNT, sec);
+
+    ref w.section(wb.SEC_CODE, code);
+
+    sec = wb.Buf.new();
+    ref sec.u32(segAt.len());
+    for k, a in segAt {
+        if threaded {
+            ref sec.u32(1);
+        } else {
+            ref sec.u32(0);
+            ref sec.byte(wb.OP_I32_CONST);
+            ref sec.s64(a);
+            ref sec.byte(wb.OP_END);
+        }
+        ref sec.u32(segBytes[k].len());
+        ref sec.bytes(segBytes[k]);
     }
     ref w.section(wb.SEC_DATA, sec);
 

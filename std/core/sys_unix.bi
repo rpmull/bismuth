@@ -107,6 +107,10 @@ fn sysYield() unsafe { sched_yield(); }
 // system's default elsewhere).
 fn threadStart(int which, *u8 arg) unsafe { threadStartStack(which, arg, 0); }
 
+// threadSpawnFn starts a startThread function (threadFnMain) on a thread
+// with a stack of stack bytes (0: the default).
+fn threadSpawnFn(*u8 arg, int stack) unsafe { threadStartStack(4, arg, stack); }
+
 // threadStartStack is threadStart with a stack of stack bytes (0: the
 // default).
 fn threadStartStack(int which, *u8 arg, int stack) unsafe {

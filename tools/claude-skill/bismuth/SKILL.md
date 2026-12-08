@@ -75,8 +75,9 @@ assert panics and the program exits non-zero. One file is the entry point;
 it imports the rest.
 
 On the web (`--target web`, docs/tooling.md "The web target") pointers are
-32 bits, tasks run on one thread (JSPI fibers), and threads, processes,
-sockets and `dl` are not there (C from `clang --target=wasm32 -c` links by
+32 bits, tasks run on one thread (JSPI fibers), `startThread` is a Worker
+on shared memory (the page must be served with COOP same-origin and COEP
+require-corp), and processes, sockets and `dl` are not there (C from `clang --target=wasm32 -c` links by
 `@link(static: "lib.a")`/`--link-static`, JavaScript by `@link(js: "f.js")`/
 `--link-js`, a file setting `env.NAME = function`); std.window is the page's canvas and
 std.gfx is WebGPU (`Backend.WebGPU`), running each stage's WGSL. A stage

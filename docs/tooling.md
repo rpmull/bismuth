@@ -472,7 +472,29 @@ Pointers are 32 bits and the program's memory grows to 4 GiB. Tasks
 (`spawn`, `await`, channels, sleeps) run on one thread, as fibers on
 JavaScript Promise Integration (Chrome 137 or later, Node 24 or later;
 without it `spawn` fails saying so); a wait lets the page run.
-`os.startThread`, processes, sockets, `dl` and `signals` are not there.
+
+`startThread` starts a thread: a Worker (node's `worker_threads` under
+node) running the same module on the same memory, which a program that
+starts threads has shared (a `WebAssembly.Memory` with `shared: true`, up
+to 4 GiB; its data is copied in once, by `__wasm_init_memory`). Atomics are
+the WebAssembly threads instructions, and `Atomic`, `Mutex`, `Chan`,
+`std.sync` and printing work across threads: a blocked thread waits on a
+futex (`memory.atomic.wait64` and `notify`), but the page's own thread,
+which the browser does not let block, spins for a lock and runs its
+tasks while it waits for another thread. Each thread has its own data
+stack (`startThreadStack`'s size, 4 MiB by default) and thread-local
+block; under node its machine stack is as big, while a browser's Worker
+keeps the browser's (deep recursion there overflows sooner than on the
+desktop). A thread that exits or fails ends the program. A page needs
+SharedArrayBuffer for this, so it must be served cross-origin isolated
+(`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`); without it the program
+stops at start saying so. A program that starts no thread keeps an
+unshared memory and needs neither header. The task scheduler stays on
+the page's thread, and in a browser a thread's files are its own (the
+in-memory file system is per Worker).
+
+Processes, sockets, `dl` and `signals` are not there.
 On the web, std's `x_web.bi` files replace `x_linux.bi` and `x_unix.bi`,
 and a module with a web port named for it (`window_web.bi`) uses none of
 its Linux files.

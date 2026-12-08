@@ -364,6 +364,12 @@ impl Gen {
         ref self.out.byte(o);
         ref self.out.memarg(align, off);
     }
+    // atomic is a threads-proposal memory instruction (0xFE sub).
+    fn atomic(ref self, int sub, int align, int off) {
+        ref self.out.byte(0xFE);
+        ref self.out.u32(sub);
+        ref self.out.memarg(align, off);
+    }
 
     fn zeroOf(ref self, int t) {
         let w = wt(t);
@@ -568,6 +574,21 @@ fn storeOp(int t) : (int, int) {
         7 => (wb.OP_F64_STORE, 3),
         8 => (wb.OP_I64_STORE, 3),
         _ => (-1, 0),
+    }
+}
+
+// atomicOps are the threads proposal's (0xFE) load, store, add, exchange
+// and compare-exchange of type t's width, and is the alignment (log2);
+// load is -1 for a float, which has none (a plain access stands in).
+fn atomicOps(int t) : (int, int, int, int, int, int) {
+    match t {
+        1 => (0x12, 0x19, 0x20, 0x43, 0x4A, 0),
+        2 => (0x12, 0x19, 0x20, 0x43, 0x4A, 0),
+        3 => (0x13, 0x1A, 0x21, 0x44, 0x4B, 1),
+        4 => (0x10, 0x17, 0x1E, 0x41, 0x48, 2),
+        5 => (0x11, 0x18, 0x1F, 0x42, 0x49, 3),
+        8 => (0x11, 0x18, 0x1F, 0x42, 0x49, 3),
+        _ => (-1, -1, -1, -1, -1, 0),
     }
 }
 
@@ -801,6 +822,22 @@ fn emitOp(view ir.Func f, ref Gen g, ref Mod m, int v) {
         ref g.op(wb.OP_I32_ADD);
         return;
     }
+    if o == ir.OP_ATOMICLOAD && atomicOps(t).0 >= 0 {
+        let a = atomicOps(t);
+        let off = addrOf(f, ref g, ref m, args[0]);
+        ref g.atomic(a.0, a.5, off);
+        if t == ir.PTR { ref g.op(wb.OP_I32_WRAP_I64); }
+        return;
+    }
+    if o == ir.OP_ATOMICSTORE && atomicOps(f.vType[resolve(f, args[1])]).0 >= 0 {
+        let xt = f.vType[resolve(f, args[1])];
+        let a = atomicOps(xt);
+        let off = addrOf(f, ref g, ref m, args[0]);
+        emitValue(f, ref g, ref m, args[1]);
+        if xt == ir.PTR { ref g.op(wb.OP_I64_EXTEND_I32_U); }
+        ref g.atomic(a.1, a.5, off);
+        return;
+    }
     if o == ir.OP_LOAD || o == ir.OP_ATOMICLOAD {
         emitLoad(f, ref g, ref m, t, args[0]);
         return;
@@ -818,54 +855,36 @@ fn emitOp(view ir.Func f, ref Gen g, ref Mod m, int v) {
         return;
     }
     if o == ir.OP_ATOMICADD || o == ir.OP_ATOMICXCHG {
-        // one thread: old = *p; *p = old + x (or x); old
-        let w = wt(t);
-        let sp = ref g.scratchOf(wb.T_I32, false);
-        let so = ref g.scratchOf(w, true);
-        emitValue(f, ref g, ref m, args[0]);
-        ref g.ltee(sp);
-        let (lo, la) = loadOp(t);
-        ref g.mem(lo, la, 0);
-        ref g.lset(so);
-        ref g.lget(sp);
-        if o == ir.OP_ATOMICADD {
-            ref g.lget(so);
-            emitValue(f, ref g, ref m, args[1]);
-            ref g.op(pick(t, wb.OP_I32_ADD, wb.OP_I64_ADD));
-            if isNarrow(t) { ref g.maskTo(t); }
-        } else {
-            emitValue(f, ref g, ref m, args[1]);
-        }
+        // the threads proposal's read-modify-write: the old value
+        let a = atomicOps(t);
+        let off = addrOf(f, ref g, ref m, args[0]);
+        emitValue(f, ref g, ref m, args[1]);
         if t == ir.PTR { ref g.op(wb.OP_I64_EXTEND_I32_U); }
-        let (so2, sa) = storeOp(t);
-        ref g.mem(so2, sa, 0);
-        ref g.lget(so);
+        ref g.atomic(if o == ir.OP_ATOMICADD { a.2 } else { a.3 }, a.5, off);
+        if t == ir.PTR { ref g.op(wb.OP_I32_WRAP_I64); }
         return;
     }
     if o == ir.OP_ATOMICCAS {
-        // if *p == e { *p = x; 1 } else { 0 }
+        // cmpxchg leaves the old value: it was swapped if that is e
         let et = f.vType[resolve(f, args[1])];
-        let sp = ref g.scratchOf(wb.T_I32, false);
-        emitValue(f, ref g, ref m, args[0]);
-        ref g.ltee(sp);
-        let (lo, la) = loadOp(et);
-        ref g.mem(lo, la, 0);
+        let a = atomicOps(et);
+        let w = if a.5 == 3 { wb.T_I64 } else { wb.T_I32 };
+        let se = ref g.newLocal(w);
+        let off = addrOf(f, ref g, ref m, args[0]);
         emitValue(f, ref g, ref m, args[1]);
-        ref g.op(pick(et, wb.OP_I32_EQ, wb.OP_I64_EQ));
-        ref g.op(wb.OP_IF);
-        ref g.out.byte(wb.T_I32);
-        ref g.lget(sp);
+        if et == ir.PTR { ref g.op(wb.OP_I64_EXTEND_I32_U); }
+        ref g.ltee(se);
         emitValue(f, ref g, ref m, args[2]);
         if f.vType[resolve(f, args[2])] == ir.PTR { ref g.op(wb.OP_I64_EXTEND_I32_U); }
-        let (so2, sa) = storeOp(f.vType[resolve(f, args[2])]);
-        ref g.mem(so2, sa, 0);
-        ref g.i32c(1);
-        ref g.op(wb.OP_ELSE);
-        ref g.i32c(0);
-        ref g.op(wb.OP_END);
+        ref g.atomic(a.4, a.5, off);
+        ref g.lget(se);
+        ref g.op(if w == wb.T_I64 { wb.OP_I64_EQ } else { wb.OP_I32_EQ });
         return;
     }
     if o == ir.OP_FENCE {
+        ref g.out.byte(0xFE);
+        ref g.out.u32(3);
+        ref g.out.byte(0);
         return;
     }
     if o == ir.OP_CPUID {
@@ -1124,17 +1143,34 @@ fn emitMem(view ir.Func f, ref Gen g, ref Mod m, int v, bool isCall) {
     if wantResult { ref g.lget(sd); }
 }
 
+// TLS_GLOBAL is the global holding the thread's thread-local block (0 on
+// the program's first thread, whose block is static).
+const TLS_GLOBAL = 2;
+
 // builtinNames are the C functions calls to which the backend lowers
 // itself rather than importing them.
 fn builtinNames() : List<str> {
     ["memcpy", "memmove", "memset", "memcmp", "strlen", "round", "roundf", "sqrt", "sqrtf", "fabs", "fabsf", "floor", "floorf", "ceil",
-        "ceilf", "trunc", "truncf", "rint", "rintf", "nearbyint", "nearbyintf", "copysign", "copysignf"]
+        "ceilf", "trunc", "truncf", "rint", "rintf", "nearbyint", "nearbyintf", "copysign", "copysignf", "__bi_wait64", "__bi_notify",
+        "__bi_tls_base"]
 }
 
 fn emitBuiltin(view ir.Func f, ref Gen g, ref Mod m, int v, view str name) {
     let args = f.vArgs[v];
     if name == "memcpy" || name == "memmove" || name == "memset" {
         emitMem(f, ref g, ref m, v, true);
+        return;
+    }
+    // a thread's waits (memory.atomic.wait64 and notify, sys_web.bi) and
+    // its thread-local block (a global of each instance, so each thread's)
+    if name == "__bi_wait64" || name == "__bi_notify" {
+        for a in args { emitValue(f, ref g, ref m, a); }
+        ref g.atomic(if name == "__bi_wait64" { 2 } else { 0 }, if name == "__bi_wait64" { 3 } else { 2 }, 0);
+        return;
+    }
+    if name == "__bi_tls_base" {
+        ref g.out.byte(wb.OP_GLOBAL_GET);
+        ref g.out.u32(TLS_GLOBAL);
         return;
     }
     let nm = nativeMath(name);

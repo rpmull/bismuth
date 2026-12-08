@@ -26,7 +26,7 @@ fn interpOnly(view str name) : bool {
 }
 
 // webSkip is why a program can't run on the web, or null: the page has no
-// sockets, processes, threads, C libraries or signals, and its memory
+// sockets, processes, scheduler threads, C libraries or signals, and its memory
 // grows but is never given back.
 fn webSkip(view str name) : str? {
     let n = rt.trimSuffix(name, ".bi");
@@ -39,8 +39,8 @@ fn webSkip(view str name) : str? {
     for x in ["io_stdin", "process_close_stdout", "process_options", "process_run", "wiki_process"] {
         if n == x { return "needs processes"; }
     }
-    for x in ["thread_stack", "set_workers", "sched_busy_yield", "sched_quiet_handoff"] {
-        if n == x { return "needs threads (the web has one)"; }
+    for x in ["set_workers", "sched_busy_yield", "sched_quiet_handoff"] {
+        if n == x { return "needs several scheduler threads (the web's scheduler has one)"; }
     }
     for x in ["cfnptr", "cfnptr_variadic", "sqlite_basics", "sqlite_tx", "wiki_sqlite"] {
         if n == x { return "needs C code"; }

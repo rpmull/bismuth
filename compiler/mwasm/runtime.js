@@ -14,6 +14,14 @@ var B = (typeof Bismuth === 'object' && Bismuth) ? Bismuth : {};
 if (typeof globalThis === 'object') { globalThis.Bismuth = B; }
 var nodeFs = isNode ? require('fs') : null;
 var nodeTty = isNode ? require('tty') : null;
+// a thread the program started (startThread, #796) runs in a Worker of its
+// own, with this script: node's worker_threads, or a browser's Worker
+var nodeWT = isNode ? require('worker_threads') : null;
+var threadData = (nodeWT && !nodeWT.isMainThread && nodeWT.workerData && nodeWT.workerData.biThread) || null;
+var inBrowserWorker = !isNode && typeof importScripts === 'function' && typeof document === 'undefined';
+var isThread = threadData !== null || inBrowserWorker;
+var BI_SCRIPT = (!isNode && typeof document !== 'undefined' && document.currentScript) ? document.currentScript.src : null;
+function toMain(m) { if (nodeWT && !nodeWT.isMainThread) nodeWT.parentPort.postMessage(m); else postMessage(m); }
 
 var inst = null, memory = null, table = null, exports = null;
 var u8 = new Uint8Array(0), dv = new DataView(new ArrayBuffer(8));
@@ -23,7 +31,7 @@ function views() {
 var utf8d = new TextDecoder('utf-8'), utf8e = new TextEncoder();
 function cstr(p) {
   views(); p >>>= 0; var e = p; while (u8[e] !== 0) e++;
-  return utf8d.decode(u8.subarray(p, e));
+  return utf8d.decode(u8.slice(p, e));
 }
 function bytes(p, n) { views(); p >>>= 0; return u8.subarray(p, p + n); }
 function rdI64(p) { views(); return dv.getBigInt64(p >>> 0, true); }
@@ -39,6 +47,7 @@ function BiExit(code) { this.code = code; this.name = 'BiExit'; }
 var lineBuf = ['', ''];
 function emit(fd, s) {
   if (isNode) { nodeFs.writeSync(fd, s); return; }
+  if (inBrowserWorker) { toMain({ biOut: fd, s: s }); return; }
   var t = lineBuf[fd - 1] + s, nl;
   while ((nl = t.indexOf('\n')) >= 0) {
     var line = t.slice(0, nl); t = t.slice(nl + 1);
@@ -55,45 +64,111 @@ function flush() {
 var outDec = [new TextDecoder('utf-8'), new TextDecoder('utf-8')];
 
 // ---------------------------------------------------------------- memory (mmap)
+// The runtime's own state lives in the module's memory, in the page at
+// __heap_base (RS), so that every thread's runtime (a Worker each, on the
+// same shared memory) sees one heap: RS words: [0] the lock, [1] brk, [3 +
+// k] the first free block of malloc's class k (free runs: below),
+// [20] and [21] the chunk malloc carves blocks from and what is left of it,
+// [22] a thread's exit status + 1 once a thread ended the program.
 var PAGE = 65536, OSPAGE = 4096;
-var brk = 0, freeRuns = []; // [addr, len], sorted, coalesced
+var RS = 0, i32 = new Int32Array(0);
+function rsViews() { views(); if (i32.buffer !== memory.buffer) i32 = new Int32Array(memory.buffer); }
+function rsGet(k) { return i32[(RS >>> 2) + k] >>> 0; }
+function rsSet(k, v) { i32[(RS >>> 2) + k] = v; }
+function rd32(p) { return i32[p >>> 2] >>> 0; }
+function wr32(p, v) { i32[p >>> 2] = v; }
+// exitRequested ends the first thread's program once another thread has
+// exited or failed: it looks whenever it waits, as it may never get to
+// the thread's message.
+function exitRequested() {
+  if (isThread || RS === 0 || !memory) return;
+  rsViews();
+  var x = Atomics.load(i32, (RS >>> 2) + 22);
+  if (x !== 0) throw new BiExit(x - 1);
+}
+function rtLock() { rsViews(); while (Atomics.compareExchange(i32, RS >>> 2, 0, 1) !== 0) { /* held briefly */ } }
+function rtUnlock() { Atomics.store(i32, RS >>> 2, 0); }
 function growTo(end) {
   var have = memory.buffer.byteLength;
   if (end <= have) return true;
   try { memory.grow(Math.ceil((end - have) / PAGE)); } catch (e) { return false; }
+  rsViews();
   return true;
 }
-function mapRun(len) {
+function mapRun(len) { rtLock(); try { return mapRunLocked(len); } finally { rtUnlock(); } }
+// The free runs: a sorted array of [address, length] pairs (8 bytes each)
+// at RS word 23, RS[24] of them, room for RS[25]; it starts in RS's page
+// and moves to pages of its own when it fills. Nothing is written into a
+// run that was freed (a program may still read what it unmapped).
+function runAt(i) { return rd32(rsGet(23) + 8 * i); }
+function runLen(i) { return rd32(rsGet(23) + 8 * i + 4); }
+function runSet(i, a, n) { wr32(rsGet(23) + 8 * i, a); wr32(rsGet(23) + 8 * i + 4, n); }
+function runsShift(i, by) {
+  // entries from i move by entries (by > 0: opens a gap; < 0: closes one)
+  var base = rsGet(23), n = rsGet(24);
+  rsViews(); u8.copyWithin(base + 8 * (i + by), base + 8 * i, base + 8 * n);
+  rsSet(24, n + by);
+}
+function runsRoom() {
+  if (rsGet(24) < rsGet(25)) return true;
+  var cap = rsGet(25) * 2, bytes = Math.ceil(cap * 8 / OSPAGE) * OSPAGE, at = rsGet(1);
+  if (at + bytes > 4294967296 - PAGE || !growTo(at + bytes)) return false;
+  rsSet(1, at + bytes);
+  u8.copyWithin(at, rsGet(23), rsGet(23) + 8 * rsGet(24));
+  rsSet(23, at); rsSet(25, cap);
+  return true;
+}
+function mapRunLocked(len) {
   len = Math.ceil(len / OSPAGE) * OSPAGE;
-  for (var i = 0; i < freeRuns.length; i++) {
-    var r = freeRuns[i];
-    if (r[1] >= len) {
-      var a = r[0];
-      if (r[1] === len) freeRuns.splice(i, 1); else { r[0] += len; r[1] -= len; }
-      views(); u8.fill(0, a, a + len);
-      return a;
+  var n = rsGet(24);
+  for (var i = 0; i < n; i++) {
+    var rl = runLen(i);
+    if (rl >= len) {
+      var r = runAt(i);
+      if (rl === len) runsShift(i + 1, -1); else runSet(i, r + len, rl - len);
+      rsViews(); u8.fill(0, r, r + len);
+      return r;
     }
   }
-  var a2 = brk;
-  if (a2 + len > 4294967296 - PAGE || !growTo(a2 + len)) return -1;
-  brk = a2 + len;
-  return a2;
+  var a = rsGet(1);
+  if (a + len > 4294967296 - PAGE || !growTo(a + len)) return -1;
+  rsSet(1, a + len);
+  return a;
 }
+// unmapRun frees the pages [a, a + len) (a page-aligned, as munmap's);
+// pages already free are left as they are.
 function unmapRun(a, len) {
   a >>>= 0; len = Math.ceil(len / OSPAGE) * OSPAGE;
-  if (len <= 0) return;
-  var i = 0;
-  while (i < freeRuns.length && freeRuns[i][0] < a) i++;
-  freeRuns.splice(i, 0, [a, len]);
-  if (i + 1 < freeRuns.length && freeRuns[i][0] + freeRuns[i][1] === freeRuns[i + 1][0]) {
-    freeRuns[i][1] += freeRuns[i + 1][1]; freeRuns.splice(i + 1, 1);
-  }
-  if (i > 0 && freeRuns[i - 1][0] + freeRuns[i - 1][1] === freeRuns[i][0]) {
-    freeRuns[i - 1][1] += freeRuns[i][1]; freeRuns.splice(i, 1); i--;
-  }
-  // the run at the top goes back to brk
-  var last = freeRuns[freeRuns.length - 1];
-  if (last && last[0] + last[1] === brk) { brk = last[0]; freeRuns.pop(); }
+  if (len <= 0 || a % OSPAGE !== 0) return;
+  rtLock();
+  try {
+    var top = rsGet(1);
+    if (a >= top) return;
+    if (a + len > top) len = top - a;
+    var n = rsGet(24), i = 0;
+    while (i < n && runAt(i) < a) i++;
+    if ((i < n && a + len > runAt(i)) || (i > 0 && runAt(i - 1) + runLen(i - 1) > a)) return;
+    var joinPrev = i > 0 && runAt(i - 1) + runLen(i - 1) === a;
+    var joinNext = i < n && a + len === runAt(i);
+    if (joinPrev && joinNext) {
+      runSet(i - 1, runAt(i - 1), runLen(i - 1) + len + runLen(i));
+      runsShift(i + 1, -1);
+    } else if (joinPrev) {
+      runSet(i - 1, runAt(i - 1), runLen(i - 1) + len);
+    } else if (joinNext) {
+      runSet(i, a, len + runLen(i));
+    } else {
+      if (!runsRoom()) return;
+      runsShift(i, 1);
+      runSet(i, a, len);
+    }
+    // the run at the top goes back to brk
+    n = rsGet(24);
+    if (n > 0 && runAt(n - 1) + runLen(n - 1) === rsGet(1)) {
+      rsSet(1, runAt(n - 1));
+      rsSet(24, n - 1);
+    }
+  } finally { rtUnlock(); }
 }
 
 // ---------------------------------------------------------------- printf
@@ -325,6 +400,7 @@ function monoNs() {
 }
 var sleepCell = (typeof SharedArrayBuffer === 'function') ? new Int32Array(new SharedArrayBuffer(4)) : null;
 function sleepMs(ms) {
+  exitRequested();
   if (ms <= 0) return;
   if (sleepCell && (isNode || typeof importScripts === 'function')) { Atomics.wait(sleepCell, 0, 0, ms); return; }
   var end = Date.now() + ms; while (Date.now() < end) { /* the main thread cannot block */ }
@@ -359,7 +435,7 @@ var env = {
     if (fd === 1 || fd === 2) {
       var b = bytes(buf, n);
       if (isNode) { nodeFs.writeSync(fd, b); return BigInt(n); }
-      emit(fd, outDec[fd - 1].decode(b, { stream: true }));
+      emit(fd, outDec[fd - 1].decode(b.slice(), { stream: true }));
       return BigInt(n);
     }
     return -1n;
@@ -434,7 +510,10 @@ var env = {
     var a = mapRun(N(len));
     return a;
   },
-  munmap: function (addr, len) { unmapRun(addr, N(len)); return 0; },
+  munmap: function (addr, len) {
+    if ((addr >>> 0) % OSPAGE !== 0) { setErrno(ERR.EINVAL); return -1; }
+    unmapRun(addr, N(len)); return 0;
+  },
   madvise: function (addr, len, advice) {
     if (advice === 4) { views(); u8.fill(0, addr >>> 0, (addr >>> 0) + N(len)); } // MADV_DONTNEED: reads as zero
     return 0;
@@ -457,7 +536,12 @@ var env = {
 function fillRandom(p, n) {
   var b = bytes(p, n);
   if (typeof crypto === 'object' && crypto.getRandomValues) {
-    for (var i = 0; i < n; i += 65536) crypto.getRandomValues(b.subarray(i, Math.min(n, i + 65536)));
+    // not into a shared memory's bytes, which browsers refuse
+    for (var i = 0; i < n; i += 65536) {
+      var t = new Uint8Array(Math.min(n, i + 65536) - i);
+      crypto.getRandomValues(t);
+      b.set(t, i);
+    }
   } else if (isNode) {
     require('crypto').randomFillSync(b);
   }
@@ -465,8 +549,8 @@ function fillRandom(p, n) {
 
 // ---------------------------------------------------------------- C heap (malloc)
 // Size classes of 16 << k bytes, each block led by 16 bytes holding its
-// class; blocks over 1 MiB are pages of their own.
-var freeLists = [], heapChunk = 0, heapLeft = 0;
+// class; blocks over 1 MiB are pages of their own. A free block holds the
+// next free block of its class (RS words 3 + k: the first).
 function cMalloc(n) {
   n = Math.max(1, n);
   if (n > 1048576 - 16) {
@@ -476,17 +560,20 @@ function cMalloc(n) {
     return big + 16;
   }
   var k = 0; while ((16 << k) < n) k++;
-  var list = freeLists[k];
-  if (list && list.length) { var p = list.pop(); views(); u8.fill(0, p, p + (16 << k)); return p; }
-  var size = (16 << k) + 16;
-  if (heapLeft < size) {
-    var c = mapRun(1048576 + 16 + (16 << 16)); // room for the largest class
-    if (c < 0) return 0;
-    heapChunk = c; heapLeft = 1048576 + 16 + (16 << 16);
-  }
-  var b = heapChunk; heapChunk += size; heapLeft -= size;
-  wrI32(b, k);
-  return b + 16;
+  rtLock();
+  try {
+    var p = rsGet(3 + k);
+    if (p !== 0) { rsSet(3 + k, rd32(p)); u8.fill(0, p, p + (16 << k)); return p; }
+    var size = (16 << k) + 16;
+    if (rsGet(21) < size) {
+      var c = mapRunLocked(1048576 + 16 + (16 << 16)); // room for the largest class
+      if (c < 0) return 0;
+      rsSet(20, c); rsSet(21, 1048576 + 16 + (16 << 16));
+    }
+    var b = rsGet(20); rsSet(20, b + size); rsSet(21, rsGet(21) - size);
+    wr32(b, k);
+    return b + 16;
+  } finally { rtUnlock(); }
 }
 function cFree(p) {
   p >>>= 0;
@@ -494,7 +581,9 @@ function cFree(p) {
   views();
   var k = dv.getInt32(p - 16, true);
   if (k === -1) { unmapRun(p - 16, dv.getInt32(p - 12, true)); return; }
-  (freeLists[k] || (freeLists[k] = [])).push(p);
+  rtLock();
+  wr32(p, rsGet(3 + k)); rsSet(3 + k, p);
+  rtUnlock();
 }
 function cSize(p) {
   views();
@@ -930,7 +1019,9 @@ B.env = env;
 // that suspend them (WebAssembly.Suspending). The worker (main's thread
 // running tasks) waits in __bi_fiber_switch_in until the fiber it resumed
 // switches out (sched_web.bi).
-var JSPI = typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function';
+// a thread's Worker runs its function straight through (it may block): no
+// JSPI there
+var JSPI = !isThread && typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function';
 var fiberResume = new Map();   // a switched-out fiber's address: what resumes it
 var entries = new Map();       // a table slot: its promising function
 var workerResolve = null, workerReject = null;
@@ -973,6 +1064,7 @@ var suspending = {
   // __bi_idle waits up to ns nanoseconds (negative: until woken) for a
   // timer or the page
   __bi_idle: function (ns) {
+    exitRequested();
     ns = Number(ns);
     if (wakePending || ns === 0) { wakePending = false; return; }
     if (!JSPI) { sleepMs(ns < 0 ? 1000 : ns / 1e6); return; }
@@ -1730,23 +1822,46 @@ function argvOf(args) {
 }
 function finish(code) {
   flush();
+  threads.forEach(function (w) { w.terminate(); });
+  threads = [];
   if (B.onExit) B.onExit(code);
   // a task's pending timer must not keep the program alive: it ends
   // when main does, as a native one does
   if (isNode) process.exit(code);
   return code;
 }
-function run(module) {
+function importsFor(module) {
   var imports = { env: {} };
   WebAssembly.Module.imports(module).forEach(function (imp) {
+    if (imp.kind === 'memory') { imports.env.memory = memory; return; }
     if (imp.kind !== 'function') return;
     var f = env[imp.name] || (B.env && B.env !== env && B.env[imp.name]);
     imports.env[imp.name] = f || unsupported(imp.name);
   });
-  inst = new WebAssembly.Instance(module, imports);
+  return imports;
+}
+function run(module) {
+  // a program that starts threads imports a shared memory
+  var shared = WebAssembly.Module.imports(module).some(function (imp) { return imp.kind === 'memory'; });
+  if (shared) {
+    if (typeof SharedArrayBuffer !== 'function') {
+      var why = 'bismuth web runtime: this program starts threads, which need SharedArrayBuffer: serve the page cross-origin isolated ' +
+        '(Cross-Origin-Opener-Policy: same-origin, Cross-Origin-Embedder-Policy: require-corp)';
+      (B.printErr || console.error)(why);
+      return finish(1);
+    }
+    memory = new WebAssembly.Memory({ initial: BI_PAGES, maximum: 65536, shared: true });
+  }
+  B.module = module;
+  inst = new WebAssembly.Instance(module, importsFor(module));
   exports = inst.exports; memory = exports.memory; table = exports.__indirect_function_table;
   B.instance = inst; B.memory = memory; B.exports = exports;
-  brk = Math.ceil((exports.__heap_base.value >>> 0) / OSPAGE) * OSPAGE;
+  if (exports.__wasm_init_memory) exports.__wasm_init_memory();
+  RS = Math.ceil((exports.__heap_base.value >>> 0) / OSPAGE) * OSPAGE;
+  growTo(RS + OSPAGE);
+  rsViews(); u8.fill(0, RS, RS + OSPAGE);
+  rsSet(1, RS + OSPAGE);
+  rsSet(23, RS + 128); rsSet(24, 0); rsSet(25, (OSPAGE - 128) / 8);
   errnoCell = cMalloc(4);
   buildEnviron();
   // linked C objects' constructors (#797)
@@ -1782,5 +1897,66 @@ function load() {
   }) : res.then(function (r) { return r.arrayBuffer(); }).then(function (b) { return WebAssembly.compile(b); });
   return mod.then(run);
 }
-B.ready = load();
+// ---------------------------------------------------------------- threads
+// __bi_thread_spawn starts a Worker that runs entry(arg) (a table slot) on
+// the same module and memory, with its data stack [stack, stack + size)
+// and thread-local block tls; the runtime's state is RS in that memory.
+// What the thread prints and how it ends come back as messages.
+var threads = [];
+env.__bi_thread_spawn = function (entry, arg, stack, size, tls) {
+  if (typeof SharedArrayBuffer !== 'function' || !(memory.buffer instanceof SharedArrayBuffer)) return 1;
+  var d = { module: B.module, memory: memory, rs: RS, entry: entry, arg: arg, stack: stack, sp: (stack >>> 0) + N(size), tls: tls };
+  var w;
+  if (isNode) {
+    // the thread's machine stack as big as its data stack (deep recursion)
+    var mb = Math.max(4, Math.ceil(N(size) / 1048576));
+    w = new nodeWT.Worker(__filename, { workerData: { biThread: d }, resourceLimits: { stackSizeMb: mb } });
+    w.on('message', fromThread);
+    w.on('error', function (e) { emit(2, 'bismuth: thread: ' + ((e && e.stack) || e) + '\n'); finish(134); });
+  } else {
+    if (typeof Worker !== 'function' || !BI_SCRIPT) return 1;
+    w = new Worker(BI_SCRIPT);
+    w.onmessage = function (e) { fromThread(e.data); };
+    w.onerror = function (e) { emit(2, 'bismuth: thread: ' + (e.message || e) + '\n'); finish(134); };
+    w.postMessage({ biThread: d });
+  }
+  threads.push(w);
+  return 0;
+};
+function fromThread(m) {
+  if (!m) return;
+  if (m.biOut !== undefined) emit(m.biOut, m.s);
+  if (m.biExit !== undefined) finish(m.biExit);
+}
+function runThread(d) {
+  memory = d.memory; RS = d.rs;
+  inst = new WebAssembly.Instance(d.module, importsFor(d.module));
+  exports = inst.exports; table = exports.__indirect_function_table;
+  exports.__stack_pointer.value = d.sp;
+  exports.__bi_tls_base.value = d.tls;
+  errnoCell = cMalloc(4);
+  var code = -1;
+  try {
+    table.get(d.entry)(d.arg);
+  } catch (e) {
+    if (e instanceof BiExit) { code = e.code; } else {
+      emit(2, 'bismuth: ' + ((e && e.stack) || e) + '\n');
+      code = e instanceof WebAssembly.RuntimeError ? 134 : 1;
+    }
+  }
+  cFree(errnoCell); cFree(d.tls); cFree(d.stack);
+  if (code >= 0) {
+    rsViews();
+    Atomics.store(i32, (RS >>> 2) + 22, code + 1);
+    toMain({ biExit: code });
+  }
+  if (inBrowserWorker) close();
+}
+if (threadData) {
+  runThread(threadData);
+} else if (inBrowserWorker) {
+  onmessage = function (e) { if (e.data && e.data.biThread) runThread(e.data.biThread); };
+} else {
+  B.ready = load();
+}
 })();
