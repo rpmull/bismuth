@@ -27,6 +27,9 @@ const VK_SUCCESS = 0;
 const VK_SUBOPTIMAL = 1000001003;
 const VK_ERROR_OUT_OF_DATE = -1000001004;
 const VK_FRAMES = 2;
+// with Options.timing, a frame slot's timestamps: the frame's start, its
+// end, then the end of each of its first VK_STAMPS - 2 passes
+const VK_STAMPS = 128;
 const VK_UNIFORM_ALIGN = 256;      // minUniformBufferOffsetAlignment is at most 256 everywhere
 const VK_WHOLE = 18446744073709551615;
 const VK_API_1_2 = 4202496;
@@ -1010,6 +1013,7 @@ struct Vk {
     [2]QueryUses occ;       // each frame slot's begins, numbered from slot * MAX_QUERY_BEGINS
     *DevState ds;           // the device, for harvesting query results
     [2]bool timed;          // the slot's frame wrote both
+    [2]List<PassTime> stamped;   // per slot: the passes whose ends it stamped, in order (ms unset)
     f64 gpuMs;
     int setLock;            // vkSets while streams are translated in parallel
     [2]List<VkSecondary> secondaries;   // per frame in flight
@@ -1215,6 +1219,8 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     mem.write(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 1, List<VkDoomed>());
     mem.write(mem.cast<List<VkSecondary>>(mem.addr(v[0].secondaries)), 0, List<VkSecondary>());
     mem.write(mem.cast<List<VkSecondary>>(mem.addr(v[0].secondaries)), 1, List<VkSecondary>());
+    mem.write(mem.cast<List<PassTime>>(mem.addr(v[0].stamped)), 0, List<PassTime>());
+    mem.write(mem.cast<List<PassTime>>(mem.addr(v[0].stamped)), 1, List<PassTime>());
     mem.write(mem.addr(v[0].setPools), 0, List<u64>());
     mem.write(mem.addr(v[0].layouts), 0, List<*VkLayout>());
     mem.write(mem.addr(v[0].blocks), 0, List<*VkBlock>());
@@ -1415,7 +1421,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     vkCheck(v[0].createSetLayout(dev, mem.addr(eci), none, mem.addr(v[0].emptySetLayout)), "vkCreateDescriptorSetLayout")?;
     vkGrowRing(v, 1 << 20)?;
     if s[0].timing && v[0].timestampBits > 0 && v[0].timestampPeriod > 0.0 {
-        var qi = VkQueryPoolCreateInfo { sType: 11, next: none, flags: 0, queryType: 2, queryCount: 2 * VK_FRAMES, statistics: 0 };   // TIMESTAMP
+        var qi = VkQueryPoolCreateInfo { sType: 11, next: none, flags: 0, queryType: 2, queryCount: u32(VK_STAMPS * VK_FRAMES), statistics: 0 };   // TIMESTAMP
         vkCheck(v[0].createQueryPool(dev, mem.addr(qi), none, mem.addr(v[0].queryPool)), "vkCreateQueryPool")?;
     }
     if !headless { vkSwapchain(s, v)?; }
@@ -1949,6 +1955,7 @@ fn vkFrame(*Vk v) unsafe {
         vkHarvestQueries(v, f);
     }
     v[0].timed[f] = false;
+    ref vkStamped(v, f)[0].clear();
     vkKillSlot(v, f);
     v[0].stagingUsed[f] = 0;
     v[0].ringUsed = 0;
@@ -1958,8 +1965,8 @@ fn vkFrame(*Vk v) unsafe {
     var bi = VkCommandBufferBeginInfo { sType: 42, next: mem.null<u8>(), flags: 1, inheritance: mem.null<u8>() };
     v[0].beginCommandBuffer(cb, mem.addr(bi));
     if v[0].queryPool != 0 {
-        v[0].cmdResetQueryPool(cb, v[0].queryPool, u32.wrap(f * 2), 2);
-        v[0].cmdWriteTimestamp(cb, STAGE_TOP, v[0].queryPool, u32.wrap(f * 2));
+        v[0].cmdResetQueryPool(cb, v[0].queryPool, u32.wrap(f * VK_STAMPS), u32(VK_STAMPS));
+        v[0].cmdWriteTimestamp(cb, STAGE_TOP, v[0].queryPool, u32.wrap(f * VK_STAMPS));
     }
     // the slot's occlusion queries, before any pass begins one
     if v[0].occPool != 0 { v[0].cmdResetQueryPool(cb, v[0].occPool, u32.wrap(f * MAX_QUERY_BEGINS), u32(MAX_QUERY_BEGINS)); }
@@ -2009,15 +2016,43 @@ fn vkQueryPoll(*DevState s) unsafe {
     }
 }
 
-// vkReadTimestamps reads the GPU time of the frame slot f finished.
+fn vkStamped(*Vk v, int f) : *List<PassTime> unsafe { mem.offset(mem.cast<List<PassTime>>(mem.addr(v[0].stamped)), f) }
+
+// vkStampPass stamps the end of the pass just recorded, while the slot has
+// stamps left.
+fn vkStampPass(*Vk v, *u8 cb, *PassRec rec) unsafe {
+    if v[0].queryPool == 0 { return; }
+    let f = v[0].slot;
+    let l = vkStamped(v, f);
+    let n = l[0].len();
+    if n >= VK_STAMPS - 2 { return; }
+    v[0].cmdWriteTimestamp(cb, STAGE_BOTTOM, v[0].queryPool, u32.wrap(f * VK_STAMPS + 2 + n));
+    ref l[0].push(PassTime { label: rec[0].desc.label, compute: rec[0].compute, ms: 0.0 });
+}
+
+// vkReadTimestamps reads the GPU time of the frame slot f finished, and
+// of its stamped passes into the device's gpuPasses.
 fn vkReadTimestamps(*Vk v, int f) unsafe {
-    var [2]u64 t;
-    let r = v[0].getQueryPoolResults(v[0].device, v[0].queryPool, u32.wrap(f * 2), 2, 16, mem.cast<u8>(mem.addr(t)), 8, 1);   // 64-bit
+    let l = vkStamped(v, f);
+    let n = 2 + l[0].len();
+    let t = mem.alloc<u64>(n);
+    defer mem.free(t);
+    let r = v[0].getQueryPoolResults(v[0].device, v[0].queryPool, u32.wrap(f * VK_STAMPS), u32.wrap(n), u64(n * 8), mem.cast<u8>(t), 8, 1);   // 64-bit
     if r != 0 { return; }
     var u64 mask = VK_WHOLE;
     if v[0].timestampBits < 64 { mask = (u64(1) << u64(v[0].timestampBits)) - 1; }
-    let ticks = (t[1] - t[0]) & mask;
-    v[0].gpuMs = f64(ticks) * f64(v[0].timestampPeriod) / 1000000.0;
+    let scale = f64(v[0].timestampPeriod) / 1000000.0;
+    v[0].gpuMs = f64((t[1] - t[0]) & mask) * scale;
+    var out = List<PassTime>();
+    var prev = t[0];
+    for k in 0..l[0].len() {
+        let at = t[2 + k];
+        var p = l[0][k];
+        p.ms = f64((at - prev) & mask) * scale;
+        ref out.push(p);
+        prev = at;
+    }
+    v[0].ds[0].gpuPasses = out;
 }
 
 // vkStage returns room for n bytes in the frame's staging buffer, as the
@@ -3355,6 +3390,7 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     if v[0].ringUsed + need > v[0].ringRegion { vkGrowRing(v, v[0].ringUsed + need).expect("gfx: Vulkan uniform ring"); }
     if rec[0].compute {
         vkEndCompute(s, v, cb, rec);
+        vkStampPass(v, cb, rec);
         return;
     }
 
@@ -3496,6 +3532,7 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
         ref bars.add(depthImage, depthAspect, LAYOUT_DEPTH, LAYOUT_READ, ACCESS_DEPTH_WRITE, ACCESS_SHADER_READ, STAGE_LATE_TESTS, STAGE_SHADERS);
     }
     ref bars.record(v, cb);
+    vkStampPass(v, cb, rec);
 }
 
 // vkEndCompute translates a compute pass: what came before it (uploads,
@@ -3836,7 +3873,7 @@ fn vkCommit(*DevState s) unsafe {
         vkImageBarrier(v, cb, v[0].images[idx], 1, LAYOUT_COLOR, LAYOUT_PRESENT, ACCESS_COLOR_WRITE, 0, STAGE_COLOR_OUTPUT, STAGE_COLOR_OUTPUT);
     }
     if v[0].queryPool != 0 {
-        v[0].cmdWriteTimestamp(cb, STAGE_BOTTOM, v[0].queryPool, u32.wrap(f * 2 + 1));
+        v[0].cmdWriteTimestamp(cb, STAGE_BOTTOM, v[0].queryPool, u32.wrap(f * VK_STAMPS + 1));
         v[0].timed[f] = true;
     }
     s[0].gpuMs = v[0].gpuMs;

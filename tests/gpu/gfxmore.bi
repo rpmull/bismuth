@@ -587,6 +587,25 @@ fn timingChecks() {
     }
     let ms = dev.stats().gpuMs;
     check(ms >= 0.0 && ms < 1000.0, "GPU frame time from timestamps ({ms} ms)");
+    if dev.backend() == gfx.Backend.Vulkan {
+        // each pass timed, labelled, in order, the compute one marked
+        for f in 0..3 {
+            dev.beginPass({ color: rt, label: "first" });
+            dev.endPass();
+            dev.beginCompute("work");
+            dev.endPass();
+            dev.beginPass({ color: rt, action: .Load, label: "second" });
+            dev.endPass();
+            dev.commit();
+        }
+        let ps = dev.stats().gpuPasses;
+        check(ps.len() == 3 && ps[0].label == "first" && ps[1].label == "work" && ps[1].compute && ps[2].label == "second" && !ps[2].compute,
+            "the passes' GPU times by label ({ps})");
+        var f64 sum = 0.0;
+        for p in ps { sum += p.ms; }
+        let total = dev.stats().gpuMs;
+        check(ps.all(p => p.ms >= 0.0) && sum <= total + 0.001, "pass times within the frame's ({sum} of {total} ms)");
+    }
     let plain = gfx.headless().expect("headless device");
     plain.beginPass({ color: target(plain, 4, 4) });
     plain.endPass();
