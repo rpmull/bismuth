@@ -661,7 +661,7 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 `panic` `assert` `unreachable` `todo`, `List` `Slice` `Map` `str`
 `StrBuf`, `Shared` `Weak` `Arena`, `Result`, number methods (`abs` `min`
 `max` `clampTo` `pow` `sqrt` `floor` `round` `roundEven` `trunc`, generic `min` `max` `clamp`
-`lerp` `swap`, `PI` `TAU` `E`), vectors and matrices (`dot` `cross`
+`lerp` `swap`, `fma(a, b, c)` rounded once on every target (plain `a * b + c` is never fused), `PI` `TAU` `E`), vectors and matrices (`dot` `cross`
 `length` `normalized` `distance`, swizzles `v.xz`), `Angle` and trig,
 `Duration`, `Task` `spawn` `await` `all` `join` `race` `timeout` `sleep`
 `Atomic` `Mutex` `Chan`.

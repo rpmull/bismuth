@@ -130,6 +130,8 @@ impl f32 {
         copySign32(r, self)
     }
     fn pow(self, f32 e) : f32 { cpowf(self, e) }
+    // fma is self * y + z rounded once, the same bits on every target
+    fn fma(self, f32 y, f32 z) : f32 { fma32(self, y, z) }
     fn min(self, f32 o) : f32 { self < o ? self : o }
     fn max(self, f32 o) : f32 { self > o ? self : o }
     fn clampTo(self, f32 lo, f32 hi) : f32 { self < lo ? lo : (self > hi ? hi : self) }
@@ -182,6 +184,8 @@ impl f64 {
         copySign64(r, self)
     }
     fn pow(self, f64 e) : f64 { cpow(self, e) }
+    // fma is self * y + z rounded once, the same bits on every target
+    fn fma(self, f64 y, f64 z) : f64 { fma64(self, y, z) }
     fn min(self, f64 o) : f64 { self < o ? self : o }
     fn max(self, f64 o) : f64 { self > o ? self : o }
     fn clampTo(self, f64 lo, f64 hi) : f64 { self < lo ? lo : (self > hi ? hi : self) }
@@ -203,11 +207,181 @@ fn max<T: Ord>(T a, T b) : T { a > b ? a : b }
 fn clamp<T: Ord>(T x, T lo, T hi) : T { x < lo ? lo : (x > hi ? hi : x) }
 fn abs<T: Num>(T x) : T { x.abs() }
 fn sqrt<T: Float>(T x) : T { x.sqrt() }
+// fma is a * b + c rounded once (fused multiply-add), bit for bit the same
+// on every target; a plain a * b + c is never fused
+fn fma<T: Float>(T a, T b, T c) : T { a.fma(b, c) }
 fn lerp<T>(T a, T b, f32 t) : T { a + (b - a) * t }
 fn swap<T>(ref T a, ref T b) {
     let t = mem.take(a);
     a = mem.take(b);
     b = t;
+}
+
+// ---------------------------------------------------------------- fused multiply-add
+
+// fma64 is x*y+z rounded once, bit for bit what an FMA instruction gives,
+// computed with 128-bit integer arithmetic (Go's math.FMA): the same bits
+// on every target, the web included, which has no fused instruction.
+fn fma64(f64 x, f64 y, f64 z) : f64 {
+    let bx = core.bitcast<u64>(x);
+    let by = core.bitcast<u64>(y);
+    let bz = core.bitcast<u64>(z);
+    let u64 inf = 0x7FF0000000000000;
+    // a zero, infinity or NaN among them: at most one rounding happens
+    if x == 0.0 || y == 0.0 || (bx & inf) == inf || (by & inf) == inf { return x * y + z; }
+    // z zero and the product not: the product rounded once, keeping its
+    // sign when it underflows to zero (x * y + 0.0 would make that +0.0)
+    if z == 0.0 { return x * y; }
+    // x and y finite and z infinite: z
+    if (bz & inf) == inf { return z; }
+    let (xs, xe, xm) = fmaSplit(bx);
+    let (ys, ye, ym) = fmaSplit(by);
+    var (zs, ze, zm1) = fmaSplit(bz);
+    // the product as sign, exponent and a two-word significand, its top bit
+    // at bit 62 or 61 of the high word
+    var pe = xe + ye - 1023 + 1;
+    var (pm1, pm2) = fmaMul64(xm << 10, ym << 11);
+    zm1 = zm1 << 10;
+    var u64 zm2 = 0;
+    var ps = xs ^ ys;
+    // normalize to bit 62
+    if (pm1 >> 62) & 1 == 0 {
+        let (a, b) = fmaShl(pm1, pm2, 1);
+        pm1 = a;
+        pm2 = b;
+        pe -= 1;
+    }
+    // so that |p| >= |z|
+    if pe < ze || (pe == ze && pm1 < zm1) {
+        let (ts, te, t1, t2) = (ps, pe, pm1, pm2);
+        ps = zs;
+        pe = ze;
+        pm1 = zm1;
+        pm2 = zm2;
+        zs = ts;
+        ze = te;
+        zm1 = t1;
+        zm2 = t2;
+    }
+    // p == -z: +0, as neither is zero
+    if ps != zs && pe == ze && pm1 == zm1 && pm2 == zm2 { return 0.0; }
+    let (a1, a2) = fmaShrCompress(zm1, zm2, pe - ze);
+    zm1 = a1;
+    zm2 = a2;
+    var u64 m = 0;
+    if ps == zs {
+        let lo = pm2 + zm2;
+        let u64 c = lo < pm2 ? 1 : 0;
+        pm1 = pm1 + zm1 + c;
+        pm2 = lo;
+        let top = int(pm1 >> 63);
+        pe -= 1 - top;
+        let (r1, r2) = fmaShrCompress(pm1, pm2, 64 + top);
+        pm1 = r1;
+        m = r2;
+    } else {
+        let u64 c = pm2 < zm2 ? 1 : 0;
+        pm2 = pm2 - zm2;
+        pm1 = pm1 - zm1 - c;
+        var nz = pm1.leadingZeros();
+        if nz == 64 { nz += pm2.leadingZeros(); }
+        pe -= nz;
+        let (r1, r2) = fmaShl(pm1, pm2, nz - 1);
+        m = r1 | fmaNonzero(r2);
+    }
+    // round, ties to even
+    if pe > 1022 + 1023 || (pe == 1022 + 1023 && (m + 512) >> 63 == 1) {
+        return core.bitcast<f64>((ps << 63) | inf);
+    }
+    if pe < 0 {
+        let n = -pe;
+        m = n >= 64 ? fmaNonzero(m) : (m >> n) | fmaNonzero(m & ((u64(1) << n) - 1));
+        pe = 0;
+    }
+    let tie = ((m & 1023) ^ 512) == 0;
+    m = (m + 512) >> 10;
+    if tie { m = m & ~u64(1); }
+    if m == 0 { pe = 0; }
+    core.bitcast<f64>((ps << 63) + (u64(pe) << 52) + m)
+}
+
+// fma32 is x*y+z rounded once to f32. The product is exact in f64 and the
+// sum is rounded to odd there (its last bit set when it was inexact), so
+// rounding that to f32 rounds once: f64's 53 bits are more than twice f32's
+// 24 plus two.
+fn fma32(f32 x, f32 y, f32 z) : f32 {
+    let p = f64(x) * f64(y);
+    let c = f64(z);
+    let s = p + c;
+    let bs = core.bitcast<u64>(s);
+    if (bs & 0x7FF0000000000000) == 0x7FF0000000000000 || s == 0.0 { return f32(s); }
+    // the sum's rounding error, exactly (TwoSum)
+    let bv = s - p;
+    let err = (p - (s - bv)) + (c - bv);
+    if err != 0.0 && bs & 1 == 0 {
+        // to odd: one step away from zero when the error points that way
+        let away = (err > 0.0) == (s > 0.0);
+        return f32(core.bitcast<f64>(away ? bs + 1 : bs - 1));
+    }
+    f32(s)
+}
+
+fn fmaSplit(u64 b) : (u64, int, u64) {
+    let sign = b >> 63;
+    var exp = int((b >> 52) & 0x7FF);
+    var mant = b & 0xFFFFFFFFFFFFF;
+    if exp == 0 {
+        // subnormal: normalize
+        let shift = mant.leadingZeros() - 11;
+        mant = mant << shift;
+        exp = 1 - shift;
+    } else {
+        mant = mant | 0x10000000000000;
+    }
+    (sign, exp, mant)
+}
+
+// fmaMul64 is the 128-bit product of x and y as (high, low).
+fn fmaMul64(u64 x, u64 y) : (u64, u64) {
+    let u64 mask = 0xFFFFFFFF;
+    let x0 = x & mask;
+    let x1 = x >> 32;
+    let y0 = y & mask;
+    let y1 = y >> 32;
+    let w0 = x0 * y0;
+    let t = x1 * y0 + (w0 >> 32);
+    var w1 = t & mask;
+    let w2 = t >> 32;
+    w1 += x0 * y1;
+    (x1 * y1 + w2 + (w1 >> 32), x * y)
+}
+
+fn fmaNonzero(u64 x) : u64 { x != 0 ? 1 : 0 }
+
+// fmaShl and fmaShr shift the two-word value u1:u2 by n bits (0 to 127).
+fn fmaShl(u64 u1, u64 u2, int n) : (u64, u64) {
+    if n == 0 { return (u1, u2); }
+    if n < 64 { return ((u1 << n) | (u2 >> (64 - n)), u2 << n); }
+    if n < 128 { return (u2 << (n - 64), 0); }
+    (0, 0)
+}
+
+fn fmaShr(u64 u1, u64 u2, int n) : (u64, u64) {
+    if n == 0 { return (u1, u2); }
+    if n < 64 { return (u1 >> n, (u2 >> n) | (u1 << (64 - n))); }
+    if n < 128 { return (0, u1 >> (n - 64)); }
+    (0, 0)
+}
+
+// fmaShrCompress is u1:u2 shifted right by n with the bits shifted out
+// folded into the lowest bit (sticky).
+fn fmaShrCompress(u64 u1, u64 u2, int n) : (u64, u64) {
+    if n == 0 { return (u1, u2); }
+    if n == 64 { return (0, u1 | fmaNonzero(u2)); }
+    if n >= 128 { return (0, fmaNonzero(u1 | u2)); }
+    let (r1, r2) = fmaShr(u1, u2, n);
+    if n < 64 { return (r1, r2 | fmaNonzero(u2 & ((u64(1) << n) - 1))); }
+    (r1, r2 | fmaNonzero((u1 & ((u64(1) << (n - 64)) - 1)) | u2))
 }
 
 // ---------------------------------------------------------------- Angle
