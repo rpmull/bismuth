@@ -462,6 +462,12 @@ canvas, print, printErr, onExit }` before `<script src="NAME.js">`;
 `Bismuth.ready` is a promise for the exit status. Sections of the runtime
 a program doesn't use (std.window, std.gfx) are left out of its `.js`.
 
+C compiled with `clang --target=wasm32 -c` links in as on the desktop
+(`@link(static: "libgfx.a")`, `--link-static gfx.o`), and JavaScript for
+an `extern c fn` by `@link(js: "gfx.js")` or `--link-js gfx.js`, a file
+that sets `env.NAME = function (...) { ... }` (docs/c-interop.md, "The
+web").
+
 Pointers are 32 bits and the program's memory grows to 4 GiB. Tasks
 (`spawn`, `await`, channels, sleeps) run on one thread, as fibers on
 JavaScript Promise Integration (Chrome 137 or later, Node 24 or later;

@@ -76,7 +76,9 @@ it imports the rest.
 
 On the web (`--target web`, docs/tooling.md "The web target") pointers are
 32 bits, tasks run on one thread (JSPI fibers), and threads, processes,
-sockets and `dl` are not there; std.window is the page's canvas and
+sockets and `dl` are not there (C from `clang --target=wasm32 -c` links by
+`@link(static: "lib.a")`/`--link-static`, JavaScript by `@link(js: "f.js")`/
+`--link-js`, a file setting `env.NAME = function`); std.window is the page's canvas and
 std.gfx is WebGPU (`Backend.WebGPU`), running each stage's WGSL. A stage
 using subgroups, f16, cooperative matrices or storage images can't run
 there: its pipeline fails naming why.

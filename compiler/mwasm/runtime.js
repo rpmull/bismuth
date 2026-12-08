@@ -1749,6 +1749,8 @@ function run(module) {
   brk = Math.ceil((exports.__heap_base.value >>> 0) / OSPAGE) * OSPAGE;
   errnoCell = cMalloc(4);
   buildEnviron();
+  // linked C objects' constructors (#797)
+  if (exports.__wasm_call_ctors) exports.__wasm_call_ctors();
   var args = [B.programName || BI_WASM.replace(/\.wasm$/, '')].concat(B.arguments || (isNode ? process.argv.slice(2) : []));
   var argv = argvOf(args);
   function failed(e) {

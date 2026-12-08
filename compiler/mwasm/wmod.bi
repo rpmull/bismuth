@@ -17,6 +17,7 @@ import mwasm.wbin as wb;
 import mwasm.wfunc as wf;
 import mwasm.wptr;
 import mwasm.wloop;
+import mwasm.wobj;
 
 const DATA_BASE = 1024;
 const PAGE = 65536;
@@ -48,7 +49,7 @@ fn alignUp(int x, int a) : int { (x + a - 1) / a * a }
 
 fn isImport(view ir.Func f) : bool { f.linkage == ir.LINK_IMPORT || f.blocks.len() == 0 }
 
-fn compileModule(ref ir.Module m, view Options o) : Output {
+fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Output {
     var out = Output { wasm: List<u8>(), imports: List<Import>(), exports: List<str>() };
     // no SIMD lowering yet: vectors become scalars
     scalarize.scalarizeModule(ref m);
@@ -70,18 +71,78 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
             ref definedFuncs.push(i);
         }
     }
+    // C objects (#797): what they define replaces the module's imports of
+    // it; what nothing defines they import from the runtime's env too
+    var objs = List<wobj.Obj>();
+    var defs = wobj.newDefs();
+    var byObj = List<int>();          // the module's imports the objects define
+    var objImpName = List<str>();     // the objects' imports from env
+    var objImpType = List<(int, int)>();
+    var shims = List<str>();
+    if objFiles.len() > 0 {
+        let le = wobj.loadFiles(objFiles, ref objs);
+        if le != "" {
+            out.err = "wasm32: {le}";
+            return out;
+        }
+        var needed = List<str>();
+        for i in importFuncs { ref needed.push(m.funcs[i].name); }
+        var moduleDefs = util.StrMap.new();
+        for i in definedFuncs { ref moduleDefs.put(m.funcs[i].name, 1); }
+        for g in m.globals {
+            if g.linkage == ir.LINK_IMPORT { ref needed.push(g.name); } else { ref moduleDefs.put(g.name, 1); }
+        }
+        let se = wobj.select(ref objs, needed, moduleDefs, ref defs);
+        if se != "" {
+            out.err = "wasm32: {se}";
+            return out;
+        }
+        var keep = List<int>();
+        for i in importFuncs {
+            if defs.fnObj.get(m.funcs[i].name) >= 0 { ref byObj.push(i); } else { ref keep.push(i); }
+        }
+        importFuncs = keep;
+        var seenImp = util.StrMap.new();
+        for i in importFuncs { ref seenImp.put(m.funcs[i].name, 1); }
+        for oi, ob in objs {
+            if !ob.linked { continue; }
+            for sy in 0..ob.sKind.len() {
+                if ob.sKind[sy] != wobj.SYM_FUNCTION || ob.defined(sy) { continue; }
+                let nm = ob.sName[sy];
+                if defs.fnObj.get(nm) >= 0 || moduleDefs.has(nm) || seenImp.has(nm) { continue; }
+                ref seenImp.put(nm, 1);
+                if wobj.libcShims().contains(nm) {
+                    ref shims.push(nm);
+                } else {
+                    ref objImpName.push(nm);
+                    ref objImpType.push((oi, ob.fImpType[ob.sIndex[sy]]));
+                }
+            }
+        }
+    }
+    var fnNames = List<str>();
     var idx = 0;
     for i in importFuncs {
         let f = m.funcs[i];
         ref md.funcIdx.put(f.name, idx);
         ref md.funcVariadic.push(f.sig.variadic);
         ref md.funcFixed.push(f.sig.params.len());
+        ref fnNames.push(f.name);
         idx += 1;
     }
+    for n in objImpName {
+        ref md.funcIdx.put(n, idx);
+        ref md.funcVariadic.push(false);
+        ref md.funcFixed.push(0);
+        ref fnNames.push(n);
+        idx += 1;
+    }
+    let nImports = idx;
     for i in definedFuncs {
         ref md.funcIdx.put(m.funcs[i].name, idx);
         ref md.funcVariadic.push(false);
         ref md.funcFixed.push(m.funcs[i].params.len());
+        ref fnNames.push(m.funcs[i].name);
         idx += 1;
     }
     // helpers
@@ -93,28 +154,71 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
     md.hRound64 = idx + 5;
     md.hRound32 = idx + 6;
     let nHelpers = 7;
-
-    // table: functions whose address is taken (slot 0 is null)
-    var tableFuncs = List<str>();
-    ref tableFuncs.push("");
-    for f in m.funcs {
-        if isImport(f) { continue; }
-        for b in f.blocks {
-            for v in f.bValues[b] {
-                if f.vOp[v] == ir.OP_FUNCADDR && !md.tableIdx.has(f.vSym[v]) {
-                    ref md.tableIdx.put(f.vSym[v], tableFuncs.len());
-                    ref tableFuncs.push(f.vSym[v]);
-                }
+    for n in ["__bi_memcmp", "__bi_strlen", "__bi_umulh", "__bi_bswap32", "__bi_bswap64", "__bi_round", "__bi_roundf"] { ref fnNames.push(n); }
+    idx += nHelpers;
+    // the C library functions objects call that bic writes, the objects'
+    // functions, and the function that runs their constructors
+    for n in shims {
+        ref md.funcIdx.put(n, idx);
+        ref fnNames.push(n);
+        idx += 1;
+    }
+    var lay = wobj.newLayout(objs.len());
+    var objFnTypes = List<int>();
+    for oi, ob in objs {
+        var tm = List<int>();
+        if ob.linked {
+            for ti in 0..ob.tParams.len() { ref tm.push(ref md.typeOf(ob.tParams[ti], ob.tResults[ti])); }
+            lay.fnBase[oi] = idx;
+            for k, ft in ob.fType {
+                ref objFnTypes.push(tm[ft]);
+                ref fnNames.push(objFnName(ob, k));
+                idx += 1;
+            }
+        }
+        ref lay.typeMap.push(tm);
+    }
+    for oi, ob in objs {
+        if !ob.linked { continue; }
+        for sy in 0..ob.sKind.len() {
+            if ob.sKind[sy] == wobj.SYM_FUNCTION && ob.defined(sy) {
+                let key = wobj.funcKey(objs, oi, sy);
+                if !md.funcIdx.has(key) { ref md.funcIdx.put(key, wobj.funcOf(objs, defs, lay, md.funcIdx, oi, sy)); }
             }
         }
     }
-    for g in m.globals {
-        for s in g.relSym {
-            if m.funcIndex(s) >= 0 && !md.tableIdx.has(s) {
-                ref md.tableIdx.put(s, tableFuncs.len());
-                ref tableFuncs.push(s);
-            }
+    // the module's imports the objects define: checked against their types
+    for i in byObj {
+        let f = m.funcs[i];
+        let fx = md.funcIdx.get(f.name);
+        let want = ref md.sigType(f.sig);
+        let d = defs.fnObj.get(f.name);
+        let ds = defs.fnSym.get(f.name);
+        let have = lay.typeMap[d][objs[d].fType[objs[d].sIndex[ds] - objs[d].nFuncImports()]];
+        if want != have {
+            out.err = "wasm32: extern c fn {f.name}: the Bismuth declaration's parameters or result differ from {objs[d].file}'s (on wasm32 a C int, long and size_t are i32, a pointer is a *T, long long is i64)";
+            return out;
         }
+        while md.funcVariadic.len() <= fx {
+            ref md.funcVariadic.push(false);
+            ref md.funcFixed.push(0);
+        }
+        md.funcVariadic[fx] = f.sig.variadic;
+        md.funcFixed[fx] = f.sig.params.len();
+    }
+    var ctors = List<int>();
+    var ctorPrio = List<int>();
+    for oi, ob in objs {
+        if !ob.linked { continue; }
+        for k, sy in ob.initSym {
+            ref ctors.push(wobj.funcOf(objs, defs, lay, md.funcIdx, oi, sy));
+            ref ctorPrio.push(ob.initPrio[k]);
+        }
+    }
+    let ctorIdx = if ctors.len() > 0 { idx } else { -1 };
+    if ctorIdx >= 0 {
+        ref fnNames.push("__wasm_call_ctors");
+        idx += 1;
     }
 
     // data layout
@@ -128,6 +232,28 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
         if sz < g.data.len() { sz = g.data.len(); }
         if sz < 1 { sz = 1; }
         addr += sz;
+    }
+    for oi, ob in objs {
+        var sa = List<int>();
+        if ob.linked {
+            for k in 0..ob.segStart.len() {
+                if ob.segName[k].startsWith(".tdata") || ob.segName[k].startsWith(".tbss") {
+                    out.err = "wasm32: {ob.file}: thread-local variables ({ob.segName[k]}) are not supported";
+                    return out;
+                }
+                addr = alignUp(addr, 1 << ob.segAlign[k]);
+                ref sa.push(addr);
+                addr += ob.segLen[k];
+            }
+        }
+        ref lay.segAddr.push(sa);
+    }
+    // the objects' globals follow __stack_pointer and __heap_base
+    var objGlobals = 0;
+    for oi, ob in objs {
+        if !ob.linked { continue; }
+        lay.gBase[oi] = 2 + objGlobals;
+        objGlobals += ob.gType.len();
     }
     let dataEnd = alignUp(addr, 16);
     let stackTop = alignUp(dataEnd + o.stackSize, 16);
@@ -154,6 +280,14 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
         if f.sig.ret != ir.VOID { ref imp.results.push(wf.wt(f.sig.ret)); }
         ref out.imports.push(imp);
     }
+    for k, n in objImpName {
+        let (oi, ti) = objImpType[k];
+        ref importTypes.push(lay.typeMap[oi][ti]);
+        var imp = Import { name: n, params: List<int>(), results: List<int>(), variadic: false };
+        for p in objs[oi].tParams[ti] { ref imp.params.push(p); }
+        for r in objs[oi].tResults[ti] { ref imp.results.push(r); }
+        ref out.imports.push(imp);
+    }
     var funcTypes = List<int>();
     for i in definedFuncs { ref funcTypes.push(ref md.sigType(m.funcs[i].sig)); }
     let tI64I64 = ref md.typeOf([wb.T_I64, wb.T_I64], [wb.T_I64]);
@@ -167,9 +301,33 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
         ref md.typeOf([wb.T_F32], [wb.T_F32]),
     ];
 
+    // table: functions whose address is taken (slot 0 is null); the objects'
+    // function addresses extend it
+    var tableFuncs = List<str>();
+    ref tableFuncs.push("");
+    for f in m.funcs {
+        if isImport(f) { continue; }
+        for b in f.blocks {
+            for v in f.bValues[b] {
+                if f.vOp[v] == ir.OP_FUNCADDR && !md.tableIdx.has(f.vSym[v]) {
+                    ref md.tableIdx.put(f.vSym[v], tableFuncs.len());
+                    ref tableFuncs.push(f.vSym[v]);
+                }
+            }
+        }
+    }
+    for g in m.globals {
+        for s in g.relSym {
+            if m.funcIndex(s) >= 0 && !md.tableIdx.has(s) {
+                ref md.tableIdx.put(s, tableFuncs.len());
+                ref tableFuncs.push(s);
+            }
+        }
+    }
+
     // code (compiling may intern more types, for call_indirect)
     var code = wb.Buf.new();
-    ref code.u32(definedFuncs.len() + nHelpers);
+    ref code.u32(definedFuncs.len() + nHelpers + shims.len() + objFnTypes.len() + (if ctorIdx >= 0 { 1 } else { 0 }));
     for i in definedFuncs {
         wptr.widen(ref m.funcs[i]);
         let r = wf.compileFunc(m.funcs[i], ref md);
@@ -178,6 +336,42 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
         ref code.append(r.body);
     }
     for h in helperBodies() {
+        ref code.u32(h.len());
+        ref code.append(h);
+    }
+    if objs.len() > 0 {
+        let re = wobj.relocate(ref objs, defs, lay, md.funcIdx, md.globalAddr, ref tableFuncs, ref md.tableIdx);
+        if re != "" { ref md.errors.push(re); }
+    }
+    for n in shims {
+        let h = shimBody(n, md.hMemcmp, md.hStrlen);
+        ref code.u32(h.len());
+        ref code.append(h);
+    }
+    for ob in objs {
+        if !ob.linked { continue; }
+        for k in 0..ob.fType.len() {
+            let n = ob.bodyEnd[k] - ob.bodyStart[k];
+            ref code.u32(n);
+            var j = ob.bodyStart[k];
+            while j < ob.bodyEnd[k] {
+                ref code.byte(int(ob.code[j]));
+                j += 1;
+            }
+        }
+    }
+    if ctorIdx >= 0 {
+        var h = wb.Buf.new();
+        ref h.u32(0);
+        // by priority, then in link order
+        var order = List<int>();
+        for k in 0..ctors.len() { ref order.push(k); }
+        order = order.sortBy((a, b) => ctorPrio[a] * 65536 + a < ctorPrio[b] * 65536 + b);
+        for k in order {
+            op(ref h, wb.OP_CALL);
+            ref h.u32(ctors[k]);
+        }
+        op(ref h, wb.OP_END);
         ref code.u32(h.len());
         ref code.append(h);
     }
@@ -205,19 +399,28 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
     ref w.section(wb.SEC_TYPE, sec);
 
     sec = wb.Buf.new();
-    ref sec.u32(importFuncs.len());
+    ref sec.u32(importFuncs.len() + objImpName.len());
     for k, i in importFuncs {
         ref sec.name("env");
         ref sec.name(m.funcs[i].name);
         ref sec.byte(0);
         ref sec.u32(importTypes[k]);
     }
+    for k, n in objImpName {
+        ref sec.name("env");
+        ref sec.name(n);
+        ref sec.byte(0);
+        ref sec.u32(importTypes[importFuncs.len() + k]);
+    }
     ref w.section(wb.SEC_IMPORT, sec);
 
     sec = wb.Buf.new();
-    ref sec.u32(funcTypes.len() + nHelpers);
+    ref sec.u32(funcTypes.len() + nHelpers + shims.len() + objFnTypes.len() + (if ctorIdx >= 0 { 1 } else { 0 }));
     for t in funcTypes { ref sec.u32(t); }
     for t in helperTypes { ref sec.u32(t); }
+    for n in shims { ref sec.u32(ref md.typeOf(shimParams(n), [wb.T_I32])); }
+    for t in objFnTypes { ref sec.u32(t); }
+    if ctorIdx >= 0 { ref sec.u32(ref md.typeOf(List<int>(), List<int>())); }
     ref w.section(wb.SEC_FUNCTION, sec);
 
     sec = wb.Buf.new();
@@ -234,7 +437,7 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
     ref w.section(wb.SEC_MEMORY, sec);
 
     sec = wb.Buf.new();
-    ref sec.u32(2);
+    ref sec.u32(2 + objGlobals);
     ref sec.byte(wb.T_I32);
     ref sec.byte(1);
     ref sec.byte(wb.OP_I32_CONST);
@@ -245,6 +448,14 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
     ref sec.byte(wb.OP_I32_CONST);
     ref sec.s64(heapBase);
     ref sec.byte(wb.OP_END);
+    for ob in objs {
+        if !ob.linked { continue; }
+        for k, t in ob.gType {
+            ref sec.byte(t);
+            ref sec.byte(if ob.gMut[k] { 1 } else { 0 });
+            ref sec.bytes(ob.gInit[k]);
+        }
+    }
     ref w.section(wb.SEC_GLOBAL, sec);
 
     // exports: memory, table, the globals, main and every export function
@@ -277,6 +488,12 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
             nexp += 1;
         }
     }
+    if ctorIdx >= 0 {
+        ref exps.name("__wasm_call_ctors");
+        ref exps.byte(0);
+        ref exps.u32(ctorIdx);
+        nexp += 1;
+    }
     ref sec.u32(nexp);
     ref sec.append(exps);
     ref w.section(wb.SEC_EXPORT, sec);
@@ -308,14 +525,29 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
     for gi, g in m.globals {
         if g.data.len() > 0 || g.relOff.len() > 0 { ref segs.push(gi); }
     }
+    var nObjSegs = 0;
+    for ob in objs {
+        if ob.linked { nObjSegs += ob.segStart.len(); }
+    }
     sec = wb.Buf.new();
-    ref sec.u32(segs.len());
+    ref sec.u32(segs.len() + nObjSegs);
     ref w.section(wb.SEC_DATACOUNT, sec);
 
     ref w.section(wb.SEC_CODE, code);
 
     sec = wb.Buf.new();
-    ref sec.u32(segs.len());
+    ref sec.u32(segs.len() + nObjSegs);
+    for oi, ob in objs {
+        if !ob.linked { continue; }
+        for k in 0..ob.segStart.len() {
+            ref sec.u32(0);
+            ref sec.byte(wb.OP_I32_CONST);
+            ref sec.s64(lay.segAddr[oi][k]);
+            ref sec.byte(wb.OP_END);
+            ref sec.u32(ob.segLen[k]);
+            ref sec.bytes(wobj.sliceOf(ob.data, ob.segStart[k], ob.segStart[k] + ob.segLen[k]));
+        }
+    }
     for gi in segs {
         let g = m.globals[gi];
         var bytes = List<u8>();
@@ -349,23 +581,10 @@ fn compileModule(ref ir.Module m, view Options o) : Output {
     if o.names {
         // the name section's function names
         var sub = wb.Buf.new();
-        let total = importFuncs.len() + definedFuncs.len() + nHelpers;
-        ref sub.u32(total);
-        var k = 0;
-        for i in importFuncs {
-            ref sub.u32(k);
-            ref sub.name(m.funcs[i].name);
-            k += 1;
-        }
-        for i in definedFuncs {
-            ref sub.u32(k);
-            ref sub.name(m.funcs[i].name);
-            k += 1;
-        }
-        for n in ["__bi_memcmp", "__bi_strlen", "__bi_umulh", "__bi_bswap32", "__bi_bswap64", "__bi_round", "__bi_roundf"] {
+        ref sub.u32(fnNames.len());
+        for k, n in fnNames {
             ref sub.u32(k);
             ref sub.name(n);
-            k += 1;
         }
         var ns = wb.Buf.new();
         ref ns.name("name");
@@ -393,6 +612,60 @@ fn locals(ref wb.Buf b, view List<(int, int)> runs) {
         ref b.u32(r.0);
         ref b.byte(r.1);
     }
+}
+
+// objFnName is the name of an object's k-th defined function: its
+// symbol's, or the object's file and k.
+fn objFnName(view wobj.Obj ob, int k) : str {
+    let fi = k + ob.nFuncImports();
+    for sy in 0..ob.sKind.len() {
+        if ob.sKind[sy] == wobj.SYM_FUNCTION && ob.defined(sy) && ob.sIndex[sy] == fi { return ob.sName[sy]; }
+    }
+    "{ob.file}#{k}"
+}
+
+fn shimParams(view str n) : List<int> {
+    if n == "strlen" { return [wb.T_I32]; }
+    [wb.T_I32, wb.T_I32, wb.T_I32]
+}
+
+// shimBody is a C library function an object calls: memcpy and memmove
+// are memory.copy, memset memory.fill, memcmp and strlen bic's helpers.
+fn shimBody(view str n, int hMemcmp, int hStrlen) : wb.Buf {
+    var b = wb.Buf.new();
+    locals(ref b, List<(int, int)>());
+    if n == "memcpy" || n == "memmove" {
+        lget(ref b, 0);
+        lget(ref b, 1);
+        lget(ref b, 2);
+        ref b.byte(0xFC);
+        ref b.u32(10);
+        ref b.byte(0);
+        ref b.byte(0);
+        lget(ref b, 0);
+    } else if n == "memset" {
+        lget(ref b, 0);
+        lget(ref b, 1);
+        lget(ref b, 2);
+        ref b.byte(0xFC);
+        ref b.u32(11);
+        ref b.byte(0);
+        lget(ref b, 0);
+    } else if n == "memcmp" {
+        lget(ref b, 0);
+        lget(ref b, 1);
+        lget(ref b, 2);
+        op(ref b, wb.OP_I64_EXTEND_I32_U);
+        op(ref b, wb.OP_CALL);
+        ref b.u32(hMemcmp);
+    } else {
+        lget(ref b, 0);
+        op(ref b, wb.OP_CALL);
+        ref b.u32(hStrlen);
+        op(ref b, wb.OP_I32_WRAP_I64);
+    }
+    op(ref b, wb.OP_END);
+    b
 }
 
 fn helperBodies() : List<wb.Buf> {

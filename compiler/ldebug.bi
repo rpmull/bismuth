@@ -214,7 +214,8 @@ fn cNameOf(ref lower.Lower L, int fd) : str { attrArg(L, fd, "cname") }
 // libOf is an extern function's library: @link("name"), or for
 // @link(static: "...") "static:" and either a bundled library's name
 // (@link(static: "sqlite3"), built by cbuild) or the archive or object
-// file, relative to the directory of the file declaring it.
+// file, relative to the directory of the file declaring it; for
+// @link(js: "file.js") (web builds) "js:" and the file, relative the same way.
 fn libOf(ref lower.Lower L, int fd) : str {
     var i = 0;
     while i < L.c.tr.count2(fd) {
@@ -224,20 +225,21 @@ fn libOf(ref lower.Lower L, int fd) : str {
             if L.c.tr.kind[x] == ast.N_STR { return L.c.tr.s[x]; }
             if L.c.tr.kind[x] == ast.N_FIELDINIT {
                 let v = L.c.tr.a[x];
-                if L.c.tr.s[x] != "static" || v < 0 || L.c.tr.kind[v] != ast.N_STR || L.c.tr.s[v] == "" {
-                    ref L.c.errf(a, "@link takes a library name, @link(\"gfx\"), or a static library, @link(static: \"libgfx.a\")");
+                let key = L.c.tr.s[x];
+                if (key != "static" && key != "js") || v < 0 || L.c.tr.kind[v] != ast.N_STR || L.c.tr.s[v] == "" {
+                    ref L.c.errf(a, "@link takes a library name, @link(\"gfx\"), a static library, @link(static: \"libgfx.a\"), or a JavaScript file for the web, @link(js: \"gfx.js\")");
                     return "";
                 }
                 let s = L.c.tr.s[v];
-                if !s.contains("/") && !s.contains("\\") && !s.contains(".") { return "static:{s}"; }
-                if s.startsWith("/") || (s.len() > 2 && s.byteAt(1) == u8(58)) { return "static:{s}"; }
+                if key == "static" && !s.contains("/") && !s.contains("\\") && !s.contains(".") { return "static:{s}"; }
+                if s.startsWith("/") || (s.len() > 2 && s.byteAt(1) == u8(58)) { return "{key}:{s}"; }
                 // relative to the declaring file
                 let f = L.c.fileOf(fd);
                 var dir = ".";
                 var k = f.len() - 1;
                 while k >= 0 && f.byteAt(k) != u8(47) && f.byteAt(k) != u8(92) { k -= 1; }
                 if k > 0 { dir = f.sub(0, k); } else if k == 0 { dir = "/"; }
-                return "static:{dir}/{s}";
+                return "{key}:{dir}/{s}";
             }
         }
         i += 1;

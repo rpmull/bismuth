@@ -88,7 +88,10 @@ flags (before or after the file; for run, what follows the file is the program's
   --no-lint    silence naming-convention warnings
   --gui        Windows: a GUI program, started without a console window
   --link-static file   link a C object (.o) or archive (.a) into the program,
-               for its extern c fns (Linux; repeatable; docs/c-interop.md)
+               for its extern c fns (repeatable; docs/c-interop.md; for
+               --target web, clang --target=wasm32 -c objects)
+  --link-js file   --target web: JavaScript the runtime takes in, which
+               sets env.NAME to a function for an extern c fn (repeatable)
   --library    build: a shared library (libNAME.so on Linux, NAME.dll on
                Windows) whose export c fns are its symbols, for a program
                to load (std.interop.dl); no main needed
@@ -298,7 +301,7 @@ fn libName(view str file, view str target) : str {
 
 // runWeb is bic run --target web: the program built to a temporary
 // folder and run by node (Node.js 22 or later; $BIC_NODE names another).
-fn runWeb(ref ir.Module m, view str file, view str out, view List<str> progArgs) : int {
+fn runWeb(ref ir.Module m, view str file, view str out, view List<str> progArgs, view drvlib.Statics st, view List<str> jsFlags) : int {
     var tmpDir = "";
     var js = out;
     if js == "" {
@@ -308,7 +311,10 @@ fn runWeb(ref ir.Module m, view str file, view str out, view List<str> progArgs)
     } else if !js.endsWith(".js") && !js.endsWith(".mjs") {
         js = "{js}.js";
     }
-    let werr = web.write(ref m, web.pathsFor(js), exeName(file, "linux"));
+    var objs = List<str>();
+    var jsl = List<str>();
+    var werr = drvlib.webInputs(m, st, jsFlags, ref objs, ref jsl);
+    if werr == "" { werr = web.write(ref m, web.pathsFor(js), exeName(file, "linux"), objs, jsl); }
     if werr != "" {
         ew("codegen: {werr}\n");
         removeRunDir(tmpDir);
@@ -508,7 +514,7 @@ fn main() {
             scalarize.scalarizeWide(ref m);
             os.exit(interp.runInterp(m, runArgv(file, progArgs)));
         }
-        if target == "web" { os.exit(runWeb(ref m, file, fl.out, progArgs)); }
+        if target == "web" { os.exit(runWeb(ref m, file, fl.out, progArgs, drvlib.Statics { files: fl.linkStatic, srcDir: dirName(file) }, fl.linkJs)); }
         var exe = fl.out;
         var tmpDir = "";
         if exe == "" {
@@ -590,7 +596,10 @@ fn main() {
     if cmd == "build" && target == "web" {
         if fl.library { die("--target web builds a program (the module exports its export fns too): drop --library"); }
         let out = if fl.out == "" { "{exeName(file, "linux")}.html" } else { fl.out };
-        let werr = web.write(ref m, web.pathsFor(out), exeName(file, "linux"));
+        var objs = List<str>();
+        var jsl = List<str>();
+        var werr = drvlib.webInputs(m, drvlib.Statics { files: fl.linkStatic, srcDir: dirName(file) }, fl.linkJs, ref objs, ref jsl);
+        if werr == "" { werr = web.write(ref m, web.pathsFor(out), exeName(file, "linux"), objs, jsl); }
         if werr != "" {
             ew("codegen: {werr}\n");
             os.exit(1);

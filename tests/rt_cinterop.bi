@@ -297,6 +297,55 @@ fn testStaticWindowsUndefinedCxx(ref rt.Ctx c, ref rt.T t) {
     }
 }
 
+// C built with clang --target=wasm32 -c, linked into a web build (#797):
+// an archive by @link(static: ...), an object by --link-static and
+// JavaScript by @link(js: ...) and --link-js, run under node.
+fn testStaticWeb(ref rt.Ctx c, ref rt.T t) {
+    if c.interp {
+        ref t.skip("needs native code");
+        return;
+    }
+    let clang0 = rt.lookPath("clang");
+    let ar0 = rt.lookPath("llvm-ar");
+    if clang0 == null || ar0 == null {
+        ref t.skip("needs clang and llvm-ar for wasm32 objects");
+        return;
+    }
+    let node = os.env("BIC_NODE") ?? "node";
+    if rt.lookPath(node) == null {
+        ref t.skip("needs node (or $BIC_NODE)");
+        return;
+    }
+    let clang = clang0;
+    let ar = ar0;
+    let dir = rt.tempDir(ref c);
+    for n in ["web1", "web2"] {
+        let r = rt.combined(rt.cmd([clang, "--target=wasm32", "-O2", "-c", "-o", "{dir}/{n}.o", "{c.tests}/static/{n}.c"]));
+        if !r.ok() {
+            ref t.skip("clang cannot build wasm32 objects: {r.out}");
+            return;
+        }
+    }
+    let a = rt.combined(rt.cmd([ar, "rcs", "{dir}/libweb.a", "{dir}/web1.o"]));
+    if !a.ok() {
+        ref t.fatal("llvm-ar: {a.status()}\n{a.out}");
+        return;
+    }
+    for n in ["web.bi", "web.js"] {
+        let src = rt.readText("{c.tests}/static/{n}");
+        if src == null || !rt.writeText(ref t, "{dir}/{n}", src) { return; }
+    }
+    var cm = rt.cmd([c.bic, "run", "--no-lint", "--target", "web", "--link-static", "web2.o", "--link-js", "web.js", "web.bi"]);
+    cm.dir = dir;
+    let r = rt.combined(cm);
+    if !r.ok() {
+        ref t.fatal("{r.status()}\n{r.out}");
+        return;
+    }
+    let w = rt.readText("{c.tests}/static/web.out") ?? "";
+    if r.out != w { ref t.errorf("output mismatch\n--- got\n{r.out}--- want\n{w}"); }
+}
+
 // std.media.h264: bic builds OpenH264 (C++) from third_party/openh264 and
 // links it in, with no libstdc++ or libopenh264 at run time.
 fn testOpenH264(ref rt.Ctx c, ref rt.T t) {

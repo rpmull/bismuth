@@ -68,6 +68,7 @@ struct Flags {
     str allocator;  // --allocator: "" for the C library's heap, "bismuth"
     app.AppFlags af;
     List<str> linkStatic;   // --link-static FILE, repeatable: C objects and archives to link in
+    List<str> linkJs;       // --link-js FILE, repeatable: JavaScript a web build's runtime takes in
     bool library;           // --library: a shared library (.so, .dll) instead of an executable
     List<str> includes;     // -I DIR, repeatable: more directories imports look in
     List<str> args;
@@ -77,7 +78,7 @@ struct Flags {
 fn newFlags() : Flags {
     Flags {
         out: "", oSet: false, oLevel: 0, oSize: false, debug: false, release: false, g: false, target: "", arch: "",
-        unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", allocator: "", af: app.noAppFlags(), linkStatic: List<str>(),
+        unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", allocator: "", af: app.noAppFlags(), linkStatic: List<str>(), linkJs: List<str>(),
         library: false, includes: List<str>(),
         args: List<str>(),
         help: false,
@@ -90,7 +91,7 @@ fn boolFlag(view str n) : bool {
 
 fn valueFlag(view str n) : bool {
     n == "o" || n == "O" || n == "target" || n == "arch" || n == "entry" || n == "allocator" || n == "icon" || n == "app-name" || n == "app-id" ||
-        n == "app-version" || n == "company" || n == "copyright" || n == "manifest" || n == "sign-identity" || n == "link-static" || n == "I"
+        n == "app-version" || n == "company" || n == "copyright" || n == "manifest" || n == "sign-identity" || n == "link-static" || n == "link-js" || n == "I"
 }
 
 // parseFlags reads flags the way Go's flag package does (after gccArgs):
@@ -200,6 +201,7 @@ fn parseFlagsIn(view List<str> argv, bool anywhere, ref str err) : Flags {
             else if name == "manifest" { fl.af.manifest = val; }
             else if name == "sign-identity" { fl.af.signIdentity = val; }
             else if name == "link-static" { ref fl.linkStatic.push(val); }
+            else if name == "link-js" { ref fl.linkJs.push(val); }
             else if name == "I" { ref fl.includes.push(val); }
             i += 1;
             continue;
@@ -271,7 +273,15 @@ fn staticInputs(view ir.Module m, view Statics st, view str target, view str arc
             ref specs.push(g.lib.sub(7, g.lib.len()));
         }
     }
+    for f in m.funcs {
+        if f.linkage == ir.LINK_IMPORT && f.lib.startsWith("js:") && target != "web" {
+            return "{f.name}: @link(js: ...) libraries are for web builds (--target web), not {target} ones";
+        }
+    }
     for s in specs {
+        if cbuild.isRecipe(s) && target == "web" {
+            return "the bundled C library {s} (@link(static: \"{s}\")) is not built for the web: build it with clang --target=wasm32 -c and link the archive";
+        }
         if cbuild.isRecipe(s) {
             var err = "";
             let objs = cbuild.build(s, target, arch, st.srcDir, ref err);
@@ -292,11 +302,33 @@ fn staticInputs(view ir.Module m, view Statics st, view str target, view str arc
         ref files.push(f);
         ref lazy.push(false);
     }
-    if files.len() > 0 && target != "linux" && target != "windows" && target != "darwin" {
-        return "static C libraries ({files[0]}) are linked into Linux, Windows and macOS executables only, not {target} ones";
+    if files.len() > 0 && target != "linux" && target != "windows" && target != "darwin" && target != "web" {
+        return "static C libraries ({files[0]}) are linked into Linux, Windows, macOS and web programs only, not {target} ones";
     }
     if files.len() > 0 && target == "windows" && arch != "" && arch != "amd64" {
         return "static C libraries ({files[0]}) are linked into x86-64 Windows executables only, not {arch} ones";
+    }
+    ""
+}
+
+// webInputs lists what a web build links: the C objects and archives (as
+// staticInputs) and the JavaScript files (@link(js: ...) and --link-js).
+fn webInputs(view ir.Module m, view Statics st, view List<str> jsFlags, ref List<str> objs, ref List<str> js) : str {
+    var lazy = List<bool>();
+    let se = staticInputs(m, st, "web", "wasm32", ref objs, ref lazy);
+    if se != "" { return se; }
+    var seen = util.StrMap.new();
+    for f in m.funcs {
+        if f.linkage == ir.LINK_IMPORT && f.lib.startsWith("js:") && !seen.has(f.lib) {
+            ref seen.put(f.lib, 1);
+            let p = f.lib.sub(3, f.lib.len());
+            if !fs.exists(p) { return "JavaScript library {p} (@link(js: ...)) does not exist"; }
+            ref js.push(p);
+        }
+    }
+    for f in jsFlags {
+        if !fs.exists(f) { return "--link-js {f}: no such file"; }
+        ref js.push(f);
     }
     ""
 }

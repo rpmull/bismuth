@@ -179,7 +179,7 @@ fn tests() : List<str> {
         "TestCStructCallbacks", "TestWin64StructABI", "TestWindowsRunPrograms",
         "TestCFnPtrStructs",
         "TestParticlesLibraryPerTarget", "TestParticlesBindingsUpToDate", "TestParticlesRuns",
-        "TestStaticArchive", "TestStaticLinkFlag", "TestStaticNotPIC", "TestStaticWindowsUndefinedCxx", "TestOpenH264",
+        "TestStaticArchive", "TestStaticLinkFlag", "TestStaticNotPIC", "TestStaticWindowsUndefinedCxx", "TestStaticWeb", "TestOpenH264",
         "TestDebugInfoELF", "TestNoDebugInfoByDefault", "TestDebugInfoARM64", "TestDebugInfoMachO",
         "TestDebugInfoPDB", "TestDebugLLDB", "TestDebugGDB",
         "TestComputeShaderGPU", "TestWorkgroupGPU", "TestSubgroupGPU", "TestCoopMatrixGPU", "TestGfxComputeGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestGfxMoreGPU", "TestGfxEngineGPU", "TestHostMemGPU", "TestUIFrameGPU", "TestUIDrawGPU",
@@ -225,6 +225,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestStaticLinkFlag" { rt_cinterop.testStaticLinkFlag(ref c, ref t); }
     else if name == "TestStaticNotPIC" { rt_cinterop.testStaticNotPIC(ref c, ref t); }
     else if name == "TestStaticWindowsUndefinedCxx" { rt_cinterop.testStaticWindowsUndefinedCxx(ref c, ref t); }
+    else if name == "TestStaticWeb" { rt_cinterop.testStaticWeb(ref c, ref t); }
     else if name == "TestOpenH264" { rt_cinterop.testOpenH264(ref c, ref t); }
     else if name == "TestDebugInfoELF" { rt_debug.testDebugInfoELF(ref c, ref t); }
     else if name == "TestNoDebugInfoByDefault" { rt_debug.testNoDebugInfoByDefault(ref c, ref t); }

@@ -523,10 +523,50 @@ and so on, made by CI) and have the recipe use them when no compiler is
 found; that trades a reproducible source build for binaries in the
 repository, and is not done.
 
+### The web (`compiler/mwasm/wobj.bi`)
+
+A web build (`--target web`) links WebAssembly objects and archives the
+same way: `clang --target=wasm32 -c` (and `llvm-ar rcs`) make them, and
+`@link(static: "libgfx.a")` and `--link-static gfx.o` name them.
+`wobj.bi` reads each object's linking and relocation sections, links the
+archive members something needs, puts the objects' functions after
+Bismuth's in the module, their data after its globals and their function
+addresses in its table, and patches every relocation. What the objects
+call and nothing defines (a Bismuth `export c fn` is defined) the module
+imports from the runtime's `env`; `memcpy`, `memmove`, `memset`, `memcmp`
+and `strlen` bic writes itself. Their constructors run before `main`.
+An extern whose Bismuth types differ from the C function's (a C `int`,
+`long` and `size_t` are `i32` on wasm32, `long long` is `i64`) fails the
+build naming it.
+
+JavaScript goes in by `@link(js: "gfx.js")`, relative to the declaring
+file, or `--link-js gfx.js`: the file is added to `NAME.js`, before the
+program starts, and sets `env.NAME` to a function for each import, which
+gets and returns numbers (`B.memory` is the module's memory):
+
+```js
+env.js_note = function (x) { console.log('note ' + x); };
+```
+
+```bismuth
+@link(js: "note.js") extern c fn js_note(i32 x);
+```
+
+Not linked: bundled libraries (`@link(static: "sqlite3")`; build the
+archive with clang), thread-local variables, `-fPIC` objects, and the
+rest of the C library (`malloc`, `printf`: the objects import them, and
+the runtime has only what std calls). A C pointer is 4 bytes where a
+Bismuth one in memory is 8, so pass pointers and numbers as arguments,
+not structs holding pointers. `tests/rt_cinterop.bi` `testStaticWeb`
+links an archive, an object and JavaScript this way and runs the program
+under node.
+
 ### Status
 
 Done:
 
+- WebAssembly objects and archives, and JavaScript, linked into web
+  builds (above).
 - COFF objects and archives (and import libraries, for the DLLs) linked
   into Windows x86-64 executables, with the bundled SQLite and OpenH264:
   `tests/run/sqlite_bundled_windows.bi` and `h264_bundled_windows.bi` run
