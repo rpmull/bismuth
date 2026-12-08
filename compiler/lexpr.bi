@@ -440,6 +440,7 @@ fn argVal(ref lower.Lower L, int e, int mode, int t) : int {
             ref args.push(recvFromPtr(ref L, d, h));
             return lcall.callFiVals(ref L, d, args).v;
         }
+        if L.c.viewCopy.get(e) >= 0 { return viewCopyOf(ref L, e); }
         let to = L.c.conv(e);
         if to >= 0 && L.c.ty.kind[to] == types.T_NULLABLE && L.c.ty.elem[to] == L.c.tyOf(e) && L.c.nicheNullable(to) {
             return nicheViewArg(ref L, e, to);
@@ -454,6 +455,24 @@ fn argVal(ref lower.Lower L, int e, int mode, int t) : int {
     }
     if ref L.isAgg(t) { return ownedPtr(ref L, e); }
     scalar(ref L, e)
+}
+
+// viewCopyOf is the address of a copy of place e, dropped at the end of
+// the statement: e lies in an object behind a Shared handle that the
+// call may change through another handle to it, which could free what a
+// view of e itself reads (#785).
+fn viewCopyOf(ref lower.Lower L, int e) : int {
+    let t = L.c.finalType(e);
+    let r = expr(ref L, e);
+    if r.owned { return placeOfLval(ref L, r, t); }
+    let bad = noCopyType(L, t, 0);
+    if bad >= 0 {
+        ref L.c.errf(e, "{cstmt.pathName(L.c, e)} must be copied to be passed by view here (the call could free it through another Shared handle to its object), but a {L.c.typeStr(bad)} defines drop but not clone");
+        return r.v;
+    }
+    let p = copyValue(ref L, r.v, t);
+    lstmt.registerTemp(ref L, p, t);
+    p
 }
 
 // nicheViewArg is the address passed for e, a T, to a view parameter of

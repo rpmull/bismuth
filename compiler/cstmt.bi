@@ -12,6 +12,7 @@ import cexpr;
 import ccall;
 import cconst;
 import cnarrow;
+import ctask;
 
 // ForStmt.How (nKind of an N_FORRANGE / N_FORIN)
 const HOW_NONE = 0;
@@ -1211,7 +1212,7 @@ fn mayChange(view checker.Checker c, ref RefIndex ix, int key, str p, ref util.S
 // checkRefChanges resolves the noted calls (see above), then drops the
 // notes.
 fn checkRefChanges(ref checker.Checker c) {
-    if c.pvCall.len() > 0 {
+    if c.pvCall.len() > 0 || c.shViewAt.len() > 0 {
         var ix = RefIndex { bySrc: util.IntMap.new(), notes: List<List<int>>(), path: List<str>(), spelled: List<bool>(), no: util.StrMap.new() };
         var i = 0;
         while i < c.rwFi.len() {
@@ -1246,7 +1247,7 @@ fn checkRefChanges(ref checker.Checker c) {
                 }
             }
             i += 1;
-        }
+        }        checkSharedViews(ref c, ref ix);
     }
     c.rwFi = List<int>();
     c.rwParam = List<int>();
@@ -2155,7 +2156,10 @@ fn checkFor(ref checker.Checker c, int v) {
     pushLoop(ref c, parallel);
     c.cxLoops[c.cur] += 1;
     let nIterating = c.iterating.len();
-    if holdsElems(c, v) { ref c.iterating.push(c.tr.a[v]); }
+    if holdsElems(c, v) {
+        ref c.iterating.push(c.tr.a[v]);
+        noteSharedView(ref c, v, c.tr.a[v]);
+    }
     let body = forBody(c, v);
     checkBlock(ref c, body, types.K_VOID, false);
     discardTail(ref c, body);
@@ -2779,4 +2783,103 @@ fn bindPattern(ref checker.Checker c, str name, int t, int p) : int {
     c.syPos[s] = p;
     if name != "_" { ref c.scopePut(c.scope, name, s); }
     s
+}
+
+// ---------------------------------------------------------------- views into Shared objects
+//
+// The alias checks above compare paths, but two Shared<T> handles to one
+// object have different paths (w.h, w.q). A place read by view inside an
+// object held by a handle (g(w.q.items[0], ref w), for x in w.q.items) is
+// checked, once every body is, against every change the call (or the
+// loop's body) can make through a handle to any object of that type at
+// that place or one holding it: such a change could free what the view
+// reads (#785). The argument is then passed as a copy, and the loop runs
+// over a copy; a for ref loop, which writes through its elements, is
+// refused. A view of a whole object (a Shared<T> passed as a view T)
+// needs nothing: the handle keeps the object alive.
+
+// noteSharedView notes place v, read by view by call or loop at, when it
+// lies in an object held by a smart pointer and owns heap storage.
+fn noteSharedView(ref checker.Checker c, int at, int v) {
+    if !noting(c) || v < 0 || ctask.sharedPlaceNode(c, v) < 0 { return; }
+    if c.viewDeref.get(v) >= 0 || c.viewOptDeref.get(v) >= 0 { return; }
+    let t = c.tyOf(v);
+    if t < 0 || !ref c.needsDrop(t) { return; }
+    if c.tr.kind[at] == ast.N_CALL && c.conv(v) >= 0 && c.conv(v) != t { return; }
+    ref c.shViewAt.push(at);
+    ref c.shViewArg.push(v);
+}
+
+// sharedSteps lists the objects behind smart pointers view place v reads
+// in: their types and the path read inside each.
+fn sharedSteps(view checker.Checker c, int v, ref List<int> ts, ref List<str> fs) {
+    var e = v;
+    while e >= 0 {
+        let k = c.tr.kind[e];
+        if k == ast.N_FIELD {
+            let t = ctask.derefElem(c, c.nInst2.get(e));
+            if t >= 0 {
+                ref ts.push(t);
+                ref fs.push(ctask.subPath(c, v, e));
+            }
+        } else if k != ast.N_PAREN && k != ast.N_INDEX && k != ast.N_UNWRAP {
+            return;
+        }
+        e = c.tr.a[e];
+    }
+}
+
+// wholeMayChange reports whether a write of a whole object passed on to
+// call in slot (-1: none) may change place p in it: what the callee may
+// change through that parameter, when it is followed.
+fn wholeMayChange(view checker.Checker c, ref RefIndex ix, int call, int slot, str p, ref str wit) : bool {
+    if call < 0 { return true; }
+    let gi = refCallee(c, call);
+    if gi < 0 { return true; }
+    var visited = util.StrMap.new();
+    var asked = List<str>();
+    if mayChange(c, ref ix, rwKey(gi, slot), p, ref visited, ref asked, ref wit) { return true; }
+    for q in asked { ref ix.no.put(q, 1); }
+    false
+}
+
+fn checkSharedViews(ref checker.Checker c, ref RefIndex ix) {
+    if c.shViewAt.len() == 0 { return; }
+    var cache = ctask.newWCache();
+    var i = 0;
+    while i < c.shViewAt.len() {
+        let at = c.shViewAt[i];
+        let v = c.shViewArg[i];
+        i += 1;
+        var ts = List<int>();
+        var fs = List<str>();
+        sharedSteps(c, v, ref ts, ref fs);
+        if ts.len() == 0 { continue; }
+        let isCall = c.tr.kind[at] == ast.N_CALL;
+        let w = if isCall { ctask.reachWrites(ref c, ref cache, at, "the call", -1) } else { ctask.reachWrites(ref c, ref cache, forBody(c, at), "the loop body", -1) };
+        var j = 0;
+        var hit = -1;
+        var wit = "";
+        while j < w.wt.len() && hit < 0 {
+            var k = 0;
+            while k < ts.len() && hit < 0 {
+                let same = w.wt[j] == ts[k] || c.typeStr(w.wt[j]) == c.typeStr(ts[k]);
+                if same && pathPrefix(w.wf[j], fs[k]) && wholeMayChange(c, ref ix, w.wcall[j], w.wslot[j], fs[k], ref wit) { hit = j; }
+                k += 1;
+            }
+            j += 1;
+        }
+        if hit < 0 { continue; }
+        let how = c.nKind[at];
+        if isCall || (c.tr.f[at] & ast.FOR_REF == 0 && (how == HOW_INDEX || how == HOW_ARRAY)) {
+            ref c.viewCopy.put(v, 1);
+            continue;
+        }
+        let tn = c.typeStr(w.wt[hit]);
+        let wf = if w.wf[hit] == "" { wit } else { w.wf[hit] };
+        let what = if wf == "" { "a whole {tn}" } else { "{tn}.{wf.replace(".[]", "[...]")}" };
+        let p = w.wpos[hit];
+        let vn = pathName(c, v);
+        ref c.errf(at, "the loop over {vn}, inside an object behind a Shared handle, can change {what} through a handle (in {w.wfn[hit]}, {ctask.shortFile(c.fileOf(p))}:{c.lineOf(p)}), which may be the same object: the change could free the elements the loop holds (loop over a copy of {vn}, or apply the changes after the loop)");
+    }
 }

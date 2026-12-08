@@ -19,6 +19,14 @@ const FN_VALUE_KEY = "\x00fn";
 // call of a function value and the functions called.
 struct Writes {
     List<int> wt;
+    // the path written inside the object (fields and [] joined by '.',
+    // "": all of it), for the checks of views into Shared objects (#785)
+    List<str> wf;
+    // for a whole object passed on by ref (a ref method called through a
+    // handle, a Shared<T> passed as a ref T): the call and the parameter
+    // (-1: self), whose changes say which of it may change; -1 else
+    List<int> wcall;
+    List<int> wslot;
     List<int> wpos;
     List<str> wfn;
     int unknown;
@@ -38,7 +46,7 @@ struct Writes {
 }
 
 fn newWrites() : Writes {
-    Writes { wt: List<int>(), wpos: List<int>(), wfn: List<str>(), unknown: -1, unknownFn: "", callees: List<int>(),
+    Writes { wt: List<int>(), wf: List<str>(), wcall: List<int>(), wslot: List<int>(), wpos: List<int>(), wfn: List<str>(), unknown: -1, unknownFn: "", callees: List<int>(),
         paramCalls: List<int>(), paramCallPos: List<int>(), paramUses: List<int>(), fwdFi: List<int>(), fwdIdx: List<int>(), fwdArg: List<int>() }
 }
 
@@ -77,24 +85,29 @@ fn directWrites(ref checker.Checker c, int body, str fname, int fi) : Writes {
     w
 }
 
-fn addWrite(ref Writes w, int t, int pos, str fname) {
+fn addWrite(ref Writes w, int t, str field, int pos, str fname) { addWriteBy(ref w, t, field, -1, -1, pos, fname); }
+
+fn addWriteBy(ref Writes w, int t, str field, int call, int slot, int pos, str fname) {
     ref w.wt.push(t);
+    ref w.wf.push(field);
+    ref w.wcall.push(call);
+    ref w.wslot.push(slot);
     ref w.wpos.push(pos);
     ref w.wfn.push(fname);
 }
 
 fn place(ref checker.Checker c, ref Writes w, int e, int pos, str fname) {
-    let t = sharedPlaceType(c, e);
-    if t >= 0 { addWrite(ref w, t, pos, fname); }
+    let f = sharedPlaceNode(c, e);
+    if f >= 0 { addWrite(ref w, derefElem(c, c.nInst2.get(f)), subPath(c, e, f), pos, fname); }
 }
 
 // refPlace notes a place passed by ref: a Shared<T> place passed as a
 // ref T writes the object it points to (#775).
-fn refPlace(ref checker.Checker c, ref Writes w, int e, str fname) {
+fn refPlace(ref checker.Checker c, ref Writes w, int e, int call, int slot, str fname) {
     let hd = c.viewDeref.get(e);
     let ht = hd >= 0 ? derefElem(c, hd) : -1;
     if ht >= 0 {
-        addWrite(ref w, ht, e, fname);
+        addWriteBy(ref w, ht, "", call, slot, e, fname);
     } else {
         place(ref c, ref w, e, e, fname);
     }
@@ -147,9 +160,9 @@ fn scanNode(ref checker.Checker c, int n, str fname, int fi, ref Writes w, ref u
             var ax = a;
             if c.tr.kind[ax] == ast.N_NAMEDARG { ax = c.tr.a[ax]; }
             if c.tr.kind[ax] == ast.N_REF {
-                refPlace(ref c, ref w, c.tr.a[ax], fname);
+                refPlace(ref c, ref w, c.tr.a[ax], n, i, fname);
             } else if i < modes.len() && modes[i] == ast.M_REF && i < finals.len() && finals[i] >= 0 {
-                refPlace(ref c, ref w, finals[i], fname);
+                refPlace(ref c, ref w, finals[i], n, i, fname);
             }
             i += 1;
         }
@@ -160,7 +173,7 @@ fn scanNode(ref checker.Checker c, int n, str fname, int fi, ref Writes w, ref u
             while j >= 0 && !done {
                 let t = derefElem(c, via[j]);
                 if t >= 0 {
-                    addWrite(ref w, t, n, fname);
+                    addWriteBy(ref w, t, "", n, -1, n, fname);
                     done = true;
                 }
                 j -= 1;
@@ -231,14 +244,41 @@ fn derefElem(view checker.Checker c, int fi) : int {
 // when that object is held by a smart pointer (the innermost deref on the
 // path), or -1.
 fn sharedPlaceType(view checker.Checker c, int e0) : int {
+    let f = sharedPlaceNode(c, e0);
+    if f >= 0 { derefElem(c, c.nInst2.get(f)) } else { -1 }
+}
+
+// subPath spells the path from field access f (a step of place e's path)
+// down to e: field names and [] for an index, joined by '.'.
+fn subPath(view checker.Checker c, int e0, int f) : str {
+    var parts = List<str>();
     var e = e0;
     while e >= 0 {
         let k = c.tr.kind[e];
-        if k == ast.N_PAREN || k == ast.N_REF || k == ast.N_INDEX {
+        if k == ast.N_FIELD { ref parts.push(c.tr.s[e]); } else if k == ast.N_INDEX { ref parts.push("[]"); }
+        if e == f { break; }
+        e = c.tr.a[e];
+    }
+    var sb = StrBuf.new();
+    var i = parts.len() - 1;
+    while i >= 0 {
+        ref sb.write(parts[i]);
+        if i > 0 { ref sb.write("."); }
+        i -= 1;
+    }
+    sb.str()
+}
+
+// sharedPlaceNode is the field access through the innermost deref on
+// place e's path (h.items in h.items[0]), or -1.
+fn sharedPlaceNode(view checker.Checker c, int e0) : int {
+    var e = e0;
+    while e >= 0 {
+        let k = c.tr.kind[e];
+        if k == ast.N_PAREN || k == ast.N_REF || k == ast.N_INDEX || k == ast.N_UNWRAP {
             e = c.tr.a[e];
         } else if k == ast.N_FIELD {
-            let t = derefElem(c, c.nInst2.get(e));
-            if t >= 0 { return t; }
+            if derefElem(c, c.nInst2.get(e)) >= 0 { return e; }
             e = c.tr.a[e];
         } else {
             return -1;
@@ -362,7 +402,7 @@ fn callsParam(ref checker.Checker c, int fi, int pi, ref util.StrMap memo, int d
 fn take(ref Writes out, view Writes w, str name, ref List<int> queue) {
     var i = 0;
     while i < w.wt.len() {
-        addWrite(ref out, w.wt[i], w.wpos[i], w.wfn[i]);
+        addWriteBy(ref out, w.wt[i], w.wf[i], w.wcall[i], w.wslot[i], w.wpos[i], w.wfn[i]);
         i += 1;
     }
     if w.unknown >= 0 && out.unknown < 0 {
@@ -501,4 +541,40 @@ fn shortFile(view str f) : str {
         i -= 1;
     }
     f
+}
+
+// WCache keeps each function's direct writes for reachWrites.
+struct WCache {
+    util.IntMap at;
+    List<Writes> ws;
+}
+
+fn newWCache() : WCache { WCache { at: util.IntMap.new(), ws: List<Writes>() } }
+
+// reachWrites is the union of the writes through smart pointers of body
+// (-1: none) and of every function it, or callee (-1: none), may call.
+fn reachWrites(ref checker.Checker c, ref WCache cache, int body, str name, int callee) : Writes {
+    var out = newWrites();
+    var queue = List<int>();
+    var seen = util.IntMap.new();
+    if body >= 0 {
+        let w = directWrites(ref c, body, name, -1);
+        take(ref out, w, name, ref queue);
+    }
+    if callee >= 0 { ref queue.push(callee); }
+    var qi = 0;
+    while qi < queue.len() {
+        let fi = queue[qi];
+        qi += 1;
+        if seen.get(fi) >= 0 || c.fiBody[fi] < 0 { continue; }
+        ref seen.put(fi, 1);
+        var at = cache.at.get(fi);
+        if at < 0 {
+            at = cache.ws.len();
+            ref cache.ws.push(directWrites(ref c, c.fiBody[fi], c.tr.s[c.fiDecl[fi]], fi));
+            ref cache.at.put(fi, at);
+        }
+        take(ref out, cache.ws[at], c.tr.s[c.fiDecl[fi]], ref queue);
+    }
+    out
 }

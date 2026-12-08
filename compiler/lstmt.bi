@@ -930,6 +930,14 @@ fn forColl(ref lower.Lower L, int x) : int {
     if lv.owned {
         coll = lv.v;
         addDrop(ref L, coll, L.c.finalType(x));
+    } else if L.c.viewCopy.get(x) >= 0 {
+        // the body may free the list through another Shared handle to its
+        // object: the loop runs over a copy (#785)
+        let t = L.c.finalType(x);
+        let bad = lexpr.noCopyType(L, t, 0);
+        if bad >= 0 { ref L.c.errf(x, "the loop over {cstmt.pathName(L.c, x)} must run over a copy (its body could free it through another Shared handle to its object), but a {L.c.typeStr(bad)} defines drop but not clone"); }
+        coll = lexpr.copyValue(ref L, lv.v, t);
+        addDrop(ref L, coll, t);
     } else {
         coll = lexpr.placeOfLval(ref L, lv, L.c.finalType(x));
     }

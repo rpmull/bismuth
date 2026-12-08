@@ -1739,6 +1739,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
     }
     let views = viewPlaces(c, call);
     cstmt.checkViewRefAliases(ref c, call, views, places, false);
+    for v in views { cstmt.noteSharedView(ref c, call, v); }
     cstmt.checkLambdaArgAliases(ref c, c.l1(call), places, call, "ref");
     cstmt.checkLambdaArgAliases(ref c, c.l1(call), views, call, "view");
     cstmt.checkClosureArgAliases(ref c, call, places, "ref");

@@ -353,6 +353,10 @@ struct Checker {
     util.IntMap viewDeref = util.IntMap.new();
     // a Shared<T>? argument passed as a view T? (#775): its deref method
     util.IntMap viewOptDeref = util.IntMap.new();
+    // places read by view inside an object behind a Shared handle that the
+    // call, or the loop's body, may change through another handle (#785):
+    // the view reads a copy taken first (a view argument, a loop's list)
+    util.IntMap viewCopy = util.IntMap.new();
     // generic aliases (type Pair<T> = ...): 1 while one expands, 0 once checked
     util.IntMap aliasExpanding = util.IntMap.new();
     // core.includeStr calls: the call's node to the constant holding the
@@ -407,6 +411,10 @@ struct Checker {
     // iterating: the iterables (places) of the for loops being checked,
     // innermost last; changing one in its loop's body is an error
     List<int> iterating;
+    // views into Shared objects, checked against what may change the
+    // object through another handle (#785): the call or loop, the place
+    List<int> shViewAt;
+    List<int> shViewArg;
     // slices: the locals tracked in sySlice in the function being checked
     List<int> slices;
     List<str> links;
@@ -496,7 +504,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), defaulting: List<int>(), dropping: List<int>(), checkingFi: -1, quietFis: util.IntMap.new(), tyDepth: util.IntMap.new(), tySize: util.IntMap.new(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(), cwOwned: util.IntMap.new(), cwViewArg: false,
         rwFi: List<int>(), rwParam: List<int>(), rwNode: List<int>(), rwCall: List<int>(), rwSlot: List<int>(), pvCall: List<int>(), pvSlot: List<int>(), pvPath: List<str>(), pvMsg: List<str>(), pvBase: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
-        tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), escCalls: List<int>(), escCallee: List<int>(), escCtx: List<int>(), escFi: List<int>(), iterating: List<int>(), slices: List<int>(), links: List<str>(),
+        tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), escCalls: List<int>(), escCallee: List<int>(), escCtx: List<int>(), escFi: List<int>(), iterating: List<int>(), shViewAt: List<int>(), shViewArg: List<int>(), slices: List<int>(), links: List<str>(),
         structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
         cvKind: List<int>(), cvI: List<int>(), cvU: List<bool>(), cvF: List<f64>(), cvB: List<bool>(), cvS: List<str>(), cvX: List<int>(),
         nT: List<int>(), nTo: util.SparseInts.new(-1), nSym: List<int>(), nSym2: util.SparseInts.new(-1), nInst: List<int>(), nInst2: util.SparseInts.new(-1), nKind: List<int>(),
