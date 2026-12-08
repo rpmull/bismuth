@@ -126,6 +126,10 @@ struct Lfn {
     // nodes (lstmt.markBorrows) and the symbols they bind
     util.IntMap borrowLets;
     util.IntMap borrowSyms;
+    // the locals markBorrows rules out and the ones it may use (the
+    // function's parameters and lets), for lstmt.lendable
+    util.IntMap borrowDisq;
+    util.IntMap borrowOwn;
 }
 
 fn newLfn(int fnIdx, int b, int allocaAt) : Lfn {
@@ -134,7 +138,7 @@ fn newLfn(int fnIdx, int b, int allocaAt) : Lfn {
         allocaAt: allocaAt, inst: -1, isMain: false, pos: 0, orphan: List<bool>(), tail: -1,
         movedP: List<int>(), movedB: List<int>(), unwind: false, noUnwind: 0,
         nextLabel: "", gtNames: List<str>(), gtNodes: List<int>(), gtBlocks: List<int>(), gtFrames: List<int>(),
-        borrowLets: util.IntMap.new(), borrowSyms: util.IntMap.new(),
+        borrowLets: util.IntMap.new(), borrowSyms: util.IntMap.new(), borrowDisq: util.IntMap.new(), borrowOwn: util.IntMap.new(),
     }
 }
 
@@ -184,6 +188,8 @@ struct Lower {
     util.StrMap strLits;
     util.IntMap lamFn;
     util.IntMap thunks;
+    // the parameters each function instance only borrows (lstmt.borrowMask)
+    util.IntMap paramBorrow;
 
     Lfn fs;
     List<Lfn> saved;
@@ -249,7 +255,7 @@ fn newLower(ref checker.Checker c) : Lower {
         c: mem.take(c), m: ir.newModule(), vtables: util.IntMap.new(), vtNames: List<str>(), fnNames: util.IntMap.new(), names: List<str>(),
         fnIR: util.IntMap.new(), queue: List<int>(), queueHead: 0, used: util.StrMap.new(), glue: util.StrMap.new(),
         gqSerde: List<bool>(), gqKind: List<str>(), gqT: List<int>(), gqRw: List<int>(), gqDec: List<bool>(), gqFn: List<int>(), gqHead: 0,
-        strLits: util.StrMap.new(), lamFn: util.IntMap.new(), thunks: util.IntMap.new(), fs: newLfn(-1, -1, 0), saved: List<Lfn>(),
+        strLits: util.StrMap.new(), lamFn: util.IntMap.new(), thunks: util.IntMap.new(), paramBorrow: util.IntMap.new(), fs: newLfn(-1, -1, 0), saved: List<Lfn>(),
         pendingVariadic: List<int>(), checks: true, simd: true, labelN: 0, curPos: -1, debug: false, posFile: "", posIdx: 0, dbgTypes: util.IntMap.new(),
         out1: 0, out2: 0, outOk: false, hfaN: 0, hfaElem: 0, hfaOff: List<int>(), hfaOk: true, ecFloat0: true, ecFloat1: true,
     };

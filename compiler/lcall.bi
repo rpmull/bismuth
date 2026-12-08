@@ -35,7 +35,11 @@ fn ptypeAt(view lower.Lower L, int fi, int i) : int { L.c.fiPTypes[fi][2 * i + 1
 fn pmodeAt(view lower.Lower L, int fi, int i) : int { L.c.fiPTypes[fi][2 * i] }
 
 // callFiVals calls a Bismuth function with already-lowered self/params.
-fn callFiVals(ref lower.Lower L, int fi, view List<int> vals) : lower.Lval {
+fn callFiVals(ref lower.Lower L, int fi, view List<int> vals) : lower.Lval { callFiLent(ref L, fi, vals, List<bool>()) }
+
+// callFiLent is callFiVals where lent[i] marks a value the caller lent
+// from a local of its own to a parameter fi only borrows (#777).
+fn callFiLent(ref lower.Lower L, int fi, view List<int> vals, view List<bool> lent) : lower.Lval {
     if fi < 0 { return scal(ref L.i64(0)); }
     if isExternC(L, fi) { return callExtern(ref L, fi, vals); }
     let ret = L.c.fiRet[fi];
@@ -59,12 +63,14 @@ fn callFiVals(ref lower.Lower L, int fi, view List<int> vals) : lower.Lval {
         ref args.push(sret);
     }
     for v in vals { ref args.push(v); }
+    let later = keepBorrowed(ref L, fi, vals, lent);
     let v = ref L.emit(ir.OP_CALL, sh.ret, args);
     let name = ref L.fnName(fi);
     ref L.setSym(v, name);
     ref L.setSig(v, irSigOf(sh));
     // a never-returning function that waits returns when it unwinds
     lunwind.after(ref L, v, sret, ret);
+    dropBorrowed(ref L, fi, vals, later);
     if ret == types.K_NEVER {
         ref L.unreachable();
         return none();
@@ -84,11 +90,52 @@ fn callFi(ref lower.Lower L, int fi, int sret0, view List<int> vals) : int {
         ref args.push(sret);
     }
     for v in vals { ref args.push(v); }
+    let later = keepBorrowed(ref L, fi, vals, List<bool>());
     let v = ref L.emit(ir.OP_CALL, sh.ret, args);
     let name = ref L.fnName(fi);
     ref L.setSym(v, name);
     ref L.setSig(v, irSigOf(sh));
+    dropBorrowed(ref L, fi, vals, later);
     v
+}
+
+// keepBorrowed takes back the arguments of a call to fi that fi only
+// borrows (lstmt.borrowMask) and the caller did not lend (lent): the
+// caller drops them when the call returns (dropBorrowed, given the
+// indexes returned), where fi would have, and an arguments frame open
+// over the call drops them if it unwinds.
+fn keepBorrowed(ref lower.Lower L, int fi, view List<int> vals, view List<bool> lent) : List<int> {
+    var later = List<int>();
+    let m = lstmt.borrowMask(ref L, fi);
+    if m == 0 { return later; }
+    var j = 0;
+    while j < vals.len() {
+        if (m >> j) & 1 == 1 && !(j < lent.len() && lent[j]) { ref later.push(j); }
+        j += 1;
+    }
+    if later.len() > 0 {
+        lstmt.argsBegin(ref L);
+        for k in later { lstmt.pendingArg(ref L, vals[k], borrowedType(L, fi, k)); }
+    }
+    later
+}
+
+fn dropBorrowed(ref lower.Lower L, int fi, view List<int> vals, view List<int> later) {
+    if later.len() == 0 { return; }
+    lstmt.argsEnd(ref L);
+    if L.fs.b < 0 { return; }
+    // last first, as the callee drops its parameters
+    var k = later.len() - 1;
+    while k >= 0 {
+        lexpr.dropAt(ref L, vals[later[k]], borrowedType(L, fi, later[k]));
+        k -= 1;
+    }
+}
+
+// borrowedType is the type of the j-th lowered value of a call to fi.
+fn borrowedType(view lower.Lower L, int fi, int j) : int {
+    let off = if L.c.hasSelf(L.c.fiDecl[fi]) { 1 } else { 0 };
+    ptypeAt(L, fi, j - off)
 }
 
 // callExtern calls an extern c fn with the C ABI.
@@ -235,6 +282,15 @@ fn byValueArg(ref lower.Lower L, int e, int mode, int t) : int {
 }
 
 fn callArgVals(ref lower.Lower L, int call, bool extern) : List<int> {
+    var lent = List<bool>();
+    callArgValsLent(ref L, call, extern, 0, 0, ref lent)
+}
+
+// callArgValsLent is callArgVals for a callee with borrowMask mask, whose
+// bits count from base (1 after a receiver): an argument that is a local
+// the caller may lend (lstmt.lendable) is passed as its own slot, with
+// lent set at its index, instead of as a copy.
+fn callArgValsLent(ref lower.Lower L, int call, bool extern, int mask, int base, ref List<bool> lent) : List<int> {
     var vals = List<int>();
     let finals = L.c.l1(call);
     let modes = L.c.l2(call);
@@ -261,6 +317,13 @@ fn callArgVals(ref lower.Lower L, int call, bool extern) : List<int> {
             ref vals.push(lexpr.placePtr(ref L, a));
             continue;
         }
+        let pos = base + vals.len();
+        if mask != 0 && mode == ast.M_VALUE && pos < 62 && (mask >> pos) & 1 == 1 && lstmt.lendable(L, a, t) {
+            while lent.len() < pos { ref lent.push(false); }
+            ref lent.push(true);
+            ref vals.push(lexpr.placePtr(ref L, a));
+            continue;
+        }
         ref vals.push(byValueArg(ref L, a, mode, t));
     }
     vals
@@ -272,14 +335,20 @@ fn callExpr(ref lower.Lower L, int call) : lower.Lval {
     if L.c.hasFlag(call, checker.NF_SAFE) && kind == checker.CK_BUILTIN { return safeBuiltinCall(ref L, call); }
     if kind == checker.CK_FUNC {
         let fi = L.c.nInst[call];
-        let args = callArgs(ref L, call, isExternC(L, fi) || isExportC(L, fi));
-        if L.c.tr.f[L.c.fiDecl[fi]] & ast.FN_VARIADIC != 0 {
+        let ext = isExternC(L, fi) || isExportC(L, fi);
+        if fi >= 0 && L.c.tr.f[L.c.fiDecl[fi]] & ast.FN_VARIADIC != 0 {
+            let args = callArgs(ref L, call, ext);
             L.pendingVariadic = variadicArgs(ref L, L.c.l4(call));
             let r = callFiVals(ref L, fi, args);
             L.pendingVariadic = List<int>();
             return r;
         }
-        return callFiVals(ref L, fi, args);
+        let mask = if fi >= 0 && !ext && !L.c.hasSelf(L.c.fiDecl[fi]) { lstmt.borrowMask(ref L, fi) } else { 0 };
+        var lent = List<bool>();
+        lstmt.argsBegin(ref L);
+        let args = callArgValsLent(ref L, call, ext, mask, 0, ref lent);
+        lstmt.argsEnd(ref L);
+        return callFiLent(ref L, fi, args, lent);
     }
     if kind == checker.CK_METHOD {
         if L.c.hasFlag(call, checker.NF_SAFE) { return safeMethodCall(ref L, call); }
@@ -361,11 +430,14 @@ fn methodCall(ref lower.Lower L, int fi, int recv, int call, view List<int> via)
     let rv = lvirt.recvVal(ref L, fi, recv, via);
     var vals = List<int>();
     ref vals.push(rv);
+    var lent = List<bool>();
     if call >= 0 {
-        for v in callArgVals(ref L, call, isExternC(L, fi)) { ref vals.push(v); }
+        let ext = isExternC(L, fi);
+        let mask = if ext { 0 } else { lstmt.borrowMask(ref L, fi) };
+        for v in callArgValsLent(ref L, call, ext, mask, 1, ref lent) { ref vals.push(v); }
     }
     lstmt.argsEnd(ref L);
-    callFiVals(ref L, fi, vals)
+    callFiLent(ref L, fi, vals, lent)
 }
 
 fn callMethodExprs(ref lower.Lower L, int fi, int recv, view List<int> args) : lower.Lval {
@@ -575,10 +647,19 @@ fn fnValue(ref lower.Lower L, int fi) : lower.Lval {
             ref args.push(pv[k]);
             k += 1;
         }
+        // the thunk owns its arguments: those fi only borrows it drops
+        var vals = List<int>();
+        var a = if sh.sret { 1 } else { 0 };
+        while a < args.len() {
+            ref vals.push(args[a]);
+            a += 1;
+        }
+        let later = keepBorrowed(ref L, fi, vals, List<bool>());
         let v = ref L.emit(ir.OP_CALL, inner.ret, args);
         let name = ref L.fnName(fi);
         ref L.setSym(v, name);
         ref L.setSig(v, irSigOf(inner));
+        dropBorrowed(ref L, fi, vals, later);
         if inner.ret == ir.VOID { lstmt.ret(ref L, -1); } else { lstmt.ret(ref L, v); }
         ref L.finishFunc();
         ref L.leaveFn();
@@ -2793,7 +2874,19 @@ fn genCopy(ref lower.Lower L, int t, int dst, int src) {
         ref L.memcpy(dst, src, s);
         let has = lstmt.nullHas(ref L, src, t);
         let j = ifBegin(ref L, has);
-        lexpr.copyInto(ref L, dst, src, L.c.ty.elem[t]);
+        let e = L.c.ty.elem[t];
+        if L.c.ptrNullable(t) && L.c.ty.sCloneHook[L.c.ty.info[e]] >= 0 && L.c.ty.sLive[L.c.ty.info[e]] < 0 && !L.c.ty.sPoly[L.c.ty.info[e]] {
+            // a Shared<T>? or Weak<T>? present is its non-null pointer, the
+            // word the element's copy would test again for a live handle:
+            // its clone straight away
+            let hook = L.c.ty.sCloneHook[L.c.ty.info[e]];
+            let cv = ref L.emit2(ir.OP_CALL, ir.VOID, dst, src);
+            let name = ref L.fnName(hook);
+            ref L.setSym(cv, name);
+            ref L.setSig(cv, irSigOf(ref L.fiSig(hook)));
+        } else {
+            lexpr.copyInto(ref L, dst, src, e);
+        }
         ifEnd(ref L, j);
     } else if k == types.T_TUPLE {
         ref L.memcpy(dst, src, s);
