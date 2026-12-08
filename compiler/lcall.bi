@@ -2874,7 +2874,19 @@ fn genCopy(ref lower.Lower L, int t, int dst, int src) {
         ref L.memcpy(dst, src, s);
         let has = lstmt.nullHas(ref L, src, t);
         let j = ifBegin(ref L, has);
-        lexpr.copyInto(ref L, dst, src, L.c.ty.elem[t]);
+        let e = L.c.ty.elem[t];
+        if L.c.ptrNullable(t) && L.c.ty.sCloneHook[L.c.ty.info[e]] >= 0 && L.c.ty.sLive[L.c.ty.info[e]] < 0 && !L.c.ty.sPoly[L.c.ty.info[e]] {
+            // a Shared<T>? or Weak<T>? present is its non-null pointer, the
+            // word the element's copy would test again for a live handle:
+            // its clone straight away
+            let hook = L.c.ty.sCloneHook[L.c.ty.info[e]];
+            let cv = ref L.emit2(ir.OP_CALL, ir.VOID, dst, src);
+            let name = ref L.fnName(hook);
+            ref L.setSym(cv, name);
+            ref L.setSig(cv, irSigOf(ref L.fiSig(hook)));
+        } else {
+            lexpr.copyInto(ref L, dst, src, e);
+        }
         ifEnd(ref L, j);
     } else if k == types.T_TUPLE {
         ref L.memcpy(dst, src, s);

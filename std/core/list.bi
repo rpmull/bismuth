@@ -1048,14 +1048,19 @@ impl<T> Shared<T> {
     // struct extending T, converted to Shared<T>).
     fn ptrEq(view self, view Shared<T> other) : bool { self.p == other.p }
 
+    // weak and clone read the pointer once: a store to the count may
+    // alias self as far as the optimizer knows, which would make it load
+    // self.p again
     fn weak(view self) : Weak<T> unsafe {
-        rcAdd(mem.addr(self.p[0].counts), RC_WEAK_ONE);
-        Weak<T> { p: self.p }
+        let p = self.p;
+        rcAdd(mem.addr(p[0].counts), RC_WEAK_ONE);
+        Weak<T> { p: p }
     }
 
     fn clone(view self) : Shared<T> unsafe {
-        rcAdd(mem.addr(self.p[0].counts), RC_ONE);
-        Shared<T> { p: self.p }
+        let p = self.p;
+        rcAdd(mem.addr(p[0].counts), RC_ONE);
+        Shared<T> { p: p }
     }
 
     fn drop(ref self) unsafe {
@@ -1100,8 +1105,9 @@ impl<T> Weak<T> {
     fn ptrEq(view self, view Weak<T> other) : bool { self.p == other.p }
 
     fn clone(view self) : Weak<T> unsafe {
-        rcAdd(mem.addr(self.p[0].counts), RC_WEAK_ONE);
-        Weak<T> { p: self.p }
+        let p = self.p;
+        rcAdd(mem.addr(p[0].counts), RC_WEAK_ONE);
+        Weak<T> { p: p }
     }
 
     fn drop(ref self) unsafe {
