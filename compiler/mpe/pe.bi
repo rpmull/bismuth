@@ -27,6 +27,7 @@ import melf.elf;
 import mdbg.dbg;
 import mdbg.pdb;
 import mpe.rsrc;
+import mpe.efi;
 
 const IMAGE_BASE = 5368709120;
 const SECT_ALIGN = 4096;
@@ -236,6 +237,9 @@ struct Config {
     // and the export c fns are in an export directory under dllName
     bool library = false;
     str dllName = "";
+    // efi: an EFI application (bic build --target uefi): subsystem
+    // EFI_APPLICATION, efi.stub's entry and helpers, and no imports
+    bool efi = false;
 }
 
 fn newConfig() : Config { Config { gui: false, resources: rsrc.newResources(), pdbName: "", extra: newExtra() } }
@@ -279,6 +283,7 @@ fn pad(ref List<u8> b, int a) {
 struct Linked {
     List<u8> img;
     List<u8> pdb;
+    str err = "";
 }
 
 // Layout is where the program's sections went: section RVAs, and the
@@ -302,7 +307,17 @@ struct Layout {
 // imported symbol's library as the frontend names it. Errors panic.
 fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view Config cfg) : Linked {
     if p.entry == "" { panic("pe: no entry function"); }
-    let sa = startStub(p.entry, cfg.extra.ctors);
+    var sa = asm.newAsm();
+    var stubNames = List<str>();
+    var stubOffs = List<int>();
+    if cfg.efi {
+        let es = efi.stub(p.entry);
+        sa = es.a;
+        stubNames = es.names;
+        stubOffs = es.offs;
+    } else {
+        sa = startStub(p.entry, cfg.extra.ctors);
+    }
     if sa.err != "" { panic(sa.err); }
     var stub = sa.buf;
     // code a linked C object aligns beyond 16 bytes keeps its alignment
@@ -321,6 +336,13 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
         ref relocs.push(r);
     }
 
+    // the EFI helpers, defined in the stub (their offsets move up by
+    // stubLen below with the program's own code)
+    var si = 0;
+    while si < stubNames.len() {
+        ref p.addSymbol(stubNames[si], elf.TEXT, stubOffs[si] - stubLen, 1, true, false);
+        si += 1;
+    }
     var defs = util.StrMap.new();
     var symOff = p.symOff;
     var i = 0;
@@ -352,6 +374,9 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
                 ref localGOT.push(r.sym);
             }
             continue;
+        }
+        if cfg.efi {
+            return Linked { img: List<u8>(), pdb: List<u8>(), err: "{r.sym} is called but not defined: an EFI application imports nothing (std/core/sys_uefi.bi defines the C library functions std needs; define this one with export c fn, or don't call it)" };
         }
         if p.importData.get(r.sym) >= 0 { panic("pe: imported data object {r.sym} is not supported on Windows"); }
         if imported.get(r.sym) >= 0 { continue; }
@@ -542,7 +567,7 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
 
     // Section RVAs.
     var res = cfg.resources;
-    if res.manifest == "" { res.manifest = rsrc.manifest(cfg.gui); }
+    if res.manifest == "" && !cfg.efi { res.manifest = rsrc.manifest(cfg.gui); }
     var nsec = 5;
     if hasTls { nsec += 1; }
     if hasPdata { nsec += 1; }
@@ -845,6 +870,7 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     put32(ref out, o + 60, headersSize);
     var subsystem = 3;
     if cfg.gui { subsystem = 2; }
+    if cfg.efi { subsystem = 10; }
     put16(ref out, o + 68, subsystem);
     // HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT, and TERMINAL_SERVER_AWARE
     // for an executable (not allowed on a DLL)

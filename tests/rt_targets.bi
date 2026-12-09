@@ -8,6 +8,7 @@
 import std.crypto;
 import rt;
 import rt_bin;
+import rt_host;
 
 // programs lists the samples and test programs for target OS goos (a test
 // program named name_<os>.bi is for that OS only).
@@ -241,6 +242,88 @@ fn testWebImages(ref rt.Ctx c, ref rt.T t) {
         if !js.contains("prog.wasm") { ref t.errorf("{name}: prog.js doesn't load prog.wasm"); }
         let page = rt.readText("{dir}/prog.html") ?? "";
         if !page.contains("prog.js") { ref t.errorf("{name}: prog.html doesn't load prog.js"); }
+        rt.removeAll(dir);
+    }
+}
+
+// uefiPrograms are tests/uefi's programs for --target uefi: each one but
+// the modules they import (testio, floatcases) and floats.bi (the host's
+// half of floats_efi.bi).
+fn uefiPrograms(view rt.Ctx c) : List<str> {
+    var out = List<str>();
+    for f in rt.glob("{c.tests}/uefi", ".bi") {
+        let b = rt.base(f);
+        if b == "testio.bi" || b == "floatcases.bi" || b == "floats.bi" { continue; }
+        ref out.push(f);
+    }
+    out
+}
+
+// testUefiImages: tests/uefi's programs build for UEFI as EFI applications
+// (PE32+, x64, subsystem 10) that import nothing and are relocatable.
+fn testUefiImages(ref rt.Ctx c, ref rt.T t) {
+    let progs = uefiPrograms(c);
+    if progs.len() == 0 {
+        ref t.fatal("no programs in tests/uefi");
+        return;
+    }
+    for f in progs {
+        let name = short(c, f);
+        let dir = rt.tempDir(ref c);
+        if !rt.build(c, ref t, ["--target", "uefi"], f, "{dir}/prog.efi") { return; }
+        let img = rt.readBytes("{dir}/prog.efi");
+        if img == null {
+            ref t.fatal("{name}: no prog.efi");
+            return;
+        }
+        let pf = rt_bin.parsePe(img);
+        if pf.err != "" {
+            ref t.fatal("{name}: {pf.err}");
+            return;
+        }
+        if pf.magic != 0x20b || pf.machine != rt_bin.PE_MACHINE_AMD64 || pf.subsystem != 10 {
+            ref t.errorf("{name}: not an x64 EFI application (magic {pf.magic:x}, machine {pf.machine:x}, subsystem {pf.subsystem})");
+        }
+        if pf.ddVA.len() > 5 && pf.ddSize[5] == 0 { ref t.errorf("{name}: no base relocations"); }
+        let syms = rt_bin.peImports(img, pf);
+        if syms.len() > 0 { ref t.errorf("{name}: imports {syms}"); }
+        rt.removeAll(dir);
+    }
+}
+
+// testUefiBoot boots tests/uefi's programs under QEMU with OVMF
+// (tools/uefi/qemu-boot.sh) when the host has them: each must pass
+// (isa-debug-exit status 1), and floats_efi must print what floats.bi
+// prints on the host.
+fn testUefiBoot(ref rt.Ctx c, ref rt.T t) {
+    if rt_host.hostOS() != "linux" || rt.lookPath("qemu-system-x86_64") == null {
+        ref t.skip("needs qemu-system-x86_64 (and OVMF) on Linux");
+        return;
+    }
+    let boot = "{c.root}/tools/uefi/qemu-boot.sh";
+    let host = rt.combined(rt.cmd([c.bic, "run", "--no-lint", "{c.tests}/uefi/floats.bi"]));
+    if !host.ok() {
+        ref t.fatal("floats.bi on the host: {host.status()}\n{host.out}");
+        return;
+    }
+    for f in uefiPrograms(c) {
+        let name = short(c, f);
+        let dir = rt.tempDir(ref c);
+        if !rt.build(c, ref t, ["--target", "uefi"], f, "{dir}/prog.efi") { return; }
+        let r = rt.output(rt.cmd([boot, "{dir}/prog.efi", "300"]));
+        if r.code == 2 {
+            ref t.skip("no OVMF firmware: {r.err.trim()}");
+            return;
+        }
+        if r.code != 1 {
+            ref t.errorf("{name}: QEMU ended with status {r.code} (1 is a pass)\n{r.out}\n{r.err}");
+            continue;
+        }
+        if rt.base(f) == "floats_efi.bi" {
+            let at = r.out.find(host.out.sub(0, host.out.find("\n") ?? 0));
+            let got = if at == null { r.out } else { r.out.sub(at, r.out.len()) };
+            if got != host.out { ref t.errorf("{name} printed\n{got}\nbut on the host floats.bi printed\n{host.out}"); }
+        }
         rt.removeAll(dir);
     }
 }

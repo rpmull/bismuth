@@ -1,6 +1,6 @@
 ---
 name: bismuth
-description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen, transpile, go2bi, rs2bi, --target web for WebAssembly), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16, cooperative matrices, core.bitcast, @precise), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
+description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen, transpile, go2bi, rs2bi, --target web for WebAssembly), build EFI applications and kernels (--target uefi, std.uefi), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16, cooperative matrices, core.bitcast, @precise), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
 ---
 
 # Bismuth
@@ -53,6 +53,7 @@ bic build main.bi              # write ./main (main.exe for --target windows); -
 bic build --debug main.bi      # -Og -g; --release (= default -O2); -O0..-O3, -Os; --unchecked drops checks
 bic build --target windows main.bi   # cross: linux, windows or macos; --arch arm64 (Linux, macOS)
 bic build --target web main.bi # main.html + main.js + main.wasm (-o x.js: no page); serve over HTTP
+bic build --target uefi k.bi   # k.efi: x86-64 EFI application, no OS or C library (docs/uefi.md)
 bic run --target web main.bi   # run the WebAssembly under node (24+ for tasks)
 bic check main.bi              # type-check only, fastest feedback; use it constantly
 bic ir main.bi                 # print the optimized IR
@@ -83,6 +84,15 @@ require-corp), and processes, sockets and `dl` are not there (C from `clang --ta
 std.gfx is WebGPU (`Backend.WebGPU`), running each stage's WGSL. A stage
 using subgroups, f16, cooperative matrices or storage images can't run
 there: its pipeline fails naming why.
+
+With `--target uefi` (docs/uefi.md) there is no operating system: one
+thread (no `spawn`/`async`), no `std.os`/`std.io.fs`/`std.net`; `print`
+goes to the firmware console, then COM1 after `uefi.exitBootServices()`.
+`import std.uefi;` has the boot services (`memoryMap`, `allocatePages`,
+`framebuffer`, `acpiRsdp`, `readFile("dir/f")` from the boot volume), hooks (`setWriteHook(core.fnAddr(f))` with `f`
+an `export c fn`) and CPU instructions as `unsafe extern c fn`s
+(`uefi.outb(port, v)`, `uefi.wrmsr`, `uefi.lidt`, `uefi.cli()`); an
+`export c fn` named like an `extern c fn` (`@cname("memcpy")`) defines it.
 
 ## Program shape
 

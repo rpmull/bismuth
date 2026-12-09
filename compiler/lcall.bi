@@ -238,7 +238,7 @@ fn emitComCall(ref lower.Lower L, int fp, int ft, view List<int> vals) : lower.L
     let ps = L.c.ty.listOf(ft);
     let ret = L.c.ty.elem[ft];
     let st = ref L.scalarOf(ret);
-    if st >= 0 || L.c.targetOS() != "windows" || vals.len() == 0 {
+    if st >= 0 || (L.c.targetOS() != "windows" && L.c.targetOS() != "uefi") || vals.len() == 0 {
         let sig = ref L.cSig(ps, ret, false);
         return emitCFnCall(ref L, fp, sig, ret, vals, List<int>());
     }

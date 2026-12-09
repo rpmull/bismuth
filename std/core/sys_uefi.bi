@@ -1,0 +1,673 @@
+// Runtime pieces for UEFI (bic build --target uefi): a freestanding x86-64
+// program with no C library and no operating system under it.
+//
+// The image runs in one of two ways:
+//
+//   - started by UEFI firmware, as an EFI application: the entry stub
+//     (compiler/mpe/efi.bi) passes the image handle and the system table,
+//     output goes to the firmware console, and the heap takes pages from
+//     the boot services, until the program calls ExitBootServices
+//     (std.uefi's exitBootServices), which ends both;
+//   - started by some other loader (an operating system written in
+//     Bismuth starting its own programs), which passes a table that is not
+//     an EFI system table: there are no boot services. A table signed
+//     "BIHOST01" (std.uefi's HostedTable) gives a first heap region and
+//     hooks; otherwise the program gives the runtime what it needs through
+//     std.uefi's hooks.
+//
+// Whatever started it, a program can install hooks (std.uefi): where
+// output goes, where input comes from, how the program ends, the clock,
+// and where the heap gets memory. Without a write hook and without boot
+// services, output goes to the first serial port (COM1, 0x3f8).
+//
+// The C library functions std calls (malloc, memcpy, strtod, ...) are
+// defined here as export c fns, so the image imports nothing. There is
+// one thread: the scheduler's tasks and std's thread pool are not
+// available (cpuCount is 1), and locks are spin locks, so code running on
+// several processors at once (a kernel's) may share the heap and output.
+
+// ---------------------------------------------------------------- state
+
+// efiCells holds the runtime's UEFI state (std.uefi reads and writes the
+// same cells):
+//   [0] image handle    [1] system table (EFI) or the loader's table
+//   [2] 1 while the boot services can be called
+//   [3] write hook      [4] read hook      [5] exit hook
+//   [6] clock hook      [7] heap grow hook
+//   [8] heap lock       [9] output lock    [10] the serial port is set up
+//   [11] errno          [12] the clock's last reading (no clock hook)
+//   [13] 1 when a hosted loader started the program
+fn efiCells() : *int unsafe { mem.cast<int>(core.static<[16]int>("rt.efi")) }
+
+// EFI_SYSTEM_TABLE's signature, "IBI SYST"
+const EFI_ST_SIGNATURE = 6076298535811760713;
+// a hosted loader's table's, "BIHOST01" (std.uefi's HostedTable)
+const EFI_HOSTED_SIGNATURE = 3544425623529736514;
+type EfiReadHook = extern c fn(i32, *u8, int) : int;
+type EfiExitHook = extern c fn(i32);
+type EfiClockHook = extern c fn() : int;
+type EfiGrowHook = extern c fn(int) : *u8;
+// boot and runtime services, by the UEFI specification's names
+type EfiWriteHook = extern c fn(i32, *u8, int) : int;
+type EfiSetWatchdog = extern c fn(int, int, int, *u8) : int;
+type EfiOutputString = extern c fn(*u8, *u16) : int;
+type EfiExit = extern c fn(*u8, int, int, *u8) : int;
+type EfiAllocatePages = extern c fn(int, int, int, *int) : int;
+type EfiGetTime = extern c fn(*u8, *u8) : int;
+type EfiStall = extern c fn(int) : int;
+
+// the firmware's tables, read at an offset (8-byte fields)
+fn efiField(*u8 base, int off) : *u8 unsafe { core.bitcast<*u8>(mem.cast<int>(mem.offset(base, off))[0]) }
+
+fn efiBootServices() : *u8 unsafe { efiField(core.bitcast<*u8>(efiCells()[1]), 96) }
+
+// efiBoot reports whether the firmware's boot services can still be called.
+fn efiBoot() : bool unsafe { efiCells()[2] != 0 }
+
+// sysInit takes the pair the entry stub passed as argv: [0] the image
+// handle, [1] the table. argc and argv are then empty: an EFI application
+// has no command line here.
+fn sysInit() unsafe {
+    let st = rtState();
+    let pair = core.bitcast<*int>(st[1]);
+    let c = efiCells();
+    // std's C library calls (extern c fn malloc, ...) and the backend's own
+    // (memcpy and memset for large copies) reach these by their C names,
+    // which the compiler doesn't follow to the definitions: taking their
+    // addresses keeps them in the image
+    let keep = mem.cast<int>(core.static<[14]int>("rt.efikeep"));
+    keep[0] = core.bitcast<int>(core.fnAddr(efiMemcpy));
+    keep[1] = core.bitcast<int>(core.fnAddr(efiMemmove));
+    keep[2] = core.bitcast<int>(core.fnAddr(efiMemset));
+    keep[3] = core.bitcast<int>(core.fnAddr(efiMemcmp));
+    keep[4] = core.bitcast<int>(core.fnAddr(efiStrlen));
+    keep[5] = core.bitcast<int>(core.fnAddr(efiMalloc));
+    keep[6] = core.bitcast<int>(core.fnAddr(efiCalloc));
+    keep[7] = core.bitcast<int>(core.fnAddr(efiRealloc));
+    keep[8] = core.bitcast<int>(core.fnAddr(efiFree));
+    keep[9] = core.bitcast<int>(core.fnAddr(efiStrtod));
+    keep[10] = core.bitcast<int>(core.fnAddr(efiStrtoll));
+    keep[11] = core.bitcast<int>(core.fnAddr(efiGetenv));
+    keep[12] = core.bitcast<int>(core.fnAddr(efiExit));
+    keep[13] = core.bitcast<int>(core.fnAddr(efiAbort));
+    st[0] = 0;
+    st[1] = 0;
+    if mem.isNull(mem.cast<u8>(pair)) { return; }
+    c[0] = pair[0];
+    c[1] = pair[1];
+    let t = core.bitcast<*int>(pair[1]);
+    if !mem.isNull(mem.cast<u8>(t)) && t[0] == EFI_HOSTED_SIGNATURE {
+        // started by a loader that speaks this runtime's hosted protocol
+        // (std.uefi's HostedTable): a heap to begin with, and hooks
+        c[13] = 1;
+        if t[2] > 0 { efiAddRegion(core.bitcast<*u8>(t[1]), t[2]); }
+        var k = 3;
+        while k <= 7 {
+            if t[k] != 0 { c[k] = t[k]; }
+            k += 1;
+        }
+        return;
+    }
+    if !mem.isNull(mem.cast<u8>(t)) && t[0] == EFI_ST_SIGNATURE {
+        c[2] = 1;
+        // the firmware's watchdog resets the machine after 5 minutes in a
+        // boot application: off, as an OS loader turns it off
+        core.bitcast<EfiSetWatchdog>(efiField(efiBootServices(), 256))(0, 0, 0, mem.null<u8>());
+    }
+}
+
+// ---------------------------------------------------------------- spin locks
+
+fn efiSpinLock(*int w) unsafe {
+    loop {
+        if core.atomicCas(w, 0, 1) { return; }
+        while core.atomicLoad(w) != 0 { efiPause(); }
+    }
+}
+
+fn efiSpinUnlock(*int w) unsafe { core.atomicStore(w, 0); }
+
+@cname("__bi_cpu_pause") extern c fn efiPause();
+@cname("__bi_cpu_outb") extern c fn efiOutb(u16 port, u8 v);
+@cname("__bi_cpu_inb") extern c fn efiInb(u16 port) : u8;
+@cname("__bi_cpu_cli") extern c fn efiCli();
+@cname("__bi_cpu_hlt") extern c fn efiHlt();
+@cname("__bi_cpu_rdtsc") extern c fn efiRdtsc() : int;
+
+// rawLock guards stdout.
+fn rawLock(*u8 m) unsafe { efiSpinLock(mem.cast<int>(m)); }
+fn rawUnlock(*u8 m) unsafe { efiSpinUnlock(mem.cast<int>(m)); }
+
+// ---------------------------------------------------------------- output
+
+const COM1 = 1016;
+
+fn serialInit() unsafe {
+    let c = efiCells();
+    if c[10] != 0 { return; }
+    c[10] = 1;
+    efiOutb(u16(COM1 + 1), u8(0));      // no interrupts
+    efiOutb(u16(COM1 + 3), u8(128));    // DLAB
+    efiOutb(u16(COM1), u8(1));          // 115200 baud
+    efiOutb(u16(COM1 + 1), u8(0));
+    efiOutb(u16(COM1 + 3), u8(3));      // 8N1
+    efiOutb(u16(COM1 + 2), u8(199));    // FIFO on, cleared
+    efiOutb(u16(COM1 + 4), u8(3));      // DTR, RTS
+}
+
+fn serialPut(int b) unsafe {
+    var spins = 0;
+    while (int(efiInb(u16(COM1 + 5))) & 32) == 0 && spins < 100000 { spins += 1; }
+    efiOutb(u16(COM1), u8.wrap(b));
+}
+
+// conOutWrite writes UTF-8 bytes to the firmware console: as UCS-2 (code
+// points past U+FFFF as U+FFFD), \n as \r\n, a chunk at a time.
+fn conOutWrite(*u8 buf, int n) unsafe {
+    let out = efiField(core.bitcast<*u8>(efiCells()[1]), 64);
+    if mem.isNull(out) { return; }
+    let f = core.bitcast<EfiOutputString>(efiField(out, 8));
+    var [130]u16 chunk;
+    var k = 0;
+    var i = 0;
+    while i < n {
+        var cp = int(buf[i]);
+        var len = 1;
+        if cp >= 240 { cp = cp & 7; len = 4; } else if cp >= 224 { cp = cp & 15; len = 3; } else if cp >= 192 { cp = cp & 31; len = 2; }
+        var j = 1;
+        while j < len && i + j < n {
+            cp = (cp << 6) | (int(buf[i + j]) & 63);
+            j += 1;
+        }
+        i += len;
+        if cp > 65535 || (cp >= 128 && cp < 192 && len == 1) { cp = 65533; }
+        if cp == 10 {
+            chunk[k] = u16(13);
+            k += 1;
+        }
+        chunk[k] = u16.wrap(cp);
+        k += 1;
+        if k >= 126 || i >= n {
+            chunk[k] = u16(0);
+            f(out, mem.addr(chunk[0]));
+            k = 0;
+        }
+    }
+}
+
+fn write(i32 fd, *u8 buf, int n) : int unsafe {
+    let c = efiCells();
+    if c[3] != 0 { return core.bitcast<EfiWriteHook>(core.bitcast<*u8>(c[3]))(fd, buf, n); }
+    if efiBoot() {
+        conOutWrite(buf, n);
+        return n;
+    }
+    // a hosted program has no ports of its own: until it sets a write
+    // hook, its output goes nowhere
+    if c[13] != 0 { return n; }
+    serialInit();
+    var i = 0;
+    while i < n {
+        if buf[i] == u8(10) { serialPut(13); }
+        serialPut(int(buf[i]));
+        i += 1;
+    }
+    n
+}
+
+// read has input only through a read hook (std.uefi.setReadHook); without
+// one, every read is at the end.
+fn read(i32 fd, *u8 buf, int n) : int unsafe {
+    let c = efiCells();
+    if c[4] != 0 { return core.bitcast<EfiReadHook>(core.bitcast<*u8>(c[4]))(fd, buf, n); }
+    0
+}
+
+fn isatty(i32 fd) : i32 { i32(0) }
+
+fn errnoPtr() : *i32 unsafe { mem.cast<i32>(mem.addr(efiCells()[11])) }
+
+@cname("getenv") export c fn efiGetenv(*u8 name) : *u8 unsafe { mem.null<u8>() }
+
+// ---------------------------------------------------------------- ending
+
+// exit ends the program: through the exit hook, or back to the firmware
+// (Exit, with EFI_SUCCESS for 0 and EFI_ABORTED otherwise) while the boot
+// services last, or else by stopping this processor.
+@cname("exit") export c fn efiExit(i32 code) : never unsafe {
+    let c = efiCells();
+    if c[5] != 0 { core.bitcast<EfiExitHook>(core.bitcast<*u8>(c[5]))(code); }
+    if efiBoot() {
+        let status = code == i32(0) ? 0 : -9223372036854775787;
+        core.bitcast<EfiExit>(efiField(efiBootServices(), 216))(core.bitcast<*u8>(c[0]), status, 0, mem.null<u8>());
+    }
+    // in user mode cli and hlt would fault: a hosted program spins
+    if c[13] != 0 { loop { efiPause(); } }
+    loop {
+        efiCli();
+        efiHlt();
+    }
+}
+
+@cname("abort") export c fn efiAbort() : never unsafe { efiExit(i32(134)); }
+
+// ---------------------------------------------------------------- memory functions
+
+@cname("memcpy") export c fn efiMemcpy(*u8 dst, *u8 src, int n) : *u8 unsafe {
+    var i = 0;
+    let dw = mem.cast<int>(dst);
+    let sw = mem.cast<int>(src);
+    while i + 8 <= n {
+        dw[i / 8] = sw[i / 8];
+        i += 8;
+    }
+    while i < n {
+        dst[i] = src[i];
+        i += 1;
+    }
+    dst
+}
+
+@cname("memmove") export c fn efiMemmove(*u8 dst, *u8 src, int n) : *u8 unsafe {
+    let d = core.bitcast<int>(dst);
+    let s = core.bitcast<int>(src);
+    if d <= s || d >= s + n { return efiMemcpy(dst, src, n); }
+    // overlapping with dst above src: back to front
+    var i = n;
+    while i >= 8 {
+        i -= 8;
+        let v = mem.cast<int>(mem.offset(src, i))[0];
+        mem.cast<int>(mem.offset(dst, i))[0] = v;
+    }
+    while i > 0 {
+        i -= 1;
+        dst[i] = src[i];
+    }
+    dst
+}
+
+@cname("memset") export c fn efiMemset(*u8 dst, i32 c, int n) : *u8 unsafe {
+    let b = int(c) & 255;
+    let w = b * 72340172838076673;  // the byte in all eight
+    var i = 0;
+    let dw = mem.cast<int>(dst);
+    while i + 8 <= n {
+        dw[i / 8] = w;
+        i += 8;
+    }
+    while i < n {
+        dst[i] = u8.wrap(b);
+        i += 1;
+    }
+    dst
+}
+
+@cname("memcmp") export c fn efiMemcmp(*u8 a, *u8 b, int n) : i32 unsafe {
+    var i = 0;
+    while i < n {
+        let x = int(a[i]);
+        let y = int(b[i]);
+        if x != y { return x < y ? i32(-1) : i32(1); }
+        i += 1;
+    }
+    i32(0)
+}
+
+@cname("strlen") export c fn efiStrlen(*u8 s) : int unsafe {
+    var i = 0;
+    while s[i] != u8(0) { i += 1; }
+    i
+}
+
+// ---------------------------------------------------------------- heap
+
+// The heap: blocks of 2^k bytes (k from 5) with a 16-byte header holding
+// k, kept on one free list per size once freed; blocks over EFI_BIG
+// bytes are whole runs of pages, kept on a first-fit list. New blocks come
+// from the current region, a bump allocation; a region runs out and the
+// next one comes from the grow hook, or the boot services' pages, or
+// std.uefi.heapAdd.
+//
+// heap cells (rt.efiheap): [0] region next, [1] region end,
+// [2 + k] free list of size class k (k < 40), [42] big free list
+fn efiHeap() : *int unsafe { mem.cast<int>(core.static<[48]int>("rt.efiheap")) }
+
+const EFI_HDR = 16;
+const EFI_MINK = 5;
+const EFI_BIGK = 20;            // classes up to 1 MiB; bigger blocks are runs of pages
+const EFI_GROW = 8388608;       // the heap grows by at least 8 MiB
+const EFI_BIGLIST = 42;
+
+// efiAddRegion makes [p, p + n) the heap's current region (what is left
+// of the old one is dropped: regions are large, the rest small).
+fn efiAddRegion(*u8 p, int n) unsafe {
+    let h = efiHeap();
+    var a = (core.bitcast<int>(p) + 15) & -16;
+    h[0] = a;
+    h[1] = core.bitcast<int>(p) + n;
+}
+
+// efiGrow gets a region of at least n bytes; false when there is none.
+fn efiGrow(int n) : bool unsafe {
+    let c = efiCells();
+    var size = n + 4096;
+    if size < EFI_GROW { size = EFI_GROW; }
+    size = (size + 4095) & -4096;
+    if c[7] != 0 {
+        let p = core.bitcast<EfiGrowHook>(core.bitcast<*u8>(c[7]))(size);
+        if mem.isNull(p) { return false; }
+        efiAddRegion(p, size);
+        return true;
+    }
+    if !efiBoot() { return false; }
+    var int addr = 0;
+    // AllocateAnyPages, EfiLoaderData
+    let st = core.bitcast<EfiAllocatePages>(efiField(efiBootServices(), 40))(0, 2, size / 4096, mem.addr(addr));
+    if st != 0 { return false; }
+    efiAddRegion(core.bitcast<*u8>(addr), size);
+    true
+}
+
+fn efiBump(int n) : *u8 unsafe {
+    let h = efiHeap();
+    if h[1] - h[0] < n {
+        if !efiGrow(n) { return mem.null<u8>(); }
+    }
+    let p = core.bitcast<*u8>(h[0]);
+    h[0] += n;
+    p
+}
+
+fn efiClassOf(int n) : int {
+    var k = EFI_MINK;
+    while (1 << k) - EFI_HDR < n { k += 1; }
+    k
+}
+
+fn efiAlloc(int n) : *u8 unsafe {
+    if n < 0 { return mem.null<u8>(); }
+    let h = efiHeap();
+    let lock = mem.addr(efiCells()[8]);
+    efiSpinLock(lock);
+    var p = mem.null<u8>();
+    if n + EFI_HDR <= (1 << EFI_BIGK) {
+        let k = efiClassOf(n);
+        let head = h[2 + k];
+        if head != 0 {
+            p = core.bitcast<*u8>(head);
+            h[2 + k] = mem.cast<int>(mem.offset(p, EFI_HDR))[0];
+        } else {
+            p = efiBump(1 << k);
+            if !mem.isNull(p) { mem.cast<int>(p)[0] = k; }
+        }
+    } else {
+        let size = (n + EFI_HDR + 4095) & -4096;
+        // first fit among the freed big blocks: [0] size, [2] next
+        var prev = 0;
+        var cur = h[EFI_BIGLIST];
+        while cur != 0 && mem.isNull(p) {
+            let b = core.bitcast<*int>(cur);
+            if b[0] >= size {
+                if prev == 0 { h[EFI_BIGLIST] = b[2]; } else { core.bitcast<*int>(prev)[2] = b[2]; }
+                p = core.bitcast<*u8>(cur);
+            } else {
+                prev = cur;
+                cur = b[2];
+            }
+        }
+        if mem.isNull(p) {
+            p = efiBump(size);
+            if !mem.isNull(p) { mem.cast<int>(p)[0] = size; }
+        }
+    }
+    efiSpinUnlock(lock);
+    if mem.isNull(p) { return p; }
+    mem.offset(p, EFI_HDR)
+}
+
+// a block's header: [0] its class (under 64) or its size in bytes
+fn efiBlockSize(*u8 q) : int unsafe {
+    let v = mem.cast<int>(mem.offset(q, -EFI_HDR))[0];
+    if v < 64 { return (1 << v) - EFI_HDR; }
+    v - EFI_HDR
+}
+
+@cname("malloc") export c fn efiMalloc(int n) : *u8 unsafe { efiAlloc(n) }
+
+@cname("calloc") export c fn efiCalloc(int n, int size) : *u8 unsafe {
+    let total = n * size;
+    let p = efiAlloc(total);
+    if !mem.isNull(p) { efiMemset(p, i32(0), total); }
+    p
+}
+
+@cname("free") export c fn efiFree(*u8 q) unsafe {
+    if mem.isNull(q) { return; }
+    let p = mem.offset(q, -EFI_HDR);
+    let h = efiHeap();
+    let lock = mem.addr(efiCells()[8]);
+    efiSpinLock(lock);
+    let v = mem.cast<int>(p)[0];
+    if v < 64 {
+        mem.cast<int>(q)[0] = h[2 + v];
+        h[2 + v] = core.bitcast<int>(p);
+    } else {
+        mem.cast<int>(p)[2] = h[EFI_BIGLIST];
+        h[EFI_BIGLIST] = core.bitcast<int>(p);
+    }
+    efiSpinUnlock(lock);
+}
+
+@cname("realloc") export c fn efiRealloc(*u8 q, int n) : *u8 unsafe {
+    if mem.isNull(q) { return efiAlloc(n); }
+    let have = efiBlockSize(q);
+    if n <= have { return q; }
+    let r = efiAlloc(n);
+    if mem.isNull(r) { return r; }
+    efiMemcpy(r, q, have);
+    efiFree(q);
+    r
+}
+
+// ---------------------------------------------------------------- numbers
+
+@cname("strtoll") export c fn efiStrtoll(*u8 s, *u8 end, i32 base) : i64 unsafe {
+    var i = 0;
+    while s[i] == u8(32) || (s[i] >= u8(9) && s[i] <= u8(13)) { i += 1; }
+    var neg = false;
+    if s[i] == u8(45) || s[i] == u8(43) {
+        neg = s[i] == u8(45);
+        i += 1;
+    }
+    var b = int(base);
+    if (b == 0 || b == 16) && s[i] == u8(48) && (s[i + 1] == u8(120) || s[i + 1] == u8(88)) {
+        b = 16;
+        i += 2;
+    }
+    if b == 0 { b = s[i] == u8(48) ? 8 : 10; }
+    var v = 0;
+    loop {
+        let ch = int(s[i]);
+        var d = 99;
+        if ch >= 48 && ch <= 57 { d = ch - 48; } else if ch >= 97 && ch <= 122 { d = ch - 87; } else if ch >= 65 && ch <= 90 { d = ch - 55; }
+        if d >= b { break; }
+        v = v * b + d;
+        i += 1;
+    }
+    if !mem.isNull(end) { mem.cast<int>(end)[0] = core.bitcast<int>(mem.offset(s, i)); }
+    i64(neg ? -v : v)
+}
+
+@cname("strtod") export c fn efiStrtod(*u8 s, *u8 end) : f64 unsafe {
+    var used = 0;
+    let v = efiParseFloat(s, ref used);
+    if !mem.isNull(end) { mem.cast<int>(end)[0] = core.bitcast<int>(mem.offset(s, used)); }
+    v
+}
+
+// fmtFloatC formats val as printf's %.*f, %.*e or %.*g with precision
+// prec (the conversion is fmt's last byte before the NUL), exactly, into
+// buf (n bytes with the NUL), and returns the length it needs.
+fn fmtFloatC(*u8 buf, int n, *u8 fmt, i32 prec, f64 val) : i32 unsafe {
+    let conv = int(fmt[efiStrlen(fmt) - 1]);
+    let s = efiFormatFloat(val, int(prec), conv);
+    var i = 0;
+    while i < s.len() && i < n - 1 {
+        buf[i] = s.byteAt(i);
+        i += 1;
+    }
+    if n > 0 { buf[i] = u8(0); }
+    i32(s.len())
+}
+
+// ---------------------------------------------------------------- sync
+
+// One thread: a Sync's wait only gives its lock up and takes it again, so
+// the caller looks again at what it waits for (a spinning wait).
+fn syncNew() : Sync unsafe { Sync { mu: efiCalloc(1, 8), cv: efiCalloc(1, 8) } }
+fn syncLock(view Sync s) unsafe { efiSpinLock(mem.cast<int>(s.mu)); }
+fn syncUnlock(view Sync s) unsafe { efiSpinUnlock(mem.cast<int>(s.mu)); }
+
+fn syncWait(view Sync s) unsafe {
+    efiSpinUnlock(mem.cast<int>(s.mu));
+    efiPause();
+    efiSpinLock(mem.cast<int>(s.mu));
+}
+
+fn syncWaitFor(view Sync s, int ns) unsafe { syncWait(s); }
+fn syncNotify(view Sync s) {}
+fn syncNotifyOne(view Sync s) {}
+
+fn syncFree(view Sync s) unsafe {
+    efiFree(s.mu);
+    efiFree(s.cv);
+}
+
+// ---------------------------------------------------------------- time
+
+// nowNanos is the clock hook's, else the boot services' monotonic count
+// read as nanoseconds (only increasing), else a count that only increases.
+fn nowNanos() : int unsafe {
+    let c = efiCells();
+    if c[6] != 0 { return core.bitcast<EfiClockHook>(core.bitcast<*u8>(c[6]))(); }
+    c[12] += 1;
+    c[12]
+}
+
+// unixNanos is the firmware's real-time clock (GetTime) while there is one,
+// else 0.
+fn unixNanos() : int unsafe {
+    let c = efiCells();
+    if mem.isNull(core.bitcast<*u8>(c[1])) || !efiBoot() { return 0; }
+    let rt = efiField(core.bitcast<*u8>(c[1]), 88);
+    var [16]u8 t;
+    if core.bitcast<EfiGetTime>(efiField(rt, 24))(mem.addr(t[0]), mem.null<u8>()) != 0 { return 0; }
+    let year = int(t[0]) | (int(t[1]) << 8);
+    let days = efiDaysFromCivil(year, int(t[2]), int(t[3]));
+    ((days * 24 + int(t[4])) * 60 + int(t[5])) * 60000000000 + int(t[6]) * 1000000000
+        + (int(t[8]) | (int(t[9]) << 8) | (int(t[10]) << 16) | (int(t[11]) << 24))
+}
+
+// days since 1970-01-01 (Howard Hinnant's days_from_civil)
+fn efiDaysFromCivil(int y0, int m, int d) : int {
+    let y = m <= 2 ? y0 - 1 : y0;
+    let era = (y >= 0 ? y : y - 399) / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+// sleepRaw waits ns nanoseconds: the boot services' Stall while they last,
+// else on the clock.
+fn sleepRaw(int ns) unsafe {
+    if efiBoot() && efiCells()[6] == 0 {
+        core.bitcast<EfiStall>(efiField(efiBootServices(), 248))((ns + 999) / 1000);
+        return;
+    }
+    let end = nowNanos() + ns;
+    while nowNanos() < end { efiPause(); }
+}
+
+fn cpuCount() : int { 1 }
+
+fn sysYield() unsafe { efiPause(); }
+
+// ---------------------------------------------------------------- threads
+
+// THREAD_STACK_DEFAULT: there are no threads; for std's constant
+const THREAD_STACK_DEFAULT = 0;
+
+fn efiFatal(str msg) unsafe {
+    let line = "fatal: {msg}\n";
+    write(i32(2), line.cstr(), line.len());
+    efiAbort();
+}
+
+fn threadStart(int which, *u8 arg) unsafe { threadStartStack(which, arg, 0); }
+
+// threadStartStack: the scheduler's one worker is the program's thread,
+// as on the web; nothing else can start.
+fn threadStartStack(int which, *u8 arg, int stack) unsafe {
+    if which == 2 {
+        let w = mem.cast<Worker>(arg);
+        if w[0].id == 0 { tlsSet(arg); }
+        return;
+    }
+    if which == 4 { efiFatal("startThread: a UEFI program has one thread"); }
+}
+
+fn threadSpawnFn(*u8 arg, int stack) unsafe { efiFatal("startThread: a UEFI program has one thread"); }
+
+// The one thread's thread-local block: [0] the task slot, [1] set once it
+// exists, [2 + k] key k's value.
+const EFI_KEYS = 64;
+
+fn tlsCell() : *int unsafe { mem.cast<int>(core.static<[66]int>("rt.efitls")) }
+fn tlsInit() unsafe { tlsCell()[1] = 1; }
+fn tlsReady() : bool unsafe { tlsCell()[1] != 0 }
+fn tlsGet() : *u8 unsafe { bitsPtr(tlsCell()[0]) }
+fn tlsSet(*u8 v) unsafe { tlsCell()[0] = ptrBits(v); }
+
+fn efiKeyNew() : int unsafe {
+    let k = core.atomicAdd(core.static<int>("rt.efikeys"), 1) + 1;
+    if k >= EFI_KEYS { efiFatal("too many thread-local keys"); }
+    k
+}
+
+fn trapKeyNew() : int unsafe { efiKeyNew() }
+fn trapKeyGet(int key) : *u8 unsafe { bitsPtr(tlsCell()[1 + key]) }
+fn trapKeySet(int key, *u8 v) unsafe { tlsCell()[1 + key] = ptrBits(v); }
+
+// ---------------------------------------------------------------- BismuthAllocator
+
+// heapOsMap: --allocator=bismuth takes its segments from this heap.
+fn heapOsMap(int n, int align) : *u8 unsafe {
+    let raw = efiAlloc(n + align);
+    if mem.isNull(raw) { return raw; }
+    let a = (core.bitcast<int>(raw) + align - 1) & (0 - align);
+    let p = core.bitcast<*u8>(a);
+    efiMemset(p, i32(0), n);
+    p
+}
+
+fn heapOsUnmap(*u8 p, int n) {}
+fn heapOsNoHuge(*u8 p, int n) {}
+fn heapOsDiscard(*u8 p, int n) {}
+fn heapOsDecommit(*u8 p, int n) {}
+fn heapOsCommit(*u8 p, int n) : bool { true }
+fn heapOsPageSize() : int { 4096 }
+
+fn heapTlsNew(*u8 dtor) : int unsafe { efiKeyNew() }
+fn heapTlsGet(int key) : *u8 unsafe { bitsPtr(tlsCell()[1 + key]) }
+fn heapTlsSet(int key, *u8 v) unsafe { tlsCell()[1 + key] = ptrBits(v); }
+
+// numbers std's portable code names on every target
+const CLOCK_REALTIME = 0;
+const CLOCK_MONOTONIC = 1;
+const SC_NPROCESSORS_ONLN = 84;
+const SC_PAGESIZE = 30;
+const MAP_PRIVATE_ANON = 34;
+const MADV_NOHUGEPAGE = 0;
+const MADV_GIVE_BACK = 4;
+const MADV_TAKE_BACK = 0;
