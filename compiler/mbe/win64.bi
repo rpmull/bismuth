@@ -28,7 +28,8 @@ fn winIntArgReg(int i) : int {
 // WIN_HOME is the home (shadow) area for the four register arguments.
 const WIN_HOME = 32;
 
-fn isWin64(view isel.FB fb) : bool { fb.os == "windows" }
+// UEFI uses the Microsoft x64 convention too (UEFI spec 2.3.4.2).
+fn isWin64(view isel.FB fb) : bool { fb.os == "windows" || fb.os == "uefi" }
 
 // winRegSize reports whether a struct of n bytes is passed and returned as
 // an integer in a register.

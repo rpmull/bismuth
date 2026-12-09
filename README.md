@@ -93,7 +93,9 @@ C library. Editor setups for `bils` are in [`editors/`](editors).
 | macOS, Intel | yes | native Mach-O |
 
 Any of them builds for the others with `--target linux|windows|macos`
-(and `--arch amd64|arm64` for Linux and macOS).
+(and `--arch amd64|arm64` for Linux and macOS). `--target uefi` builds an
+x86-64 EFI application that firmware boots with no operating system under
+it, for boot loaders and kernels ([docs/uefi.md](docs/uefi.md)).
 Every release is tested on Linux and Windows by building and running each
 sample and test program there. macOS executables are checked
 structurally, and have not yet run on a Mac in CI.
@@ -109,6 +111,7 @@ bic build --unchecked app.bi   # drop bounds/division/conversion checks
 bic build --allocator=bismuth server.bi   # every allocation to BismuthAllocator, made for threads
 bic build --target windows game.bi   # cross build: linux, windows or macos
 bic build --gui --target windows game.bi   # a Windows GUI program (no console window)
+bic build --target uefi kernel.bi   # kernel.efi: an EFI application, no OS under it
 bic build --app --icon icon.png game.bi    # macOS: game.app; Windows: GUI .exe with the icon
 bic check file.bi           # type-check only
 bic ir file.bi              # print the optimized IR

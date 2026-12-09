@@ -2414,6 +2414,21 @@ so feeding output allocates nothing per byte. 10 MB of text with a
 (x86-64). Copying a `Screen` counts its rows and shares its scrollback,
 whose chunks of 64 rows are copied only when written.
 
+## uefi
+
+`std.uefi` is for `--target uefi` programs: the firmware's boot services
+(`memoryMap`, `allocatePages`, `allocatePagesBelow`, `exitBootServices`,
+`locateProtocol`, `handleProtocol`, `configTable`, `acpiRsdp`,
+`framebuffer`, `stall`, and `loadedImage` and `readFile` for the boot
+volume's files), the
+runtime's hooks (`setWriteHook`, `setReadHook`, `setExitHook`,
+`setClockHook`, `setHeapGrowHook`, `heapAdd`) and CPU instructions (`inb`
+... `outl`, `rdmsr` `wrmsr`, control registers, `lgdt` `lidt` `ltr`
+`reloadSegments`, `cli` `sti` `hlt` `stiHlt` `invlpg`, `fxsave` `fxrstor`,
+`callOnStack`, `syscall`, and the safe `pause` `rdtsc` `rflags` `mfence`
+`cpuid`), and `HostedTable` and `hosted()` for programs that an operating
+system written in Bismuth starts. See [uefi.md](uefi.md).
+
 ## Compiler intrinsics
 
 `mem.*` (unsafe memory: `alloc` `allocZeroed` `realloc` `free` `read` `write` `take` `drop` `copy` `move` `zero` `offset` `cast` `addr` `null` `isNull` `size` `align` `needsDrop` `forget`) and `core.*` (`fmt` `hash` `encode` `decode` `typeName` `fields` `checkIndex` atomics, `static`, `fnAddr`) are what the library is built from. `core.fields<T>()` describes a struct for code that fills one from outside data: a line `<size> <flags>` (`-`, or `v` with a vtable, `p` when packed, `l<off>` for a struct with a drop or clone hook, whose hidden live byte at `<off>` code that builds one from raw bytes sets to 1), then `<offset> <name> <type>` per field, inherited ones first; it is `""` for other types. User code rarely needs them.

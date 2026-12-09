@@ -74,9 +74,10 @@ flags (before or after the file; for run, what follows the file is the program's
   -Os          optimize for size; -Og: for debugging (the same as -O1)
   -g           debug information (DWARF; a .pdb beside Windows executables)
                and frame pointers
-  --target os  linux, windows, macos or web (default: this machine's); web
-               writes NAME.wasm, NAME.js (the loader and runtime) and
-               NAME.html, and run runs it under node (docs/tooling.md)
+  --target os  linux, windows, macos, web or uefi (default: this machine's);
+               web writes NAME.wasm, NAME.js (the loader and runtime) and
+               NAME.html, and run runs it under node (docs/tooling.md);
+               uefi writes NAME.efi, an EFI application (docs/uefi.md)
   --arch cpu   amd64 (x86-64) or arm64 (AArch64: Linux and macOS); the
                default is arm64 on arm64 Linux and Apple Silicon building
                for this machine, and amd64 elsewhere
@@ -162,7 +163,8 @@ fn parseTarget(view str s, ref str err) : str {
     if t == "windows" || t == "win" { return "windows"; }
     if t == "macos" || t == "darwin" || t == "mac" { return "darwin"; }
     if t == "web" || t == "wasm" || t == "wasm32" || t == "browser" { return "web"; }
-    err = "unknown target \"{s}\" (linux, windows, macos or web)";
+    if t == "uefi" || t == "efi" { return "uefi"; }
+    err = "unknown target \"{s}\" (linux, windows, macos, web or uefi)";
     ""
 }
 
@@ -170,6 +172,7 @@ fn targetName(view str t) : str {
     if t == "darwin" { return "macOS"; }
     if t == "windows" { return "Windows"; }
     if t == "web" { return "web"; }
+    if t == "uefi" { return "UEFI"; }
     "Linux"
 }
 
@@ -187,6 +190,10 @@ fn parseArch(view str s, view str target, ref str err) : str {
     }
     if a == "amd64" || a == "x86-64" || a == "x86_64" || a == "x64" { return "amd64"; }
     if a == "arm64" || a == "aarch64" {
+        if target == "uefi" {
+            err = "--target uefi builds x86-64 EFI applications only so far (not arm64)";
+            return "";
+        }
         if target == "windows" {
             err = "--arch arm64 builds Linux and macOS executables only so far (not Windows)";
             return "";
@@ -288,6 +295,7 @@ fn exeName(view str file, view str target) : str {
     var n = baseName(file);
     if n.endsWith(".bi") { n = n.sub(0, n.len() - 3); }
     if target == "windows" { n = "{n}.exe"; }
+    if target == "uefi" { n = "{n}.efi"; }
     n
 }
 
@@ -433,7 +441,9 @@ fn main() {
     if fl.library {
         if cmd == "run" { die("a --library build is loaded by a program, not run: bic build --library {file}"); }
         if target == "darwin" { die("--library writes a .so on Linux and a .dll on Windows; macOS .dylib output is not supported yet"); }
+        if target == "uefi" { die("--target uefi builds an EFI application, not a library: drop --library"); }
     }
+    if target == "uefi" && cmd == "run" { die("an EFI application runs under UEFI firmware, not here: bic build --target uefi {file}, then boot it (docs/uefi.md)"); }
     c.soft = true;
     c.noChecks = prof.unchecked;
     c.debug = prof.g;

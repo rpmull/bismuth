@@ -1544,6 +1544,15 @@ impl Module {
             ref f.paramValues.push(p);
             i += 1;
         }
+        // a definition of a function imported earlier under its name (an
+        // export c fn standing in for an extern c fn, as std's C library
+        // functions do on UEFI) takes the import's place, so the calls
+        // already made to it reach the definition
+        let have = self.funcIdx.get(name);
+        if have >= 0 && self.funcs[have].linkage == LINK_IMPORT {
+            self.funcs[have] = mem.take(f);
+            return have;
+        }
         let id = self.funcs.len();
         ref self.funcs.push(mem.take(f));
         ref self.funcIdx.put(name, id);
