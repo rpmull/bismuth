@@ -147,6 +147,7 @@ fn parseFlags(view str cmd, view List<str> argv) : drvlib.Flags {
 
 // hostOS is runtime.GOOS: this program is built per OS.
 fn hostOS() : str {
+    if os.OS == "osmium" { return "osmium"; }
     if (os.env("OS") ?? "") == "Windows_NT" { return "windows"; }
     if fs.exists("/System/Library/CoreServices") { return "darwin"; }
     "linux"
@@ -156,7 +157,7 @@ fn parseTarget(view str s, ref str err) : str {
     let t = s.toLower();
     if t == "" {
         let h = hostOS();
-        if h == "windows" || h == "darwin" { return h; }
+        if h == "windows" || h == "darwin" || h == "osmium" { return h; }
         return "linux";
     }
     if t == "linux" { return "linux"; }
@@ -164,7 +165,8 @@ fn parseTarget(view str s, ref str err) : str {
     if t == "macos" || t == "darwin" || t == "mac" { return "darwin"; }
     if t == "web" || t == "wasm" || t == "wasm32" || t == "browser" { return "web"; }
     if t == "uefi" || t == "efi" { return "uefi"; }
-    err = "unknown target \"{s}\" (linux, windows, macos, web or uefi)";
+    if t == "osmium" { return "osmium"; }
+    err = "unknown target \"{s}\" (linux, windows, macos, web, uefi or osmium)";
     ""
 }
 
@@ -173,6 +175,7 @@ fn targetName(view str t) : str {
     if t == "windows" { return "Windows"; }
     if t == "web" { return "web"; }
     if t == "uefi" { return "UEFI"; }
+    if t == "osmium" { return "Osmium"; }
     "Linux"
 }
 
@@ -192,6 +195,10 @@ fn parseArch(view str s, view str target, ref str err) : str {
     if a == "arm64" || a == "aarch64" {
         if target == "uefi" {
             err = "--target uefi builds x86-64 EFI applications only so far (not arm64)";
+            return "";
+        }
+        if target == "osmium" {
+            err = "--target osmium builds x86-64 Osmium executables only so far (not arm64)";
             return "";
         }
         if target == "windows" {
@@ -441,7 +448,7 @@ fn main() {
     if fl.library {
         if cmd == "run" { die("a --library build is loaded by a program, not run: bic build --library {file}"); }
         if target == "darwin" { die("--library writes a .so on Linux and a .dll on Windows; macOS .dylib output is not supported yet"); }
-        if target == "uefi" { die("--target uefi builds an EFI application, not a library: drop --library"); }
+        if target == "uefi" || target == "osmium" { die("--target {target} builds a standalone executable, not a library: drop --library"); }
     }
     if target == "uefi" && cmd == "run" { die("an EFI application runs under UEFI firmware, not here: bic build --target uefi {file}, then boot it (docs/uefi.md)"); }
     c.soft = true;
@@ -568,7 +575,7 @@ fn main() {
         var code = 1;
         match process.start(argvRun, po) {
             Ok(ch) => {
-                if tmpDir == "" {
+                if tmpDir == "" || hostOS() == "osmium" {
                     code = waitCode(ch);
                 } else {
                     // a folder to remove: outlive the program on a stop signal
