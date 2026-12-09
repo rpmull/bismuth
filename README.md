@@ -94,7 +94,7 @@ C library. Editor setups for `bils` are in [`editors/`](editors).
 
 Any of them builds for the others with `--target linux|windows|macos`
 (and `--arch amd64|arm64` for Linux and macOS). `--target uefi` builds an
-x86-64 EFI application that firmware boots with no operating system under
+x86-64 or AArch64 (`--arch arm64`) EFI application that firmware boots with no operating system under
 it, for boot loaders and kernels ([docs/uefi.md](docs/uefi.md)).
 Every release is tested on Linux and Windows by building and running each
 sample and test program there. macOS executables are checked

@@ -442,11 +442,12 @@ elsewhere build the bundle and sign it on a Mac.
 ## The UEFI target
 
 `bic build --target uefi prog.bi` writes `prog.efi`, an x86-64 EFI
-application with no imports and std's own freestanding runtime, for boot
+application (AArch64 with `--arch arm64`) with no imports and std's own freestanding runtime, for boot
 loaders and kernels. `std.uefi` has the firmware's services, hooks for
 output, input, exit, the clock and the heap, and the CPU instructions
 bare-metal code needs. [uefi.md](uefi.md) has the details;
-`tools/uefi/qemu-boot.sh prog.efi` boots one under QEMU with OVMF.
+`tools/uefi/qemu-boot.sh prog.efi` boots one under QEMU with OVMF
+(`qemu-boot-arm64.sh`, an AArch64 one with AAVMF).
 
 ## The web target
 

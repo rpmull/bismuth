@@ -3,7 +3,10 @@
 `bic build --target uefi prog.bi` writes `prog.efi`: an x86-64 EFI
 application (PE32+, subsystem 10) that UEFI firmware starts directly, with
 no operating system and no C library under it. It is for boot loaders,
-firmware tools and operating system kernels written in Bismuth.
+firmware tools and operating system kernels written in Bismuth. With
+`--arch arm64` it is an AArch64 one (machine 0xaa64), for Arm machines
+with UEFI firmware: servers, the Raspberry Pi 4 and 5 with their UEFI
+firmware, QEMU's virt machine with AAVMF ([AArch64](#aarch64)).
 
 ```sh
 bic build --target uefi -o BOOTX64.EFI kernel.bi
@@ -21,7 +24,7 @@ calling convention is Microsoft's), and std's operating-system layer is
 
 | | |
 |---|---|
-| Output | `print` and `eprint` go to the firmware console (ConOut) while the boot services last, then to COM1 (0x3f8, 115200 8N1), unless the program installs a write hook |
+| Output | `print` and `eprint` go to the firmware console (ConOut) while the boot services last, then to COM1 (0x3f8, 115200 8N1) when the machine has one (its scratch register keeps a value), unless the program installs a write hook; otherwise they are dropped |
 | Input | none, unless the program installs a read hook (`std.io.stdin` reads it) |
 | Heap | `malloc` and friends are std's: size classes and page runs, over regions the boot services give (`AllocatePages`, 8 MiB at a time). After ExitBootServices the heap uses what it holds, `uefi.heapAdd` and the grow hook |
 | C library | `memcpy` `memmove` `memset` `memcmp` `strlen` `strtod` `strtoll` `exit` `abort` are std's own; `%e`/`%f`/`%g` formatting and `strtod` are exact (glibc's results, bit for bit) |
@@ -87,6 +90,50 @@ code no function can be (they save every register and end in `iretq` or
 `sysretq`): a kernel writes those few instructions itself into executable
 memory, and the rest of its handlers are Bismuth.
 
+## AArch64
+
+```sh
+bic build --target uefi --arch arm64 -o BOOTAA64.EFI kernel.bi
+tools/uefi/qemu-boot-arm64.sh BOOTAA64.EFI     # QEMU virt with AAVMF
+```
+
+On a machine it is `EFI/BOOT/BOOTAA64.EFI` on the EFI system partition.
+Code is AAPCS64, which is UEFI's convention on AArch64, and the runtime,
+`std.uefi` and the firmware services are the same as on x86-64. The entry
+stub (`compiler/mpe/efi_arm64.bi`) gives the helpers AArch64 bodies:
+
+| x86-64 helper | on AArch64 |
+|---|---|
+| `cli` `sti` `hlt` `stiHlt` | mask and unmask IRQ and FIQ in DAIF; `wfi` |
+| `pause` `mfence` `invlpg` | `yield`; `dmb sy`; `tlbi vaae1is` for the page |
+| `rdtsc` `rflags` | the generic timer's virtual count (`cntvct_el0`); DAIF |
+| `fxsave` `fxrstor` | `q0`..`q31`, 512 bytes |
+| `syscall(regs)` | `svc #0`: `regs[0]` in and out of x8, `regs[1..8]` of x0..x7, `regs[9]` and `regs[10]` of x9 and x10 |
+| `callOnStack` | the same |
+| ports, MSRs, CR0..CR4, `lgdt` `lidt` `ltr` `reloadSegments`, `cpuid` | no AArch64 meaning: reads give 0, writes do nothing |
+
+and add the AArch64 system registers, in `std.uefi` only for `--arch
+arm64` (`std/uefi/sysreg_arm64.bi`):
+
+- `currentEl()` (1 or 2), `counterFrequency()`, `physicalCount()`,
+  `mpidr()`, `midr()`, `dsb()`, `isb()`;
+- unsafe: `readSctlr`/`writeSctlr`, `readTtbr0`/`writeTtbr0`,
+  `readTtbr1`/`writeTtbr1`, `readTcr`/`writeTcr`, `readMair`/`writeMair`,
+  `readVbar`/`writeVbar`, `readEsr`, `readFar`, `readElr`/`writeElr`,
+  `readSpsr`/`writeSpsr`, `readTpidr`/`writeTpidr`; the EL1 physical and
+  virtual timers (`writeCntpTval` `writeCntpCtl` `writeCntvTval`
+  `writeCntvCtl`); `tlbiAll`, `icInvalidateAll`, `dcClean`,
+  `dcInvalidate`, `dcCleanInvalidate`; `eretTo(pc, sp, spsr)` (into EL0,
+  say); `smc` and `hvc(id, a1, a2, a3)` for PSCI and other firmware calls;
+- `mmioRead8/16/32/64(addr)` and `mmioWrite8/16/32/64(addr, value)`: one
+  device access of that width, which the compiler never drops, merges or
+  moves, as it may a store through a plain pointer.
+
+There is no COM1: after ExitBootServices output is dropped unless the
+program sets a write hook, as a kernel does for its UART (a PL011 is at
+0x09000000 on QEMU virt and `0x107d001000` on the Raspberry Pi 5; the
+firmware's device tree or ACPI SPCR table says where).
+
 ## Started by another loader
 
 The entry stub hands the runtime the two values it was called with, the
@@ -109,7 +156,8 @@ pointer; 0 for none): the runtime's argument cells and `getenv` read them.
 Without a write hook such a
 program's output is dropped; without an exit hook, ending spins.
 The loader relocates the image (it has base relocations) and calls its
-entry point with the Microsoft x64 convention.
+entry point with the Microsoft x64 convention (AAPCS64 for an AArch64
+image).
 
 ## Tests
 
@@ -118,3 +166,8 @@ builds them and checks the images; `TestUefiBoot` boots each under QEMU
 with OVMF (`tools/uefi/qemu-boot.sh`, skipped without them): `floats_efi`
 must print what `floats.bi` prints on the host, and `machine` exercises the
 heap, panic traps, the CPU helpers, the firmware's services and leaving them.
+`tests/uefi_arm64` holds the same for AArch64 (built with `-I tests/uefi`):
+`TestUefiArm64Images` checks the images and `TestUefiArm64Boot` boots them
+on QEMU's virt machine with AAVMF (`tools/uefi/qemu-boot-arm64.sh`), whose
+result is the program's last line, `testio: pass` or `testio: fail`, before
+it powers off through PSCI.

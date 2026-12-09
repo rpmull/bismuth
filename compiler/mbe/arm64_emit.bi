@@ -845,7 +845,7 @@ fn switchTerm(ref E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Term t) {
 // Go returns; internal errors panic, as on x86-64.
 fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<u8> {
     err = "";
-    if opts.os != "" && opts.os != "linux" && opts.os != "darwin" {
+    if opts.os != "" && opts.os != "linux" && opts.os != "darwin" && opts.os != "uefi" {
         err = "arm64 backend: arm64 code for {opts.os} is not supported yet";
         return List<u8>();
     }
