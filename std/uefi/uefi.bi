@@ -395,6 +395,9 @@ const HOSTED_SIGNATURE = 3544425623529736514;
 // passes as the entry's second argument instead of a system table: a
 // first heap region, and hooks as setWriteHook and the rest take (0 for
 // none). user is the loader's own, for the program (uefi.hosted().user).
+// argc, argv and envp are the command line and environment as C has
+// them (argv: argc pointers to NUL-terminated strings; envp: "NAME=value"
+// strings, then a null pointer; 0 for none): args() and getenv read them.
 struct HostedTable {
     int signature = HOSTED_SIGNATURE;
     int heapBase = 0;
@@ -405,6 +408,9 @@ struct HostedTable {
     int clockHook = 0;
     int growHook = 0;
     int user = 0;
+    int argc = 0;
+    int argv = 0;
+    int envp = 0;
 }
 
 // hosted is the table a hosted loader passed, or null when the firmware

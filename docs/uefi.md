@@ -102,7 +102,11 @@ field is `HOSTED_SIGNATURE`, "BIHOST01"): a first heap region
 (`heapBase`, `heapSize`) and hook addresses (`writeHook`, `readHook`,
 `exitHook`, `clockHook`, `growHook`, 0 for none), which the runtime
 installs before `main`, and `user`, a value of the loader's own that the
-program reads as `uefi.hosted()!.user`. Without a write hook such a
+program reads as `uefi.hosted()!.user`. `argc`, `argv` and `envp` pass a
+command line and environment as C has them (`argv`: `argc` pointers to
+NUL-terminated strings; `envp`: `"NAME=value"` strings ending with a null
+pointer; 0 for none): the runtime's argument cells and `getenv` read them.
+Without a write hook such a
 program's output is dropped; without an exit hook, ending spins.
 The loader relocates the image (it has base relocations) and calls its
 entry point with the Microsoft x64 convention.

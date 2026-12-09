@@ -2426,8 +2426,8 @@ runtime's hooks (`setWriteHook`, `setReadHook`, `setExitHook`,
 ... `outl`, `rdmsr` `wrmsr`, control registers, `lgdt` `lidt` `ltr`
 `reloadSegments`, `cli` `sti` `hlt` `stiHlt` `invlpg`, `fxsave` `fxrstor`,
 `callOnStack`, `syscall`, and the safe `pause` `rdtsc` `rflags` `mfence`
-`cpuid`), and `HostedTable` and `hosted()` for programs that an operating
-system written in Bismuth starts. See [uefi.md](uefi.md).
+`cpuid`), and `HostedTable` (a heap, hooks, `argc` `argv` `envp`) and
+`hosted()` for programs that an operating system written in Bismuth starts. See [uefi.md](uefi.md).
 
 ## Compiler intrinsics
 
