@@ -25,6 +25,8 @@
 # release notes say the tests were skipped.
 name: release
 on:
+  merged:
+    quiet: 20m
   workflow_dispatch:
     inputs:
       linux-x86_64:
