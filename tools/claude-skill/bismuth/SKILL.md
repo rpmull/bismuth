@@ -93,6 +93,8 @@ goes to the firmware console, then COM1 after `uefi.exitBootServices()`.
 an `export c fn`) and CPU instructions as `unsafe extern c fn`s
 (`uefi.outb(port, v)`, `uefi.wrmsr`, `uefi.lidt`, `uefi.cli()`); an
 `export c fn` named like an `extern c fn` (`@cname("memcpy")`) defines it.
+An OS written in Bismuth starts such programs with a `uefi.HostedTable`
+(heap, hooks, and C's `argc`/`argv`/`envp`, which `core.getenv` reads).
 
 ## Program shape
 

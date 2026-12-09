@@ -37,6 +37,7 @@
 //   [8] heap lock       [9] output lock    [10] the serial port is set up
 //   [11] errno          [12] the clock's last reading (no clock hook)
 //   [13] 1 when a hosted loader started the program
+//   [14] the hosted loader's environment (envp), or 0
 fn efiCells() : *int unsafe { mem.cast<int>(core.static<[16]int>("rt.efi")) }
 
 // EFI_SYSTEM_TABLE's signature, "IBI SYST"
@@ -106,6 +107,10 @@ fn sysInit() unsafe {
             if t[k] != 0 { c[k] = t[k]; }
             k += 1;
         }
+        // the command line and environment, as C's argc, argv and envp
+        st[0] = t[9];
+        st[1] = t[10];
+        c[14] = t[11];
         return;
     }
     if !mem.isNull(mem.cast<u8>(t)) && t[0] == EFI_ST_SIGNATURE {
@@ -227,7 +232,20 @@ fn isatty(i32 fd) : i32 { i32(0) }
 
 fn errnoPtr() : *i32 unsafe { mem.cast<i32>(mem.addr(efiCells()[11])) }
 
-@cname("getenv") export c fn efiGetenv(*u8 name) : *u8 unsafe { mem.null<u8>() }
+// getenv looks name up in the environment a hosted loader passed
+// ("NAME=value" strings, a null after the last)
+@cname("getenv") export c fn efiGetenv(*u8 name) : *u8 unsafe {
+    let env = core.bitcast<*int>(efiCells()[14]);
+    if mem.isNull(mem.cast<u8>(env)) { return mem.null<u8>(); }
+    let n = efiStrlen(name);
+    var i = 0;
+    while env[i] != 0 {
+        let e = core.bitcast<*u8>(env[i]);
+        if efiMemcmp(e, name, n) == 0 && mem.offset(e, n)[0] == u8(61) { return mem.offset(e, n + 1); }
+        i += 1;
+    }
+    mem.null<u8>()
+}
 
 // ---------------------------------------------------------------- ending
 
