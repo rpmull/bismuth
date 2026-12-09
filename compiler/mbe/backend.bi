@@ -264,7 +264,7 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
             if opts.dumpMIR { eprint(sel.mf.toString()); }
             var falign = 16;
             if opts.size { falign = 1; }
-            var e = emit.newEmitter(sel.ffp, opts.os == "windows" || opts.os == "uefi", falign);
+            var e = emit.newEmitter(sel.ffp, opts.os == "windows" || opts.os == "uefi" || opts.os == "osmium", falign);
             let fl = ms.fb.funcLabel.get(m.funcs[fi].name);
             if opts.debugInfo {
                 e.dbg = debug.newFnDebug(fi, fl, sel.tracker);
@@ -504,7 +504,7 @@ fn linkStatic(ref elf.Program p, ref pe.Extra x, view Options opts, view ir.Modu
         if me != "" { return "link: {me}"; }
         return "";
     }
-    if os == "uefi" { return "static C libraries ({ins[0].name}) are not linked into EFI applications yet"; }
+    if os == "uefi" || os == "osmium" { return "static C libraries ({ins[0].name}) are not linked into {os} binaries yet"; }
     if os != "" && os != "linux" { return "static C libraries ({ins[0].name}) are not linked into {os} executables"; }
     let e = objlink.link(ref p, ins);
     if e != "" { return "link: {e}"; }
@@ -680,7 +680,7 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
         let l = pe.linkDebug(ref p, libIdx, libs, cfg);
         return Output { img: l.img, pdb: l.pdb, err: l.err };
     }
-    if opts.os == "uefi" {
+    if opts.os == "uefi" || opts.os == "osmium" {
         var cfg = pe.newConfig();
         cfg.efi = true;
         cfg.extra = extra;

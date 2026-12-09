@@ -76,7 +76,7 @@ fn sysInit() unsafe {
     // (memcpy and memset for large copies) reach these by their C names,
     // which the compiler doesn't follow to the definitions: taking their
     // addresses keeps them in the image
-    let keep = mem.cast<int>(core.static<[14]int>("rt.efikeep"));
+    let keep = mem.cast<int>(core.static<[16]int>("rt.efikeep"));
     keep[0] = core.bitcast<int>(core.fnAddr(efiMemcpy));
     keep[1] = core.bitcast<int>(core.fnAddr(efiMemmove));
     keep[2] = core.bitcast<int>(core.fnAddr(efiMemset));
@@ -91,6 +91,9 @@ fn sysInit() unsafe {
     keep[11] = core.bitcast<int>(core.fnAddr(efiGetenv));
     keep[12] = core.bitcast<int>(core.fnAddr(efiExit));
     keep[13] = core.bitcast<int>(core.fnAddr(efiAbort));
+    keep[14] = core.bitcast<int>(core.fnAddr(efiMemchr));
+    keep[15] = core.bitcast<int>(core.fnAddr(efiStrerror));
+    efiKeepMath();
     st[0] = 0;
     st[1] = 0;
     if mem.isNull(mem.cast<u8>(pair)) { return; }
@@ -202,7 +205,14 @@ fn conOutWrite(*u8 buf, int n) unsafe {
 
 fn write(i32 fd, *u8 buf, int n) : int unsafe {
     let c = efiCells();
-    if c[3] != 0 { return core.bitcast<EfiWriteHook>(core.bitcast<*u8>(c[3]))(fd, buf, n); }
+    if c[3] != 0 {
+        let r = core.bitcast<EfiWriteHook>(core.bitcast<*u8>(c[3]))(fd, buf, n);
+        if r < 0 {
+            c[11] = -r;
+            return -1;
+        }
+        return r;
+    }
     if efiBoot() {
         conOutWrite(buf, n);
         return n;
@@ -224,7 +234,14 @@ fn write(i32 fd, *u8 buf, int n) : int unsafe {
 // one, every read is at the end.
 fn read(i32 fd, *u8 buf, int n) : int unsafe {
     let c = efiCells();
-    if c[4] != 0 { return core.bitcast<EfiReadHook>(core.bitcast<*u8>(c[4]))(fd, buf, n); }
+    if c[4] != 0 {
+        let r = core.bitcast<EfiReadHook>(core.bitcast<*u8>(c[4]))(fd, buf, n);
+        if r < 0 {
+            c[11] = -r;
+            return -1;
+        }
+        return r;
+    }
     0
 }
 
@@ -335,6 +352,49 @@ fn errnoPtr() : *i32 unsafe { mem.cast<i32>(mem.addr(efiCells()[11])) }
     var i = 0;
     while s[i] != u8(0) { i += 1; }
     i
+}
+
+@cname("memchr") export c fn efiMemchr(*u8 s, i32 c, int n) : *u8 unsafe {
+    let b = u8.wrap(int(c) & 255);
+    var i = 0;
+    while i < n {
+        if s[i] == b { return mem.offset(s, i); }
+        i += 1;
+    }
+    mem.null<u8>()
+}
+
+@cname("strerror") export c fn efiStrerror(i32 e) : *u8 unsafe {
+    match int(e) {
+        0 => "success".cstr(),
+        1 => "operation not permitted".cstr(),
+        2 => "no such file or directory".cstr(),
+        3 => "no such process".cstr(),
+        4 => "interrupted".cstr(),
+        5 => "input/output error".cstr(),
+        8 => "exec format error".cstr(),
+        9 => "bad file descriptor".cstr(),
+        10 => "no child processes".cstr(),
+        11 => "resource temporarily unavailable".cstr(),
+        12 => "cannot allocate memory".cstr(),
+        13 => "permission denied".cstr(),
+        16 => "device or resource busy".cstr(),
+        17 => "file exists".cstr(),
+        19 => "no such device".cstr(),
+        20 => "not a directory".cstr(),
+        21 => "is a directory".cstr(),
+        22 => "invalid argument".cstr(),
+        24 => "too many open files".cstr(),
+        25 => "not a typewriter".cstr(),
+        27 => "file too large".cstr(),
+        28 => "no space left on device".cstr(),
+        29 => "illegal seek".cstr(),
+        32 => "broken pipe".cstr(),
+        36 => "file name too long".cstr(),
+        38 => "function not implemented".cstr(),
+        39 => "directory not empty".cstr(),
+        _ => "I/O error".cstr(),
+    }
 }
 
 // ---------------------------------------------------------------- heap

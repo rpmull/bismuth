@@ -242,6 +242,7 @@ fn defaultCC() : str {
 // hostOS is the OS this compiler runs on (Go's runtime.GOOS, folded to
 // linux, windows or darwin).
 fn hostOS() : str {
+    if os.OS == "osmium" { return "osmium"; }
     if (os.env("OS") ?? "") == "Windows_NT" { return "windows"; }
     if fs.exists("/System/Library/CoreServices") { return "darwin"; }
     "linux"
