@@ -134,6 +134,12 @@ fn helpers() : List<Helper> {
     // cpuid(leaf, subleaf, *[4]u32 out): eax, ebx, ecx, edx
     ref hs.push(h("__bi_cpu_cpuid", [83, 137, 200, 137, 209, 15, 162, 65, 137, 0, 65, 137, 88, 4, 65, 137, 72, 8, 65, 137, 80, 12, 91, 195]));
     ref hs.push(h("__bi_cpu_rdtsc", [15, 49, 72, 193, 226, 32, 72, 9, 208, 195]));     // rdtsc; shl rdx, 32; or rax, rdx
+    // memcpy and memset for the runtime: rep movsb and rep stosb, which
+    // the processor runs at its widest
+    // copyBytes(dst, src, n) -> dst
+    ref hs.push(h("__bi_mem_copy", [72, 137, 200, 87, 86, 72, 137, 207, 72, 137, 214, 76, 137, 193, 243, 164, 94, 95, 195]));
+    // fillBytes(dst, byte, n) -> dst
+    ref hs.push(h("__bi_mem_fill", [73, 137, 201, 87, 72, 137, 207, 137, 208, 76, 137, 193, 243, 170, 76, 137, 200, 95, 195]));
     // FPU and SSE state, 512 bytes aligned to 16: fxsave64/fxrstor64 [rcx]
     ref hs.push(h("__bi_cpu_fxsave", [72, 15, 174, 1, 195]));
     ref hs.push(h("__bi_cpu_fxrstor", [72, 15, 174, 9, 195]));

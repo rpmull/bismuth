@@ -299,19 +299,14 @@ fn errnoPtr() : *i32 unsafe { mem.cast<i32>(mem.addr(efiCells()[11])) }
 
 // ---------------------------------------------------------------- memory functions
 
+// the image's helpers (compiler/mpe/efi.bi, efi_arm64.bi): rep movsb and
+// rep stosb on x86-64, ldp/stp loops on AArch64
+@cname("__bi_mem_copy") unsafe extern c fn efiCopyBytes(*u8 dst, *u8 src, int n) : *u8;
+@cname("__bi_mem_fill") unsafe extern c fn efiFillBytes(*u8 dst, i32 c, int n) : *u8;
+
 @cname("memcpy") export c fn efiMemcpy(*u8 dst, *u8 src, int n) : *u8 unsafe {
-    var i = 0;
-    let dw = mem.cast<int>(dst);
-    let sw = mem.cast<int>(src);
-    while i + 8 <= n {
-        dw[i / 8] = sw[i / 8];
-        i += 8;
-    }
-    while i < n {
-        dst[i] = src[i];
-        i += 1;
-    }
-    dst
+    if n <= 0 { return dst; }
+    efiCopyBytes(dst, src, n)
 }
 
 @cname("memmove") export c fn efiMemmove(*u8 dst, *u8 src, int n) : *u8 unsafe {
@@ -333,19 +328,8 @@ fn errnoPtr() : *i32 unsafe { mem.cast<i32>(mem.addr(efiCells()[11])) }
 }
 
 @cname("memset") export c fn efiMemset(*u8 dst, i32 c, int n) : *u8 unsafe {
-    let b = int(c) & 255;
-    let w = b * 72340172838076673;  // the byte in all eight
-    var i = 0;
-    let dw = mem.cast<int>(dst);
-    while i + 8 <= n {
-        dw[i / 8] = w;
-        i += 8;
-    }
-    while i < n {
-        dst[i] = u8.wrap(b);
-        i += 1;
-    }
-    dst
+    if n <= 0 { return dst; }
+    efiFillBytes(dst, c, n)
 }
 
 @cname("memcmp") export c fn efiMemcmp(*u8 a, *u8 b, int n) : i32 unsafe {

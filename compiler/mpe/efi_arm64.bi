@@ -141,6 +141,17 @@ fn helpers() : List<efi.Helper> {
     ref hs.push(w("__bi_cpu_lidt", [0xd65f03c0]));    // ret
     ref hs.push(w("__bi_cpu_ltr", [0xd65f03c0]));    // ret
     ref hs.push(w("__bi_cpu_reload_segments", [0xd65f03c0]));    // ret
+    // memcpy and memset for the runtime: 16 bytes a step (ldp/stp), then
+    // bytes. copyBytes(dst, src, n) -> dst
+    ref hs.push(w("__bi_mem_copy", [
+        0xaa0003e3, 0xf100405f, 0x540000c3, 0xa8c11424, 0xa8811464, 0xd1004042, 0xf100405f,
+        0x54ffff82, 0xb40000a2, 0x38401424, 0x38001464, 0xf1000442, 0x54ffffa1, 0xd65f03c0,
+    ]));
+    // fillBytes(dst, byte, n) -> dst
+    ref hs.push(w("__bi_mem_fill", [
+        0xaa0003e3, 0x92401c21, 0xb200c3e4, 0x9b017c84, 0xf100405f, 0x540000a3, 0xa8811064,
+        0xd1004042, 0xf100405f, 0x54ffffa2, 0xb4000082, 0x38001464, 0xf1000442, 0x54ffffc1, 0xd65f03c0,
+    ]));
     // mask IRQ and FIQ
     ref hs.push(w("__bi_cpu_cli", [0xd50343df, 0xd65f03c0]));    // msr daifset, #3; ret
     // unmask them
