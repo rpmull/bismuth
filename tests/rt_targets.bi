@@ -291,6 +291,90 @@ fn testUefiImages(ref rt.Ctx c, ref rt.T t) {
     }
 }
 
+// uefiArm64Programs are tests/uefi_arm64's programs, built with
+// --target uefi --arch arm64 and -I tests/uefi (floats_efi takes
+// floatcases from there): each one but testio.
+fn uefiArm64Programs(view rt.Ctx c) : List<str> {
+    var out = List<str>();
+    for f in rt.glob("{c.tests}/uefi_arm64", ".bi") {
+        if rt.base(f) == "testio.bi" { continue; }
+        ref out.push(f);
+    }
+    out
+}
+
+fn uefiArm64Flags(view rt.Ctx c) : List<str> { ["--target", "uefi", "--arch", "arm64", "-I", "{c.tests}/uefi"] }
+
+// testUefiArm64Images: tests/uefi_arm64's programs build as AArch64 EFI
+// applications (PE32+, machine 0xaa64, subsystem 10) that import nothing
+// and are relocatable.
+fn testUefiArm64Images(ref rt.Ctx c, ref rt.T t) {
+    let progs = uefiArm64Programs(c);
+    if progs.len() == 0 {
+        ref t.fatal("no programs in tests/uefi_arm64");
+        return;
+    }
+    for f in progs {
+        let name = short(c, f);
+        let dir = rt.tempDir(ref c);
+        if !rt.build(c, ref t, uefiArm64Flags(c), f, "{dir}/prog.efi") { return; }
+        let img = rt.readBytes("{dir}/prog.efi");
+        if img == null {
+            ref t.fatal("{name}: no prog.efi");
+            return;
+        }
+        let pf = rt_bin.parsePe(img);
+        if pf.err != "" {
+            ref t.fatal("{name}: {pf.err}");
+            return;
+        }
+        if pf.magic != 0x20b || pf.machine != rt_bin.PE_MACHINE_ARM64 || pf.subsystem != 10 {
+            ref t.errorf("{name}: not an AArch64 EFI application (magic {pf.magic:x}, machine {pf.machine:x}, subsystem {pf.subsystem})");
+        }
+        if pf.ddVA.len() > 5 && pf.ddSize[5] == 0 { ref t.errorf("{name}: no base relocations"); }
+        let syms = rt_bin.peImports(img, pf);
+        if syms.len() > 0 { ref t.errorf("{name}: imports {syms}"); }
+        rt.removeAll(dir);
+    }
+}
+
+// testUefiArm64Boot boots tests/uefi_arm64's programs on QEMU's virt
+// machine with AAVMF (tools/uefi/qemu-boot-arm64.sh) when the host has
+// them: each must pass, and floats_efi must print what floats.bi prints
+// on the host.
+fn testUefiArm64Boot(ref rt.Ctx c, ref rt.T t) {
+    if rt_host.hostOS() != "linux" || rt.lookPath("qemu-system-aarch64") == null {
+        ref t.skip("needs qemu-system-aarch64 (and AAVMF) on Linux");
+        return;
+    }
+    let boot = "{c.root}/tools/uefi/qemu-boot-arm64.sh";
+    let host = rt.combined(rt.cmd([c.bic, "run", "--no-lint", "{c.tests}/uefi/floats.bi"]));
+    if !host.ok() {
+        ref t.fatal("floats.bi on the host: {host.status()}\n{host.out}");
+        return;
+    }
+    for f in uefiArm64Programs(c) {
+        let name = short(c, f);
+        let dir = rt.tempDir(ref c);
+        if !rt.build(c, ref t, uefiArm64Flags(c), f, "{dir}/prog.efi") { return; }
+        let r = rt.output(rt.cmd([boot, "{dir}/prog.efi", "300"]));
+        if r.code == 2 {
+            ref t.skip("no AAVMF firmware: {r.err.trim()}");
+            return;
+        }
+        if r.code != 1 {
+            ref t.errorf("{name}: QEMU ended with status {r.code} (1 is a pass)\n{r.out}\n{r.err}");
+            continue;
+        }
+        if rt.base(f) == "floats_efi.bi" {
+            let at = r.out.find(host.out.sub(0, host.out.find("\n") ?? 0));
+            let got = if at == null { r.out } else { r.out.sub(at, r.out.len()) };
+            if got != host.out { ref t.errorf("{name} printed\n{got}\nbut on the host floats.bi printed\n{host.out}"); }
+        }
+        rt.removeAll(dir);
+    }
+}
+
 // testUefiBoot boots tests/uefi's programs under QEMU with OVMF
 // (tools/uefi/qemu-boot.sh) when the host has them: each must pass
 // (isa-debug-exit status 1), and floats_efi must print what floats.bi

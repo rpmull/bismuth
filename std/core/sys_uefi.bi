@@ -18,7 +18,8 @@
 // Whatever started it, a program can install hooks (std.uefi): where
 // output goes, where input comes from, how the program ends, the clock,
 // and where the heap gets memory. Without a write hook and without boot
-// services, output goes to the first serial port (COM1, 0x3f8).
+// services, output goes to the first serial port (COM1, 0x3f8) when the
+// machine has one, and is dropped when it doesn't (AArch64 has no ports).
 //
 // The C library functions std calls (malloc, memcpy, strtod, ...) are
 // defined here as export c fns, so the image imports nothing. There is
@@ -150,9 +151,18 @@ fn rawUnlock(*u8 m) unsafe { efiSpinUnlock(mem.cast<int>(m)); }
 
 const COM1 = 1016;
 
+// serialInit sets COM1 up once; c[10] is 1 when it is there and 2 when
+// it isn't (its scratch register doesn't keep a value: a PC without a
+// legacy UART, or AArch64, where there are no ports), and output is
+// dropped then.
 fn serialInit() unsafe {
     let c = efiCells();
     if c[10] != 0 { return; }
+    efiOutb(u16(COM1 + 7), u8(90));
+    if efiInb(u16(COM1 + 7)) != u8(90) {
+        c[10] = 2;
+        return;
+    }
     c[10] = 1;
     efiOutb(u16(COM1 + 1), u8(0));      // no interrupts
     efiOutb(u16(COM1 + 3), u8(128));    // DLAB
@@ -221,6 +231,7 @@ fn write(i32 fd, *u8 buf, int n) : int unsafe {
     // hook, its output goes nowhere
     if c[13] != 0 { return n; }
     serialInit();
+    if c[10] == 2 { return n; }
     var i = 0;
     while i < n {
         if buf[i] == u8(10) { serialPut(13); }
@@ -288,19 +299,14 @@ fn errnoPtr() : *i32 unsafe { mem.cast<i32>(mem.addr(efiCells()[11])) }
 
 // ---------------------------------------------------------------- memory functions
 
+// the image's helpers (compiler/mpe/efi.bi, efi_arm64.bi): rep movsb and
+// rep stosb on x86-64, ldp/stp loops on AArch64
+@cname("__bi_mem_copy") unsafe extern c fn efiCopyBytes(*u8 dst, *u8 src, int n) : *u8;
+@cname("__bi_mem_fill") unsafe extern c fn efiFillBytes(*u8 dst, i32 c, int n) : *u8;
+
 @cname("memcpy") export c fn efiMemcpy(*u8 dst, *u8 src, int n) : *u8 unsafe {
-    var i = 0;
-    let dw = mem.cast<int>(dst);
-    let sw = mem.cast<int>(src);
-    while i + 8 <= n {
-        dw[i / 8] = sw[i / 8];
-        i += 8;
-    }
-    while i < n {
-        dst[i] = src[i];
-        i += 1;
-    }
-    dst
+    if n <= 0 { return dst; }
+    efiCopyBytes(dst, src, n)
 }
 
 @cname("memmove") export c fn efiMemmove(*u8 dst, *u8 src, int n) : *u8 unsafe {
@@ -322,19 +328,8 @@ fn errnoPtr() : *i32 unsafe { mem.cast<i32>(mem.addr(efiCells()[11])) }
 }
 
 @cname("memset") export c fn efiMemset(*u8 dst, i32 c, int n) : *u8 unsafe {
-    let b = int(c) & 255;
-    let w = b * 72340172838076673;  // the byte in all eight
-    var i = 0;
-    let dw = mem.cast<int>(dst);
-    while i + 8 <= n {
-        dw[i / 8] = w;
-        i += 8;
-    }
-    while i < n {
-        dst[i] = u8.wrap(b);
-        i += 1;
-    }
-    dst
+    if n <= 0 { return dst; }
+    efiFillBytes(dst, c, n)
 }
 
 @cname("memcmp") export c fn efiMemcmp(*u8 a, *u8 b, int n) : i32 unsafe {

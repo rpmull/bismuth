@@ -244,6 +244,7 @@ fn elfDyn(view List<u8> b, view Elf e, int tag) : List<str> {
 // ---------------------------------------------------------------- PE
 
 const PE_MACHINE_AMD64 = 0x8664;
+const PE_MACHINE_ARM64 = 0xaa64;
 const PE_SUBSYSTEM_GUI = 2;
 const PE_SUBSYSTEM_CUI = 3;
 const PE_DYNAMIC_BASE = 0x40;

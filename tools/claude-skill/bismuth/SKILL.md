@@ -44,6 +44,9 @@ specific and usually say what to write instead.
 | `impl Trait for T`, interfaces | No traits/interfaces: generic bounds (`T: Ord`), single struct inheritance with `virtual fn`, and duck-typed generics |
 | `use`, `#include`, `from x import` | `import std.io.fs;` then `fs.readText(...)`; your own `game/world.bi` is `import game.world;` |
 | `var loop = -1;`, `var self = false;`, a variable named `ref`, `view`, `match`, `type`, `in` or `new` | These are keywords and can't name a variable or parameter: pick another name (`lb`, `isSelf`, `kind`) |
+| `[other.N]int xs` with `N` a constant of another module | An array size must be a constant of the same file (or a literal): `const N = 4;` here, and `comptime assert other.N <= N;` to keep two in step |
+| `core.fnAddr(mod.f)` | `core.fnAddr` takes a bare function name of this module: put a helper beside `f`, `fn fAddr() : *u8 { core.fnAddr(f) }`, and call `mod.fAddr()` |
+| `st().count += 1;` through a call returning `*T` | A call's result can't be assigned through: bind it first, `var p = st(); p.count += 1;` |
 
 ## Commands
 
@@ -51,9 +54,9 @@ specific and usually say what to write instead.
 bic run main.bi [args...]      # compile and run; arguments after the file go to the program
 bic build main.bi              # write ./main (main.exe for --target windows); -o path
 bic build --debug main.bi      # -Og -g; --release (= default -O2); -O0..-O3, -Os; --unchecked drops checks
-bic build --target windows main.bi   # cross: linux, windows or macos; --arch arm64 (Linux, macOS)
+bic build --target windows main.bi   # cross: linux, windows or macos; --arch arm64 (Linux, macOS, uefi)
 bic build --target web main.bi # main.html + main.js + main.wasm (-o x.js: no page); serve over HTTP
-bic build --target uefi k.bi   # k.efi: x86-64 EFI application, no OS or C library (docs/uefi.md)
+bic build --target uefi k.bi   # k.efi: x86-64 EFI application, no OS or C library (docs/uefi.md); --arch arm64: AArch64
 bic run --target web main.bi   # run the WebAssembly under node (24+ for tasks)
 bic check main.bi              # type-check only, fastest feedback; use it constantly
 bic ir main.bi                 # print the optimized IR
@@ -95,6 +98,11 @@ an `export c fn`) and CPU instructions as `unsafe extern c fn`s
 `export c fn` named like an `extern c fn` (`@cname("memcpy")`) defines it.
 An OS written in Bismuth starts such programs with a `uefi.HostedTable`
 (heap, hooks, and C's `argc`/`argv`/`envp`, which `core.getenv` reads).
+With `--arch arm64` (`BOOTAA64.EFI`) the x86 helpers keep their names
+(ports and CRs read 0, `cli` masks DAIF, `rdtsc` is the generic timer),
+there is no COM1, and `std.uefi` adds the system registers (`currentEl()`,
+`unsafe { uefi.writeVbar(v) }`, `readSctlr`, `writeTtbr0`, `hvc`/`smc` for
+PSCI, `tlbiAll`) and `mmioRead32(p)`/`mmioWrite32(p, v)` for devices.
 
 ## Program shape
 

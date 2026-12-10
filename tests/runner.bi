@@ -185,7 +185,7 @@ fn tests() : List<str> {
         "TestComputeShaderGPU", "TestWorkgroupGPU", "TestSubgroupGPU", "TestCoopMatrixGPU", "TestGfxComputeGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestGfxMoreGPU", "TestGfxEngineGPU", "TestHostMemGPU", "TestUIFrameGPU", "TestUIDrawGPU",
         "TestSelfHost", "TestSelfHostExpectations",
         "TestSqliteNoLib", "TestSqliteCrossBuilds", "TestSqliteBundled",
-        "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages", "TestWebImages", "TestUefiImages", "TestUefiBoot",
+        "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages", "TestWebImages", "TestUefiImages", "TestUefiBoot", "TestUefiArm64Images", "TestUefiArm64Boot",
         "TestTLS", "TestTLSCrossBuilds", "TestQUICInterop",
         "TestDbus", "TestX11", "TestDbusX11CrossBuilds"] {
         ref l.push(n);
@@ -253,6 +253,8 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestWebImages" { rt_targets.testWebImages(ref c, ref t); }
     else if name == "TestUefiImages" { rt_targets.testUefiImages(ref c, ref t); }
     else if name == "TestUefiBoot" { rt_targets.testUefiBoot(ref c, ref t); }
+    else if name == "TestUefiArm64Images" { rt_targets.testUefiArm64Images(ref c, ref t); }
+    else if name == "TestUefiArm64Boot" { rt_targets.testUefiArm64Boot(ref c, ref t); }
     else if name == "TestSelfHost" { rt_selfhost.testSelfHost(ref c, ref t); }
     else if name == "TestSelfHostExpectations" { rt_selfhost.testSelfHostExpectations(ref c, ref t); }
     else { ref t.fatal("no such test"); }

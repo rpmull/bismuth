@@ -28,6 +28,8 @@ import mdbg.dbg;
 import mdbg.pdb;
 import mpe.rsrc;
 import mpe.efi;
+import mpe.efi_arm64;
+import melf.elf_arm64;
 
 const IMAGE_BASE = 5368709120;
 const SECT_ALIGN = 4096;
@@ -310,8 +312,10 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     var sa = asm.newAsm();
     var stubNames = List<str>();
     var stubOffs = List<int>();
+    let a64 = p.arch == elf.ARM64;
+    if a64 && !cfg.efi { panic("pe: AArch64 images are EFI applications only so far"); }
     if cfg.efi {
-        let es = efi.stub(p.entry);
+        let es = if a64 { efi_arm64.stubARM64(p.entry) } else { efi.stub(p.entry) };
         sa = es.a;
         stubNames = es.names;
         stubOffs = es.offs;
@@ -364,7 +368,7 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     var dllFuncs = List<List<str>>();
     var imported = util.StrMap.new();
     for r in relocs {
-        if r.kind != x86.REL_GOTPC32 {
+        if !elf_arm64.isGOT(a64, r) {
             if defs.get(r.sym) < 0 && !isImageBase(r.sym) { panic("pe: direct reference to undefined symbol {r.sym} (imports must go through the GOT)"); }
             continue;
         }
@@ -600,11 +604,17 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     for r in relocs {
         let P = textRVA + r.off;
         var S = 0;
-        if r.kind == x86.REL_PC32 {
+        if !elf_arm64.isGOT(a64, r) {
             S = rvaOf(lay, p, defs, symOff, r.sym);
         } else {
             let li = localIdx.get(r.sym);
             if li >= 0 { S = dataRVA + localGOTOff + 8 * li; } else { S = dataRVA + iatSlot.get(r.sym); }
+        }
+        if a64 {
+            // the image base is page aligned, so ADRP's pages hold as RVAs
+            let e = elf_arm64.apply(ref text, r, P, S);
+            if e != "" { panic("pe: {e}"); }
+            continue;
         }
         let v = S + r.addend - P;
         if v < -2147483648 || v >= 2147483648 { panic("pe: relocation to {r.sym} out of range"); }
@@ -842,7 +852,8 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     out[h] = u8(80);
     out[h + 1] = u8(69);
     let c = h + 4;
-    put16(ref out, c, 34404);
+    // IMAGE_FILE_MACHINE_AMD64, or ARM64
+    put16(ref out, c, if a64 { 43620 } else { 34404 });
     put16(ref out, c + 2, nsec);
     put16(ref out, c + 16, OPT_SIZE);
     // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE, and DLL for a library
