@@ -2,7 +2,9 @@
 // (QEMU virt, AAVMF): the heap, panic traps (the entry stub's setjmp and
 // longjmp), the CPU helpers and system registers, the firmware's memory
 // map, framebuffer (ramfb) and ACPI pointer, files on the boot volume and
-// leaving the boot services. Prints "machine ok" and passes.
+// leaving the boot services, and std.crypto (SHA-256 through its CPU
+// check, sha256hw_uefi_arm64.bi). Prints "machine ok" and passes.
+import std.crypto;
 import std.uefi;
 import testio;
 
@@ -81,6 +83,15 @@ fn cpu() {
     print("cpu ok (EL{el}, {f / u64(1000000)} MHz timer, midr {uefi.midr():x})");
 }
 
+// digest: SHA-256 of "abc" (FIPS 180-2's first example)
+fn digest() {
+    let d = crypto.sha256("abc".bytes());
+    var b = StrBuf.new();
+    for x in d { ref b.write("{x:02x}"); }
+    assert(b.str() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256 abc: {b.str()}");
+    print("sha256 ok");
+}
+
 fn firmware() : void ! uefi.EfiError {
     assert(uefi.hasBootServices(), "boot services");
     let map = uefi.memoryMap()?;
@@ -134,6 +145,7 @@ fn main() {
     heap();
     traps();
     cpu();
+    digest();
     match firmware() {
         Ok(_) => {},
         Err(e) => { print("firmware failed: {e}"); unsafe { testio.finish(false); } },

@@ -44,6 +44,9 @@ specific and usually say what to write instead.
 | `impl Trait for T`, interfaces | No traits/interfaces: generic bounds (`T: Ord`), single struct inheritance with `virtual fn`, and duck-typed generics |
 | `use`, `#include`, `from x import` | `import std.io.fs;` then `fs.readText(...)`; your own `game/world.bi` is `import game.world;` |
 | `var loop = -1;`, `var self = false;`, a variable named `ref`, `view`, `match`, `type`, `in` or `new` | These are keywords and can't name a variable or parameter: pick another name (`lb`, `isSelf`, `kind`) |
+| `[other.N]int xs` with `N` a constant of another module | An array size must be a constant of the same file (or a literal): `const N = 4;` here, and `comptime assert other.N <= N;` to keep two in step |
+| `core.fnAddr(mod.f)` | `core.fnAddr` takes a bare function name of this module: put a helper beside `f`, `fn fAddr() : *u8 { core.fnAddr(f) }`, and call `mod.fAddr()` |
+| `st().count += 1;` through a call returning `*T` | A call's result can't be assigned through: bind it first, `var p = st(); p.count += 1;` |
 
 ## Commands
 
