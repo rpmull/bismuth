@@ -2,8 +2,9 @@
 // (QEMU virt, AAVMF): the heap, panic traps (the entry stub's setjmp and
 // longjmp), the CPU helpers and system registers, the firmware's memory
 // map, framebuffer (ramfb) and ACPI pointer, files on the boot volume and
-// leaving the boot services, and std.crypto (SHA-256 through its CPU
-// check, sha256hw_uefi_arm64.bi). Prints "machine ok" and passes.
+// leaving the boot services, and std.crypto (SHA-256 and AES-GCM through
+// their CPU checks, sha256hw_uefi_arm64.bi and aeshw_uefi_arm64.bi, with
+// the CPU's instructions and without). Prints "machine ok" and passes.
 import std.crypto;
 import std.uefi;
 import testio;
@@ -83,13 +84,42 @@ fn cpu() {
     print("cpu ok (EL{el}, {f / u64(1000000)} MHz timer, midr {uefi.midr():x})");
 }
 
-// digest: SHA-256 of "abc" (FIPS 180-2's first example)
-fn digest() {
-    let d = crypto.sha256("abc".bytes());
+fn hexOf(view List<u8> d) : str {
     var b = StrBuf.new();
     for x in d { ref b.write("{x:02x}"); }
-    assert(b.str() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256 abc: {b.str()}");
-    print("sha256 ok");
+    b.str()
+}
+
+// digest: SHA-256 of "abc" (FIPS 180-2's first example) and AES-128-GCM's
+// second test case (McGrew and Viega: a zero key, nonce and block), each
+// with the CPU's instructions where ID_AA64ISAR0_EL1 says it has them, and
+// with the software
+fn digest() : void ! crypto.CryptoError {
+    let isar0 = uefi.isar0();
+    let sha2 = (isar0 >> 12) & 15 >= 1;
+    let aes = (isar0 >> 4) & 15 >= 2;
+    for hw in [true, false] {
+        let shaOn = unsafe { crypto.useShaInstructions(hw) };
+        let aesOn = unsafe { crypto.useAesInstructions(hw) };
+        assert(shaOn == (hw && sha2), "SHA instructions {shaOn}, ISAR0 {isar0:x}");
+        assert(aesOn == (hw && aes), "AES instructions {aesOn}, ISAR0 {isar0:x}");
+        let d = hexOf(crypto.sha256("abc".bytes()));
+        assert(d == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256 abc ({shaOn}): {d}");
+        var List<u8> zero = [];
+        for i in 0..16 { ref zero.push(0); }
+        var List<u8> nonce = [];
+        for i in 0..12 { ref nonce.push(0); }
+        let sealed = (crypto.AesGcm.new(zero)?).seal(nonce, zero, [])?;
+        let s = hexOf(sealed);
+        assert(s == "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf", "aes-128-gcm ({aesOn}): {s}");
+        let opened = (crypto.AesGcm.new(zero)?).open(nonce, sealed, [])?;
+        assert(hexOf(opened) == hexOf(zero), "aes-128-gcm open ({aesOn})");
+    }
+    unsafe {
+        crypto.useShaInstructions(true);
+        crypto.useAesInstructions(true);
+    }
+    print("sha256 and aes-gcm ok (ISAR0 {isar0:x}: SHA2 {sha2}, AES+PMULL {aes})");
 }
 
 fn firmware() : void ! uefi.EfiError {
@@ -145,7 +175,10 @@ fn main() {
     heap();
     traps();
     cpu();
-    digest();
+    match digest() {
+        Ok(_) => {},
+        Err(e) => { print("crypto failed: {e}"); unsafe { testio.finish(false); } },
+    }
     match firmware() {
         Ok(_) => {},
         Err(e) => { print("firmware failed: {e}"); unsafe { testio.finish(false); } },

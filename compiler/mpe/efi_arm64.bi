@@ -282,6 +282,9 @@ fn helpers() : List<efi.Helper> {
     ref hs.push(w("__bi_a64_read_tpidr", [0xd538d080, 0xd65f03c0]));    // mrs x0, tpidr_el1; ret
     ref hs.push(w("__bi_a64_write_tpidr", [0xd518d080, 0xd65f03c0]));    // msr tpidr_el1, x0; ret
     ref hs.push(w("__bi_a64_read_midr", [0xd5380000, 0xd65f03c0]));    // mrs x0, midr_el1; ret
+    ref hs.push(w("__bi_a64_read_isar0", [0xd5380600, 0xd65f03c0]));    // mrs x0, id_aa64isar0_el1; ret
+    ref hs.push(w("__bi_a64_read_isar1", [0xd5380620, 0xd65f03c0]));    // mrs x0, id_aa64isar1_el1; ret
+    ref hs.push(w("__bi_a64_read_pfr0", [0xd5380400, 0xd65f03c0]));    // mrs x0, id_aa64pfr0_el1; ret
     // every EL1 TLB entry, inner shareable
     ref hs.push(w("__bi_a64_tlbi_all", [
         0xd5033a9f, // dsb ishst

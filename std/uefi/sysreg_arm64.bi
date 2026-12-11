@@ -51,6 +51,16 @@ fn currentEl() : int { int((currentElRaw() >> 2) & 3) }
 @cname("__bi_a64_read_mpidr") extern c fn mpidr() : u64;
 @cname("__bi_a64_read_midr") extern c fn midr() : u64;
 
+// the instruction set's optional features (ID_AA64ISAR0_EL1: AES in bits
+// 7:4, SHA1 11:8, SHA2 15:12, CRC32 19:16, atomics 23:20...;
+// ID_AA64ISAR1_EL1) and the processor's (ID_AA64PFR0_EL1: the exception
+// levels, FP and Advanced SIMD, the GIC's system registers...). At EL1 and EL2 they read directly; at EL0 the read
+// traps, and an operating system that runs programs there answers it (as
+// Linux and OSMX do) or the program faults.
+@cname("__bi_a64_read_isar0") extern c fn isar0() : u64;
+@cname("__bi_a64_read_isar1") extern c fn isar1() : u64;
+@cname("__bi_a64_read_pfr0") extern c fn pfr0() : u64;
+
 // TLB, caches and barriers
 @cname("__bi_a64_tlbi_all") unsafe extern c fn tlbiAll();
 @cname("__bi_a64_ic_iallu") unsafe extern c fn icInvalidateAll();
