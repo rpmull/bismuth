@@ -13,8 +13,9 @@
 // script, T title, Q quit. Events: M window.ipc.postMessage(text), L a page
 // loaded (its URL), C close requested. The engine is found as
 // $OSMX_WEBVIEW_ENGINE, else orb in /disk/osmx/bin, /disk/bin, /bin or
-// /tmp/opm-bin (or, on systems from before its rename, chromium there). Without it (or if it can't start) the window is a plain
-// desktop window painted with the background colour, which shows no page.
+// /tmp/opm-bin (or, on systems from before its rename, chromium there).
+// Without it (or if it can't start) the window is a plain desktop window
+// painted with the background colour, which shows no page.
 
 import std.io.fs;
 import std.os;
