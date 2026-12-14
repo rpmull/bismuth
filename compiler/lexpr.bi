@@ -1717,7 +1717,8 @@ fn coalesce(ref lower.Lower L, int b) : lower.Lval {
     let lhs = L.c.tr.b[b];
     let lt = L.c.finalType(lhs);
     let el = L.c.ty.elem[lt];
-    let o = placePtr(ref L, lhs);
+    let lr = expr(ref L, lhs);
+    let o = placeOfLval(ref L, lr, lt);
     let rt = L.c.tyOf(b);
     let dst = valueBegin(ref L, rt);
     let has = lstmt.nullHas(ref L, o, lt);
@@ -1726,7 +1727,21 @@ fn coalesce(ref lower.Lower L, int b) : lower.Lval {
     let join = ref L.newBlock();
     ref L.branch(has, yes, no);
     ref L.setBlock(yes);
-    if rt == lt {
+    // a temporary (m.get(k) ?? d, f() ?? d) gives its value up: moved out
+    // and left zeroed, which its drop at the statement's end skips
+    var path = List<int>();
+    let moves = lr.agg && lr.owned && ref L.c.needsDrop(lt) && plainCopy(ref L, lt, ref path);
+    if moves && rt == lt {
+        let sz = ref L.sizeOf(lt);
+        ref L.memcpy(dst, o, sz);
+        ref L.memzero(o, sz);
+    } else if moves && ref L.isAgg(el) {
+        let sz = ref L.sizeOf(el);
+        let tmp = ref L.allocaT(el);
+        ref L.memcpy(tmp, o, sz);
+        ref L.memzero(o, sz);
+        moveInto(ref L, dst, lower.lv(tmp, true, true), el);
+    } else if rt == lt {
         copyInto(ref L, dst, o, lt);
     } else {
         let pr = placeRead(ref L, o, el);

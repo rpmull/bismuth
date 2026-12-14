@@ -12,11 +12,14 @@ enum Result<T, E> {
 }
 
 impl<T, E> Result<T, E> {
+    // The unwrapping methods take the result by value: called on a
+    // temporary or a local's last use, the value moves out of it
+    // instead of being copied (#837).
     fn isOk(view self) : bool { match self { Ok(v) => true, Err(e) => false } }
     fn isErr(view self) : bool { !self.isOk() }
 
     // The value, or fallback on error.
-    fn or(view self, T fallback) : T {
+    fn or(self, T fallback) : T {
         match self {
             Ok(v) => v,
             Err(e) => fallback,
@@ -24,7 +27,7 @@ impl<T, E> Result<T, E> {
     }
 
     // The value, or a fallback computed from the error.
-    fn orElse(view self, fn(view E) : T f) : T {
+    fn orElse(self, fn(view E) : T f) : T {
         match self {
             Ok(v) => v,
             Err(e) => f(e),
@@ -32,28 +35,28 @@ impl<T, E> Result<T, E> {
     }
 
     // The value; crashes with msg on error. For bugs that should never happen.
-    fn expect(view self, str msg) : T {
+    fn expect(self, str msg) : T {
         match self {
             Ok(v) => v,
             Err(e) => panic("{msg}: {e}"),
         }
     }
 
-    fn unwrap(view self) : T {
+    fn unwrap(self) : T {
         match self {
             Ok(v) => v,
             Err(e) => panic("unwrapped an error: {e}"),
         }
     }
 
-    fn ok(view self) : T? {
+    fn ok(self) : T? {
         match self {
             Ok(v) => v,
             Err(e) => null,
         }
     }
 
-    fn err(view self) : E? {
+    fn err(self) : E? {
         match self {
             Ok(v) => null,
             Err(e) => e,
