@@ -47,6 +47,10 @@ struct Emitter {
 
     StrBuf out = StrBuf.new();
     int indent = 0;
+
+    // C expression semantics: `++x`, `x--` and `a = b` used as values
+    bool topExpr = false;
+    Map<str, bool> helpers = Map<str, bool>();
 }
 
 impl Emitter {
@@ -493,6 +497,8 @@ fn emitQualifiedIdent(ref Emitter em, view str rawName) : str {
         return fe.biName;
     }
 
+    // `FONT_SANS`, `JS_MAX_SCRIPT`: a C constant keeps the name its `const` was emitted under
+    if isCConstName(q) { return typemap.toScreamingCase(q); }
     typemap.toCamelCase(q)
 }
 
@@ -726,9 +732,41 @@ fn emitSpecialCall(ref Emitter em, view cppast.CppExpr e) : str? {
     null
 }
 
+// sizeofTypeName maps the type written in `sizeof(T)` to its Bismuth name.
+fn sizeofTypeName(str t) : str {
+    let c = t.replace("const ", "").replace("struct ", "").trim();
+    if c.endsWith("*") { return "int"; }  // a pointer is one machine word
+    for row in [
+        "i8=char|signed char|int8_t",
+        "u8=unsigned char|uint8_t",
+        "i16=short|int16_t",
+        "u16=unsigned short|uint16_t",
+        "i32=int|int32_t",
+        "u32=unsigned|unsigned int|uint32_t",
+        "i64=long|long long|int64_t|ssize_t|ptrdiff_t|intptr_t",
+        "u64=unsigned long|unsigned long long|uint64_t|size_t|uintptr_t",
+        "f32=float",
+        "f64=double",
+        "bool=bool",
+    ] {
+        let eq = row.find("=") ?? 0;
+        for n in row.sub(eq + 1, row.len()).split("|") {
+            if n == c { return row.sub(0, eq); }
+        }
+    }
+    typemap.toPascalCase(c)
+}
+
+fn isAssignOp(str op) : bool {
+    op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" ||
+        op == "&=" || op == "|=" || op == "^=" || op == "<<=" || op == ">>="
+}
+
 fn emitExpr(ref Emitter em, int eid) : str {
     if eid < 0 || eid >= em.tree.exprs.len() { return ""; }
     let e = em.tree.exprs[eid];
+    let top = em.topExpr;
+    em.topExpr = false;
 
     if e.kind == cppast.EK_INT { return e.text; }
     if e.kind == cppast.EK_FLOAT { return e.text; }
@@ -747,11 +785,21 @@ fn emitExpr(ref Emitter em, int eid) : str {
     if e.kind == cppast.EK_UNARY {
         if e.isPostfix {
             let l = emitExpr(ref em, e.lhs);
+            if !top && (e.op == "++" || e.op == "--") {
+                let h = e.op == "++" ? "cPostInc" : "cPostDec";
+                ref em.helpers.set(h, true);
+                return "{h}(ref {l})";
+            }
             if e.op == "++" { return "{l} += 1"; }
             if e.op == "--" { return "{l} -= 1"; }
             return "{l}{e.op}";
         }
         let r = emitExpr(ref em, e.rhs);
+        if !top && (e.op == "++" || e.op == "--") {
+            let h = e.op == "++" ? "cPreInc" : "cPreDec";
+            ref em.helpers.set(h, true);
+            return "{h}(ref {r})";
+        }
         if e.op == "++" { return "{r} += 1"; }
         if e.op == "--" { return "{r} -= 1"; }
         if e.op == "*" { return r; }
@@ -760,6 +808,22 @@ fn emitExpr(ref Emitter em, int eid) : str {
     }
 
     if e.kind == cppast.EK_BINARY {
+        // `a = 1, b = 2;` as a statement: each side is a statement of its own
+        if top && e.op == "," {
+            em.topExpr = true;
+            let l = emitExpr(ref em, e.lhs);
+            em.topExpr = true;
+            let r = emitExpr(ref em, e.rhs);
+            return "{l}; {r}";
+        }
+        if !top && isAssignOp(e.op) {
+            ref em.helpers.set("cSet", true);
+            let l = emitExpr(ref em, e.lhs);
+            let r = emitExpr(ref em, e.rhs);
+            if e.op == "=" { return "cSet(ref {l}, {r})"; }
+            let bop = e.op.sub(0, e.op.len() - 1);
+            return "cSet(ref {l}, {l} {bop} ({r}))";
+        }
         // String + / to_string interpolation chain
         if em.optEnabled && e.op == "+" {
             var parts = List<int>();
@@ -893,6 +957,11 @@ fn emitExpr(ref Emitter em, int eid) : str {
             if rk == cppast.EK_INT && (bt == "int" || bt == "i64") { return inner; }
             if rk == cppast.EK_FLOAT && bt == "f32" { return inner; }
         }
+        // A pointer cast (`(T *)p`) has no Bismuth form: references keep their type
+        if bt.endsWith("?") || bt.startsWith("ref ") || bt.startsWith("*") {
+            ref em.note(e.line, "pointer cast to {bt} dropped");
+            return inner;
+        }
         return "{bt}({inner})";
     }
 
@@ -938,8 +1007,10 @@ fn emitExpr(ref Emitter em, int eid) : str {
     }
 
     if e.kind == cppast.EK_SIZEOF {
-        if e.text != "" { return "sizeof({typemap.toPascalCase(e.text)})"; }
-        return "sizeof({emitExpr(ref em, e.rhs)})";
+        if e.text != "" { return "sizeof({sizeofTypeName(e.text)})"; }
+        // sizeof of an expression: in C code that is almost always a char buffer, whose size is its length
+        ref em.note(e.line, "sizeof(expression) emitted as .len: exact for byte arrays, check others");
+        return "{emitExpr(ref em, e.rhs)}.len";
     }
 
     e.text
@@ -1038,6 +1109,7 @@ fn emitStmt(ref Emitter em, int sid) {
             ref em.line("{fnName}({interp});");
             return;
         }
+        em.topExpr = true;
         ref em.line("{emitExpr(ref em, s.expr)};");
         return;
     }
@@ -1169,7 +1241,10 @@ fn emitStmt(ref Emitter em, int sid) {
         ref em.line("while {cond} \{");
         em.indent += 1;
         emitBodyInsideBlock(ref em, s.bodyStmt);
-        if s.step >= 0 { ref em.line("{emitExpr(ref em, s.step)};"); }
+        if s.step >= 0 {
+            em.topExpr = true;
+            ref em.line("{emitExpr(ref em, s.step)};");
+        }
         em.indent -= 1;
         ref em.line("\}");
         return;
@@ -1473,8 +1548,35 @@ fn emitStructDecl(ref Emitter em, int did) {
     em.usedMethodNames = Map<str, int>();
 }
 
+// isCConstName: an all-caps C name such as `MAX_LINES` or `PAINT_TEXT2`.
+fn isCConstName(view str q) : bool {
+    if q.len() < 2 { return false; }
+    var letters = 0;
+    for b in q.bytes() {
+        if b >= 65 && b <= 90 { letters += 1; } else if !(b == 95 || (b >= 48 && b <= 57)) { return false; }
+    }
+    letters > 0
+}
+
 fn emitEnumDecl(ref Emitter em, int did) {
     let d = em.tree.decls[did];
+    if d.name == "" {
+        // C's `enum { A, B = 4, C };` names integer constants: one `const` each
+        emitDoc(ref em, d.doc);
+        var base = "0";
+        var off = 0;
+        for i, v in d.enumNames {
+            let ve = i < d.enumVals.len() ? d.enumVals[i] : -1;
+            if ve >= 0 {
+                base = emitExpr(ref em, ve);
+                off = 0;
+            }
+            let val = off == 0 ? base : (base == "0" ? "{off}" : "{base} + {off}");
+            ref em.line("const {typemap.toScreamingCase(v)} = {val};");
+            off += 1;
+        }
+        return;
+    }
     let biName = typemap.toPascalCase(d.name);
     if biName == "" { return; }
     emitDoc(ref em, d.doc);
@@ -1560,6 +1662,14 @@ fn emitModule(view project.ModuleUnit u, view project.SymbolIndex sym, view opt.
     }
 
     ref full.write(bodyStr);
+    if em.helpers.len() > 0 {
+        ref full.write("\n// C expression helpers (value of ++, -- and = inside expressions)\n");
+        if em.helpers.has("cPreInc") { ref full.write("priv fn cPreInc<T>(ref T x) : T \{ x += 1; x \}\n"); }
+        if em.helpers.has("cPostInc") { ref full.write("priv fn cPostInc<T>(ref T x) : T \{ let v = x; x += 1; v \}\n"); }
+        if em.helpers.has("cPreDec") { ref full.write("priv fn cPreDec<T>(ref T x) : T \{ x -= 1; x \}\n"); }
+        if em.helpers.has("cPostDec") { ref full.write("priv fn cPostDec<T>(ref T x) : T \{ let v = x; x -= 1; v \}\n"); }
+        if em.helpers.has("cSet") { ref full.write("priv fn cSet<T>(ref T x, T v) : T \{ x = v; v \}\n"); }
+    }
 
     var allImps = List<str>();
     for s in stdSorted { ref allImps.push(s); }

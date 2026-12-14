@@ -39,7 +39,21 @@ impl Parser {
         self.toks[idx]
     }
 
-    fn at(view self, view str s) : bool { !self.eof() && self.cur().text == s }
+    // ptext is token i's text for matching syntax: empty for a string or char literal,
+    // so a scan that counts `(` and `)` skips `'('`
+    fn ptext(view self, int i) : str {
+        if i < 0 || i >= self.toks.len() { return ""; }
+        let t = self.toks[i];
+        if t.kind == tokens.TK_STR || t.kind == tokens.TK_RAW_STR || t.kind == tokens.TK_CHAR { return ""; }
+        t.text
+    }
+
+    // A string or char literal never matches punctuation: `'-'` is not the operator `-`
+    fn at(view self, view str s) : bool {
+        if self.eof() { return false; }
+        let t = self.cur();
+        t.text == s && t.kind != tokens.TK_STR && t.kind != tokens.TK_RAW_STR && t.kind != tokens.TK_CHAR
+    }
     fn atKind(view self, int k) : bool { !self.eof() && self.cur().kind == k }
 
     fn next(ref self) : tokens.Token {
@@ -101,7 +115,7 @@ impl Parser {
         var paren = 0;
         var brace = 0;
         while !self.eof() {
-            let s = self.cur().text;
+            let s = self.ptext(self.pos);
             if s == "(" || s == "[" {
                 paren += 1;
                 ref self.next();
@@ -167,7 +181,7 @@ fn looksLikeTemplateArgs(view Parser p) : bool {
     while i < p.toks.len() && steps < 96 {
         let t = p.toks[i];
         if t.kind == tokens.TK_EOF { return false; }
-        let s = t.text;
+        let s = p.ptext(i);
         if s == "(" || s == "[" { paren += 1; } else if s == ")" || s == "]" {
             if paren == 0 { return false; }
             paren -= 1;
@@ -215,7 +229,7 @@ fn parseTemplateArgList(ref Parser p, ref List<int> typeArgs, ref List<str> expr
             let start = p.pos;
             var depth = 0;
             while !p.eof() {
-                let s = p.cur().text;
+                let s = p.ptext(p.pos);
                 if s == "(" || s == "<" { depth += 1; } else if s == ")" || s == ">" {
                     if depth == 0 { break; }
                     depth -= 1;
@@ -242,16 +256,23 @@ fn parseType(ref Parser p) : int {
     var ty = cppast.CppType {};
     var donePrefix = false;
     while !p.eof() && !donePrefix {
-        let s = p.cur().text;
+        let s = p.ptext(p.pos);
         if s == "const" {
             ty.isConst = true;
             ref p.next();
         } else if s == "volatile" || s == "typename" {
             ref p.next();
-        } else if s == "struct" || s == "class" || s == "enum" {
+        } else if s == "struct" || s == "class" || s == "enum" || s == "union" {
             // Elaborated type specifier `struct Foo`
             if p.peek(1).kind == tokens.TK_IDENT {
                 ref p.next();
+            } else if p.peek(1).text == "\{" {
+                // `static const struct { ... } table[] = {...};`: an anonymous row type,
+                // left to inference from the initializer
+                ref p.next();
+                ref p.skipBalanced("\{", "\}");
+                ty.name = "auto";
+                return ref p.tree.addType(ty);
             } else {
                 donePrefix = true;
             }
@@ -351,7 +372,7 @@ fn parseTemplateHeader(ref Parser p) : List<str> {
         var depth = 0;
         var paramName = "";
         while !p.eof() {
-            let s = p.cur().text;
+            let s = p.ptext(p.pos);
             if s == "<" || s == "(" {
                 depth += 1;
             } else if s == ">" {
@@ -366,7 +387,7 @@ fn parseTemplateHeader(ref Parser p) : List<str> {
                 ref p.next();
                 var d2 = 0;
                 while !p.eof() {
-                    let s2 = p.cur().text;
+                    let s2 = p.ptext(p.pos);
                     if s2 == "<" || s2 == "(" { d2 += 1; } else if s2 == ">" {
                         if d2 == 0 { break; }
                         d2 -= 1;
@@ -412,7 +433,7 @@ fn looksLikeVarDecl(view Parser p) : bool {
             var j = i + 1;
             var ok = false;
             while j < p.toks.len() && j - i < 64 {
-                let s = p.toks[j].text;
+                let s = p.ptext(j);
                 if s == ";" || s == "\{" || s == "\}" { break; }
                 if s == "<" { depth += 1; } else if s == ">" {
                     depth -= 1;
@@ -440,7 +461,7 @@ fn looksLikeVarDecl(view Parser p) : bool {
         break;
     }
     while i < p.toks.len() {
-        let s = p.toks[i].text;
+        let s = p.ptext(i);
         if s == "const" || s == "*" || s == "&" || s == "&&" {
             i += 1;
             continue;
@@ -698,7 +719,8 @@ fn parseUsingOrTypedef(ref Parser p, view str doc, bool isPriv) : int {
     while !p.eof() {
         if p.at(";") && paren == 0 && angle == 0 { break; }
         let t = p.cur();
-        if t.text == "(" { paren += 1; } else if t.text == ")" { paren -= 1; } else if t.text == "<" { angle += 1; } else if t.text == ">" { angle -= 1; }
+        let tp = p.ptext(p.pos);
+        if tp == "(" { paren += 1; } else if tp == ")" { paren -= 1; } else if tp == "<" { angle += 1; } else if tp == ">" { angle -= 1; }
         ref toksBeforeSemi.push(ref p.next());
     }
     ref p.eat(";");
@@ -756,7 +778,7 @@ fn parseDecl(ref Parser p, view str className, bool defaultPriv) : int {
     var isExplicit = false;
 
     while !p.eof() {
-        let s = p.cur().text;
+        let s = p.ptext(p.pos);
         if s == "static" { isStatic = true; ref p.next(); } else if s == "constexpr" || s == "consteval" || s == "constinit" { isConstexpr = true; isConst = true; ref p.next(); } else if s == "virtual" { isVirtual = true; ref p.next(); } else if s == "inline" { isInline = true; ref p.next(); } else if s == "friend" { isFriend = true; ref p.next(); } else if s == "explicit" { isExplicit = true; ref p.next(); } else if s == "extern" {
             ref p.next();
             if p.atKind(tokens.TK_STR) {
@@ -1192,7 +1214,7 @@ fn parseStmt(ref Parser p) : int {
         var k = p.pos;
         var paren = 0;
         while k < p.toks.len() {
-            let s = p.toks[k].text;
+            let s = p.ptext(k);
             if s == "(" { paren += 1; } else if s == ")" {
                 if paren == 0 { break; }
                 paren -= 1;
@@ -1241,13 +1263,18 @@ fn parseStmt(ref Parser p) : int {
         var isRange = false;
         var k = p.pos;
         var paren = 0;
+        var tern = 0;  // open `?`: their `:` is not the range-for colon
         while k < p.toks.len() {
-            let s = p.toks[k].text;
+            let s = p.ptext(k);
             if s == "(" { paren += 1; } else if s == ")" {
                 if paren == 0 { break; }
                 paren -= 1;
             } else if s == ";" && paren == 0 {
                 break;
+            } else if s == "?" && paren == 0 {
+                tern += 1;
+            } else if s == ":" && paren == 0 && tern > 0 {
+                tern -= 1;
             } else if s == ":" && paren == 0 {
                 isRange = true;
                 break;
@@ -1541,7 +1568,7 @@ fn looksLikeCStyleCast(view Parser p) : bool {
     var depth = 1;
     var stars = false;
     while i < p.toks.len() && depth > 0 {
-        let t = p.toks[i].text;
+        let t = p.ptext(i);
         if t == "(" { depth += 1; } else if t == ")" { depth -= 1; } else if t == "*" { stars = true; } else if t == "<" || t == "::" { known = true; }
         else if stars && p.toks[i].kind == tokens.TK_IDENT && t != "const" && t != "volatile" { return false; }  // (a * b): an expression
         else if t != "const" && t != "volatile" && t != ">" && p.toks[i].kind != tokens.TK_IDENT && !isBuiltinTypeWord(t) { return false; }
@@ -1571,6 +1598,27 @@ fn parseUnaryExpr(ref Parser p) : int {
                     if depth == 0 { break; }
                 }
                 ref p.next();
+            }
+            // `sizeof(b->buf)`, `sizeof(arr[0])`, `sizeof x_var`: an expression, not a type
+            var isExpr = false;
+            for i in start..p.pos {
+                let tt = p.toks[i].text;
+                if tt == "." || tt == "->" || tt == "[" { isExpr = true; }
+            }
+            if !isExpr && p.pos == start + 1 && p.toks[start].kind == tokens.TK_IDENT {
+                let nm = p.toks[start].text;
+                // a lower-case name that no typedef declared is a variable
+                if !p.typeNames.has(nm) && !nm.endsWith("_t") && nm.sub(0, 1) != nm.sub(0, 1).toUpper() {
+                    isExpr = true;
+                }
+            }
+            if isExpr {
+                let end = p.pos;
+                p.pos = start;
+                let ex = parseAssignExpr(ref p);
+                p.pos = end;
+                ref p.eat(")");
+                return ref p.tree.addExpr(cppast.CppExpr { kind: cppast.EK_SIZEOF, line: line, rhs: ex });
             }
             let txt = p.joinRange(start, p.pos);
             ref p.eat(")");
@@ -1702,7 +1750,7 @@ fn looksLikeLambda(view Parser p) : bool {
     var i = p.pos + 1;
     var depth = 1;
     while i < p.toks.len() && depth > 0 {
-        if p.toks[i].text == "[" { depth += 1; } else if p.toks[i].text == "]" { depth -= 1; }
+        if p.ptext(i) == "[" { depth += 1; } else if p.ptext(i) == "]" { depth -= 1; }
         i += 1;
     }
     if depth != 0 || i >= p.toks.len() { return false; }

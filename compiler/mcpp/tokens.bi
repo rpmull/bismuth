@@ -76,6 +76,9 @@ struct LexerState {
     bool seenCode = false;
     str pendingGuard = "";
     str pendingDoc = "";
+    // Lower-case object-like macros (`#define s (*ps)`) alias an expression, not a
+    // constant: their uses are expanded in place until `#undef`.
+    Map<str, str> aliases = Map<str, str>();
 }
 
 impl LexerState {
@@ -328,12 +331,17 @@ fn handleDirective(ref LexerState st, int line, ref LexResult res) {
                 return;
             }
             st.pendingGuard = "";
+            if !md.isFuncLike && md.body != "" && md.name.byteAt(0) >= 97 && md.name.byteAt(0) <= 122 {
+                ref st.aliases.set(md.name, md.body);
+                return;
+            }
             ref res.macros.push(md);
         }
         return;
     }
     if dir == "undef" {
-        // Leave defined table simple; note if needed.
+        let nm = rest.trim();
+        if st.aliases.has(nm) { ref st.aliases.remove(nm); }
         return;
     }
     // #pragma, #error, #line, etc. — ignore silently (pragma once is handled).
@@ -652,6 +660,15 @@ fn lexCpp(view str src, view str file) : LexResult {
                 continue;
             }
             if isExportMacroName(word) { continue; }
+            let alias = st.aliases.get(word);
+            if alias != null {
+                let sub = lexCpp(alias, st.file);
+                for t in sub.tokens {
+                    if t.kind == TK_EOF { continue; }
+                    ref res.tokens.push(Token { kind: t.kind, text: t.text, line: tokLine, col: tokCol, doc: "" });
+                }
+                continue;
+            }
             let kind = isCppKeyword(word) ? TK_KEYWORD : TK_IDENT;
             ref res.tokens.push(Token { kind: kind, text: word, line: tokLine, col: tokCol, doc: st.pendingDoc });
             st.pendingDoc = "";
