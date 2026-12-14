@@ -26,7 +26,7 @@ calling convention is Microsoft's), and std's operating-system layer is
 |---|---|
 | Output | `print` and `eprint` go to the firmware console (ConOut) while the boot services last, then to COM1 (0x3f8, 115200 8N1) when the machine has one (its scratch register keeps a value), unless the program installs a write hook; otherwise they are dropped |
 | Input | none, unless the program installs a read hook (`std.io.stdin` reads it) |
-| Heap | `malloc` and friends are std's: size classes and page runs, over regions the boot services give (`AllocatePages`, 8 MiB at a time). After ExitBootServices the heap uses what it holds, `uefi.heapAdd` and the grow hook |
+| Heap | `malloc` and friends are std's: size classes, page runs and 2 MiB-aligned spans, over regions the boot services give (`AllocatePages`, 8 MiB at a time). After ExitBootServices the heap uses what it holds, `uefi.heapAdd` and the grow hook |
 | C library | `memcpy` `memmove` `memset` `memcmp` `strlen` `strtod` `strtoll` `exit` `abort` are std's own; `%e`/`%f`/`%g` formatting and `strtod` are exact (glibc's results, bit for bit) |
 | Ending | `main` returning 0 returns `EFI_SUCCESS` to the firmware (anything else `EFI_ABORTED`); `os.exit`, a panic and `abort` call the boot services' `Exit`, or the exit hook, or halt the processor once there are no boot services |
 | Clock | the clock hook; without one, time only moves forward by a step per reading, and `sleep` uses the boot services' `Stall` |
@@ -155,9 +155,10 @@ NUL-terminated strings; `envp`: `"NAME=value"` strings ending with a null
 pointer; 0 for none): the runtime's argument cells and `getenv` read them.
 A `heapSize` with its low bit set
 (the region's size is the rest) says the grow hook also takes pages back:
-when the program frees a block of 8 MiB or more, the runtime calls the
-grow hook with `-(address | count)`, the 2 MiB-aligned address of the
-first whole 2 MiB page inside the block and how many there are. The
+blocks of 2 MiB and more are 2 MiB-aligned runs of whole 2 MiB pages,
+their free list kept outside them, and when the program frees one of
+4 MiB or more, the runtime calls the grow hook with `-(address | count)`,
+the block's 2 MiB-aligned address and how many 2 MiB pages it has. The
 loader may unmap them, and must map them again, zeroed, when they are
 touched; the result is ignored. Without the bit the hook is only ever
 called with a positive size.
