@@ -39,6 +39,8 @@
 //   [11] errno          [12] the clock's last reading (no clock hook)
 //   [13] 1 when a hosted loader started the program
 //   [14] the hosted loader's environment (envp), or 0
+//   [15] 1 when the grow hook takes pages back (a hosted table's heap
+//        size with its low bit set): efiFree gives back large blocks
 fn efiCells() : *int unsafe { mem.cast<int>(core.static<[16]int>("rt.efi")) }
 
 // EFI_SYSTEM_TABLE's signature, "IBI SYST"
@@ -105,7 +107,8 @@ fn sysInit() unsafe {
         // started by a loader that speaks this runtime's hosted protocol
         // (std.uefi's HostedTable): a heap to begin with, and hooks
         c[13] = 1;
-        if t[2] > 0 { efiAddRegion(core.bitcast<*u8>(t[1]), t[2]); }
+        if (t[2] & 1) != 0 { c[15] = 1; }
+        if t[2] > 1 { efiAddRegion(core.bitcast<*u8>(t[1]), t[2] & -2); }
         var k = 3;
         while k <= 7 {
             if t[k] != 0 { c[k] = t[k]; }
@@ -410,6 +413,26 @@ const EFI_MINK = 5;
 const EFI_BIGK = 20;            // classes up to 1 MiB; bigger blocks are runs of pages
 const EFI_GROW = 8388608;       // the heap grows by at least 8 MiB
 const EFI_BIGLIST = 42;
+// a freed block this big gives the whole 2 MiB pages inside it back to
+// the loader, when its grow hook takes pages back (efiCells [15]): the
+// hook is called with -(address | count), the address of the first page
+// and how many there are, and pages them in again, zeroed, when they are
+// touched. A server that once held a large download doesn't keep its peak
+// heap for good.
+const EFI_RELEASE_MIN = 8388608;
+const EFI_PAGE2M = 2097152;
+
+// efiRelease gives back the whole 2 MiB pages of the big block at p
+// (size bytes, its header kept: the free list uses words 0 and 2), before
+// it goes on the free list, while no other thread can have it.
+fn efiRelease(*u8 p, int size) unsafe {
+    let c = efiCells();
+    if size < EFI_RELEASE_MIN || c[15] != 1 || c[7] == 0 { return; }
+    let lo = (core.bitcast<int>(p) + 24 + EFI_PAGE2M - 1) & -EFI_PAGE2M;
+    let hi = (core.bitcast<int>(p) + size) & -EFI_PAGE2M;
+    if hi <= lo { return; }
+    let _ = core.bitcast<EfiGrowHook>(core.bitcast<*u8>(c[7]))(0 - (lo | ((hi - lo) / EFI_PAGE2M)));
+}
 
 // efiAddRegion makes [p, p + n) the heap's current region (what is left
 // of the old one is dropped: regions are large, the rest small).
@@ -536,10 +559,11 @@ fn efiBlockSize(*u8 q) : int unsafe {
 @cname("free") export c fn efiFree(*u8 q) unsafe {
     if mem.isNull(q) { return; }
     let p = mem.offset(q, -EFI_HDR);
+    let v = mem.cast<int>(p)[0];
+    if v >= 64 { efiRelease(p, v); }
     let h = efiHeap();
     let lock = mem.addr(efiCells()[8]);
     efiSpinLock(lock);
-    let v = mem.cast<int>(p)[0];
     if v < 64 {
         mem.cast<int>(q)[0] = h[2 + v];
         h[2 + v] = core.bitcast<int>(p);
