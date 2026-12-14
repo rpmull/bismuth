@@ -210,8 +210,10 @@ starts nothing): these on Linux, with the Windows and arm64 builds of
 it installs, reinstalls, upgrades and uninstalls the release packages
 (`tools/ci/test-install.sh`, `test-install.ps1`).
 Releases come from `.github/workflows/release.yml`, run by hand on `main`:
-it builds `bic` for every platform, checks the programs on each OS picked,
-and publishes `v0.1.<commit count>` with the packages. For a change you're
+it builds `bic` for every platform, checks that it reproduces itself,
+runs the programs in the default profile and the install test on each OS
+picked, and publishes `v0.1.<commit count>` with the packages; the
+compiler's unit and integration tests and the other profiles are CI's. For a change you're
 confident in, tick **Skip tests**: the run builds and publishes only, which
 takes minutes instead of the full test matrix, and the release notes say so.
 

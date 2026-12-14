@@ -4,7 +4,8 @@
 # program with it: natively built executables on Linux x64 and arm64 (bic's
 # default there is arm64 code), Windows and macOS (arm64 code on Apple
 # Silicon, x86-64 on Intel). Programs run in the default profile, then
-# with --debug, -Os and --allocator=bismuth. CHECK_PROGRAMS_ONLY=<regex>
+# with --debug, -Os and --allocator=bismuth; TEST_DIST_DEFAULT_ONLY=1 runs
+# the default profile alone (the release's check). CHECK_PROGRAMS_ONLY=<regex>
 # narrows each run to the programs whose path it matches
 # (tools/ci/check-programs.sh).
 #
@@ -33,6 +34,7 @@ bic="$dist/$name/bic"
 chmod +x "$bic" 2>/dev/null || true
 "$bic" version
 bash tools/ci/check-programs.sh "$bic"
+[ -z "${TEST_DIST_DEFAULT_ONLY:-}" ] || exit 0
 bash tools/ci/check-programs.sh "$bic" --debug
 bash tools/ci/check-programs.sh "$bic" -Os
 bash tools/ci/check-programs.sh "$bic" --allocator=bismuth
