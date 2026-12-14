@@ -399,7 +399,8 @@ fn errnoPtr() : *i32 unsafe { mem.cast<i32>(mem.addr(osmTlsBlock()[66])) }
 
 // The heap: blocks of 2^k bytes (k from 5) with a 16-byte header holding
 // k, kept on one free list per size once freed; blocks over EFI_BIG
-// bytes are whole runs of pages, kept on a first-fit list. New blocks come
+// bytes are whole runs of pages, kept on a best-fit list, and those of
+// 2 MiB and more are spans (efiSpans). New blocks come
 // from the current region, a bump allocation; a region runs out and the
 // next one comes from the grow hook, or the boot services' pages, or
 // std.uefi.heapAdd.
@@ -408,30 +409,90 @@ fn errnoPtr() : *i32 unsafe { mem.cast<i32>(mem.addr(osmTlsBlock()[66])) }
 // [2 + k] free list of size class k (k < 40), [42] big free list
 fn efiHeap() : *int unsafe { mem.cast<int>(core.static<[48]int>("rt.efiheap")) }
 
+// Blocks of 2 MiB and more are spans: 2 MiB-aligned runs of whole 2 MiB
+// pages. Free spans are kept in a table beside the heap, not in the
+// spans themselves, so a free span touches none of its pages: one given
+// back to the loader (efiRelease) keeps none of them, and neighbours
+// merge. rt.efispans: [0] how many, then (address, size) pairs.
+const EFI_SPANS = 512;
+fn efiSpans() : *int unsafe { mem.cast<int>(core.static<[1025]int>("rt.efispans")) }
+
 const EFI_HDR = 16;
 const EFI_MINK = 5;
 const EFI_BIGK = 20;            // classes up to 1 MiB; bigger blocks are runs of pages
 const EFI_GROW = 8388608;       // the heap grows by at least 8 MiB
 const EFI_BIGLIST = 42;
-// a freed block this big gives the whole 2 MiB pages inside it back to
-// the loader, when its grow hook takes pages back (efiCells [15]): the
-// hook is called with -(address | count), the address of the first page
-// and how many there are, and pages them in again, zeroed, when they are
-// touched. A server that once held a large download doesn't keep its peak
-// heap for good.
-const EFI_RELEASE_MIN = 8388608;
+// a freed span this big gives its pages back to the loader, when its grow
+// hook takes pages back (efiCells [15]): the hook is called with
+// -(address | count), the address of the first page and how many there
+// are, and pages them in again, zeroed, when they are touched. A server
+// that once held a large download doesn't keep its peak heap for good.
+// A 2 MiB span stays, for the next one.
+const EFI_RELEASE_MIN = 4194304;
 const EFI_PAGE2M = 2097152;
 
-// efiRelease gives back the whole 2 MiB pages of the big block at p
-// (size bytes, its header kept: the free list uses words 0 and 2), before
-// it goes on the free list, while no other thread can have it.
+// efiRelease gives back the pages of the span at p (size bytes), before
+// it goes in the table, while no other thread can have it.
 fn efiRelease(*u8 p, int size) unsafe {
     let c = efiCells();
     if size < EFI_RELEASE_MIN || c[15] != 1 || c[7] == 0 { return; }
-    let lo = (core.bitcast<int>(p) + 24 + EFI_PAGE2M - 1) & -EFI_PAGE2M;
-    let hi = (core.bitcast<int>(p) + size) & -EFI_PAGE2M;
-    if hi <= lo { return; }
-    let _ = core.bitcast<EfiGrowHook>(core.bitcast<*u8>(c[7]))(0 - (lo | ((hi - lo) / EFI_PAGE2M)));
+    let _ = core.bitcast<EfiGrowHook>(core.bitcast<*u8>(c[7]))(0 - (core.bitcast<int>(p) | (size / EFI_PAGE2M)));
+}
+
+// efiSpanTake: the best-fitting free span for size bytes, cut to size
+// (the rest stays free); 0 when none fits. Under the heap's lock.
+fn efiSpanTake(int size) : int unsafe {
+    let t = efiSpans();
+    var best = -1;
+    var i = 0;
+    while i < t[0] {
+        let s = t[2 + 2 * i];
+        if s >= size && (best < 0 || s < t[2 + 2 * best]) {
+            best = i;
+            if s == size { break; }
+        }
+        i += 1;
+    }
+    if best < 0 { return 0; }
+    let a = t[1 + 2 * best];
+    let s = t[2 + 2 * best];
+    if s > size {
+        t[1 + 2 * best] = a + size;
+        t[2 + 2 * best] = s - size;
+    } else {
+        t[0] -= 1;
+        t[1 + 2 * best] = t[1 + 2 * t[0]];
+        t[2 + 2 * best] = t[2 + 2 * t[0]];
+    }
+    a
+}
+
+// efiSpanPut makes the span at a free, merged with free neighbours; a
+// span the full table can't hold is dropped (its pages given back, when
+// the loader takes them). Under the heap's lock.
+fn efiSpanPut(int a0, int s0) unsafe {
+    let t = efiSpans();
+    var a = a0;
+    var size = s0;
+    var i = 0;
+    while i < t[0] {
+        let ea = t[1 + 2 * i];
+        let es = t[2 + 2 * i];
+        if ea + es == a || a + size == ea {
+            if ea < a { a = ea; }
+            size += es;
+            t[0] -= 1;
+            t[1 + 2 * i] = t[1 + 2 * t[0]];
+            t[2 + 2 * i] = t[2 + 2 * t[0]];
+            i = 0;
+            continue;
+        }
+        i += 1;
+    }
+    if t[0] >= EFI_SPANS { return; }
+    t[1 + 2 * t[0]] = a;
+    t[2 + 2 * t[0]] = size;
+    t[0] += 1;
 }
 
 // efiAddRegion makes [p, p + n) the heap's current region (what is left
@@ -474,6 +535,18 @@ fn efiBump(int n) : *u8 unsafe {
     p
 }
 
+// efiBumpSpan: a new 2 MiB-aligned span of size bytes from the region
+fn efiBumpSpan(int size) : *u8 unsafe {
+    let h = efiHeap();
+    var a = (h[0] + EFI_PAGE2M - 1) & -EFI_PAGE2M;
+    if h[1] - a < size {
+        if !efiGrow(size + EFI_PAGE2M) { return mem.null<u8>(); }
+        a = (h[0] + EFI_PAGE2M - 1) & -EFI_PAGE2M;
+    }
+    h[0] = a + size;
+    core.bitcast<*u8>(a)
+}
+
 fn efiClassOf(int n) : int {
     var k = EFI_MINK;
     while (1 << k) - EFI_HDR < n { k += 1; }
@@ -496,6 +569,11 @@ fn efiAlloc(int n) : *u8 unsafe {
             p = efiBump(1 << k);
             if !mem.isNull(p) { mem.cast<int>(p)[0] = k; }
         }
+    } else if n + EFI_HDR >= EFI_PAGE2M {
+        let size = (n + EFI_HDR + EFI_PAGE2M - 1) & -EFI_PAGE2M;
+        let a = efiSpanTake(size);
+        p = a != 0 ? core.bitcast<*u8>(a) : efiBumpSpan(size);
+        if !mem.isNull(p) { mem.cast<int>(p)[0] = size; }
     } else {
         let size = (n + EFI_HDR + 4095) & -4096;
         // the best fit among the freed big blocks ([0] size, [2] next), not
@@ -560,9 +638,15 @@ fn efiBlockSize(*u8 q) : int unsafe {
     if mem.isNull(q) { return; }
     let p = mem.offset(q, -EFI_HDR);
     let v = mem.cast<int>(p)[0];
-    if v >= 64 { efiRelease(p, v); }
     let h = efiHeap();
     let lock = mem.addr(efiCells()[8]);
+    if v >= EFI_PAGE2M {
+        efiRelease(p, v);
+        efiSpinLock(lock);
+        efiSpanPut(core.bitcast<int>(p), v);
+        efiSpinUnlock(lock);
+        return;
+    }
     efiSpinLock(lock);
     if v < 64 {
         mem.cast<int>(q)[0] = h[2 + v];

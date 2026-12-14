@@ -25,6 +25,25 @@ fn heap() {
         for i in 0..300000 { ref big.push(u8.wrap(i + round)); }
         assert(big[299999] == u8.wrap(299999 + round), "big list");
     }
+    // spans (2 MiB and more): taken, freed out of order, merged and cut again
+    for round in 0..4 {
+        var List<List<u8>> spans = [];
+        for k in 0..5 {
+            var List<u8> s = [];
+            for i in 0..(k + 1) * 1100000 { ref s.push(u8.wrap(i * 7 + k + round)); }
+            ref spans.push(s);
+        }
+        let a = ref spans.swapRemove(1);
+        let b = ref spans.swapRemove(2);
+        assert(a.len() == 2200000 && b.len() == 3300000, "span lengths");
+        var List<u8> again = [];
+        for i in 0..5000000 { ref again.push(u8.wrap(i + round)); }
+        for k, s in spans {
+            let n = s.len();
+            assert(s[n - 1] == u8.wrap((n - 1) * 7 + n / 1100000 - 1 + round), "span kept");
+        }
+        assert(again[4999999] == u8.wrap(4999999 + round), "span again");
+    }
     let shared = new Item { name: "shared", n: 1 };
     let other = shared;
     other.n = 2;
