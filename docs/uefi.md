@@ -153,6 +153,14 @@ program reads as `uefi.hosted()!.user`. `argc`, `argv` and `envp` pass a
 command line and environment as C has them (`argv`: `argc` pointers to
 NUL-terminated strings; `envp`: `"NAME=value"` strings ending with a null
 pointer; 0 for none): the runtime's argument cells and `getenv` read them.
+A `heapSize` with its low bit set
+(the region's size is the rest) says the grow hook also takes pages back:
+when the program frees a block of 8 MiB or more, the runtime calls the
+grow hook with `-(address | count)`, the 2 MiB-aligned address of the
+first whole 2 MiB page inside the block and how many there are. The
+loader may unmap them, and must map them again, zeroed, when they are
+touched; the result is ignored. Without the bit the hook is only ever
+called with a positive size.
 Without a write hook such a
 program's output is dropped; without an exit hook, ending spins.
 The loader relocates the image (it has base relocations) and calls its
