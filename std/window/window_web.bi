@@ -176,3 +176,6 @@ fn sysSetSize(*State s, int w, int h) {}
 
 fn sysPointerLock(*State s, bool on) : bool unsafe { __bi_win_lock(on ? 1 : 0) != 0 }
 fn sysWarpPointer(*State s, f32 x, f32 y) : bool { false }
+
+// present: the window has no surface of its own here (NATIVE_OSMX's)
+fn sysPresent(*State s) {}

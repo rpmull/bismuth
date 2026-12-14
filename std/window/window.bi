@@ -239,7 +239,7 @@ enum Event {
 // (display: the wl_display*, window: the wl_surface*), NATIVE_WIN32
 // (display: the HINSTANCE, window: the HWND) or NATIVE_COCOA (display: the
 // NSWindow, window: its content NSView) or NATIVE_WEB (the page's canvas,
-// which the runtime holds: both null). On Wayland, asking for it hands
+// which the runtime holds: both null) or NATIVE_OSMX (below). On Wayland, asking for it hands
 // the surface to the caller: the window stops attaching its own
 // (shared-memory) buffers, and the renderer's presents show it.
 struct Native {
@@ -253,6 +253,12 @@ const NATIVE_WIN32 = 2;
 const NATIVE_COCOA = 3;
 const NATIVE_WAYLAND = 4;
 const NATIVE_WEB = 5;      // the page's canvas (--target web): display and window are null
+// the window's shared-memory surface on OSMX (--target osmx): display is
+// its pixels, width x height 32-bit words with a row stride of width * 4,
+// in the screen's byte order (std.os.osmx's screen().bgr); window is null.
+// A Resize event gives the window a new surface: read native() again after
+// one. w.present() shows what was drawn.
+const NATIVE_OSMX = 6;
 
 // State is the heap half of a Window: the OS callbacks (WndProc, Cocoa
 // delegates) find it by address, so it never moves.
@@ -515,6 +521,11 @@ impl Window {
     }
 
     fn native(view self) : Native unsafe { sysNative(self.p) }
+
+    // present shows what the program drew into the window's surface where
+    // the window owns one (OSMX: NATIVE_OSMX); elsewhere a renderer
+    // presents through its own swapchain and this does nothing.
+    fn present(view self) unsafe { sysPresent(self.p); }
 
     // textInput turns Text and Preedit events on or off (off at first, so
     // games that bind keys get no input method in their way). It enables

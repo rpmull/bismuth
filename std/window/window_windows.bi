@@ -314,3 +314,6 @@ export c fn bicWndProc(*u8 hwnd, u32 msg, u64 wp, i64 lp) : i64 unsafe {
     // system keys (Alt+F4, Alt+Space) still need the default handling
     DefWindowProcW(hwnd, msg, wp, lp)
 }
+
+// present: the window has no surface of its own here (NATIVE_OSMX's)
+fn sysPresent(*State s) {}

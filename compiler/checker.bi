@@ -1152,7 +1152,7 @@ impl Checker {
             }
         }
         let t = self.targetOS();
-        for o in ["linux", "windows", "darwin", "unix", "web", "uefi", "osmium"] {
+        for o in ["linux", "windows", "darwin", "unix", "web", "uefi", "osmx", "osmium"] {
             let suf = "_{o}";
             if base.len() > suf.len() && base.sub(base.len() - suf.len(), base.len()) == suf {
                 if t == "web" && (o == "linux" || o == "unix") {
@@ -1160,9 +1160,15 @@ impl Checker {
                     let stem = base.sub(0, base.len() - suf.len());
                     return !names.contains("{stem}_web.bi");
                 }
-                if t == "osmium" && o == "uefi" {
+                if t == "osmx" && o == "uefi" {
                     let stem = base.sub(0, base.len() - suf.len());
-                    return !names.contains("{stem}_osmium.bi");
+                    return !names.contains("{stem}_osmx.bi") && !names.contains("{stem}_osmium.bi");
+                }
+                // a file named for OSMX's old name (_osmium.bi) is OSMX's,
+                // unless an _osmx.bi beside it says otherwise
+                if o == "osmium" {
+                    let stem = base.sub(0, base.len() - suf.len());
+                    return t == "osmx" && !names.contains("{stem}_osmx.bi");
                 }
                 if o == "unix" { return t == "linux" || t == "darwin"; }
                 return o == t;
@@ -1187,8 +1193,11 @@ impl Checker {
             ref cands.push("{base}.bi");
             ref cands.push("{base}_{self.targetOS()}.bi");
             if self.targetOS() == "web" { ref cands.push("{base}_linux.bi"); }
-            if self.targetOS() == "osmium" { ref cands.push("{base}_uefi.bi"); }
-            if self.targetOS() != "windows" && self.targetOS() != "uefi" && self.targetOS() != "osmium" { ref cands.push("{base}_unix.bi"); }
+            if self.targetOS() == "osmx" {
+                ref cands.push("{base}_osmium.bi");
+                ref cands.push("{base}_uefi.bi");
+            }
+            if self.targetOS() != "windows" && self.targetOS() != "uefi" && self.targetOS() != "osmx" { ref cands.push("{base}_unix.bi"); }
             for cand in cands {
                 if path == "" && self.userExists(cand) {
                     path = cand;

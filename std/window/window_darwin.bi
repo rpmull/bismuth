@@ -263,3 +263,6 @@ fn sysClose(*State s) unsafe {
     objc.call(w, "release");
     objc.call(s[0].sys.delegate, "release");
 }
+
+// present: the window has no surface of its own here (NATIVE_OSMX's)
+fn sysPresent(*State s) {}

@@ -164,3 +164,6 @@ fn sysClose(*State s) unsafe {
     }
     composeFree(mem.addr(s[0].sys.compose));
 }
+
+// present: the window has no surface of its own here (NATIVE_OSMX's)
+fn sysPresent(*State s) {}
