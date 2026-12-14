@@ -1,5 +1,7 @@
-// Socket layer on Osmium OS (pure Bismuth stubs until the Osmium TCP/IP
-// socket service is wired into std.net).
+// Socket layer on Osmium OS: speaks directly to OSMX's "net" service (netd)
+// over microkernel IPC (supports both NIC/WireGuard TCP and 127.0.0.1 loopback).
+
+@cname("__bi_cpu_syscall") unsafe extern c fn osmNetSyscall(*u64 regs);
 
 const POLLFD_SIZE = 8;
 const POLLIN = 1;
@@ -44,33 +46,567 @@ const TCP_KEEPCNT = 6;
 const IP_TTL = 2;
 const IPV6_UNICAST_HOPS = 16;
 
-fn netNoSys() : i32 unsafe {
-    core.errnoPtr()[0] = i32(38);
+// OSMX kernel / netd constants
+const OSM_NET_SYS_CALL = 2;
+const OSM_NET_SYS_YIELD = 7;
+const OSM_NET_SYS_TLS = 13;
+const OSM_NET_SLOT_PROC = 2;
+const OSM_NET_PROC_LOOKUP = 14;
+const OSM_NET_PROC_SLEEP = 16;
+const OSM_NET_IPCBUF_FALLBACK = 549756862464;
+const OSM_NET_BYTES_AT = 64;
+const OSM_NET_BYTES_MAX = 3776;
+const OSM_NET_RECV_SLOT_OFF = 3992;
+const OSM_NET_USER_SLOT_EP = 14400; // dedicated slot for "net" service cap
+
+const OSM_NET_RESOLVE = 4;
+const OSM_NET_SOCK_CONNECT = 15;
+const OSM_NET_SOCK_SEND = 16;
+const OSM_NET_SOCK_RECV = 17;
+const OSM_NET_SOCK_CLOSE = 18;
+const OSM_NET_SOCK_LISTEN = 19;
+const OSM_NET_SOCK_ACCEPT = 20;
+const OSM_NET_SOCK_UNLISTEN = 21;
+const OSM_NET_SOCK_POLL = 23;
+
+const OSM_SOCK_BASE = 10000;
+const OSM_SOCK_MAX = 512;
+
+struct OsmSock {
+    int inUse;       // 0 free, 1 open
+    int kind;        // 0 unbound, 1 listener, 2 connected stream
+    int netId;       // netd listener id or TCB conn id
+    int nonBlock;    // 1 non-blocking
+    int localIp;     // packed 4 bytes (b0 | b1<<8 | b2<<16 | b3<<24)
+    int localPort;   // host byte order
+    int peerIp;
+    int peerPort;
+}
+
+struct OsmNetState {
+    int lock;
+    int ep;
+    [512]OsmSock socks;
+}
+
+fn osmNetSt() : *OsmNetState unsafe { core.static<OsmNetState>("net.osmium.state") }
+
+fn osmNetLock() unsafe {
+    let w = mem.addr(osmNetSt()[0].lock);
+    loop {
+        if core.atomicCas(w, 0, 1) { return; }
+        var [11]u64 r = [u64(0); 11];
+        r[0] = u64(OSM_NET_SYS_YIELD);
+        osmNetSyscall(mem.addr(r[0]));
+    }
+}
+
+fn osmNetUnlock() unsafe { core.atomicStore(mem.addr(osmNetSt()[0].lock), 0); }
+
+fn osmNetIpcBuf() : int unsafe {
+    var [11]u64 r = [u64(0); 11];
+    r[0] = u64(OSM_NET_SYS_TLS);
+    r[1] = u64(2);
+    osmNetSyscall(mem.addr(r[0]));
+    let va = core.bitcast<int>(r[0]);
+    va != 0 ? va : OSM_NET_IPCBUF_FALLBACK
+}
+
+fn osmNetPutBytes(*u8 src, int n) : int unsafe {
+    let buf = osmNetIpcBuf();
+    let dst = core.bitcast<*u8>(buf + OSM_NET_BYTES_AT);
+    if n > 0 { core.memcpy(dst, src, n); }
+    let words = (n + 7) / 8;
+    var i = n;
+    while i < words * 8 { dst[i] = u8(0); i += 1; }
+    8 + words
+}
+
+fn osmNetCall(int slot, int label, view [8]int w, int nWords, ref [8]int outMr) : int unsafe {
+    var [11]u64 r = [u64(0); 11];
+    r[0] = u64(OSM_NET_SYS_CALL);
+    r[1] = u64.wrap(slot);
+    r[2] = u64.wrap((label << 16) | (nWords & 4095));
+    for i in 0..8 { r[3 + i] = u64.wrap(w[i]); }
+    osmNetSyscall(mem.addr(r[0]));
+    for i in 0..8 { outMr[i] = core.bitcast<int>(r[3 + i]); }
+    let st = core.bitcast<int>(r[0]);
+    if st != 0 { return -38; }
+    outMr[0]
+}
+
+fn osmNetEp() : int unsafe {
+    let st = osmNetSt();
+    let cur = core.atomicLoad(mem.addr(st[0].ep));
+    if cur > 0 { return cur; }
+    osmNetLock();
+    let again = st[0].ep;
+    if again > 0 { osmNetUnlock(); return again; }
+    let buf = osmNetIpcBuf();
+    mem.cast<int>(core.bitcast<*u8>(buf + OSM_NET_RECV_SLOT_OFF))[0] = OSM_NET_USER_SLOT_EP;
+    let nm = "net";
+    let len = osmNetPutBytes(nm.cstr(), nm.len());
+    var [8]int w = [0; 8];
+    var [8]int mr = [0; 8];
+    let rc = osmNetCall(OSM_NET_SLOT_PROC, OSM_NET_PROC_LOOKUP, w, len, ref mr);
+    mem.cast<int>(core.bitcast<*u8>(buf + OSM_NET_RECV_SLOT_OFF))[0] = 0;
+    if rc == 0 {
+        st[0].ep = OSM_NET_USER_SLOT_EP;
+        osmNetUnlock();
+        return OSM_NET_USER_SLOT_EP;
+    }
+    osmNetUnlock();
+    -1
+}
+
+fn osmNetForget(int ep) unsafe {
+    let st = osmNetSt();
+    let _ = core.atomicCas(mem.addr(st[0].ep), ep, 0);
+}
+
+fn osmSetErr(int e) : i32 unsafe {
+    core.errnoPtr()[0] = i32.wrap(e);
     i32(-1)
 }
 
-fn c_socket(i32 domain, i32 kind, i32 proto) : i32 unsafe { netNoSys() }
-fn c_bind(i32 fd, *u8 addr, u32 len) : i32 unsafe { netNoSys() }
-fn c_listen(i32 fd, i32 backlog) : i32 unsafe { netNoSys() }
-fn c_accept(i32 fd, *u8 addr, *u32 len) : i32 unsafe { netNoSys() }
-fn c_connect(i32 fd, *u8 addr, u32 len) : i32 unsafe { netNoSys() }
-fn c_close(i32 fd) : i32 { i32(0) }
-fn c_setsockopt(i32 fd, i32 level, i32 name, *u8 val, u32 len) : i32 unsafe { netNoSys() }
-fn c_getsockopt(i32 fd, i32 level, i32 name, *u8 val, *u32 len) : i32 unsafe { netNoSys() }
-fn c_getaddrinfo(*u8 host, *u8 port, *u8 hints, *u8 res) : i32 unsafe { netNoSys() }
-fn c_freeaddrinfo(*u8 res) {}
-fn c_poll(*u8 fds, u64 n, i32 timeout) : i32 unsafe { netNoSys() }
-fn c_getsockname(i32 fd, *u8 addr, *u32 len) : i32 unsafe { netNoSys() }
-fn c_getpeername(i32 fd, *u8 addr, *u32 len) : i32 unsafe { netNoSys() }
-fn c_shutdown(i32 fd, i32 how) : i32 unsafe { netNoSys() }
-fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int unsafe { int(netNoSys()) }
-fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int unsafe { int(netNoSys()) }
-fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int unsafe { int(netNoSys()) }
-fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int unsafe { int(netNoSys()) }
+fn osmSockIdx(i32 fd) : int {
+    let i = int(fd) - OSM_SOCK_BASE;
+    if i < 0 || i >= OSM_SOCK_MAX { return -1; }
+    i
+}
+
+fn osmPackIp(u8 a, u8 b, u8 c, u8 d) : int {
+    int(a) | (int(b) << 8) | (int(c) << 16) | (int(d) << 24)
+}
+
+fn osmReadSaIpv4(*u8 sa, ref int ip, ref int port) : bool unsafe {
+    let fam = int(mem.cast<u16>(sa)[0]);
+    if fam != 2 { return false; } // AF_INET = 2
+    port = (int(sa[2]) << 8) | int(sa[3]);
+    ip = osmPackIp(sa[4], sa[5], sa[6], sa[7]);
+    true
+}
+
+fn osmWriteSaIpv4(*u8 sa, int ip, int port) unsafe {
+    core.memset(sa, i32(0), 16);
+    mem.cast<u16>(sa)[0] = u16(2);
+    sa[2] = u8.wrap((port >> 8) & 255);
+    sa[3] = u8.wrap(port & 255);
+    sa[4] = u8.wrap(ip & 255);
+    sa[5] = u8.wrap((ip >> 8) & 255);
+    sa[6] = u8.wrap((ip >> 16) & 255);
+    sa[7] = u8.wrap((ip >> 24) & 255);
+}
+
+fn c_socket(i32 domain, i32 kind, i32 proto) : i32 unsafe {
+    if int(domain) != 2 && int(domain) != 0 { return osmSetErr(ERR_AFNOSUPPORT); }
+    let st = osmNetSt();
+    osmNetLock();
+    for i in 0..OSM_SOCK_MAX {
+        if st[0].socks[i].inUse == 0 {
+            st[0].socks[i] = OsmSock { inUse: 1, kind: 0, netId: 0, nonBlock: 0, localIp: 0, localPort: 0, peerIp: 0, peerPort: 0 };
+            osmNetUnlock();
+            return i32.wrap(OSM_SOCK_BASE + i);
+        }
+    }
+    osmNetUnlock();
+    osmSetErr(24) // EMFILE
+}
+
+fn c_bind(i32 fd, *u8 addr, u32 len) : i32 unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 { return osmSetErr(9); }
+    var ip = 0;
+    var port = 0;
+    if !osmReadSaIpv4(addr, ref ip, ref port) { return osmSetErr(ERR_AFNOSUPPORT); }
+    let st = osmNetSt();
+    osmNetLock();
+    if st[0].socks[idx].inUse == 0 { osmNetUnlock(); return osmSetErr(9); }
+    st[0].socks[idx].localIp = ip;
+    st[0].socks[idx].localPort = port;
+    osmNetUnlock();
+    i32(0)
+}
+
+fn c_listen(i32 fd, i32 backlog) : i32 unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 { return osmSetErr(9); }
+    let ep = osmNetEp();
+    if ep < 0 { return osmSetErr(ERR_NETDOWN); }
+    let st = osmNetSt();
+    osmNetLock();
+    let port = st[0].socks[idx].localPort;
+    osmNetUnlock();
+    var [8]int w = [0; 8];
+    w[0] = port;
+    var [8]int mr = [0; 8];
+    let lid = osmNetCall(ep, OSM_NET_SOCK_LISTEN, w, 1, ref mr);
+    if lid <= 0 {
+        if lid == -38 { osmNetForget(ep); }
+        return osmSetErr(lid == -16 ? ERR_ADDRINUSE : ERR_ACCES);
+    }
+    let actualPort = mr[1] > 0 ? mr[1] : port;
+    osmNetLock();
+    st[0].socks[idx].kind = 1;
+    st[0].socks[idx].netId = lid;
+    st[0].socks[idx].localPort = actualPort;
+    osmNetUnlock();
+    i32(0)
+}
+
+fn c_accept(i32 fd, *u8 addr, *u32 len) : i32 unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 { return osmSetErr(9); }
+    let ep = osmNetEp();
+    if ep < 0 { return osmSetErr(ERR_NETDOWN); }
+    let st = osmNetSt();
+    osmNetLock();
+    let kind = st[0].socks[idx].kind;
+    let lid = st[0].socks[idx].netId;
+    let nb = st[0].socks[idx].nonBlock;
+    let lIp = st[0].socks[idx].localIp;
+    let lPort = st[0].socks[idx].localPort;
+    osmNetUnlock();
+    if kind != 1 || lid <= 0 { return osmSetErr(22); }
+    var [8]int w = [0; 8];
+    w[0] = lid;
+    w[1] = nb != 0 ? 0 : 200;
+    var [8]int mr = [0; 8];
+    let cid = osmNetCall(ep, OSM_NET_SOCK_ACCEPT, w, 2, ref mr);
+    if cid <= 0 {
+        if cid == -11 { return osmSetErr(EAGAIN); }
+        if cid == -38 { osmNetForget(ep); }
+        return osmSetErr(5);
+    }
+    let pIp = osmPackIp(u8.wrap(mr[1]), u8.wrap(mr[2]), u8.wrap(mr[3]), u8.wrap(mr[4]));
+    let pPort = mr[5];
+    osmNetLock();
+    var newIdx = -1;
+    for i in 0..OSM_SOCK_MAX {
+        if st[0].socks[i].inUse == 0 {
+            st[0].socks[i] = OsmSock {
+                inUse: 1,
+                kind: 2,
+                netId: cid,
+                nonBlock: 0,
+                localIp: lIp,
+                localPort: lPort,
+                peerIp: pIp,
+                peerPort: pPort,
+            };
+            newIdx = i;
+            break;
+        }
+    }
+    osmNetUnlock();
+    if newIdx < 0 {
+        var [8]int cw = [0; 8];
+        cw[0] = cid;
+        var [8]int cmr = [0; 8];
+        let _ = osmNetCall(ep, OSM_NET_SOCK_CLOSE, cw, 1, ref cmr);
+        return osmSetErr(24);
+    }
+    if !mem.isNull(addr) && !mem.isNull(mem.cast<u8>(len)) && int(len[0]) >= 16 {
+        osmWriteSaIpv4(addr, pIp, pPort);
+        len[0] = u32(16);
+    }
+    i32.wrap(OSM_SOCK_BASE + newIdx)
+}
+
+fn c_connect(i32 fd, *u8 addr, u32 len) : i32 unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 { return osmSetErr(9); }
+    var ip = 0;
+    var port = 0;
+    if !osmReadSaIpv4(addr, ref ip, ref port) { return osmSetErr(ERR_AFNOSUPPORT); }
+    let ep = osmNetEp();
+    if ep < 0 { return osmSetErr(ERR_NETDOWN); }
+    var [8]int w = [0; 8];
+    w[0] = ip & 255;
+    w[1] = (ip >> 8) & 255;
+    w[2] = (ip >> 16) & 255;
+    w[3] = (ip >> 24) & 255;
+    w[4] = port;
+    var [8]int mr = [0; 8];
+    let cid = osmNetCall(ep, OSM_NET_SOCK_CONNECT, w, 5, ref mr);
+    if cid <= 0 {
+        if cid == -38 { osmNetForget(ep); }
+        return osmSetErr(ERR_CONNREFUSED);
+    }
+    let st = osmNetSt();
+    osmNetLock();
+    st[0].socks[idx].kind = 2;
+    st[0].socks[idx].netId = cid;
+    st[0].socks[idx].peerIp = ip;
+    st[0].socks[idx].peerPort = port;
+    if st[0].socks[idx].localIp == 0 {
+        st[0].socks[idx].localIp = (ip & 255) == 127 ? osmPackIp(u8(127), u8(0), u8(0), u8(1)) : 0;
+    }
+    osmNetUnlock();
+    i32(0)
+}
+
+fn c_close(i32 fd) : i32 unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 { return i32(0); }
+    let st = osmNetSt();
+    osmNetLock();
+    let used = st[0].socks[idx].inUse;
+    let kind = st[0].socks[idx].kind;
+    let nid = st[0].socks[idx].netId;
+    st[0].socks[idx].inUse = 0;
+    st[0].socks[idx].kind = 0;
+    st[0].socks[idx].netId = 0;
+    osmNetUnlock();
+    if used != 0 && nid > 0 {
+        let ep = osmNetEp();
+        if ep >= 0 {
+            var [8]int w = [0; 8];
+            w[0] = nid;
+            var [8]int mr = [0; 8];
+            let lbl = kind == 1 ? OSM_NET_SOCK_UNLISTEN : OSM_NET_SOCK_CLOSE;
+            let _ = osmNetCall(ep, lbl, w, 1, ref mr);
+        }
+    }
+    i32(0)
+}
+
+fn c_setsockopt(i32 fd, i32 level, i32 name, *u8 val, u32 len) : i32 { i32(0) }
+
+fn c_getsockopt(i32 fd, i32 level, i32 name, *u8 val, *u32 len) : i32 unsafe {
+    if int(level) == SOL_SOCKET && int(name) == SO_ERROR && !mem.isNull(val) {
+        mem.cast<i32>(val)[0] = i32(0);
+        if !mem.isNull(mem.cast<u8>(len)) { len[0] = u32(4); }
+        return i32(0);
+    }
+    i32(0)
+}
+
+fn osmParseIpv4(view str s, ref [4]u8 out) : bool {
+    let parts = s.split(".");
+    if parts.len() != 4 { return false; }
+    for i in 0..4 {
+        if parts[i].len() == 0 || parts[i].len() > 3 { return false; }
+        var v = 0;
+        for k in 0..parts[i].len() {
+            let b = parts[i].byteAt(k);
+            if b < u8(48) || b > u8(57) { return false; }
+            v = v * 10 + int(b - u8(48));
+        }
+        if v > 255 { return false; }
+        out[i] = u8.wrap(v);
+    }
+    true
+}
+
+fn osmResolveHost(view str host, ref [4]u8 out) : bool unsafe {
+    if host.len() == 0 {
+        out = [u8(0), u8(0), u8(0), u8(0)];
+        return true;
+    }
+    if host == "localhost" {
+        out = [u8(127), u8(0), u8(0), u8(1)];
+        return true;
+    }
+    if osmParseIpv4(host, ref out) { return true; }
+    let ep = osmNetEp();
+    if ep < 0 { return false; }
+    let len = osmNetPutBytes(host.cstr(), host.len());
+    var [8]int w = [0; 8];
+    var [8]int mr = [0; 8];
+    let rc = osmNetCall(ep, OSM_NET_RESOLVE, w, len, ref mr);
+    if rc < 0 { return false; }
+    out = [u8.wrap(mr[1]), u8.wrap(mr[2]), u8.wrap(mr[3]), u8.wrap(mr[4])];
+    true
+}
+
+fn c_getaddrinfo(*u8 host, *u8 port, *u8 hints, *u8 res) : i32 unsafe {
+    var hstr = "";
+    if !mem.isNull(host) { hstr = core.strFromBytes(host, core.strlen(host)); }
+    var pnum = 0;
+    if !mem.isNull(port) {
+        let ps = core.strFromBytes(port, core.strlen(port));
+        for k in 0..ps.len() {
+            let b = ps.byteAt(k);
+            if b < u8(48) || b > u8(57) { return i32(-8); }
+            pnum = pnum * 10 + int(b - u8(48));
+        }
+    }
+    var [4]u8 ip = [u8(0); 4];
+    if !osmResolveHost(hstr, ref ip) { return i32(-2); }
+    var sockType = 1;
+    if !mem.isNull(hints) {
+        let st = int(mem.cast<i32>(hints)[2]);
+        if st != 0 { sockType = st; }
+    }
+    // Allocate 64-byte addrinfo + 16-byte sockaddr_in together (80 bytes)
+    let blk = mem.alloc<u8>(80);
+    core.memset(blk, i32(0), 80);
+    let sa = mem.offset(blk, 64);
+    osmWriteSaIpv4(sa, osmPackIp(ip[0], ip[1], ip[2], ip[3]), pnum);
+    let ai = mem.cast<i32>(blk);
+    ai[0] = i32(0);                // ai_flags
+    ai[1] = i32(2);                // ai_family = AF_INET
+    ai[2] = i32.wrap(sockType);    // ai_socktype
+    ai[3] = i32(sockType == 2 ? 17 : 6); // ai_protocol
+    ai[4] = i32(16);               // ai_addrlen
+    mem.cast<*u8>(mem.offset(blk, AI_ADDR_OFF))[0] = sa;
+    mem.cast<*u8>(mem.offset(blk, 40))[0] = mem.null<u8>(); // ai_next
+    mem.cast<*u8>(res)[0] = blk;
+    i32(0)
+}
+
+fn c_freeaddrinfo(*u8 res) unsafe {
+    if !mem.isNull(res) { mem.free(res); }
+}
+
+fn osmPollOne(i32 fd, bool wantWrite) : int unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 { return POLLIN; }
+    let st = osmNetSt();
+    osmNetLock();
+    let used = st[0].socks[idx].inUse;
+    let nid = st[0].socks[idx].netId;
+    osmNetUnlock();
+    if used == 0 || nid <= 0 { return 0; }
+    let ep = osmNetEp();
+    if ep < 0 { return 0; }
+    var [8]int w = [0; 8];
+    w[0] = nid;
+    w[1] = wantWrite ? 1 : 0;
+    var [8]int mr = [0; 8];
+    let mask = osmNetCall(ep, OSM_NET_SOCK_POLL, w, 2, ref mr);
+    mask < 0 ? 16 : mask
+}
+
+fn c_poll(*u8 fds, u64 n, i32 timeout) : i32 unsafe {
+    let count = int(n);
+    var waited = 0;
+    let limit = int(timeout);
+    loop {
+        var ready = 0;
+        for i in 0..count {
+            let p = mem.offset(fds, i * POLLFD_SIZE);
+            let fd = mem.cast<i32>(p)[0];
+            let ev = int(mem.cast<i16>(mem.offset(p, 4))[0]);
+            let wantW = (ev & POLLOUT) != 0;
+            let mask = osmPollOne(fd, wantW);
+            let rev = (mask & ev) | (mask & 16);
+            mem.cast<i16>(mem.offset(p, 6))[0] = i16.wrap(rev);
+            if rev != 0 { ready += 1; }
+        }
+        if ready > 0 || limit == 0 { return i32.wrap(ready); }
+        if limit > 0 && waited >= limit { return i32(0); }
+        let step = (limit > 0 && limit - waited < 5) ? (limit - waited) : 5;
+        var [8]int sw = [0; 8];
+        sw[0] = step * 1000000;
+        var [8]int smr = [0; 8];
+        let _ = osmNetCall(OSM_NET_SLOT_PROC, OSM_NET_PROC_SLEEP, sw, 1, ref smr);
+        waited += step;
+    }
+}
+
+fn c_getsockname(i32 fd, *u8 addr, *u32 len) : i32 unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 { return osmSetErr(9); }
+    let st = osmNetSt();
+    osmNetLock();
+    let ip = st[0].socks[idx].localIp;
+    let port = st[0].socks[idx].localPort;
+    osmNetUnlock();
+    if !mem.isNull(addr) && !mem.isNull(mem.cast<u8>(len)) && int(len[0]) >= 16 {
+        osmWriteSaIpv4(addr, ip, port);
+        len[0] = u32(16);
+    }
+    i32(0)
+}
+
+fn c_getpeername(i32 fd, *u8 addr, *u32 len) : i32 unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 { return osmSetErr(9); }
+    let st = osmNetSt();
+    osmNetLock();
+    let ip = st[0].socks[idx].peerIp;
+    let port = st[0].socks[idx].peerPort;
+    osmNetUnlock();
+    if !mem.isNull(addr) && !mem.isNull(mem.cast<u8>(len)) && int(len[0]) >= 16 {
+        osmWriteSaIpv4(addr, ip, port);
+        len[0] = u32(16);
+    }
+    i32(0)
+}
+
+fn c_shutdown(i32 fd, i32 how) : i32 { i32(0) }
+
+fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int unsafe { c_send(fd, buf, n, flags) }
+fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int unsafe { c_recv(fd, buf, n, flags) }
+
+fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 { return int(osmSetErr(9)); }
+    let ep = osmNetEp();
+    if ep < 0 { return int(osmSetErr(ERR_NETDOWN)); }
+    let st = osmNetSt();
+    osmNetLock();
+    let nid = st[0].socks[idx].netId;
+    osmNetUnlock();
+    if nid <= 0 { return int(osmSetErr(9)); }
+    if n <= 0 { return 0; }
+    let chunk = n < OSM_NET_BYTES_MAX ? n : OSM_NET_BYTES_MAX;
+    let len = osmNetPutBytes(buf, chunk);
+    var [8]int w = [0; 8];
+    w[0] = nid;
+    w[1] = chunk;
+    var [8]int mr = [0; 8];
+    let rc = osmNetCall(ep, OSM_NET_SOCK_SEND, w, len, ref mr);
+    if rc < 0 {
+        if rc == -11 { return int(osmSetErr(EAGAIN)); }
+        return int(osmSetErr(ERR_CONNRESET));
+    }
+    rc
+}
+
+fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 { return int(osmSetErr(9)); }
+    let ep = osmNetEp();
+    if ep < 0 { return int(osmSetErr(ERR_NETDOWN)); }
+    let st = osmNetSt();
+    osmNetLock();
+    let nid = st[0].socks[idx].netId;
+    let nb = st[0].socks[idx].nonBlock;
+    osmNetUnlock();
+    if nid <= 0 { return int(osmSetErr(9)); }
+    let maxLen = n < OSM_NET_BYTES_MAX ? n : OSM_NET_BYTES_MAX;
+    var [8]int w = [0; 8];
+    w[0] = nid;
+    w[1] = maxLen;
+    w[2] = nb != 0 ? 0 : 100;
+    var [8]int mr = [0; 8];
+    let rc = osmNetCall(ep, OSM_NET_SOCK_RECV, w, 3, ref mr);
+    if rc < 0 {
+        if rc == -11 { return int(osmSetErr(EAGAIN)); }
+        return int(osmSetErr(ERR_CONNRESET));
+    }
+    if rc > 0 {
+        let src = core.bitcast<*u8>(osmNetIpcBuf() + OSM_NET_BYTES_AT);
+        core.memcpy(buf, src, rc);
+    }
+    rc
+}
 
 fn refuseFast(i32 fd) {}
 fn sockInit(i32 fd) {}
-fn setNonBlocking(i32 fd) {}
+
+fn setNonBlocking(i32 fd) unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 { return; }
+    let st = osmNetSt();
+    osmNetLock();
+    st[0].socks[idx].nonBlock = 1;
+    osmNetUnlock();
+}
+
 fn sockErr() : int unsafe { int(core.errnoPtr()[0]) }
 fn errWouldBlock(int e) : bool { e == EAGAIN || e == EINTR }
 fn errInProgress(int e) : bool { e == EINPROGRESS || e == EAGAIN || e == EINTR }

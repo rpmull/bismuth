@@ -10,6 +10,15 @@ const OSM_OS_SLOT_PROC = 2;
 const OSM_OS_SLOT_VFS = 5;
 const OSM_OS_START_ADDR = 549755879424;   // 0x0000008000010000
 const OSM_OS_IPCBUF_ADDR = 549756862464;  // 0x0000008000100000
+
+fn osmDynIpcBuf_OSM_OS_IPCBUF_ADDR() : int unsafe {
+    var [11]u64 r = [u64(0); 11];
+    r[0] = u64(13);
+    r[1] = u64(2);
+    osmOsSyscall(mem.addr(r[0]));
+    let va = core.bitcast<int>(r[0]);
+    va != 0 ? va : OSM_OS_IPCBUF_ADDR
+}
 const OSM_OS_BYTES_AT = 64;
 const OSM_OS_BYTES_MAX = 3776;
 
@@ -124,7 +133,7 @@ fn sysCurrentDir() : str ! fs.IoError unsafe {
     let n = osmOsCall(OSM_OS_SLOT_VFS, OSM_VFS_GETCWD, 0, 0, ref mr);
     if n < 0 { return fs.IoError.Other("getcwd: error {-n}"); }
     let k = n > OSM_OS_BYTES_MAX ? OSM_OS_BYTES_MAX : n;
-    core.strFromBytes(core.bitcast<*u8>(OSM_OS_IPCBUF_ADDR + OSM_OS_BYTES_AT), k)
+    core.strFromBytes(core.bitcast<*u8>(osmDynIpcBuf_OSM_OS_IPCBUF_ADDR() + OSM_OS_BYTES_AT), k)
 }
 
 fn sysSetCurrentDir(view str path) : void ! fs.IoError unsafe {
@@ -133,7 +142,7 @@ fn sysSetCurrentDir(view str path) : void ! fs.IoError unsafe {
     }
     let n = path.len();
     let words = (n + 7) / 8;
-    let dst = core.bitcast<*u8>(OSM_OS_IPCBUF_ADDR + OSM_OS_BYTES_AT);
+    let dst = core.bitcast<*u8>(osmDynIpcBuf_OSM_OS_IPCBUF_ADDR() + OSM_OS_BYTES_AT);
     if n > 0 { core.memcpy(dst, path.cstr(), n); }
     var i = n;
     while i < words * 8 {

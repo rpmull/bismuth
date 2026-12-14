@@ -1,6 +1,10 @@
-// SHA-256's CPU check on arm64 UEFI and Osmium (sha256hw.bi): the scalar
-// code. A program there runs at EL0 under an operating system or at EL1
-// under the firmware, and has no portable way to ask for FEAT_SHA256
-// (ID_AA64ISAR0_EL1 traps at EL0 where nothing emulates it).
+// SHA-256's CPU check on arm64 UEFI and OSMX (sha256hw.bi):
+// ID_AA64ISAR0_EL1's SHA2 field (bits 15:12) is 1 or more where the CPU has
+// SHA256H, SHA256H2, SHA256SU0 and SHA256SU1. Under the firmware a program
+// runs at EL1 or EL2, where the register reads directly; under OSMX it
+// runs at EL0, where the read traps and the kernel answers it, as Linux's
+// does (an operating system that doesn't would fault the program).
 
-fn sha256HwDetect() : bool { false }
+@cname("__bi_a64_read_isar0") extern c fn a64Isar0() : u64;
+
+fn sha256HwDetect() : bool { (a64Isar0() >> 12) & 15 >= 1 }

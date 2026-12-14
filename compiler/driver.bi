@@ -193,10 +193,6 @@ fn parseArch(view str s, view str target, ref str err) : str {
     }
     if a == "amd64" || a == "x86-64" || a == "x86_64" || a == "x64" { return "amd64"; }
     if a == "arm64" || a == "aarch64" {
-        if target == "osmium" {
-            err = "--target osmium builds x86-64 Osmium executables only so far (not arm64)";
-            return "";
-        }
         if target == "windows" {
             err = "--arch arm64 builds Linux and macOS executables only so far (not Windows)";
             return "";
