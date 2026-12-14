@@ -1727,10 +1727,10 @@ fn coalesce(ref lower.Lower L, int b) : lower.Lval {
     let join = ref L.newBlock();
     ref L.branch(has, yes, no);
     ref L.setBlock(yes);
-    // a temporary (m.get(k) ?? d, f() ?? d) gives its value up: moved out
-    // and left zeroed, which its drop at the statement's end skips
+    // a temporary (m.get(k) ?? d, f() ?? d) or a local at its last use
+    // gives its value up: moved out and left zeroed, which its drop skips
     var path = List<int>();
-    let moves = lr.agg && lr.owned && ref L.c.needsDrop(lt) && plainCopy(ref L, lt, ref path);
+    let moves = lr.agg && (lr.owned || movable(ref L, lhs) >= 0) && ref L.c.needsDrop(lt) && plainCopy(ref L, lt, ref path);
     if moves && rt == lt {
         let sz = ref L.sizeOf(lt);
         ref L.memcpy(dst, o, sz);

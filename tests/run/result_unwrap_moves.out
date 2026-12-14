@@ -9,5 +9,8 @@ parameter true
 ?? temp true 64
 copied true false true
 kept 8 [0, 1, 2, 3, 4, 5, 6, 7]
+match nullable true
+?? last use true
+?? kept true true 8 false
 no image 0 true 0
 [1, 2, 3] [1, 2, 3] [9]

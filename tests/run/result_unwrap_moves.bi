@@ -59,6 +59,23 @@ fn main() {
     };
     print("kept {m} {kept.unwrap().bytes}");
 
+    // a nullable: matched whole, or ?? on a local at its last use
+    let j = match maybe(64, ref addr) {
+        null => empty(),
+        v => v,
+    };
+    print("match nullable {same(j, addr)}");
+    let mb = maybe(64, ref addr);
+    let l = mb ?? empty();
+    print("?? last use {same(l, addr)}");
+    let mk2 = maybe(8, ref addr);
+    let l2 = mk2 ?? empty();
+    let j2 = match mk2 {
+        null => empty(),
+        v => v,
+    };
+    print("?? kept {!same(l2, addr)} {!same(j2, addr)} {mk2?.entry ?? 0} {same(mk2 ?? empty(), addr)}");
+
     // errors
     print("{fail().err() ?? "-"} {fail().or(empty()).entry} {fail().ok() == null} {take(fail()).entry}");
     var mp = Map<str, List<int>>();
