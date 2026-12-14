@@ -9,8 +9,8 @@
 //         f(mem.addr(v));
 //     }
 //
-// The OS-specific halves are dl_unix.bi (dlopen) and dl_windows.bi
-// (LoadLibraryW).
+// The OS-specific halves are dl_unix.bi (dlopen), dl_windows.bi
+// (LoadLibraryW) and dl_osmium.bi (no loader yet: open returns null).
 
 struct Lib {
     *u8 handle;

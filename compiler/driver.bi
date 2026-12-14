@@ -78,9 +78,10 @@ flags (before or after the file; for run, what follows the file is the program's
                web writes NAME.wasm, NAME.js (the loader and runtime) and
                NAME.html, and run runs it under node (docs/tooling.md);
                uefi writes NAME.efi, an EFI application (docs/uefi.md)
-  --arch cpu   amd64 (x86-64) or arm64 (AArch64: Linux, macOS and UEFI); the
-               default is arm64 on arm64 Linux and Apple Silicon building
-               for this machine, and amd64 elsewhere
+  --arch cpu   amd64 (x86-64) or arm64 (AArch64: Linux, macOS, UEFI and
+               Osmium); the default is arm64 on arm64 Linux, Apple Silicon
+               and arm64 Osmium building for this machine, and amd64
+               elsewhere
   --unchecked  drop bounds/division/conversion checks (best-case C speed)
   --interp     run with the IR interpreter instead of native code
   --allocator a  c (the C library's malloc, the default) or bismuth
@@ -188,15 +189,11 @@ fn parseArch(view str s, view str target, ref str err) : str {
     }
     if a == "" {
         // arm64 code for this machine; x86-64 for any other
-        if osys.hostArch() == "arm64" && hostOS() == target && (target == "linux" || target == "darwin") { return "arm64"; }
+        if osys.hostArch() == "arm64" && hostOS() == target && (target == "linux" || target == "darwin" || target == "osmium") { return "arm64"; }
         return "amd64";
     }
     if a == "amd64" || a == "x86-64" || a == "x86_64" || a == "x64" { return "amd64"; }
     if a == "arm64" || a == "aarch64" {
-        if target == "osmium" {
-            err = "--target osmium builds x86-64 Osmium executables only so far (not arm64)";
-            return "";
-        }
         if target == "windows" {
             err = "--arch arm64 builds Linux and macOS executables only so far (not Windows)";
             return "";

@@ -22,7 +22,9 @@ struct FileInfo {
 fn newInfo() : FileInfo { FileInfo { mode: 0, ino: 0, dev: 0, size: 0 } }
 fn isWindows() : bool { false }
 fn hostOS() : str { "osmium" }
-fn hostArch() : str { "amd64" }
+// hostArch is the processor this bic was built for: OSMX runs on x86-64
+// and on arm64 (the Raspberry Pi 5)
+fn hostArch() : str { os.ARCH == "aarch64" ? "arm64" : "amd64" }
 fn errno() : int unsafe { int(core.errnoPtr()[0]) }
 fn errText() : str { ostat.errText() }
 fn getenv(str name) : str { os.env(name) ?? "" }
