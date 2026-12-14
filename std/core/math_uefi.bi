@@ -39,7 +39,21 @@ fn efiAbs64(f64 x) : f64 { x < 0.0 ? -x : x }
     x - q * y
 }
 
+// hypot: the larger side scaled to 1 first, so squares neither overflow nor underflow
+@cname("hypot") export c fn efiHypot(f64 x, f64 y) : f64 {
+    let ax = efiAbs64(x);
+    let ay = efiAbs64(y);
+    if ax == 1.0 / 0.0 || ay == 1.0 / 0.0 { return 1.0 / 0.0; }
+    if ax != ax || ay != ay { return ax + ay; }
+    let big = ax > ay ? ax : ay;
+    let small = ax > ay ? ay : ax;
+    if big == 0.0 { return 0.0; }
+    let r = small / big;
+    big * (1.0 + r * r).sqrt()
+}
+
 @cname("fmodf") export c fn efiFmodf(f32 x, f32 y) : f32 { f32(efiFmod(f64(x), f64(y))) }
+@cname("hypotf") export c fn efiHypotf(f32 x, f32 y) : f32 { f32(efiHypot(f64(x), f64(y))) }
 @cname("floorf") export c fn efiFloorf(f32 x) : f32 { f32(efiFloor(f64(x))) }
 @cname("ceilf") export c fn efiCeilf(f32 x) : f32 { f32(efiCeil(f64(x))) }
 @cname("roundf") export c fn efiMathRoundf(f32 x) : f32 { f32(efiMathRound(f64(x))) }
@@ -235,6 +249,8 @@ fn efiKeepMath() unsafe {
     k[22] = core.bitcast<int>(core.fnAddr(efiLog2));
     k[23] = core.bitcast<int>(core.fnAddr(efiLog10));
     k[24] = core.bitcast<int>(core.fnAddr(efiPow));
-    let k2 = mem.cast<int>(core.static<[1]int>("rt.efimathkeep2"));
+    let k2 = mem.cast<int>(core.static<[3]int>("rt.efimathkeep2"));
     k2[0] = core.bitcast<int>(core.fnAddr(efiPowf));
+    k2[1] = core.bitcast<int>(core.fnAddr(efiHypot));
+    k2[2] = core.bitcast<int>(core.fnAddr(efiHypotf));
 }
