@@ -475,18 +475,37 @@ fn efiAlloc(int n) : *u8 unsafe {
         }
     } else {
         let size = (n + EFI_HDR + 4095) & -4096;
-        // first fit among the freed big blocks: [0] size, [2] next
+        // the best fit among the freed big blocks ([0] size, [2] next), not
+        // the first: a big free block isn't spent on a small request
         var prev = 0;
         var cur = h[EFI_BIGLIST];
-        while cur != 0 && mem.isNull(p) {
+        var best = 0;
+        var bestPrev = 0;
+        while cur != 0 {
             let b = core.bitcast<*int>(cur);
-            if b[0] >= size {
-                if prev == 0 { h[EFI_BIGLIST] = b[2]; } else { core.bitcast<*int>(prev)[2] = b[2]; }
-                p = core.bitcast<*u8>(cur);
-            } else {
-                prev = cur;
-                cur = b[2];
+            if b[0] >= size && (best == 0 || b[0] < core.bitcast<*int>(best)[0]) {
+                best = cur;
+                bestPrev = prev;
+                if b[0] == size { break; }
             }
+            prev = cur;
+            cur = b[2];
+        }
+        if best != 0 {
+            let b = core.bitcast<*int>(best);
+            if bestPrev == 0 { h[EFI_BIGLIST] = b[2]; } else { core.bitcast<*int>(bestPrev)[2] = b[2]; }
+            // what it has over goes back on the list, when that is still
+            // a big block: a freed 60 MiB block serves a 2 MiB request and
+            // keeps 58 MiB for the next, instead of going whole
+            let rest = b[0] - size;
+            if rest > (1 << EFI_BIGK) {
+                b[0] = size;
+                let r = core.bitcast<*int>(best + size);
+                r[0] = rest;
+                r[2] = h[EFI_BIGLIST];
+                h[EFI_BIGLIST] = best + size;
+            }
+            p = core.bitcast<*u8>(best);
         }
         if mem.isNull(p) {
             p = efiBump(size);
