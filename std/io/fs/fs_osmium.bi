@@ -6,6 +6,15 @@
 const OSM_SYS_CALL = 2;
 const OSM_SLOT_VFS = 5;
 const OSM_IPCBUF_ADDR = 549756862464; // 0x0000008000100000
+
+fn osmDynIpcBuf_OSM_IPCBUF_ADDR() : int unsafe {
+    var [11]u64 r = [u64(0); 11];
+    r[0] = u64(13);
+    r[1] = u64(2);
+    osmFsSyscall(mem.addr(r[0]));
+    let va = core.bitcast<int>(r[0]);
+    va != 0 ? va : OSM_IPCBUF_ADDR
+}
 const OSM_BYTES_AT = 64;
 const OSM_BYTES_MAX = 3776;           // (480 - 8) * 8
 
@@ -42,7 +51,7 @@ fn osmPutBytes(*u8 src, int n) : int unsafe {
     if k > OSM_BYTES_MAX { k = OSM_BYTES_MAX; }
     if k < 0 { k = 0; }
     let words = (k + 7) / 8;
-    let dst = core.bitcast<*u8>(OSM_IPCBUF_ADDR + OSM_BYTES_AT);
+    let dst = core.bitcast<*u8>(osmDynIpcBuf_OSM_IPCBUF_ADDR() + OSM_BYTES_AT);
     if k > 0 { core.memcpy(dst, src, k); }
     var i = k;
     while i < words * 8 {
@@ -160,7 +169,7 @@ fn osmGetCwd() : str unsafe {
     let n = osmVfsCall(OSM_VFS_GETCWD, 0, 0, 0, 0, ref mr);
     if n <= 0 { return "/"; }
     let k = n > OSM_BYTES_MAX ? OSM_BYTES_MAX : n;
-    core.strFromBytes(core.bitcast<*u8>(OSM_IPCBUF_ADDR + OSM_BYTES_AT), k)
+    core.strFromBytes(core.bitcast<*u8>(osmDynIpcBuf_OSM_IPCBUF_ADDR() + OSM_BYTES_AT), k)
 }
 
 fn osmCleanPath(view str p) : str {
@@ -225,7 +234,7 @@ fn sysListDir(view str path, ref List<str> out) : bool unsafe {
         }
         if n == 0 { break; }
         let k = n > OSM_BYTES_MAX ? OSM_BYTES_MAX : n;
-        let chunk = core.strFromBytes(core.bitcast<*u8>(OSM_IPCBUF_ADDR + OSM_BYTES_AT), k);
+        let chunk = core.strFromBytes(core.bitcast<*u8>(osmDynIpcBuf_OSM_IPCBUF_ADDR() + OSM_BYTES_AT), k);
         for line in chunk.split("\n") {
             if line.len() == 0 { continue; }
             let a = line.find(" ") ?? -1;

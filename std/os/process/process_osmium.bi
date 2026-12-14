@@ -11,6 +11,15 @@ const OSM_P_SYS_YIELD = 7;
 const OSM_P_SLOT_PROC = 2;
 const OSM_P_SLOT_VFS = 5;
 const OSM_P_IPCBUF_ADDR = 549756862464; // 0x0000008000100000
+
+fn osmDynIpcBuf_OSM_P_IPCBUF_ADDR() : int unsafe {
+    var [11]u64 r = [u64(0); 11];
+    r[0] = u64(13);
+    r[1] = u64(2);
+    osmProcSyscall(mem.addr(r[0]));
+    let va = core.bitcast<int>(r[0]);
+    va != 0 ? va : OSM_P_IPCBUF_ADDR
+}
 const OSM_P_BYTES_AT = 64;
 const OSM_P_BYTES_MAX = 3776;
 
@@ -47,7 +56,7 @@ fn osmPYield() unsafe {
 
 fn osmPPutBytes(*u8 src, int n) : int unsafe {
     let words = (n + 7) / 8;
-    let dst = core.bitcast<*u8>(OSM_P_IPCBUF_ADDR + OSM_P_BYTES_AT);
+    let dst = core.bitcast<*u8>(osmDynIpcBuf_OSM_P_IPCBUF_ADDR() + OSM_P_BYTES_AT);
     if n > 0 { core.memcpy(dst, src, n); }
     var i = n;
     while i < words * 8 {
