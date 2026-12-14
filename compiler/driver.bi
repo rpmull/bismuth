@@ -74,13 +74,13 @@ flags (before or after the file; for run, what follows the file is the program's
   -Os          optimize for size; -Og: for debugging (the same as -O1)
   -g           debug information (DWARF; a .pdb beside Windows executables)
                and frame pointers
-  --target os  linux, windows, macos, web or uefi (default: this machine's);
+  --target os  linux, windows, macos, web, uefi or osmx (default: this machine's);
                web writes NAME.wasm, NAME.js (the loader and runtime) and
                NAME.html, and run runs it under node (docs/tooling.md);
                uefi writes NAME.efi, an EFI application (docs/uefi.md)
   --arch cpu   amd64 (x86-64) or arm64 (AArch64: Linux, macOS, UEFI and
-               Osmium); the default is arm64 on arm64 Linux, Apple Silicon
-               and arm64 Osmium building for this machine, and amd64
+               OSMX); the default is arm64 on arm64 Linux, Apple Silicon
+               and arm64 OSMX building for this machine, and amd64
                elsewhere
   --unchecked  drop bounds/division/conversion checks (best-case C speed)
   --interp     run with the IR interpreter instead of native code
@@ -148,7 +148,7 @@ fn parseFlags(view str cmd, view List<str> argv) : drvlib.Flags {
 
 // hostOS is runtime.GOOS: this program is built per OS.
 fn hostOS() : str {
-    if os.OS == "osmium" { return "osmium"; }
+    if os.OS == "osmx" || os.OS == "osmium" { return "osmx"; }
     if (os.env("OS") ?? "") == "Windows_NT" { return "windows"; }
     if fs.exists("/System/Library/CoreServices") { return "darwin"; }
     "linux"
@@ -158,7 +158,7 @@ fn parseTarget(view str s, ref str err) : str {
     let t = s.toLower();
     if t == "" {
         let h = hostOS();
-        if h == "windows" || h == "darwin" || h == "osmium" { return h; }
+        if h == "windows" || h == "darwin" || h == "osmx" { return h; }
         return "linux";
     }
     if t == "linux" { return "linux"; }
@@ -166,8 +166,8 @@ fn parseTarget(view str s, ref str err) : str {
     if t == "macos" || t == "darwin" || t == "mac" { return "darwin"; }
     if t == "web" || t == "wasm" || t == "wasm32" || t == "browser" { return "web"; }
     if t == "uefi" || t == "efi" { return "uefi"; }
-    if t == "osmium" { return "osmium"; }
-    err = "unknown target \"{s}\" (linux, windows, macos, web, uefi or osmium)";
+    if t == "osmx" || t == "osmium" { return "osmx"; }
+    err = "unknown target \"{s}\" (linux, windows, macos, web, uefi or osmx)";
     ""
 }
 
@@ -176,7 +176,7 @@ fn targetName(view str t) : str {
     if t == "windows" { return "Windows"; }
     if t == "web" { return "web"; }
     if t == "uefi" { return "UEFI"; }
-    if t == "osmium" { return "Osmium"; }
+    if t == "osmx" { return "OSMX"; }
     "Linux"
 }
 
@@ -189,7 +189,7 @@ fn parseArch(view str s, view str target, ref str err) : str {
     }
     if a == "" {
         // arm64 code for this machine; x86-64 for any other
-        if osys.hostArch() == "arm64" && hostOS() == target && (target == "linux" || target == "darwin" || target == "osmium") { return "arm64"; }
+        if osys.hostArch() == "arm64" && hostOS() == target && (target == "linux" || target == "darwin" || target == "osmx") { return "arm64"; }
         return "amd64";
     }
     if a == "amd64" || a == "x86-64" || a == "x86_64" || a == "x64" { return "amd64"; }
@@ -441,7 +441,7 @@ fn main() {
     if fl.library {
         if cmd == "run" { die("a --library build is loaded by a program, not run: bic build --library {file}"); }
         if target == "darwin" { die("--library writes a .so on Linux and a .dll on Windows; macOS .dylib output is not supported yet"); }
-        if target == "uefi" || target == "osmium" { die("--target {target} builds a standalone executable, not a library: drop --library"); }
+        if target == "uefi" || target == "osmx" { die("--target {target} builds a standalone executable, not a library: drop --library"); }
     }
     if target == "uefi" && cmd == "run" { die("an EFI application runs under UEFI firmware, not here: bic build --target uefi {file}, then boot it (docs/uefi.md)"); }
     c.soft = true;
@@ -568,7 +568,7 @@ fn main() {
         var code = 1;
         match process.start(argvRun, po) {
             Ok(ch) => {
-                if tmpDir == "" || hostOS() == "osmium" {
+                if tmpDir == "" || hostOS() == "osmx" {
                     code = waitCode(ch);
                 } else {
                     // a folder to remove: outlive the program on a stop signal

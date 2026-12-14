@@ -10,7 +10,7 @@
 //     }
 //
 // The OS-specific halves are dl_unix.bi (dlopen), dl_windows.bi
-// (LoadLibraryW) and dl_osmium.bi (no loader yet: open returns null).
+// (LoadLibraryW) and dl_osmx.bi (no loader yet: open returns null).
 
 struct Lib {
     *u8 handle;

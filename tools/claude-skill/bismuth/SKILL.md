@@ -58,6 +58,7 @@ bic build --debug main.bi      # -Og -g; --release (= default -O2); -O0..-O3, -O
 bic build --target windows main.bi   # cross: linux, windows or macos; --arch arm64 (Linux, macOS, uefi)
 bic build --target web main.bi # main.html + main.js + main.wasm (-o x.js: no page); serve over HTTP
 bic build --target uefi k.bi   # k.efi: x86-64 EFI application, no OS or C library (docs/uefi.md); --arch arm64: AArch64
+bic build --target osmx main.bi  # an OSMX program (std runs there; std.os.osmx for its own IPC); --arch arm64 for the Pi
 bic run --target web main.bi   # run the WebAssembly under node (24+ for tasks)
 bic check main.bi              # type-check only, fastest feedback; use it constantly
 bic ir main.bi                 # print the optimized IR
@@ -708,7 +709,7 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 |---|---|
 | `std.os` | `args()`, `env(name) : str?`, `setEnv`, `exit(code)`, `cpuCount()` |
 | `std.os.process` | `run(["git", "status"]) : Output ! ProcessError` (`status.code`, `stdout`, `stderr`), `start` for a `Child` |
-| `std.os.signal`, `std.os.unix`, `std.os.windows`, `std.os.windows.d3d11`/`.dxgi`, `std.os.dbus` | signals, ioctl/TUN (`std.os.unix` on `--target osmium`: processes, users, limits only; ioctl is ENOSYS), registry/services, Direct3D 11 and DXGI, D-Bus |
+| `std.os.signal`, `std.os.unix`, `std.os.windows`, `std.os.windows.d3d11`/`.dxgi`, `std.os.dbus`, `std.os.osmx` | signals, ioctl/TUN (`std.os.unix` on `--target osmx`: processes, users, limits only; ioctl is ENOSYS), registry/services, Direct3D 11 and DXGI, D-Bus, OSMX IPC, shared memory and desktop windows |
 | `std.io.fs` | `readText(path) : str ! IoError`, `read` (bytes), `write(path, text)`, `writeBytes`, `append`, `exists`, `listDir`, `makeDirAll`, `remove`, `removeAll`, `rename`, `stat`, `open` (a `File`: `read` `write` `writeBytes` `seek` `position` `close`) |
 | `std.io.stdin` | `readLine() : str?`, `lines()`, `readAll()`, `prompt(q)` |
 | `std.time` | `now()` (`.elapsed()`), `unixMillis()`, `Date` `DateTime` `Zone`, RFC 3339, `strftime` |
@@ -722,7 +723,7 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 | `std.sync`, `std.stream` | more task coordination, stream utilities |
 | `std.actions` | subscribable actions: an `Action<T>` field with `subscribe` `unsubscribe` `emit` |
 | `std.io.compression.*` | `deflate` `zlib` `gzip` `lz4` |
-| `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.audio`, `std.gamepad`, `std.noise`, `std.collision` | windows and input, GPU rendering (Vulkan, D3D11/12, Metal, WebGPU), images (`Image.load`: PNG, JPEG, BMP, TGA, PSD, GIF, PNM, HDR), 3D models, immediate-mode GUI, audio, gamepads, noise, collision |
+| `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.audio`, `std.gamepad`, `std.noise`, `std.collision` | windows and input (OSMX: a shared-memory surface the program draws, `NATIVE_OSMX` and `w.present()`), GPU rendering (Vulkan, D3D11/12, Metal, WebGPU), images (`Image.load`: PNG, JPEG, BMP, TGA, PSD, GIF, PNM, HDR), 3D models, immediate-mode GUI, audio, gamepads, noise, collision |
 | `std.interop.dl`, `std.interop.com`, `std.interop.winrt`, `std.interop.objc` | C libraries at run time, COM (calling and implementing), WinRT, Objective-C |
 
 ## C interop, layout, shaders

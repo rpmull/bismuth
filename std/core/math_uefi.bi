@@ -1,4 +1,4 @@
-// Freestanding libm functions for UEFI and Osmium targets: pure Bismuth
+// Freestanding libm functions for UEFI and OSMX targets: pure Bismuth
 // IEEE-754 implementations exported under their C names so std math calls
 // (sin, cos, pow, floor, fmod, ...) link with zero C library imports.
 

@@ -90,11 +90,11 @@ fn after(ref lower.Lower L, int call, int res, int resT) {
 // unknown) or calls a function that may, unless it is marked @nounwind
 // (std's taskPanicExit, which never returns into code that could unwind).
 // A call through a C function pointer (extern c fn: the firmware's and the
-// OS's entry points in std's sys_uefi.bi and sys_osmium.bi) runs C code,
+// OS's entry points in std's sys_uefi.bi and sys_osmx.bi) runs C code,
 // which cannot leave a task unwinding, as a direct call of an extern c fn
 // cannot: counting those as unknown code made the allocator and write()
-// "may unwind" on uefi and osmium, so nearly every call kept its check and
-// -O2's inlining multiplied the cleanup paths (bic itself for osmium grew
+// "may unwind" on uefi and osmx, so nearly every call kept its check and
+// -O2's inlining multiplied the cleanup paths (bic itself for osmx grew
 // to tens of GB in the backend).
 // A never-returning function that may unwind returns after all, out of
 // its checks: it loses noReturn.
