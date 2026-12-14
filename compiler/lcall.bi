@@ -1357,7 +1357,9 @@ fn scrutDead(ref lower.Lower L, int x, lower.Lval xr, bool isTail) : bool {
 fn moveBinding(ref lower.Lower L, int p, int e, int dst) : bool {
     if L.c.tr.kind[p] != ast.N_PNAME || L.c.tr.kind[e] != ast.N_NAME { return false; }
     let s = L.c.nSym[e];
-    if s < 0 || !L.c.syBinding[s] || !L.c.l1(p).contains(s) { return false; }
+    // a variant's field, or the whole value (v => v; of a nullable, its
+    // value, which starts the nullable)
+    if s < 0 || !L.c.syBinding[s] || (L.c.nSym2.get(p) != s && !L.c.l1(p).contains(s)) { return false; }
     let bp = L.fs.bind.get(s);
     if bp < 0 { return false; }
     let t = L.c.tyOf(e);

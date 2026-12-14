@@ -24,6 +24,7 @@ specific and usually say what to write instead.
 | `let x: i32 = 1;` `fn f(x: i32) -> i32` | Types go **before** names: `let i32 x = 1;`, `fn f(i32 x) : i32 { ... }` |
 | `fn f() -> T { }` | `:` before the return type; the body is always a block |
 | `return Ok(v);` / `Err(e)` | There are no `Ok`/`Err` constructors: return the value (`v`) or the error (`return MyError.Bad;`). `Ok(v)`/`Err(e)` exist only as **match patterns** |
+| `let int ! str r = 5;`, `f(5)` for a `T ! E` parameter | Only a function's result turns a bare value or error into a result; elsewhere write `.Ok(5)` / `.Err("no")`: `let int ! str r = .Ok(5);` |
 | `xs.push(1);` | A call that mutates its receiver is marked: `ref xs.push(1);` |
 | `heal(player)` for a `ref` parameter | The caller writes `ref` too: `heal(ref player, 10);` |
 | `"{"` or `"a {} b"` in a string | `{` starts interpolation: write `\{` and `\}` for literal braces, in every string, including JSON text (`"\{\"a\": 1\}"`) |
