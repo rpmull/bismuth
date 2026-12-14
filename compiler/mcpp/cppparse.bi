@@ -19,6 +19,8 @@ struct Parser {
     str file = "";
     cppast.CppAst tree = cppast.CppAst.new();
     List<str> notes = List<str>();
+    bool typedefName = false;   // a C `typedef struct { ... } Name;`: the name after the body names the type
+    Map<str, bool> typeNames = Map<str, bool>();  // struct, enum and typedef names seen, for casts
 }
 
 impl Parser {
@@ -37,7 +39,21 @@ impl Parser {
         self.toks[idx]
     }
 
-    fn at(view self, view str s) : bool { !self.eof() && self.cur().text == s }
+    // ptext is token i's text for matching syntax: empty for a string or char literal,
+    // so a scan that counts `(` and `)` skips `'('`
+    fn ptext(view self, int i) : str {
+        if i < 0 || i >= self.toks.len() { return ""; }
+        let t = self.toks[i];
+        if t.kind == tokens.TK_STR || t.kind == tokens.TK_RAW_STR || t.kind == tokens.TK_CHAR { return ""; }
+        t.text
+    }
+
+    // A string or char literal never matches punctuation: `'-'` is not the operator `-`
+    fn at(view self, view str s) : bool {
+        if self.eof() { return false; }
+        let t = self.cur();
+        t.text == s && t.kind != tokens.TK_STR && t.kind != tokens.TK_RAW_STR && t.kind != tokens.TK_CHAR
+    }
     fn atKind(view self, int k) : bool { !self.eof() && self.cur().kind == k }
 
     fn next(ref self) : tokens.Token {
@@ -99,7 +115,7 @@ impl Parser {
         var paren = 0;
         var brace = 0;
         while !self.eof() {
-            let s = self.cur().text;
+            let s = self.ptext(self.pos);
             if s == "(" || s == "[" {
                 paren += 1;
                 ref self.next();
@@ -165,7 +181,7 @@ fn looksLikeTemplateArgs(view Parser p) : bool {
     while i < p.toks.len() && steps < 96 {
         let t = p.toks[i];
         if t.kind == tokens.TK_EOF { return false; }
-        let s = t.text;
+        let s = p.ptext(i);
         if s == "(" || s == "[" { paren += 1; } else if s == ")" || s == "]" {
             if paren == 0 { return false; }
             paren -= 1;
@@ -213,7 +229,7 @@ fn parseTemplateArgList(ref Parser p, ref List<int> typeArgs, ref List<str> expr
             let start = p.pos;
             var depth = 0;
             while !p.eof() {
-                let s = p.cur().text;
+                let s = p.ptext(p.pos);
                 if s == "(" || s == "<" { depth += 1; } else if s == ")" || s == ">" {
                     if depth == 0 { break; }
                     depth -= 1;
@@ -240,16 +256,23 @@ fn parseType(ref Parser p) : int {
     var ty = cppast.CppType {};
     var donePrefix = false;
     while !p.eof() && !donePrefix {
-        let s = p.cur().text;
+        let s = p.ptext(p.pos);
         if s == "const" {
             ty.isConst = true;
             ref p.next();
         } else if s == "volatile" || s == "typename" {
             ref p.next();
-        } else if s == "struct" || s == "class" || s == "enum" {
+        } else if s == "struct" || s == "class" || s == "enum" || s == "union" {
             // Elaborated type specifier `struct Foo`
             if p.peek(1).kind == tokens.TK_IDENT {
                 ref p.next();
+            } else if p.peek(1).text == "\{" {
+                // `static const struct { ... } table[] = {...};`: an anonymous row type,
+                // left to inference from the initializer
+                ref p.next();
+                ref p.skipBalanced("\{", "\}");
+                ty.name = "auto";
+                return ref p.tree.addType(ty);
             } else {
                 donePrefix = true;
             }
@@ -349,7 +372,7 @@ fn parseTemplateHeader(ref Parser p) : List<str> {
         var depth = 0;
         var paramName = "";
         while !p.eof() {
-            let s = p.cur().text;
+            let s = p.ptext(p.pos);
             if s == "<" || s == "(" {
                 depth += 1;
             } else if s == ">" {
@@ -364,7 +387,7 @@ fn parseTemplateHeader(ref Parser p) : List<str> {
                 ref p.next();
                 var d2 = 0;
                 while !p.eof() {
-                    let s2 = p.cur().text;
+                    let s2 = p.ptext(p.pos);
                     if s2 == "<" || s2 == "(" { d2 += 1; } else if s2 == ">" {
                         if d2 == 0 { break; }
                         d2 -= 1;
@@ -410,7 +433,7 @@ fn looksLikeVarDecl(view Parser p) : bool {
             var j = i + 1;
             var ok = false;
             while j < p.toks.len() && j - i < 64 {
-                let s = p.toks[j].text;
+                let s = p.ptext(j);
                 if s == ";" || s == "\{" || s == "\}" { break; }
                 if s == "<" { depth += 1; } else if s == ">" {
                     depth -= 1;
@@ -438,7 +461,7 @@ fn looksLikeVarDecl(view Parser p) : bool {
         break;
     }
     while i < p.toks.len() {
-        let s = p.toks[i].text;
+        let s = p.ptext(i);
         if s == "const" || s == "*" || s == "&" || s == "&&" {
             i += 1;
             continue;
@@ -479,7 +502,9 @@ fn parseMemberInitList(ref Parser p) : List<cppast.CppInitItem> {
 
 fn parseClassOrStruct(ref Parser p, bool isClass, view str doc, List<str> tps) : int {
     let line = p.cur().line;
-    ref p.next(); // struct/class
+    let td = p.typedefName;
+    p.typedefName = false;
+    ref p.next(); // struct/class/union
     var name = "";
     if p.atKind(tokens.TK_IDENT) {
         name = ref p.nextText();
@@ -523,6 +548,17 @@ fn parseClassOrStruct(ref Parser p, bool isClass, view str doc, List<str> tps) :
         if cd >= 0 { ref children.push(cd); }
     }
     ref p.eat("\}");
+    // C's `typedef struct tag { ... } Name;`: the type is Name (and tag, when
+    // given, an alias of it, for `struct tag` in its own fields)
+    if td && p.atKind(tokens.TK_IDENT) {
+        let alias = ref p.nextText();
+        if name != "" && name != alias {
+            let tid = ref p.tree.addType(cppast.CppType { name: alias });
+            ref p.tree.addDecl(cppast.CppDecl { kind: cppast.DK_TYPEDEF, name: name, line: line, typeId: tid });
+        }
+        name = alias;
+    }
+    if name != "" { ref p.typeNames.set(name, true); }
     // Optional trailing variable name after struct definition `struct { ... } x;`
     if !ref p.eat(";") {
         while !p.eof() && !p.at(";") && !p.at("\}") { ref p.next(); }
@@ -542,6 +578,8 @@ fn parseClassOrStruct(ref Parser p, bool isClass, view str doc, List<str> tps) :
 
 fn parseEnum(ref Parser p, view str doc) : int {
     let line = p.cur().line;
+    let td = p.typedefName;
+    p.typedefName = false;
     ref p.next(); // enum
     var isScoped = false;
     if ref p.eat("class") || ref p.eat("struct") { isScoped = true; }
@@ -573,6 +611,9 @@ fn parseEnum(ref Parser p, view str doc) : int {
         if !ref p.eat(",") { break; }
     }
     ref p.eat("\}");
+    if td && p.atKind(tokens.TK_IDENT) { name = ref p.nextText(); }
+    if name != "" { ref p.typeNames.set(name, true); }
+    while !p.eof() && !p.at(";") && !p.at("\}") { ref p.next(); }
     ref p.eat(";");
     ref p.tree.addDecl(cppast.CppDecl {
         kind: cppast.DK_ENUM,
@@ -663,6 +704,13 @@ fn parseUsingOrTypedef(ref Parser p, view str doc, bool isPriv) : int {
     }
     // typedef Type Alias;
     ref p.eat("typedef");
+    // C: typedef struct [tag] { ... } Name;  typedef enum [tag] { ... } Name;
+    let agg = p.at("struct") || p.at("union");
+    if (agg || p.at("enum")) && (p.peek(1).text == "\{" || (p.peek(1).kind == tokens.TK_IDENT && p.peek(2).text == "\{")) {
+        p.typedefName = true;
+        if agg { return parseClassOrStruct(ref p, false, doc, List<str>()); }
+        return parseEnum(ref p, doc);
+    }
     let start = p.pos;
     // Detect simple `typedef Old New;` vs complex function pointer typedef
     var toksBeforeSemi = List<tokens.Token>();
@@ -671,12 +719,14 @@ fn parseUsingOrTypedef(ref Parser p, view str doc, bool isPriv) : int {
     while !p.eof() {
         if p.at(";") && paren == 0 && angle == 0 { break; }
         let t = p.cur();
-        if t.text == "(" { paren += 1; } else if t.text == ")" { paren -= 1; } else if t.text == "<" { angle += 1; } else if t.text == ">" { angle -= 1; }
+        let tp = p.ptext(p.pos);
+        if tp == "(" { paren += 1; } else if tp == ")" { paren -= 1; } else if tp == "<" { angle += 1; } else if tp == ">" { angle -= 1; }
         ref toksBeforeSemi.push(ref p.next());
     }
     ref p.eat(";");
     if toksBeforeSemi.len() >= 2 && toksBeforeSemi[toksBeforeSemi.len() - 1].kind == tokens.TK_IDENT && toksBeforeSemi[toksBeforeSemi.len() - 2].text != ")" {
         let alias = toksBeforeSemi[toksBeforeSemi.len() - 1].text;
+        ref p.typeNames.set(alias, true);
         let saved = p.pos;
         p.pos = start;
         let tid = parseType(ref p);
@@ -728,7 +778,7 @@ fn parseDecl(ref Parser p, view str className, bool defaultPriv) : int {
     var isExplicit = false;
 
     while !p.eof() {
-        let s = p.cur().text;
+        let s = p.ptext(p.pos);
         if s == "static" { isStatic = true; ref p.next(); } else if s == "constexpr" || s == "consteval" || s == "constinit" { isConstexpr = true; isConst = true; ref p.next(); } else if s == "virtual" { isVirtual = true; ref p.next(); } else if s == "inline" { isInline = true; ref p.next(); } else if s == "friend" { isFriend = true; ref p.next(); } else if s == "explicit" { isExplicit = true; ref p.next(); } else if s == "extern" {
             ref p.next();
             if p.atKind(tokens.TK_STR) {
@@ -961,7 +1011,7 @@ fn parseDecl(ref Parser p, view str className, bool defaultPriv) : int {
             // Parse optional init
             var initE = -1;
             if ref p.eat("=") {
-                initE = parseExprStop(ref p, true);
+                initE = p.at("\{") ? parseInitList(ref p) : parseExprStop(ref p, true);
             } else if p.at("\{") {
                 initE = parseInitList(ref p);
             }
@@ -987,7 +1037,8 @@ fn parseDecl(ref Parser p, view str className, bool defaultPriv) : int {
         }
         var initE = -1;
         if ref p.eat("=") {
-            initE = parseExprStop(ref p, true);
+            // C's `T a[3] = { ... };`, `T s = { .f = 1 };`
+            initE = p.at("\{") ? parseInitList(ref p) : parseExprStop(ref p, true);
         } else if p.at("\{") {
             initE = parseInitList(ref p);
         }
@@ -1091,7 +1142,8 @@ fn parseVarStmt(ref Parser p, bool requireSemi) : int {
         }
         var initE = -1;
         if ref p.eat("=") {
-            initE = parseExprStop(ref p, true);
+            // C's `T a[3] = { ... };`, `T s = { .f = 1 };`
+            initE = p.at("\{") ? parseInitList(ref p) : parseExprStop(ref p, true);
         } else if p.at("\{") {
             initE = parseInitList(ref p);
         } else if p.at("(") {
@@ -1162,7 +1214,7 @@ fn parseStmt(ref Parser p) : int {
         var k = p.pos;
         var paren = 0;
         while k < p.toks.len() {
-            let s = p.toks[k].text;
+            let s = p.ptext(k);
             if s == "(" { paren += 1; } else if s == ")" {
                 if paren == 0 { break; }
                 paren -= 1;
@@ -1211,13 +1263,18 @@ fn parseStmt(ref Parser p) : int {
         var isRange = false;
         var k = p.pos;
         var paren = 0;
+        var tern = 0;  // open `?`: their `:` is not the range-for colon
         while k < p.toks.len() {
-            let s = p.toks[k].text;
+            let s = p.ptext(k);
             if s == "(" { paren += 1; } else if s == ")" {
                 if paren == 0 { break; }
                 paren -= 1;
             } else if s == ";" && paren == 0 {
                 break;
+            } else if s == "?" && paren == 0 {
+                tern += 1;
+            } else if s == ":" && paren == 0 && tern > 0 {
+                tern -= 1;
             } else if s == ":" && paren == 0 {
                 isRange = true;
                 break;
@@ -1492,21 +1549,36 @@ fn looksLikeCStyleCast(view Parser p) : bool {
     if !p.at("(") { return false; }
     var i = p.pos + 1;
     if i >= p.toks.len() { return false; }
-    if isBuiltinTypeWord(p.toks[i].text) || p.toks[i].text == "const" {
-        // Find matching `)` and check if followed by an expression starter
-        var depth = 1;
-        i += 1;
-        while i < p.toks.len() && depth > 0 {
-            if p.toks[i].text == "(" { depth += 1; } else if p.toks[i].text == ")" { depth -= 1; }
-            i += 1;
-        }
-        if depth == 0 && i < p.toks.len() {
-            let nx = p.toks[i];
-            return nx.kind == tokens.TK_IDENT || nx.kind == tokens.TK_INT || nx.kind == tokens.TK_FLOAT ||
-                nx.text == "(" || nx.text == "-" || nx.text == "!" || nx.text == "*";
-        }
+    // ( [const] [struct|union|enum] Name [const|*]... )
+    var known = false;
+    while i < p.toks.len() && (p.toks[i].text == "const" || p.toks[i].text == "volatile") { i += 1; known = true; }
+    if i < p.toks.len() && (p.toks[i].text == "struct" || p.toks[i].text == "union" || p.toks[i].text == "enum") { i += 1; known = true; }
+    if i >= p.toks.len() { return false; }
+    let name = p.toks[i].text;
+    if p.toks[i].kind != tokens.TK_IDENT && !isBuiltinTypeWord(name) && !isTypeKeyword(name) { return false; }
+    if isBuiltinTypeWord(name) || isTypeKeyword(name) {
+        // `unsigned long`, `long long`: the words of one type
+        while i + 1 < p.toks.len() && isBuiltinTypeWord(p.toks[i + 1].text) { i += 1; }
+        known = true;
+    } else if name.endsWith("_t") || p.typeNames.has(name) {
+        known = true;
     }
-    false
+    i += 1;
+    // C++ template arguments and qualified names: (Foo<int>), (ns::T)
+    var depth = 1;
+    var stars = false;
+    while i < p.toks.len() && depth > 0 {
+        let t = p.ptext(i);
+        if t == "(" { depth += 1; } else if t == ")" { depth -= 1; } else if t == "*" { stars = true; } else if t == "<" || t == "::" { known = true; }
+        else if stars && p.toks[i].kind == tokens.TK_IDENT && t != "const" && t != "volatile" { return false; }  // (a * b): an expression
+        else if t != "const" && t != "volatile" && t != ">" && p.toks[i].kind != tokens.TK_IDENT && !isBuiltinTypeWord(t) { return false; }
+        i += 1;
+    }
+    if depth != 0 || i >= p.toks.len() || !(known || stars) { return false; }
+    let nx = p.toks[i];
+    nx.kind == tokens.TK_IDENT || nx.kind == tokens.TK_INT || nx.kind == tokens.TK_FLOAT || nx.kind == tokens.TK_STR ||
+        nx.kind == tokens.TK_CHAR || nx.text == "(" || nx.text == "-" || nx.text == "!" || nx.text == "~" ||
+        nx.text == "&" || nx.text == "\{" || (nx.text == "*" && stars) || (nx.text == "*" && known)
 }
 
 fn parseUnaryExpr(ref Parser p) : int {
@@ -1526,6 +1598,27 @@ fn parseUnaryExpr(ref Parser p) : int {
                     if depth == 0 { break; }
                 }
                 ref p.next();
+            }
+            // `sizeof(b->buf)`, `sizeof(arr[0])`, `sizeof x_var`: an expression, not a type
+            var isExpr = false;
+            for i in start..p.pos {
+                let tt = p.toks[i].text;
+                if tt == "." || tt == "->" || tt == "[" { isExpr = true; }
+            }
+            if !isExpr && p.pos == start + 1 && p.toks[start].kind == tokens.TK_IDENT {
+                let nm = p.toks[start].text;
+                // a lower-case name that no typedef declared is a variable
+                if !p.typeNames.has(nm) && !nm.endsWith("_t") && nm.sub(0, 1) != nm.sub(0, 1).toUpper() {
+                    isExpr = true;
+                }
+            }
+            if isExpr {
+                let end = p.pos;
+                p.pos = start;
+                let ex = parseAssignExpr(ref p);
+                p.pos = end;
+                ref p.eat(")");
+                return ref p.tree.addExpr(cppast.CppExpr { kind: cppast.EK_SIZEOF, line: line, rhs: ex });
             }
             let txt = p.joinRange(start, p.pos);
             ref p.eat(")");
@@ -1657,7 +1750,7 @@ fn looksLikeLambda(view Parser p) : bool {
     var i = p.pos + 1;
     var depth = 1;
     while i < p.toks.len() && depth > 0 {
-        if p.toks[i].text == "[" { depth += 1; } else if p.toks[i].text == "]" { depth -= 1; }
+        if p.ptext(i) == "[" { depth += 1; } else if p.ptext(i) == "]" { depth -= 1; }
         i += 1;
     }
     if depth != 0 || i >= p.toks.len() { return false; }
@@ -1714,6 +1807,9 @@ fn parsePrimaryExpr(ref Parser p) : int {
         ref p.next();
         return ref p.tree.addExpr(cppast.CppExpr { kind: cppast.EK_BOOL, line: line, text: t.text });
     }
+    // a braced list where a value goes: C's compound literal `(T){ ... }`
+    // (the cast gives its type) or an initializer
+    if t.text == "\{" { return parseInitList(ref p); }
     if t.text == "nullptr" || t.text == "NULL" {
         ref p.next();
         return ref p.tree.addExpr(cppast.CppExpr { kind: cppast.EK_NULL, line: line, text: "null" });
