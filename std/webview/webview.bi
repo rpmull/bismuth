@@ -1,8 +1,9 @@
 // webview: the system's web view in a native window, for desktop apps
 // whose interface is a web page: WebKitGTK 4.1 on Linux (loaded at run
 // time), WebView2 on Windows (the installed Evergreen runtime, found and
-// started without WebView2Loader.dll) and WKWebView on macOS (through the
-// Objective-C runtime). Nothing is linked at build time.
+// started without WebView2Loader.dll), WKWebView on macOS (through the
+// Objective-C runtime), and OSMX's own browser engine on OSMX (its
+// chromium package, started for the window). Nothing is linked at build time.
 //
 //     let app = webview.app()?;
 //     let w = app.open({ title: "demo", url: "http://127.0.0.1:8080/" })?;

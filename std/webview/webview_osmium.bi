@@ -1,7 +1,24 @@
-// webview on Osmium OS: opens an OSMX desktop SHM window via the "desktop"
-// service (abi.wm IPC). When an external "webview" engine service is registered
-// on OSMX, delegates rendering and JS bridge calls to it; otherwise renders a
-// clean OSMX window hosting the URL/status while the in-process service runs.
+// webview on Osmium OS (OSMX): the page runs in OSMX's browser engine,
+// chromium started as `chromium --webview <shmId> <width> <height> <title>`,
+// which opens the desktop window itself. The two talk through one shared
+// memory region (PROC_SHM_CREATE here, PROC_SHM_MAP there): a header page,
+// then a command ring (host to engine) and an event ring (engine to host).
+//
+//   0 magic   8 ring size   16 cmd head  24 cmd tail
+//   32 ev head  40 ev tail  48 engine state (0 starting, 1 running,
+//   2 exited, 3 failed)    56 host heartbeat
+//
+// A record is a u32 length and a u32 kind, then the bytes, padded to 8;
+// positions only grow. Commands: N navigate, H html, E eval, I the init
+// script, T title, Q quit. Events: M window.ipc.postMessage(text), L a page
+// loaded (its URL), C close requested. The engine is found as
+// $OSMX_WEBVIEW_ENGINE, else chromium in /disk/osmx/bin, /disk/bin, /bin or
+// /tmp/opm-bin. Without it (or if it can't start) the window is a plain
+// desktop window painted with the background colour, which shows no page.
+
+import std.io.fs;
+import std.os;
+import std.os.process;
 
 @cname("__bi_cpu_syscall") unsafe extern c fn osmWvSyscall(*u64 regs);
 
@@ -10,8 +27,8 @@ const OSM_WV_SYS_TLS = 13;
 const OSM_WV_SLOT_PROC = 2;
 const OSM_WV_PROC_LOOKUP = 14;
 const OSM_WV_PROC_SLEEP = 16;
-const OSM_WV_PROC_SHM_CREATE = 20;
-const OSM_WV_PROC_SHM_FREE = 22;
+const OSM_WV_PROC_SHM_CREATE = 19;
+const OSM_WV_PROC_SHM_FREE = 21;
 const OSM_WV_IPCBUF_FALLBACK = 549756862464;
 const OSM_WV_BYTES_AT = 64;
 const OSM_WV_RECV_SLOT_OFF = 3992;
@@ -26,9 +43,26 @@ const OSM_WM_SET_TITLE = 5;
 const OSM_WM_WAIT_EVENT = 7;
 const OSM_WEV_CLOSE = 4;
 
+// the engine's channel (packages/chromium/native/webview.c in OSMX)
+const WV_MAGIC = 0x31767765766d736f;
+const WV_RING = 524288;
+const WV_RINGS_AT = 4096;
+const WV_CMD_NAVIGATE = 78;
+const WV_CMD_HTML = 72;
+const WV_CMD_EVAL = 69;
+const WV_CMD_INIT = 73;
+const WV_CMD_TITLE = 84;
+const WV_CMD_QUIT = 81;
+const WV_EV_MESSAGE = 77;
+const WV_EV_LOADED = 76;
+const WV_EV_CLOSE = 67;
+const WV_RUNNING = 1;
+const WV_EXITED = 2;
+
 struct AppSys {
     int desktopEp;
     int quitFlag;
+    int tmpPages;               // documents sent through files (too big for the ring)
 }
 
 struct WinSys {
@@ -46,15 +80,19 @@ struct WinSys {
     int y;
     int w;
     int h;
+    int chanId;                 // the engine's shared memory, -1 without an engine
+    int chan;                   // its address here, 0 without one
+    process.Child? engine;
 }
 
-fn appSysZero() : AppSys { AppSys { desktopEp: -1, quitFlag: 0 } }
+fn appSysZero() : AppSys { AppSys { desktopEp: -1, quitFlag: 0, tmpPages: 0 } }
 
 fn winSysZero() : WinSys {
     WinSys {
         winId: -1, shmId: -1, shmVa: 0, shmW: 0, shmH: 0,
         url: "", title: "", visible: false, minimized: false, maximized: false,
         x: 80, y: 60, w: 1024, h: 720,
+        chanId: -1, chan: 0, engine: null,
     }
 }
 
@@ -104,6 +142,208 @@ fn sysAppInit(*AppState a) : void ! WebviewError unsafe {
     a[0].sys.quitFlag = 0;
 }
 
+fn osmWvSleep(int ns) unsafe {
+    var [8]int w = [0; 8];
+    w[0] = ns;
+    var [8]int mr = [0; 8];
+    let _ = osmWvCall(OSM_WV_SLOT_PROC, OSM_WV_PROC_SLEEP, w, 1, ref mr);
+}
+
+fn osmWvShmFree(int id) unsafe {
+    var [8]int w = [0; 8];
+    w[0] = id;
+    var [8]int mr = [0; 8];
+    let _ = osmWvCall(OSM_WV_SLOT_PROC, OSM_WV_PROC_SHM_FREE, w, 1, ref mr);
+}
+
+// the channel's header words
+fn wvHdr(int chan) : *int unsafe { core.bitcast<*int>(chan) }
+
+fn wvRingIn(int ring, int pos, *u8 src, int n) unsafe {
+    let at = pos % WV_RING;
+    let first = WV_RING - at;
+    if first >= n {
+        core.memcpy(core.bitcast<*u8>(ring + at), src, n);
+    } else {
+        core.memcpy(core.bitcast<*u8>(ring + at), src, first);
+        core.memcpy(core.bitcast<*u8>(ring), core.bitcast<*u8>(core.bitcast<int>(src) + first), n - first);
+    }
+}
+
+fn wvRingOut(int ring, int pos, *u8 dst, int n) unsafe {
+    let at = pos % WV_RING;
+    let first = WV_RING - at;
+    if first >= n {
+        core.memcpy(dst, core.bitcast<*u8>(ring + at), n);
+    } else {
+        core.memcpy(dst, core.bitcast<*u8>(ring + at), first);
+        core.memcpy(core.bitcast<*u8>(core.bitcast<int>(dst) + first), core.bitcast<*u8>(ring), n - first);
+    }
+}
+
+fn wvEngineState(int chan) : int unsafe { core.atomicLoad(mem.addr(wvHdr(chan)[6])) }
+
+// wvSend puts one command in the ring, waiting (2 s at most) for room.
+fn wvSend(int chan, int kind, view str data) : bool unsafe {
+    if chan == 0 { return false; }
+    let n = data.len();
+    let need = 8 + ((n + 7) & ~7);
+    if need > WV_RING { return false; }
+    let h = wvHdr(chan);
+    let head = h[2];
+    var tries = 0;
+    while WV_RING - (head - core.atomicLoad(mem.addr(h[3]))) < need {
+        if tries >= 2000 || wvEngineState(chan) >= WV_EXITED { return false; }
+        osmWvSleep(1000000);
+        tries += 1;
+    }
+    let ring = chan + WV_RINGS_AT;
+    var [2]u32 rec = [u32(0); 2];
+    rec[0] = u32.wrap(n);
+    rec[1] = u32.wrap(kind);
+    wvRingIn(ring, head, core.bitcast<*u8>(mem.addr(rec[0])), 8);
+    if n > 0 { wvRingIn(ring, head + 8, data.cstr(), n); }
+    core.atomicStore(mem.addr(h[2]), head + need);
+    true
+}
+
+fn osmWvEnginePath() : str? {
+    let e = os.env("OSMX_WEBVIEW_ENGINE");
+    if e != null && e != "" { return e; }
+    for p in ["/disk/osmx/bin/chromium", "/disk/bin/chromium", "/bin/chromium", "/tmp/opm-bin/chromium"] {
+        if fs.exists(p) { return p; }
+    }
+    null
+}
+
+// wvShowHtml sends a document, through a file when it is too big for the ring.
+fn wvShowHtml(*WinState w, view str html) unsafe {
+    let chan = w[0].sys.chan;
+    if html.len() + 64 <= WV_RING / 2 {
+        let _ = wvSend(chan, WV_CMD_HTML, html);
+        return;
+    }
+    let a = w[0].app;
+    a[0].sys.tmpPages += 1;
+    let path = "/tmp/bismuth-webview-{os.pid()}-{a[0].sys.tmpPages}.html";
+    match fs.write(path, html) {
+        Ok => { let _ = wvSend(chan, WV_CMD_NAVIGATE, "file://{path}"); },
+        Err(e) => eprint("webview: the page is too big to send ({html.len()} bytes): {e}"),
+    }
+}
+
+// osmWvEngineOpen starts the engine for w; false leaves w as it was.
+fn osmWvEngineOpen(*WinState w, Options o, int ww, int hh, str title) : bool unsafe {
+    let eng = osmWvEnginePath();
+    if eng == null { return false; }
+    var [8]int sw = [0; 8];
+    sw[0] = WV_RINGS_AT + 2 * WV_RING;
+    var [8]int smr = [0; 8];
+    if osmWvCall(OSM_WV_SLOT_PROC, OSM_WV_PROC_SHM_CREATE, sw, 1, ref smr) < 0 { return false; }
+    let id = smr[1];
+    let chan = smr[2];
+    let h = wvHdr(chan);
+    for i in 0..8 { h[i] = 0; }
+    h[1] = WV_RING;
+    core.atomicStore(mem.addr(h[0]), WV_MAGIC);
+    // what to show goes first: the engine reads it once it is up
+    let _ = wvSend(chan, WV_CMD_INIT, "{ipcScript("__osmxWvPost(s)")}\n{o.initScript}");
+    w[0].sys.chan = chan;
+    if !o.url.isEmpty() {
+        let _ = wvSend(chan, WV_CMD_NAVIGATE, o.url);
+    } else if !o.html.isEmpty() {
+        wvShowHtml(w, o.html);
+    }
+    w[0].sys.chan = 0;
+    let List<str> argv = [eng, "--webview", "{id}", "{ww}", "{hh}", title];
+    let child = match process.start(argv, process.Options { stdin: .discard }) {
+        Ok(c) => c,
+        Err(e) => {
+            osmWvShmFree(id);
+            return false;
+        },
+    };
+    // until it has its window (5 s at most)
+    var waited = 0;
+    while wvEngineState(chan) == 0 && waited < 500 {
+        if (child.tryWait().or(null)) != null { break; }
+        osmWvSleep(10000000);
+        waited += 1;
+    }
+    if wvEngineState(chan) != WV_RUNNING {
+        let _ = child.kill();
+        let _ = child.tryWait();
+        osmWvShmFree(id);
+        return false;
+    }
+    w[0].sys = WinSys {
+        winId: -1, shmId: -1, shmVa: 0, shmW: ww, shmH: hh,
+        url: o.url, title: title, visible: true, minimized: false, maximized: false,
+        x: 80, y: 48, w: ww, h: hh,
+        chanId: id, chan: chan, engine: child,
+    };
+    true
+}
+
+// osmWvEngineGone frees what the engine left; it has exited or is stopped.
+fn osmWvEngineGone(*WinState w) unsafe {
+    let c = w[0].sys.engine;
+    if c != null {
+        if (c.tryWait().or(null)) == null {
+            let _ = c.kill();
+        }
+        let _ = c.tryWait();
+    }
+    w[0].sys.engine = null;
+    if w[0].sys.chanId >= 0 { osmWvShmFree(w[0].sys.chanId); }
+    w[0].sys.chanId = -1;
+    w[0].sys.chan = 0;
+}
+
+// osmWvPump delivers the engine's events; true when there were some.
+fn osmWvPump(*WinState w) : bool unsafe {
+    var got = false;
+    while w[0].sys.chan != 0 && !w[0].closed {
+        let chan = w[0].sys.chan;
+        let h = wvHdr(chan);
+        core.atomicStore(mem.addr(h[7]), h[7] + 1);
+        let tail = h[5];
+        let head = core.atomicLoad(mem.addr(h[4]));
+        if head - tail < 8 {
+            if wvEngineState(chan) >= WV_EXITED {
+                // the engine is gone (it crashed, or its host stopped answering)
+                osmWvEngineGone(w);
+                closed(w);
+                return true;
+            }
+            return got;
+        }
+        var [2]u32 rec = [u32(0); 2];
+        wvRingOut(chan + WV_RINGS_AT + WV_RING, tail, core.bitcast<*u8>(mem.addr(rec[0])), 8);
+        let n = int(rec[0]);
+        let kind = int(rec[1]);
+        var text = "";
+        if n > 0 {
+            let buf = mem.alloc<u8>(n);
+            wvRingOut(chan + WV_RINGS_AT + WV_RING, tail + 8, buf, n);
+            text = core.strFromBytes(buf, n);
+            mem.free(buf);
+        }
+        core.atomicStore(mem.addr(h[5]), tail + 8 + ((n + 7) & ~7));
+        got = true;
+        // a handler may destroy the window: nothing of the channel is used after one
+        if kind == WV_EV_MESSAGE {
+            message(w, text);
+        } else if kind == WV_EV_LOADED {
+            w[0].sys.url = text;
+            loaded(w, text);
+        } else if kind == WV_EV_CLOSE {
+            closeRequested(w);
+        }
+    }
+    got
+}
+
 fn osmWvPaint(*WinState w, Color bg) unsafe {
     if w[0].sys.shmVa == 0 || w[0].sys.shmW <= 0 || w[0].sys.shmH <= 0 { return; }
     let px = u32(0xff000000) | (u32(bg.r) << u32(16)) | (u32(bg.g) << u32(8)) | u32(bg.b);
@@ -121,6 +361,7 @@ fn osmWvPaint(*WinState w, Color bg) unsafe {
 fn sysOpen(*AppState a, *WinState w, Options o) : void ! WebviewError unsafe {
     let ww = o.width > 120 ? o.width : 960;
     let hh = o.height > 80 ? o.height : 640;
+    if osmWvEngineOpen(w, o, ww, hh, o.title.len() > 0 ? o.title : "Bismuth") { return; }
     var [8]int sw = [0; 8];
     sw[0] = ww * hh * 4;
     var [8]int smr = [0; 8];
@@ -161,6 +402,9 @@ fn sysOpen(*AppState a, *WinState w, Options o) : void ! WebviewError unsafe {
         y: 48,
         w: ww,
         h: hh,
+        chanId: -1,
+        chan: 0,
+        engine: null,
     };
     let bg = o.background ?? Color { r: u8(22), g: u8(24), b: u8(30), a: u8(255) };
     osmWvPaint(w, bg);
@@ -177,6 +421,10 @@ fn sysRun(*AppState a) unsafe {
         if a[0].quitting || core.atomicLoad(mem.addr(a[0].sys.quitFlag)) != 0 { break; }
         var gotEv = false;
         for w in a[0].windows {
+            if !w[0].closed && w[0].sys.chan != 0 {
+                if osmWvPump(w) { gotEv = true; }
+                continue;
+            }
             if w[0].closed || w[0].sys.winId < 0 { continue; }
             var [8]int ew = [0; 8];
             ew[0] = w[0].sys.winId;
@@ -191,7 +439,7 @@ fn sysRun(*AppState a) unsafe {
         }
         if !gotEv {
             var [8]int slw = [0; 8];
-            slw[0] = 20000000; // 20ms
+            slw[0] = 16000000; // 16ms
             var [8]int slmr = [0; 8];
             let _ = osmWvCall(OSM_WV_SLOT_PROC, OSM_WV_PROC_SLEEP, slw, 1, ref slmr);
         }
@@ -200,13 +448,20 @@ fn sysRun(*AppState a) unsafe {
 
 fn sysQuit(*AppState a) unsafe { core.atomicStore(mem.addr(a[0].sys.quitFlag), 1); }
 fn sysWake(*AppState a) unsafe {}
-fn sysNavigate(*WinState w, str url) unsafe { w[0].sys.url = url; }
-fn sysLoadHtml(*WinState w, str html) unsafe {}
-fn sysEval(*WinState w, str script) unsafe {}
+fn sysNavigate(*WinState w, str url) unsafe {
+    w[0].sys.url = url;
+    let _ = wvSend(w[0].sys.chan, WV_CMD_NAVIGATE, url);
+}
+fn sysLoadHtml(*WinState w, str html) unsafe { if w[0].sys.chan != 0 { wvShowHtml(w, html); } }
+fn sysEval(*WinState w, str script) unsafe { let _ = wvSend(w[0].sys.chan, WV_CMD_EVAL, script); }
 fn sysUrl(*WinState w) : str unsafe { w[0].sys.url }
 
 fn sysSetTitle(*WinState w, str title) unsafe {
     w[0].sys.title = title;
+    if w[0].sys.chan != 0 {
+        let _ = wvSend(w[0].sys.chan, WV_CMD_TITLE, title);
+        return;
+    }
     if w[0].sys.winId < 0 { return; }
     let len = osmWvPutBytes(title.cstr(), title.len());
     var [8]int tw = [0; 8];
@@ -232,6 +487,18 @@ fn sysSetSize(*WinState w, int width, int height) unsafe { w[0].sys.w = width; w
 fn sysSetMinSize(*WinState w, int width, int height) unsafe {}
 
 fn sysDestroy(*WinState w) unsafe {
+    if w[0].sys.chan != 0 {
+        // ask it to go, then stop it if it hasn't within a second
+        let chan = w[0].sys.chan;
+        if wvSend(chan, WV_CMD_QUIT, "") {
+            var waited = 0;
+            while wvEngineState(chan) < WV_EXITED && waited < 100 {
+                osmWvSleep(10000000);
+                waited += 1;
+            }
+        }
+        osmWvEngineGone(w);
+    }
     if w[0].sys.winId >= 0 {
         var [8]int cw = [0; 8];
         cw[0] = w[0].sys.winId;
