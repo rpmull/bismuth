@@ -1264,7 +1264,11 @@ fn matchInto(ref lower.Lower L, int m, int dst) {
     let x = L.c.tr.a[m];
     let st = L.c.finalType(x);
     let mk = lstmt.stmtBegin(ref L);
-    let sp = lexpr.placePtr(ref L, x);
+    let xr = lexpr.expr(ref L, x);
+    // the scrutinee dies with the match: an arm that is only its one
+    // binding moves the payload out instead of copying it (#837)
+    let dead = scrutDead(ref L, x, xr, isTail);
+    let sp = lexpr.placeOfLval(ref L, xr, st);
     let join = ref L.newBlock();
     var ai = 0;
     while ai < L.c.tr.count(m) {
@@ -1306,7 +1310,9 @@ fn matchInto(ref lower.Lower L, int m, int dst) {
             L.fs.tail = -1;
         } else if dst >= 0 && L.c.tyOf(ab) != types.K_NEVER && L.c.finalType(ab) != types.K_VOID {
             let bm = lstmt.stmtBegin(ref L);
-            lexpr.storeMove(ref L, dst, ab);
+            if !(dead && np == 1 && moveBinding(ref L, L.c.tr.kid(arm, 0), ab, dst)) {
+                lexpr.storeMove(ref L, dst, ab);
+            }
             lstmt.stmtEnd(ref L, bm, false);
         } else {
             lstmt.exprStmt(ref L, ab);
@@ -1319,6 +1325,58 @@ fn matchInto(ref lower.Lower L, int m, int dst) {
     ref L.setBlock(join);
     if L.m.funcs[L.fs.fi].bPreds[join].len() == 0 { L.fs.b = -1; }
     lstmt.stmtEnd(ref L, mk, false);
+}
+
+// scrutDead reports whether nothing reads match scrutinee x (lowered as
+// xr) after the match: a temporary, a local at its last use (movable), or,
+// when the match is the function's result, a by-value parameter or local of
+// the function itself. Its payload may then move out of it; the slot left
+// zeroed drops as nothing.
+fn scrutDead(ref lower.Lower L, int x, lower.Lval xr, bool isTail) : bool {
+    if !xr.agg { return false; }
+    if xr.owned { return true; }
+    var e = x;
+    while L.c.tr.kind[e] == ast.N_PAREN && L.c.conv(e) < 0 { e = L.c.tr.a[e]; }
+    let k = L.c.tr.kind[e];
+    if k != ast.N_NAME && k != ast.N_SELF { return false; }
+    if L.c.conv(e) >= 0 { return false; }
+    if k == ast.N_NAME && lexpr.movable(ref L, e) >= 0 { return true; }
+    if !isTail || lexpr.deferPending(L) { return false; }
+    let s = L.c.nSym[e];
+    if s < 0 || L.c.syKind[s] != checker.S_VAR || L.c.syNarrowOf[s] >= 0 { return false; }
+    if L.c.syBinding[s] || L.c.syReduce[s] || L.c.syParElem[s] { return false; }
+    if L.c.syIsParam[s] && L.c.syMode[s] != ast.M_VALUE { return false; }
+    if L.c.syCtx[s] != L.fs.ctx { return false; }
+    if L.fs.bind.get(s) >= 0 || L.fs.borrowSyms.get(s) >= 0 { return false; }
+    L.fs.locals.get(s) >= 0
+}
+
+// moveBinding stores arm body e into dst by moving the payload out of the
+// dead scrutinee when e is only a binding of the arm's pattern p, leaving
+// the payload zeroed. False (nothing done) otherwise.
+fn moveBinding(ref lower.Lower L, int p, int e, int dst) : bool {
+    if L.c.tr.kind[p] != ast.N_PNAME || L.c.tr.kind[e] != ast.N_NAME { return false; }
+    let s = L.c.nSym[e];
+    if s < 0 || !L.c.syBinding[s] || !L.c.l1(p).contains(s) { return false; }
+    let bp = L.fs.bind.get(s);
+    if bp < 0 { return false; }
+    let t = L.c.tyOf(e);
+    var path = List<int>();
+    if t != L.c.syType[s] || !ref L.isAgg(t) || !ref L.c.needsDrop(t) || !lexpr.plainCopy(ref L, t, ref path) { return false; }
+    let wrap = lexpr.wrapConv(L, e);
+    if wrap == -2 { return false; }
+    let sz = ref L.sizeOf(t);
+    if wrap < 0 {
+        ref L.memcpy(dst, bp, sz);
+        ref L.memzero(bp, sz);
+        return true;
+    }
+    let tmp = ref L.allocaT(t);
+    ref L.memcpy(tmp, bp, sz);
+    ref L.memzero(bp, sz);
+    let out = lexpr.convert(ref L, lower.lv(tmp, true, true), t, wrap);
+    lexpr.moveInto(ref L, dst, out, wrap);
+    true
 }
 
 // patTest branches to yes if pattern p matches the value at sp, else no.
