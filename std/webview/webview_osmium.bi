@@ -1,5 +1,5 @@
 // webview on Osmium OS (OSMX): the page runs in OSMX's browser engine,
-// chromium started as `chromium --webview <shmId> <width> <height> <title>`,
+// orb started as `orb --webview <shmId> <width> <height> <title>`,
 // which opens the desktop window itself. The two talk through one shared
 // memory region (PROC_SHM_CREATE here, PROC_SHM_MAP there): a header page,
 // then a command ring (host to engine) and an event ring (engine to host).
@@ -12,8 +12,8 @@
 // positions only grow. Commands: N navigate, H html, E eval, I the init
 // script, T title, Q quit. Events: M window.ipc.postMessage(text), L a page
 // loaded (its URL), C close requested. The engine is found as
-// $OSMX_WEBVIEW_ENGINE, else chromium in /disk/osmx/bin, /disk/bin, /bin or
-// /tmp/opm-bin. Without it (or if it can't start) the window is a plain
+// $OSMX_WEBVIEW_ENGINE, else orb in /disk/osmx/bin, /disk/bin, /bin or
+// /tmp/opm-bin (or, on systems from before its rename, chromium there). Without it (or if it can't start) the window is a plain
 // desktop window painted with the background colour, which shows no page.
 
 import std.io.fs;
@@ -43,7 +43,7 @@ const OSM_WM_SET_TITLE = 5;
 const OSM_WM_WAIT_EVENT = 7;
 const OSM_WEV_CLOSE = 4;
 
-// the engine's channel (packages/chromium/native/webview.c in OSMX)
+// the engine's channel (packages/orb/native/webview.c in OSMX)
 const WV_MAGIC = 0x31767765766d736f;
 const WV_RING = 524288;
 const WV_RINGS_AT = 4096;
@@ -210,8 +210,11 @@ fn wvSend(int chan, int kind, view str data) : bool unsafe {
 fn osmWvEnginePath() : str? {
     let e = os.env("OSMX_WEBVIEW_ENGINE");
     if e != null && e != "" { return e; }
-    for p in ["/disk/osmx/bin/chromium", "/disk/bin/chromium", "/bin/chromium", "/tmp/opm-bin/chromium"] {
-        if fs.exists(p) { return p; }
+    for name in ["orb", "chromium"] {
+        for dir in ["/disk/osmx/bin", "/disk/bin", "/bin", "/tmp/opm-bin"] {
+            let p = "{dir}/{name}";
+            if fs.exists(p) { return p; }
+        }
     }
     null
 }
