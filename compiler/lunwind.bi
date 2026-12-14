@@ -89,6 +89,13 @@ fn after(ref lower.Lower L, int call, int res, int resT) {
 // @unwinds), calls a function value or virtual method (whose code is
 // unknown) or calls a function that may, unless it is marked @nounwind
 // (std's taskPanicExit, which never returns into code that could unwind).
+// A call through a C function pointer (extern c fn: the firmware's and the
+// OS's entry points in std's sys_uefi.bi and sys_osmium.bi) runs C code,
+// which cannot leave a task unwinding, as a direct call of an extern c fn
+// cannot: counting those as unknown code made the allocator and write()
+// "may unwind" on uefi and osmium, so nearly every call kept its check and
+// -O2's inlining multiplied the cleanup paths (bic itself for osmium grew
+// to tens of GB in the backend).
 // A never-returning function that may unwind returns after all, out of
 // its checks: it loses noReturn.
 fn prune(ref lower.Lower L) {
@@ -110,7 +117,7 @@ fn prune(ref lower.Lower L) {
                 for v in L.m.funcs[i].bValues[b] {
                     let op = L.m.funcs[i].vOp[v];
                     if op == ir.OP_CALLIND {
-                        may[i] = true;
+                        if !cabiCall(L.m.funcs[i], v) { may[i] = true; }
                     } else if op == ir.OP_CALL {
                         let j = L.m.funcIndex(L.m.funcs[i].vSym[v]);
                         if j >= 0 && j != i && seen[j] != i {
@@ -153,6 +160,8 @@ fn prune(ref lower.Lower L) {
         if L.m.funcs[fx].vOp[call] == ir.OP_CALL {
             let j = L.m.funcIndex(L.m.funcs[fx].vSym[call]);
             keep = j >= 0 && may[j];
+        } else if cabiCall(L.m.funcs[fx], call) {
+            keep = false;
         }
         let b = L.ucB[k];
         if !keep && L.m.funcs[fx].bKind[b] == ir.BLOCK_IF && L.m.funcs[fx].bSuccs[b].len() == 2 && L.m.funcs[fx].bSuccs[b][0] == L.ucSlow[k] {
@@ -181,6 +190,12 @@ fn prune(ref lower.Lower L) {
         }
         i += 1;
     }
+}
+
+// cabiCall reports whether call v of f goes through a C function pointer.
+fn cabiCall(view ir.Func f, int v) : bool {
+    let s = f.vSig[v];
+    s >= 0 && s < f.sigs.len() && f.sigs[s].cabi
 }
 
 fn defined(view ir.Func f) : bool { f.linkage != ir.LINK_IMPORT && f.blocks.len() > 0 }
