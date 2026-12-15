@@ -9,9 +9,20 @@ const OSM_R_IPCBUF = 549756862464;
 const OSM_R_VFS_OPEN = 1;
 const OSM_R_VFS_CLOSE = 2;
 
+// the calling thread's IPC buffer (SYS_TLS 2): a task on a worker thread
+// has its own, not the first thread's
+fn osmRandIpcBuf() : int unsafe {
+    var [11]u64 r = [u64(0); 11];
+    r[0] = u64(13);
+    r[1] = u64(2);
+    osmRandSyscall(mem.addr(r[0]));
+    let va = core.bitcast<int>(r[0]);
+    va != 0 ? va : OSM_R_IPCBUF
+}
+
 fn osmRandOpen() : int unsafe {
     let p = "/dev/urandom";
-    let dst = core.bitcast<*u8>(OSM_R_IPCBUF + 64);
+    let dst = core.bitcast<*u8>(osmRandIpcBuf() + 64);
     core.memcpy(dst, p.cstr(), p.len());
     var i = p.len();
     while i < 16 { dst[i] = u8(0); i += 1; }

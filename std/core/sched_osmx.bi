@@ -15,8 +15,15 @@ const RT_STACK_WARM = 16384;
 
 fn trapResume(*u8 ctx) unsafe { trapResumeC(ctx, i32(1)); }
 
+// A descriptor's poller state. OSMX can't say when a netd socket becomes
+// ready, so a task that waits on one parks with its descriptor armed and
+// the poller wakes it to try again: soon at first, then less often as the
+// wait goes on (osmPollInterval), so an idle server costs little.
 struct PollOs {
-    int unused;
+    int armR;    // a reader or writer waits
+    int armW;
+    int since;   // when this wait began (nowNanos)
+    int last;    // when the poller last woke it to retry
 }
 
 struct OsmStackSlabs {
@@ -119,11 +126,73 @@ struct OsmPollState {
 
 fn osmPollSt() : *OsmPollState unsafe { core.static<OsmPollState>("rt.osmpoll") }
 
-fn pollNow(int fd, bool write) : bool { true }
-fn pollArm(*PollDesc pd, bool write) {}
+// netd's sockets (std/net/net_osmx.bi) are numbered from here; below are
+// init's descriptors, whose calls wait by themselves
+const OSM_POLL_SOCK_BASE = 10000;
+
+// pollNow: a socket's readiness is learnt only by trying it again, which
+// the caller has just done; anything else is never waited on here
+fn pollNow(int fd, bool write) : bool { fd < OSM_POLL_SOCK_BASE }
+
+// pollArm runs with pd's lock held, as its waiter parks
+fn pollArm(*PollDesc pd, bool write) unsafe {
+    let now = nowNanos();
+    // a waiter back within 5 ms of the poller's wake still waits for the
+    // same thing: its wait goes on, and backs off
+    if pd[0].os.armR == 0 && pd[0].os.armW == 0 && now - pd[0].os.last > 5000000 {
+        pd[0].os.since = now;
+    }
+    if write { pd[0].os.armW = 1; } else { pd[0].os.armR = 1; }
+    // a poller blocked for longer than this wait's first look should look
+    if core.atomicLoad(mem.addr(sched()[0].pollBlocked)) != 0 { pollWake(); }
+}
+
 fn pollInit() {}
 
+fn osmPollInterval(int waited) : int {
+    if waited < 20000000 { return 1000000; }
+    if waited < 200000000 { return 4000000; }
+    16000000
+}
+
+// osmPollScan returns when the next armed descriptor is due a look (0:
+// none armed); with fire, it first wakes those due by now to retry.
+fn osmPollScan(int now, bool fire) : int unsafe {
+    let t = pollTable();
+    var due = 0;
+    spinLock(mem.addr(t[0].lock));
+    var i = 0;
+    while i < t[0].cap {
+        if t[0].keys[i] != 0 {
+            let pd = mem.cast<PollDesc>(bitsPtr(t[0].vals[i]));
+            spinLock(mem.addr(pd[0].lock));
+            let r = pd[0].os.armR != 0;
+            let w = pd[0].os.armW != 0;
+            if r || w {
+                let from = pd[0].os.last > pd[0].os.since ? pd[0].os.last : pd[0].os.since;
+                let at = from + osmPollInterval(now - pd[0].os.since);
+                if fire && at <= now {
+                    pd[0].os.armR = 0;
+                    pd[0].os.armW = 0;
+                    pd[0].os.last = now;
+                    spinUnlock(mem.addr(pd[0].lock));
+                    pollNotify(pd, r, w);
+                } else {
+                    spinUnlock(mem.addr(pd[0].lock));
+                    if due == 0 || at < due { due = at; }
+                }
+            } else {
+                spinUnlock(mem.addr(pd[0].lock));
+            }
+        }
+        i += 1;
+    }
+    spinUnlock(mem.addr(t[0].lock));
+    due
+}
+
 fn pollRegister(*PollDesc pd) : bool unsafe {
+    pd[0].os = PollOs { armR: 0, armW: 0, since: 0, last: 0 };
     core.atomicAdd(mem.addr(osmPollSt()[0].active), 1);
     true
 }
@@ -137,15 +206,17 @@ fn pollWait(int timeoutNs) unsafe {
     let seq = core.atomicLoad(mem.addr(st[0].seq));
     var waitNs = timeoutNs;
     if waitNs < 0 { waitNs = 10000000; }
-    // When descriptors are registered, wake periodically to re-check readiness
-    if core.atomicLoad(mem.addr(st[0].active)) > 0 && waitNs > 2000000 {
-        waitNs = 2000000;
-    }
+    // until the next armed socket is due a look (pollArm wakes this wait
+    // for a socket armed meanwhile)
+    let now = nowNanos();
+    let due = osmPollScan(now, false);
+    if due != 0 && due - now < waitNs { waitNs = due > now ? due - now : 0; }
     if waitNs > 0 {
         let _ = osmFutexWait(mem.addr(st[0].seq), seq, waitNs);
     } else {
         sysYield();
     }
+    let _ = osmPollScan(nowNanos(), true);
 }
 
 fn pollWake() unsafe {

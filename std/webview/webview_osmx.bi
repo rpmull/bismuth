@@ -27,7 +27,6 @@ const OSM_WV_SYS_CALL = 2;
 const OSM_WV_SYS_TLS = 13;
 const OSM_WV_SLOT_PROC = 2;
 const OSM_WV_PROC_LOOKUP = 14;
-const OSM_WV_PROC_SLEEP = 16;
 const OSM_WV_PROC_SHM_CREATE = 19;
 const OSM_WV_PROC_SHM_FREE = 21;
 const OSM_WV_SLOT_PAGER = 6;
@@ -57,9 +56,11 @@ const WV_CMD_EVAL = 69;
 const WV_CMD_INIT = 73;
 const WV_CMD_TITLE = 84;
 const WV_CMD_QUIT = 81;
+const WV_CMD_FILTER = 70;     // 'F': ask the host before the page's own navigations
 const WV_EV_MESSAGE = 77;
 const WV_EV_LOADED = 76;
 const WV_EV_CLOSE = 67;
+const WV_EV_NAVIGATE = 86;    // 'V': the page asked to go to a URL
 const WV_RUNNING = 1;
 const WV_EXITED = 2;
 
@@ -146,11 +147,12 @@ fn sysAppInit(*AppState a) : void ! WebviewError unsafe {
     a[0].sys.quitFlag = 0;
 }
 
+// osmWvSleep waits as a task where there is one (the UI loop runs in
+// main's): the program's other tasks, its HTTP server say, run meanwhile.
+// A raw PROC_SLEEP held the worker, and an in-process server never got to
+// answer the engine.
 fn osmWvSleep(int ns) unsafe {
-    var [8]int w = [0; 8];
-    w[0] = ns;
-    var [8]int mr = [0; 8];
-    let _ = osmWvCall(OSM_WV_SLOT_PROC, OSM_WV_PROC_SLEEP, w, 1, ref mr);
+    let _ = sleep(Duration { nanos: ns });
 }
 
 fn osmWvShmFree(int id) unsafe {
@@ -256,6 +258,9 @@ fn osmWvEngineOpen(*WinState w, Options o, int ww, int hh, str title) : bool uns
     // what to show goes first: the engine reads it once it is up
     let _ = wvSend(chan, WV_CMD_INIT, "{ipcScript("__osmxWvPost(s)")}\n{o.initScript}");
     w[0].sys.chan = chan;
+    // allowNavigation decides on the page's own navigations (an orb from
+    // before ignores this and follows them itself)
+    let _ = wvSend(chan, WV_CMD_FILTER, "");
     if !o.url.isEmpty() {
         let _ = wvSend(chan, WV_CMD_NAVIGATE, o.url);
     } else if !o.html.isEmpty() {
@@ -378,6 +383,12 @@ fn osmWvPump(*WinState w) : bool unsafe {
             loaded(w, text);
         } else if kind == WV_EV_CLOSE {
             closeRequested(w);
+        } else if kind == WV_EV_NAVIGATE {
+            // the page wants to leave: the window's filter decides, and the
+            // page stays where it is when it says no
+            if navigationAllowed(w, text) && !w[0].closed {
+                let _ = wvSend(chan, WV_CMD_NAVIGATE, text);
+            }
         }
     }
     got
@@ -480,12 +491,7 @@ fn sysRun(*AppState a) unsafe {
                 }
             }
         }
-        if !gotEv {
-            var [8]int slw = [0; 8];
-            slw[0] = 16000000; // 16ms
-            var [8]int slmr = [0; 8];
-            let _ = osmWvCall(OSM_WV_SLOT_PROC, OSM_WV_PROC_SLEEP, slw, 1, ref slmr);
-        }
+        if !gotEv { osmWvSleep(16000000); }
     }
 }
 
