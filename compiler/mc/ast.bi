@@ -59,6 +59,7 @@ struct Record {
     List<int> unitOffsets = List<int>();
     List<int> unitSizes = List<int>();
     bool emitted = false;
+    int alias = -1;             // the same struct from another C file: that record is emitted instead
 }
 
 // Node kinds: expressions
@@ -172,6 +173,9 @@ struct Obj {
     bool used = false;          // referenced from code that is emitted
     bool fnAddrTaken = false;   // used as a value (not only called)
     bool isBuiltin = false;     // provided by the runtime (crt)
+    int tu = 0;                 // the translation unit (C file) it was declared in
+    bool dup = false;           // a second definition of a name already defined (not emitted)
+    bool linked = false;        // a declaration whose definition is in this program
 }
 
 // A global initializer: a scalar expression, or the elements of an aggregate.

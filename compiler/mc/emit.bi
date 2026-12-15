@@ -16,6 +16,9 @@ struct Emitter {
     str pkg = "c";
     str crtImport = "std.crt";
     int mainObj = -1;
+    Map<str, bool> cabi = Map<str, bool>();      // functions called through C pointers (by Bismuth name)
+    str retOut = "";
+    Map<str, int> crtValues = Map<str, int>();   // libc functions used as values: wrapped here                             // the current function returns its struct through this pointer
     StrBuf out = StrBuf.new();
     List<str> notes = List<str>();
     List<str> errors = List<str>();
@@ -67,7 +70,7 @@ const CRT_FUNCS = [
     "nextafter", "scalbn", "fabsf", "sqrtf", "floorf", "ceilf", "roundf", "truncf", "fminf", "fmaxf", "powf",
     "fesetround", "fegetround", "__mc_errno", "time", "clock", "clock_gettime", "localtime_r", "gmtime_r",
     "mktime", "gettimeofday", "isalpha", "isdigit", "isalnum", "isspace", "isupper", "islower", "isxdigit",
-    "isprint", "toupper", "tolower", "strtoimax", "strtoumax",
+    "isprint", "toupper", "tolower", "strtoimax", "strtoumax", "alloca",
 ];
 
 const CRT_VARS = ["stdin", "stdout", "stderr"];
@@ -139,9 +142,58 @@ impl Emitter {
         name
     }
 
+    // mergeRecords makes one record of each struct that several C files
+    // declare alike: their types then name the same Bismuth struct.
+    fn mergeRecords(ref self) {
+        var Map<str, int> canon = Map<str, int>();
+        var Map<str, int> byTag = Map<str, int>();
+        for r in 0..self.prog.recs.len() {
+            let rec = self.prog.recs[r];
+            if !rec.complete { continue; }
+            let key = self.recordKey(r);
+            let c = canon.get(key);
+            if c != null {
+                self.prog.recs[r].alias = c;
+            } else {
+                ref canon.set(key, r);
+                if rec.tag != "" {
+                    if byTag.has(rec.tag) { ref byTag.set(rec.tag, -1); } else { ref byTag.set(rec.tag, r); }
+                }
+            }
+        }
+        // an incomplete struct takes the one complete struct of its tag
+        for r in 0..self.prog.recs.len() {
+            let rec = self.prog.recs[r];
+            if rec.complete || rec.tag == "" { continue; }
+            let c = byTag.get(rec.tag) ?? -1;
+            if c >= 0 { self.prog.recs[r].alias = c; }
+        }
+        for t in 0..self.prog.types.len() {
+            let r = self.prog.types[t].rec;
+            if r >= 0 && self.prog.recs[r].alias >= 0 { self.prog.types[t].rec = self.prog.recs[r].alias; }
+        }
+    }
+
+    fn recordKey(view self, int r) : str {
+        let rec = self.prog.recs[r];
+        var b = StrBuf.new();
+        ref b.write("{rec.tag}|{rec.isUnion}|{rec.size}|{rec.packed}");
+        for m in rec.members {
+            let t = self.prog.types[m.ty];
+            ref b.write("|{m.name}:{t.kind}:{t.size}:{t.isUnsigned}:{m.offset}:{m.bitWidth}:{m.bitOffset}");
+            if t.kind == ast.TY_STRUCT || t.kind == ast.TY_UNION {
+                let rr = self.prog.recs[t.rec];
+                if rr.tag == "" { ref b.write(":\{{self.recordKey(t.rec)}\}"); } else { ref b.write(":{rr.tag}"); }
+            }
+        }
+        b.str()
+    }
+
     fn assignNames(ref self) {
+        ref self.mergeRecords();
         // records first: their names are types
         for r in 0..self.prog.recs.len() {
+            if self.prog.recs[r].alias >= 0 { continue; }
             let tag = self.prog.recs[r].tag;
             let crtName = self.crtTypes.get(tag);
             if crtName != null {
@@ -150,43 +202,73 @@ impl Emitter {
             }
             var base = tag;
             if base == "" { base = "Anon{r}"; }
-            // type names start upper-case by convention, but C's must stay recognizable
             self.prog.recs[r].biName = ref self.uniqueTop(base);
         }
-        // functions and globals: definitions first so they keep their names
-        for pass in 0..2 {
-            for o in self.prog.globals {
-                let ob = self.prog.objs[o];
-                if ob.biName != "" { continue; }
-                if (pass == 0) != ob.isDefinition { continue; }
-                if ob.isFunction && !ob.isDefinition && self.crtNames.has(ob.name) {
-                    self.prog.objs[o].biName = "crt.{ob.name}";
-                    self.prog.objs[o].isBuiltin = true;
-                    continue;
-                }
-                if !ob.isFunction && !ob.isDefinition {
-                    var isCrt = false;
-                    for v in CRT_VARS { if v == ob.name { isCrt = true; } }
-                    if isCrt {
-                        self.prog.objs[o].biName = "crt.{ob.name}";
-                        self.prog.objs[o].isBuiltin = true;
-                        continue;
-                    }
-                }
-                // the same name may already be taken by a definition (static in another file)
-                let other = self.findByName(ob.name, o);
-                if other >= 0 && !ob.isDefinition {
-                    self.prog.objs[o].biName = self.prog.objs[other].biName;
-                    continue;
-                }
-                var base = ob.name;
-                if !ob.isFunction { base = "g_{ob.name}"; }
-                if ob.isFunction && ob.name == "main" && ob.isDefinition && !ob.isStatic {
-                    base = "cmain";
-                    self.mainObj = o;
-                }
-                self.prog.objs[o].biName = ref self.uniqueTop(base);
+        for r in 0..self.prog.recs.len() {
+            let a = self.prog.recs[r].alias;
+            if a >= 0 { self.prog.recs[r].biName = self.prog.recs[a].biName; }
+        }
+        // which objects code refers to
+        var Map<int, bool> referenced = Map<int, bool>();
+        for nd in self.prog.nodes {
+            if nd.kind == ast.ND_VAR { ref referenced.set(nd.obj, true); }
+        }
+        for o in self.prog.globals { self.prog.objs[o].used = referenced.has(o); }
+        // definitions: one per name (static ones per C file)
+        var Map<str, int> defs = Map<str, int>();
+        for o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            if !ob.isDefinition { continue; }
+            let key = ob.isStatic ? "{ob.tu}:{ob.name}" : ob.name;
+            let prev = defs.get(key);
+            if prev != null {
+                // a tentative definition met again (int x; int x = 1;): one object
+                self.prog.objs[o].dup = true;
+                self.prog.objs[o].biName = self.prog.objs[prev].biName;
+                if ob.init >= 0 && self.prog.objs[prev].init < 0 { self.prog.objs[prev].init = ob.init; }
+                continue;
             }
+            ref defs.set(key, o);
+            var base = ob.name;
+            if !ob.isFunction { base = "g_{ob.name}"; }
+            if ob.isFunction && ob.name == "main" && !ob.isStatic {
+                base = "cmain";
+                self.mainObj = o;
+            }
+            self.prog.objs[o].biName = ref self.uniqueTop(base);
+        }
+        // declarations: the definition in their C file, then a global one, then libc
+        for o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            if ob.isDefinition { continue; }
+            var d = defs.get("{ob.tu}:{ob.name}");
+            if d == null { d = defs.get(ob.name); }
+            if d != null {
+                self.prog.objs[o].biName = self.prog.objs[d].biName;
+                self.prog.objs[o].linked = true;
+                if ob.used { self.prog.objs[d].used = true; }
+                continue;
+            }
+            var isCrt = ob.isFunction && self.crtNames.has(ob.name);
+            if !ob.isFunction {
+                for v in CRT_VARS { if v == ob.name { isCrt = true; } }
+            }
+            if isCrt {
+                self.prog.objs[o].biName = "crt.{ob.name}";
+                self.prog.objs[o].isBuiltin = true;
+                continue;
+            }
+            let ext = defs.get("extern:{ob.name}");
+            if ext != null {
+                self.prog.objs[o].biName = self.prog.objs[ext].biName;
+                self.prog.objs[o].dup = true;
+                if ob.used { self.prog.objs[ext].used = true; }
+                continue;
+            }
+            ref defs.set("extern:{ob.name}", o);
+            var base = ob.name;
+            if !ob.isFunction { base = "g_{ob.name}"; }
+            self.prog.objs[o].biName = ref self.uniqueTop(base);
         }
         // struct member names
         for r in 0..self.prog.recs.len() {
@@ -204,11 +286,12 @@ impl Emitter {
         }
     }
 
-    fn findByName(view self, view str name, int except) : int {
-        for o in self.prog.globals {
-            if o != except && self.prog.objs[o].name == name && self.prog.objs[o].biName != "" { return o; }
-        }
-        -1
+    // emits: whether a definition is written out (static ones nobody uses are not).
+    fn emits(view self, int o) : bool {
+        let ob = self.prog.objs[o];
+        if !ob.isDefinition || ob.dup || ob.isBuiltin { return false; }
+        if ob.isStatic && !ob.used && !ob.fnAddrTaken { return false; }
+        true
     }
 
     // ------------------------------------------------------------ types
@@ -242,17 +325,32 @@ impl Emitter {
         let c = self.prog.types[ft];
         var b = StrBuf.new();
         ref b.write("extern c fn(");
-        for i, p in c.params {
-            if i > 0 { ref b.write(", "); }
-            ref b.write(self.biType(p));
-        }
+        var List<str> ps = List<str>();
+        let sret = self.isRecord(c.ret);
+        if sret { ref ps.push("*{self.biType(c.ret)}"); }
+        for p in c.params { ref ps.push(self.isRecord(p) ? "*{self.biType(p)}" : self.biType(p)); }
         if c.variadic {
-            if c.params.len() > 0 { ref b.write(", "); }
-            ref b.write("*crt.Va, i64");
+            ref ps.push("*crt.Va");
+            ref ps.push("i64");
         }
+        ref b.write(ps.join(", "));
         ref b.write(")");
-        if self.prog.types[c.ret].kind != ast.TY_VOID { ref b.write(" : {self.biType(c.ret)}"); }
+        if !sret && self.prog.types[c.ret].kind != ast.TY_VOID { ref b.write(" : {self.biType(c.ret)}"); }
         b.str()
+    }
+
+    // isRecord: a struct or union (or va_list), which C function pointers pass by address here.
+    fn isRecord(view self, int t) : bool {
+        let k = self.prog.types[t].kind;
+        k == ast.TY_STRUCT || k == ast.TY_UNION || k == ast.TY_VALIST
+    }
+
+    // lowered: calls of function type ft through a C pointer pass records by address.
+    fn lowered(view self, int ft) : bool {
+        let c = self.prog.types[ft];
+        if self.isRecord(c.ret) { return true; }
+        for p in c.params { if self.isRecord(p) { return true; } }
+        false
     }
 
     fn isVoid(view self, int t) : bool { self.prog.types[t].kind == ast.TY_VOID }
@@ -283,7 +381,7 @@ impl Emitter {
     fn emitRecords(ref self) {
         for r in 0..self.prog.recs.len() {
             let rec = self.prog.recs[r];
-            if rec.biName.startsWith("crt.") { continue; }
+            if rec.biName.startsWith("crt.") || rec.alias >= 0 { continue; }
             if !rec.complete {
                 ref self.w("struct {rec.biName} \{\}\n\n");
                 continue;
@@ -361,8 +459,7 @@ impl Emitter {
     fn emitGlobals(ref self) {
         for o in self.prog.globals {
             let ob = self.prog.objs[o];
-            if ob.isFunction || ob.isBuiltin || !ob.isDefinition { continue; }
-            if ob.biName == "" { continue; }
+            if ob.isFunction || !self.emits(o) { continue; }
             let t = self.biType(ob.ty);
             ref self.w("fn {ob.biName}() : *{t} unsafe \{\n");
             if ob.init < 0 {
@@ -381,22 +478,13 @@ impl Emitter {
         // extern variables nobody defines become link-time C symbols: unsupported
         for o in self.prog.globals {
             let ob = self.prog.objs[o];
-            if ob.isFunction || ob.isBuiltin || ob.isDefinition || ob.biName == "" { continue; }
-            let def = self.findDef(ob.name);
-            if def >= 0 { continue; }
+            if ob.isFunction || ob.isBuiltin || ob.isDefinition || ob.linked || ob.dup || !ob.used { continue; }
             if ob.isExtern {
                 ref self.note("extern variable {ob.name} is not defined: it is zero storage here");
                 let t = self.biType(ob.ty);
                 ref self.w("fn {ob.biName}() : *{t} unsafe \{ core.static<{t}>(\"{self.pkg}.{ob.biName}\") \}\n\n");
             }
         }
-    }
-
-    fn findDef(view self, view str name) : int {
-        for o in self.prog.globals {
-            if self.prog.objs[o].name == name && self.prog.objs[o].isDefinition { return o; }
-        }
-        -1
     }
 
     // initInto writes statements storing initializer init (of type ty) into place.
@@ -519,38 +607,57 @@ impl Emitter {
 
     fn emitFunctions(ref self) {
         // which functions are used as values: those are C-callable
-        for i in 0..self.prog.nodes.len() {
-            let nd = self.prog.nodes[i];
-            if nd.kind == ast.ND_ADDR {
-                let l = self.prog.nodes[nd.lhs];
-                if l.kind == ast.ND_VAR && self.prog.objs[l.obj].isFunction { self.prog.objs[l.obj].fnAddrTaken = true; }
+        var Map<int, int> refs = Map<int, int>();
+        for nd in self.prog.nodes {
+            if nd.kind == ast.ND_VAR && self.prog.objs[nd.obj].isFunction { ref refs.set(nd.obj, (refs.get(nd.obj) ?? 0) + 1); }
+        }
+        for nd in self.prog.nodes {
+            if nd.kind == ast.ND_CALL {
+                let c = self.prog.nodes[nd.lhs];
+                if c.kind == ast.ND_VAR { ref refs.set(c.obj, (refs.get(c.obj) ?? 0) - 1); }
+            }
+        }
+        for o, k in refs {
+            if k > 0 {
+                self.prog.objs[o].fnAddrTaken = true;
+                ref self.cabi.set(self.prog.objs[o].biName, true);
             }
         }
         // functions declared but defined nowhere (and not libc): extern C
         for o in self.prog.globals {
             let ob = self.prog.objs[o];
-            if !ob.isFunction || ob.isBuiltin || ob.isDefinition { continue; }
-            if self.findDef(ob.name) >= 0 { continue; }
-            if !self.isReferenced(o) { continue; }
-            ref self.note("function {ob.name} is not defined: declared extern c");
+            if !ob.isFunction || ob.isBuiltin || ob.isDefinition || ob.linked || ob.dup || !ob.used { continue; }
+            ref self.note("function {ob.name} is declared but not defined: it panics when called");
             let c = self.prog.types[ob.ty];
             var b = StrBuf.new();
-            ref b.write("extern c fn {ob.name}(");
-            for i, p in c.params {
-                if i > 0 { ref b.write(", "); }
-                ref b.write("{self.biType(p)} a{i}");
+            ref b.write("fn {ob.biName}(");
+            var List<str> ps = List<str>();
+            for i, p in c.params { ref ps.push("{self.biType(p)} a{i}"); }
+            if c.variadic {
+                ref ps.push("*crt.Va va_args");
+                ref ps.push("i64 va_count");
             }
-            if c.variadic { ref b.write(", ..."); }
+            ref b.write(ps.join(", "));
             ref b.write(")");
             if !self.isVoid(c.ret) { ref b.write(" : {self.biType(c.ret)}"); }
-            ref b.write(";\n\n");
+            ref b.write(" \{\n    panic(\"C function {ob.name} is declared but not defined\")\n\}\n\n");
             ref self.w(b.str());
-            self.prog.objs[o].biName = ob.name;
         }
         for o in self.prog.globals {
             let ob = self.prog.objs[o];
-            if !ob.isFunction || !ob.isDefinition || ob.body < 0 { continue; }
+            if !ob.isFunction || ob.body < 0 || !self.emits(o) { continue; }
             ref self.emitFunction(o);
+        }
+        for name, ty in self.crtValues {
+            let c = self.prog.types[ty];
+            var List<str> ps = List<str>();
+            var List<str> cargs = List<str>();
+            for i, p in c.params {
+                ref ps.push("{self.biType(p)} a{i}");
+                ref cargs.push("a{i}");
+            }
+            let ret = self.isVoid(c.ret) ? "" : " : {self.biType(c.ret)}";
+            ref self.w("fn crt_{name}({ps.join(", ")}){ret} unsafe \{ crt.{name}({cargs.join(", ")}) \}\n\n");
         }
         if self.mainObj >= 0 {
             let mo = self.prog.objs[self.mainObj];
@@ -568,12 +675,6 @@ impl Emitter {
         }
     }
 
-    fn isReferenced(view self, int o) : bool {
-        for nd in self.prog.nodes {
-            if nd.kind == ast.ND_VAR && nd.obj == o { return true; }
-        }
-        false
-    }
 
     fn emitFunction(ref self, int o) {
         self.curFn = o;
@@ -589,27 +690,39 @@ impl Emitter {
             if self.prog.objs[l].biName == "" { self.prog.objs[l].biName = ref self.localName(self.prog.objs[l].name); }
         }
         var sig = StrBuf.new();
-        let exported = ob.fnAddrTaken;
-        ref sig.write(exported ? "export c fn " : "fn ");
+        let lower = self.cabi.has(ob.biName) && self.lowered(ob.ty);
+        self.retOut = "";
+        if lower && self.isRecord(ft.ret) { self.retOut = ref self.localName("ret_out"); }
+        ref sig.write("fn ");
         ref sig.write(ob.biName);
         ref sig.write("(");
-        for i, p in ob.params {
-            if i > 0 { ref sig.write(", "); }
+        var List<str> ps = List<str>();
+        if self.retOut != "" { ref ps.push("*{self.biType(ft.ret)} {self.retOut}"); }
+        for p in ob.params {
             let po = self.prog.objs[p];
-            ref sig.write("{self.biType(po.ty)} {po.addrTaken ? "{po.biName}_in" : po.biName}");
+            if lower && self.isRecord(po.ty) {
+                ref ps.push("*{self.biType(po.ty)} {po.biName}_p");
+            } else {
+                ref ps.push("{self.biType(po.ty)} {po.addrTaken ? "{po.biName}_in" : po.biName}");
+            }
         }
         if ft.variadic {
-            if ob.params.len() > 0 { ref sig.write(", "); }
-            ref sig.write("*crt.Va va_args, i64 va_count");
+            ref ps.push("*crt.Va va_args");
+            ref ps.push("i64 va_count");
         }
+        ref sig.write(ps.join(", "));
         ref sig.write(")");
-        if !self.isVoid(ft.ret) { ref sig.write(" : {self.biType(ft.ret)}"); }
+        if self.retOut == "" && !self.isVoid(ft.ret) { ref sig.write(" : {self.biType(ft.ret)}"); }
         ref sig.write(" unsafe \{\n");
         ref self.w(sig.str());
         self.ind = 1;
         for p in ob.params {
             let po = self.prog.objs[p];
-            if po.addrTaken { ref self.line("var {self.biType(po.ty)} {po.biName} = {po.biName}_in;"); }
+            if lower && self.isRecord(po.ty) {
+                ref self.line("var {self.biType(po.ty)} {po.biName} = {po.biName}_p[0];");
+            } else if po.addrTaken {
+                ref self.line("var {self.biType(po.ty)} {po.biName} = {po.biName}_in;");
+            }
         }
         for l in ob.locals {
             let lo = self.prog.objs[l];
@@ -623,9 +736,10 @@ impl Emitter {
         } else {
             ref self.stmtList(ob.body);
         }
-        if !self.isVoid(ft.ret) && !self.endsInReturn(ob.body) {
+        if self.retOut == "" && !self.isVoid(ft.ret) && !self.endsInReturn(ob.body) {
             ref self.line("return {self.zeroOf(ft.ret)};");
         }
+        self.retOut = "";
         ref self.w("\}\n\n");
         self.curFn = -1;
     }
@@ -821,6 +935,10 @@ impl Emitter {
                 } else if self.isVoid(self.prog.nodes[nd.lhs].ty) {
                     ref self.exprStmt(nd.lhs);
                     ref self.line("return;");
+                } else if self.retOut != "" {
+                    let v = ref self.exprV(nd.lhs);
+                    ref self.line("{self.retOut}[0] = {v};");
+                    ref self.line("return;");
                 } else {
                     let v = ref self.exprV(nd.lhs);
                     ref self.line("return {v};");
@@ -1008,7 +1126,7 @@ impl Emitter {
 
     fn retZero(view self) : str {
         let rt = self.prog.types[self.prog.objs[self.curFn].ty].ret;
-        if self.isVoid(rt) { return ""; }
+        if self.isVoid(rt) || self.retOut != "" { return ""; }
         " {self.zeroOf(rt)}"
     }
 
@@ -1048,7 +1166,7 @@ impl Emitter {
             SM_RETURN => { ref self.stmt(op.node); },
             SM_FALL_END => {
                 let rt = self.prog.types[self.prog.objs[self.curFn].ty].ret;
-                if self.isVoid(rt) { ref self.line("return;"); } else { ref self.line("return {self.zeroOf(rt)};"); }
+                if self.isVoid(rt) || self.retOut != "" { ref self.line("return;"); } else { ref self.line("return {self.zeroOf(rt)};"); }
             },
             _ => {},
         }
@@ -1192,14 +1310,14 @@ impl Emitter {
                 if self.isVoid(nd.ty) || nd.kind == ast.ND_STMT_EXPR {
                     ref self.line("{v};");
                 } else {
-                    ref self.line("let _ = {v};");
+                    ref self.line("\{ let _ = {v}; \}");
                 }
             },
             ast.ND_NUM | ast.ND_VAR => {},
             _ => {
                 if !self.pure(n) {
                     let v = ref self.exprV(n);
-                    ref self.line("let _ = {v};");
+                    ref self.line("\{ let _ = {v}; \}");
                 }
             },
         }
@@ -1452,7 +1570,7 @@ impl Emitter {
                 _ => "unsupported",
             };
             let bt = self.biType(t);
-            if op == ast.ND_SHL || op == ast.ND_SHR { return "{bt}.{fn_}({a}, int({b}.lo()))"; }
+            if op == ast.ND_SHL || op == ast.ND_SHR { return "{bt}.{fn_}({a}, int({b}))"; }
             return "{bt}.{fn_}({a}, {b})";
         }
         "({a} {self.opText(op)} {b})"
@@ -1527,7 +1645,7 @@ impl Emitter {
         match nd.kind {
             ast.ND_VAR => {
                 let o = self.prog.objs[nd.obj];
-                if o.isFunction { return self.fnValue(nd.obj); }
+                if o.isFunction { return ref self.fnValue(nd.obj); }
                 if !o.isLocal { return "{o.biName}()"; }
                 return "mem.addr({o.biName})";
             },
@@ -1587,8 +1705,12 @@ impl Emitter {
         text
     }
 
-    fn fnValue(view self, int o) : str {
+    fn fnValue(ref self, int o) : str {
         let ob = self.prog.objs[o];
+        if ob.isBuiltin {
+            ref self.crtValues.set(ob.name, ob.ty);
+            return "core.bitcast<{self.fnPtrType(ob.ty)}>(core.fnAddr(crt_{ob.name}))";
+        }
         "core.bitcast<{self.fnPtrType(ob.ty)}>(core.fnAddr({ob.biName}))"
     }
 
@@ -1667,7 +1789,7 @@ impl Emitter {
             },
             ast.ND_VAR => {
                 let o = self.prog.objs[nd.obj];
-                if o.isFunction { return self.fnValue(nd.obj); }
+                if o.isFunction { return ref self.fnValue(nd.obj); }
                 if o.isLocal { return o.biName; }
                 return "{o.biName}()[0]";
             },
@@ -1686,8 +1808,8 @@ impl Emitter {
             ast.ND_NEG => {
                 let v = ref self.exprV(nd.lhs);
                 let c = self.prog.types[nd.ty];
-                if c.isUnsigned { return "(0 - {v})"; }
                 if c.kind == ast.TY_INT128 { return "{self.biType(nd.ty)}.neg({v})"; }
+                if c.isUnsigned { return "(0 - {v})"; }
                 return "(-{v})";
             },
             ast.ND_NOT => {
@@ -1960,19 +2082,42 @@ impl Emitter {
         let ft = self.prog.types[nd.fnTy];
         let callee = self.prog.nodes[nd.lhs];
         var fnText = "";
-        var direct = false;
+        var lower = false;
         if callee.kind == ast.ND_VAR && self.prog.objs[callee.obj].isFunction {
             fnText = self.prog.objs[callee.obj].biName;
-            direct = true;
+            lower = self.cabi.has(fnText) && self.lowered(nd.fnTy);
         } else {
             let v = ref self.exprV(nd.lhs);
             fnText = "({v})";
+            lower = self.lowered(nd.fnTy);
         }
         var List<str> args = List<str>();
+        var List<str> pre = List<str>();     // temporaries of a lowered call
+        var sret = "";
+        if lower && self.isRecord(ft.ret) {
+            sret = ref self.newTmp("rv");
+            ref args.push("mem.addr({sret})");
+        }
         var i = 0;
         while i < nd.kids.len() && i < ft.params.len() {
-            ref args.push(ref self.exprV(nd.kids[i]));
+            let v = ref self.exprV(nd.kids[i]);
+            if lower {
+                let t = ref self.newTmp("a");
+                if self.isRecord(ft.params[i]) {
+                    ref pre.push("var {self.biType(ft.params[i])} {t} = {v};");
+                    ref args.push("mem.addr({t})");
+                } else {
+                    ref pre.push("let {self.biType(ft.params[i])} {t} = {v};");
+                    ref args.push(t);
+                }
+            } else {
+                ref args.push(v);
+            }
             i += 1;
+        }
+        if lower {
+            if sret != "" { ref pre.push("var {self.biType(ft.ret)} {sret} = {self.zeroOf(ft.ret)};"); }
+            // the variadic part (if any) is added below, into the same block
         }
         let nfixed = ft.params.len();
         if ft.variadic || (ft.oldStyle && nd.kids.len() > nfixed) {
@@ -1988,14 +2133,17 @@ impl Emitter {
             if va.len() == 0 {
                 ref args.push("mem.null<crt.Va>()");
                 ref args.push("0");
-                return "{fnText}({args.join(", ")})";
+            } else {
+                let vt = ref self.newTmp("va");
+                ref args.push("mem.addr({vt}[0])");
+                ref args.push("{va.len()}");
+                ref pre.push("var [{va.len()}]crt.Va {vt} = [{va.join(", ")}];");
             }
-            let vt = ref self.newTmp("va");
-            ref args.push("mem.addr({vt}[0])");
-            ref args.push("{va.len()}");
-            return "\{ var [{va.len()}]crt.Va {vt} = [{va.join(", ")}]; {fnText}({args.join(", ")}) \}";
         }
-        "{fnText}({args.join(", ")})"
+        let call = "{fnText}({args.join(", ")})";
+        if sret != "" { return "\{ {pre.join(" ")} {call}; {sret} \}"; }
+        if pre.len() > 0 { return "\{ {pre.join(" ")} {call} \}"; }
+        call
     }
 
     fn vaValue(view self, view str v, int t) : str {

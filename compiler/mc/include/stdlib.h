@@ -5,6 +5,7 @@
 #define EXIT_FAILURE 1
 #define RAND_MAX 2147483647
 void *malloc(size_t n);
+void *alloca(size_t n);
 void *calloc(size_t n, size_t size);
 void *realloc(void *p, size_t n);
 void free(void *p);

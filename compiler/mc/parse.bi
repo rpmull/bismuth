@@ -38,6 +38,7 @@ struct Parser {
     int anon = 0;
     bool failed = false;
     List<str> lastParamNames = List<str>();
+    int tu = 0;
 }
 
 fn newParser(view lex.Lexer lx) : Parser {
@@ -47,8 +48,21 @@ fn newParser(view lex.Lexer lx) : Parser {
     p
 }
 
+// newParserWith parses another translation unit into prog (its objects
+// carry tu): one program of several C files.
+fn newParserWith(view lex.Lexer lx, ast.Prog prog, int tu) : Parser {
+    var p = Parser { toks: lx.toks, prog: prog };
+    let off = p.prog.files.len();
+    for f in lx.files { ref p.prog.files.push(f); }
+    for i in 0..p.toks.len() { p.toks[i].file += off; }
+    p.tu = tu;
+    ref p.scopes.push(Scope {});
+    p
+}
+
 // parseProgram parses a whole translation unit into p.prog.
 fn parseProgram(ref Parser p) {
+    let firstObj = p.prog.objs.len();
     while p.tok().kind != lex.TK_EOF && !p.failed {
         if ref p.consume(";") { continue; }
         if p.isWord("_Static_assert") { ref p.skipStaticAssert(); continue; }
@@ -70,6 +84,7 @@ fn parseProgram(ref Parser p) {
         }
         ref p.globalVariable(base, attr);
     }
+    for i in firstObj..p.prog.objs.len() { p.prog.objs[i].tu = p.tu; }
 }
 
 impl Parser {
