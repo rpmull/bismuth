@@ -98,7 +98,8 @@ flags (before or after the file; for run, what follows the file is the program's
                Windows) whose export c fns are its symbols, for a program
                to load (std.interop.dl); no main needed
   -I dir       also look in dir for the program's own imports, after the
-               main file's directory (repeatable)
+               main file's directory (repeatable); then BIC_PATH's
+               directories, and on OSMX the system's own (/usr/include/osmx)
 
 packaging (Windows and macOS; docs/tooling.md):
   --app             macOS: write Name.app (Info.plist, icon, signature);
@@ -152,6 +153,23 @@ fn hostOS() : str {
     if (os.env("OS") ?? "") == "Windows_NT" { return "windows"; }
     if fs.exists("/System/Library/CoreServices") { return "darwin"; }
     "linux"
+}
+
+// OSMX_MODULES: where OSMX installs its own modules (lib.os, abi.sys), so a
+// program written on it finds them as the system's programs do
+const OSMX_MODULES = "/usr/include/osmx";
+
+// importPath: the directories searched for a program's imports after its
+// -I ones: BIC_PATH's (separated by ':', ';' on Windows), then on an OSMX
+// host its system modules
+fn importPath(view str host) : List<str> {
+    var List<str> out = [];
+    let sep = host == "windows" ? ";" : ":";
+    for d in (os.env("BIC_PATH") ?? "").split(sep) {
+        if d.trim() != "" { ref out.push(d.trim()); }
+    }
+    if host == "osmx" && fs.exists(OSMX_MODULES) && !out.contains(OSMX_MODULES) { ref out.push(OSMX_MODULES); }
+    out
 }
 
 fn parseTarget(view str s, ref str err) : str {
@@ -438,6 +456,7 @@ fn main() {
     }
     c.noLint = fl.noLint;
     for d in fl.includes { ref c.userPath.push(fpath.toSlash(checker.absDir(d))); }
+    for d in importPath(hostOS()) { ref c.userPath.push(fpath.toSlash(checker.absDir(d))); }
     if fl.library {
         if cmd == "run" { die("a --library build is loaded by a program, not run: bic build --library {file}"); }
         if target == "darwin" { die("--library writes a .so on Linux and a .dll on Windows; macOS .dylib output is not supported yet"); }
