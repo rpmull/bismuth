@@ -2179,6 +2179,7 @@ fn isCoreIntrinsic(view str name) : bool {
         "simdFSplat" => true,
         "cpuid" => true,
         "xgetbv" => true,
+        "stackAlloc" => true,
         "bitcast" => true,
         "callPtr" => true,
         "static" => true,
@@ -2959,6 +2960,15 @@ fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) :
                 cexpr.check(ref c, callArg(c, call, 0), -1);
             }
             return t;
+        }
+        if name == "stackAlloc" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if intrArgs(ref c, call, mod, name, 1) {
+                let x = callArg(c, call, 0);
+                cexpr.check(ref c, x, types.K_I64);
+                cexpr.coerce(ref c, x, types.K_I64, false);
+            }
+            return ref c.ty.mkPtr(types.K_U8);
         }
         if name == "static" {
             intrNeedUnsafe(ref c, call, mod, name);

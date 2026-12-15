@@ -899,6 +899,11 @@ then rewritten into idiomatic Bismuth step by step.
   pointer passes structs by address.
 - `std.crt` is the libc: the printf family, strings and memory, `malloc`,
   `strtod`, math, time and `FILE`.
+- `alloca` is `core.stackAlloc`: memory of the calling function's stack
+  frame, released when it returns (on x86-64 Linux; on the other targets
+  it is heap memory that is never freed). `inline` and
+  `__attribute__((always_inline))` functions are `@inline`, and
+  `__attribute__((noinline))` ones `@noinline`.
 
 It writes `MIGRATION_REPORT.md` (`--report PATH`) with what could not be
 translated. Flags: `-o/--out FILE`, `--pkg NAME`, `-I`, `-D`, `-U`, `--cc

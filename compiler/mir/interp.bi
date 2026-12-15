@@ -903,6 +903,10 @@ impl Interpreter {
                     }
                 } else if op == ir.OP_FENCE {
                     // nothing
+                } else if op == ir.OP_STACKALLOC {
+                    // the interpreter's frames have no stack: an object that
+                    // lives on
+                    r = (ref self.newObj(fr.vals[f.vArgs[v][0]], OBJ_HEAP, "malloc")) << 32;
                 } else if op == ir.OP_CPUID {
                     r = cpuid(fr.vals[f.vArgs[v][0]] & 4294967295, f.vAuxInt[v]);
                 } else if op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE || op == ir.OP_MEMSET {

@@ -23,6 +23,9 @@ fn isSelf(view ir.Func f, int v) : bool { f.vOp[v] == ir.OP_CALL && f.vSym[v] ==
 
 fn tailRec(view opt.Ctx c, ref ir.Func f) : bool {
     if f.sig.variadic || f.sig.retStruct || f.sig.retMem { return false; }
+    // a call's StackAlloc is released when it returns: as a loop it would
+    // pile up
+    if opt.countOps(f, [ir.OP_STACKALLOC]) > 0 { return false; }
     dupReturns(ref f);
     var sites = List<Site>();
     var accOp = ir.OP_INVALID;

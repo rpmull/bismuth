@@ -692,6 +692,8 @@ impl Emitter {
         let lower = self.cabi.has(ob.biName) && self.lowered(ob.ty);
         self.retOut = "";
         if lower && self.isRecord(ft.ret) { self.retOut = ref self.localName("ret_out"); }
+        // C's inline and noinline are the same hints in Bismuth
+        if ob.noInline { ref sig.write("@noinline\n"); } else if ob.isInline { ref sig.write("@inline\n"); }
         ref sig.write("fn ");
         ref sig.write(ob.biName);
         ref sig.write("(");
@@ -2090,6 +2092,12 @@ impl Emitter {
             fnText = "({v})";
             lower = self.lowered(nd.fnTy);
         }
+        // alloca is the caller's own stack frame: no function can stand
+        // in for it
+        if fnText == "crt.alloca" && nd.kids.len() == 1 {
+            let n0 = ref self.exprV(nd.kids[0]);
+            return "core.stackAlloc(core.bitcast<int>(u64.wrap({n0})))";
+        }
         var List<str> args = List<str>();
         var List<str> pre = List<str>();     // temporaries of a lowered call
         var sret = "";
@@ -2193,7 +2201,7 @@ impl Emitter {
             "__builtin_memcmp" => "crt.memcmp({a.join(", ")})",
             "__builtin_strcmp" => "crt.strcmp({a.join(", ")})",
             "__builtin_strlen" => "crt.strlen({a.join(", ")})",
-            "__builtin_alloca" => "crt.alloca(u64.wrap({a0}))",
+            "__builtin_alloca" => "core.stackAlloc(core.bitcast<int>(u64.wrap({a0})))",
             _ => {
                 ref self.err("unsupported builtin {name}");
                 "0"

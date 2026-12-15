@@ -204,7 +204,14 @@ const OP_VOP = 66;
 const OP_CLZ = 67;
 const OP_CTZ = 68;
 const OP_BSWAP = 69;
-const OP_COUNT = 70;
+// StackAlloc is a0 bytes (an I64) of the function's own stack frame,
+// 16-byte aligned, that last until the function returns: C's alloca
+// (core.stackAlloc). A function that holds one is never inlined and its
+// self-calls stay calls, so the memory is released where the source says.
+// The lowering makes it only for the targets whose backend moves the
+// stack pointer for it (lcall.stackAllocOp).
+const OP_STACKALLOC = 70;
+const OP_COUNT = 71;
 
 // the VShuffle masks: lanes (a0 b0 a1 b1), (a2 b2 a3 b3), (a0 a1 b0 b1)
 // and (a2 a3 b2 b3), the 4x4 transpose's interleaves; of an I32X8, the low
@@ -513,6 +520,7 @@ fn opName(int o) : str {
         67 => "Clz",
         68 => "Ctz",
         69 => "Bswap",
+        70 => "StackAlloc",
         _ => "Op({o})",
     }
 }
@@ -531,7 +539,7 @@ fn opByName(view str s) : int {
 // across other side-effecting values even if unused.
 fn hasSideEffects(int o) : bool {
     o == OP_STORE || o == OP_MEMCPY || o == OP_MEMMOVE || o == OP_MEMSET || o == OP_CALL || o == OP_CALLIND ||
-        (o >= OP_ATOMICLOAD && o <= OP_FENCE) || o == OP_CPUID
+        (o >= OP_ATOMICLOAD && o <= OP_FENCE) || o == OP_CPUID || o == OP_STACKALLOC
 }
 
 // readsMemory reports whether the op's result depends on memory contents.

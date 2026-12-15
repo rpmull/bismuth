@@ -161,6 +161,7 @@ struct Obj {
     bool isExtern = false;
     bool isDefinition = false;
     bool isInline = false;
+    bool noInline = false;      // __attribute__((noinline))
     bool isConst = false;       // const-qualified object (read-only data)
     int file = 0;
     // variables

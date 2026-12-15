@@ -208,6 +208,23 @@ and `core.bswap`, behind the integers' `leadingZeros`, `trailingZeros`
 and `swapBytes`: `bsr` or `bsf` with a `cmov` for 0, and `bswap`, on
 x86-64 (whose baseline has no `lzcnt` or `tzcnt`), `clz`, `rbit` and
 `clz`, and `rev` on arm64.
+`StackAlloc` is its argument's bytes of the function's own stack frame,
+16-byte aligned, that last until the function returns: C's `alloca`
+(`core.stackAlloc(n)`, which `bic c2bi` writes for it). On x86-64 Linux
+the backend moves the stack pointer down for it; such a function keeps a
+frame pointer, addresses its slots from it and restores the stack pointer
+from it on return, while the arguments its calls pass on the stack stay
+at the foot of the stack, below the memory handed out. The function is
+never inlined and its self-calls stay calls, so the memory is released
+where the source says. It cannot hold a value aligned to more than 16
+bytes (the frame would be realigned to an unknown distance from the frame
+pointer): the backend stops with an error. On the other targets
+(arm64, Windows, macOS, WebAssembly, UEFI) the lowering calls the heap
+allocator instead and the memory is never freed, as `alloca` was
+everywhere before; the interpreter does the same. QuickJS allocates each
+call frame of its interpreter with `alloca`: with a heap allocation that
+leaked on every JavaScript call, `fib(30)` took 265 ms at `-O1`, and
+97 ms with the stack (and small functions inlined).
 `CPUID [reg]` is a register of x86-64's `cpuid` (or `xgetbv`'s,
 reg 4): `core.cpuid` and `core.xgetbv`, which tell whether the CPU has
 AVX2 (the interpreter answers as one that does, with SSSE3). `Load`/`Store` move vectors

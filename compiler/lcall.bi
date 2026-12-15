@@ -2279,6 +2279,23 @@ fn simdOut(ref lower.Lower L, int call, int x) : lower.Lval {
     lower.lv(tmp, true, true)
 }
 
+// stackAllocOp lowers core.stackAlloc(n): n bytes of the calling
+// function's stack frame, released when it returns (C's alloca), where
+// the backend moves the stack pointer for it (x86-64 Linux). Elsewhere it
+// is heap memory that is never freed. The function is not inlined: the
+// memory would outlive the call.
+fn stackAllocOp(ref lower.Lower L, int call) : lower.Lval {
+    let n = fa(ref L, call, 0);
+    if stackAllocTarget(L.c.targetOS(), L.c.targetArch()) {
+        L.m.funcs[L.fs.fi].noInline = true;
+        return scal(ref L.emit1(ir.OP_STACKALLOC, ir.PTR, n));
+    }
+    let m = heapFn(ref L, "malloc");
+    scal(heapCall(ref L, m, one1(n)))
+}
+
+fn stackAllocTarget(view str os_, view str arch) : bool { os_ == "linux" && arch == "amd64" }
+
 // cpuOp lowers core.cpuid and core.xgetbv to a CPUID value; off x86-64
 // (arm64) they are 0.
 fn cpuOp(ref lower.Lower L, int call, view str b) : lower.Lval {
@@ -2613,6 +2630,7 @@ fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
     if b == "core.clz" || b == "core.ctz" || b == "core.bswap" { return bitOp(ref L, call, b); }
     if b.startsWith("core.simd") { return simdOp(ref L, call, b); }
     if b == "core.cpuid" || b == "core.xgetbv" { return cpuOp(ref L, call, b); }
+    if b == "core.stackAlloc" { return stackAllocOp(ref L, call); }
     if b == "core.bitcast" {
         let x = fa(ref L, call, 0);
         let st = ref L.scalarOf(convTo);

@@ -2444,6 +2444,8 @@ runtime's hooks (`setWriteHook`, `setReadHook`, `setExitHook`,
 
 `core.mulHi(u64 a, u64 b) : u64` is the high 64 bits of the 128-bit product `a * b` (one `MUL` on x86-64, `UMULH` on arm64); `core.mulWide(a, b) : (u64, u64)` is the whole product as `(hi, lo)`. `core.addCarry(u64 a, u64 b, u64 carry) : (u64, u64)` is `(a + b + carry, carry out)` and `core.subBorrow(u64 a, u64 b, u64 borrow) : (u64, u64)` is `(a - b - borrow, borrow out)`; the carry or borrow in must be 0 or 1, as the one out is. They are the steps of multi-precision arithmetic in 64-bit limbs, the shape of Go's `bits.Mul64`, `Add64` and `Sub64`. None of them branches, so they take the same time for every input. The backends keep carries in the flags: `mulWide` is one `MUL` on x86-64 (both halves come from RDX:RAX); `addCarry` or `subBorrow` calls whose carry feeds the next (or is added to a value, as in `hi + c`) become `ADD`/`ADC` or `SUB`/`SBB` chains (`ADDS`/`ADCS`, `SUBS`/`SBCS` on arm64), and a carry needed as a value is read out with `SETB` (`CSET`). In the IR they are adds and unsigned compares, which the interpreter runs and the optimizer folds on constants. Shader code cannot use them.
 
+`core.stackAlloc(int n) : *u8` (in `unsafe`) is `n` bytes of the calling function's own stack frame, 16-byte aligned, released when that function returns: C's `alloca`, which `bic c2bi` translates to it. The function is never inlined. On x86-64 Linux the stack pointer moves down for it; on the other targets and in the interpreter it is heap memory that is never freed. Prefer an `Arena` or a fixed array in Bismuth code: this is for C that was translated.
+
 ## Wire format (`core.encode` / `net`)
 
 Packed structs are their exact bytes (with their declared byte order).
