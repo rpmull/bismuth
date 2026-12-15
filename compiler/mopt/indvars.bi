@@ -304,7 +304,9 @@ fn memsetLoop(view loops.LoopCtx lc, ref ir.Func f, int l, view Aff s, int t, in
     if !affOf(f, lc.lf, s, f.vArgs[addr][1], 0, ref axb, ref axs) || axs != 1 { return false; }
     // how many iterations run the store: all t+1 when it comes before the
     // exit test, t when it comes after it on the way to the back edge
-    let lat = lc.lf.latches(f, l)[0];
+    let lats = lc.lf.latches(f, l);
+    if lats.len() != 1 { return false; }
+    let lat = lats[0];
     let sb = f.vBlock[st];
     var n = 0;
     if lc.dom.dominates(sb, ex) {

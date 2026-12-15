@@ -73,7 +73,10 @@ fn unreachable() : never { panic("C code reached __builtin_unreachable") }
 
 fn frameAddress() : *u8 unsafe { mem.null<u8>() }
 
-// alloca: memory that lives until the process ends (C frees it on return).
+// alloca as a function: memory that lives until the process ends. bic
+// c2bi writes core.stackAlloc for a call of alloca (the caller's own stack
+// frame, released on return, which no function can hand out); this is
+// what is left for C that takes alloca's address.
 fn alloca(u64 n) : *u8 unsafe { malloc(n) }
 
 // cstr copies a C string into a str.

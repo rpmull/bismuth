@@ -1217,6 +1217,8 @@ fn value(ref FB fb, view ir.Func f, int v) {
         genVec(ref fb, f, v);
     } else if op == ir.OP_CPUID {
         genCpuid(ref fb, f, v);
+    } else if op == ir.OP_STACKALLOC {
+        genStackAlloc(ref fb, f, v);
     } else if op == ir.OP_ICMP || op == ir.OP_FCMP {
         let d = def(ref fb, f, v);
         let c = emitCmp(ref fb, f, v);
@@ -2935,6 +2937,19 @@ fn genCpuid(ref FB fb, view ir.Func f, int v) {
     emit(ref fb, ins);
     let regs = [mir.R_RAX, x86.RBX, mir.R_RCX, mir.R_RDX];
     copy(ref fb, d, regs[k]);
+}
+
+// genStackAlloc takes the bytes v asks for off the stack (the size in
+// rax, the address back in rax).
+fn genStackAlloc(ref FB fb, view ir.Func f, int v) {
+    let d = def(ref fb, f, v);
+    valueInto(ref fb, f, mir.R_RAX, f.vArgs[v][0]);
+    var ins = mir.mk0(mir.M_STACKALLOC, 8);
+    ref ins.uses.push(mir.R_RAX);
+    ref ins.defs.push(mir.R_RAX);
+    emit(ref fb, ins);
+    copy(ref fb, d, mir.R_RAX);
+    fb.mf.dynStack = true;
 }
 
 fn cmovIns(int cc, int sz, view mir.Opnd a, view mir.Opnd b) : mir.Inst {

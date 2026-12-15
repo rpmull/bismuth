@@ -24,6 +24,9 @@ struct Profile {
     bool size;
     bool g;
     bool unchecked;
+    // og: -Og, level 1 for stepping in a debugger: no inlining, frame
+    // pointers kept
+    bool og = false;
     // consume lets writeExe free the module's function bodies as it emits
     // them (the driver builds a module once; tests build one twice)
     bool consume = false;
@@ -32,16 +35,17 @@ struct Profile {
 }
 
 fn profileNamed(view str n) : Profile {
-    if n == "debug" { return Profile { name: "debug", level: 1, size: false, g: true, unchecked: false }; }
+    if n == "debug" { return Profile { name: "debug", level: 1, size: false, g: true, unchecked: false, og: true }; }
     if n == "release" { return Profile { name: "release", level: 2, size: false, g: false, unchecked: false }; }
     Profile { name: "default", level: 2, size: false, g: false, unchecked: false }
 }
 
-fn framePointers(view Profile p) : bool { p.g || p.level <= 1 }
+fn framePointers(view Profile p) : bool { p.g || p.level <= 0 || p.og }
 
 fn profileStr(view Profile p) : str {
     var s = "-O{p.level}";
     if p.size { s = "-Os"; }
+    if p.og { s = "-Og"; }
     if p.g { s = "{s} -g"; }
     if p.unchecked { s = "{s} --unchecked"; }
     s
@@ -54,6 +58,7 @@ struct Flags {
     bool oSet;
     int oLevel;
     bool oSize;
+    bool oOg;
     bool debug;
     bool release;
     bool g;
@@ -77,7 +82,7 @@ struct Flags {
 
 fn newFlags() : Flags {
     Flags {
-        out: "", oSet: false, oLevel: 0, oSize: false, debug: false, release: false, g: false, target: "", arch: "",
+        out: "", oSet: false, oLevel: 0, oSize: false, oOg: false, debug: false, release: false, g: false, target: "", arch: "",
         unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", allocator: "", af: app.noAppFlags(), linkStatic: List<str>(), linkJs: List<str>(),
         library: false, includes: List<str>(),
         args: List<str>(),
@@ -172,8 +177,12 @@ fn parseFlagsIn(view List<str> argv, bool anywhere, ref str err) : Flags {
             else if name == "O" {
                 fl.oSet = true;
                 fl.oSize = false;
+                fl.oOg = false;
                 if val == "0" || val == "1" || val == "2" || val == "3" { fl.oLevel = int(val.byteAt(0)) - 48; }
-                else if val == "g" { fl.oLevel = 1; }
+                else if val == "g" {
+                    fl.oLevel = 1;
+                    fl.oOg = true;
+                }
                 else if val == "s" || val == "z" {
                     fl.oLevel = 2;
                     fl.oSize = true;
@@ -231,6 +240,7 @@ fn pickProfile(view Flags fl, ref str err) : Profile {
     if fl.oSet {
         p.level = fl.oLevel;
         p.size = fl.oSize;
+        p.og = fl.oOg;
     }
     p.g = p.g || fl.g;
     p.unchecked = fl.unchecked;

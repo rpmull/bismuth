@@ -248,11 +248,15 @@ const M_XGETBV = 32;
 // bit, ZF = (b == 0); bswap: a's bytes reversed
 const M_BITSCAN = 33;
 const M_BSWAP = 34;
+// rax = rax bytes (rounded up to 16) taken off the stack: the stack
+// pointer moves down, so the function addresses its slots from the frame
+// pointer (MFunc.dynStack)
+const M_STACKALLOC = 35;
 
 fn mopName(int op) : str {
     let names = ["copy", "mov", "zero", "movzx", "movsx", "lea", "alu", "test", "imul2", "imul3",
         "shift", "unary", "cqo", "setcc", "cmov", "sse", "ssedef", "cmps", "cvtsi2s", "cvtts2si", "call",
-        "xadd", "xchg", "cmpxchg", "mfence", "rep movsb", "rep stosb", "ud2", "ssei", "sseidef", "vex", "cpuid", "xgetbv", "bitscan", "bswap"];
+        "xadd", "xchg", "cmpxchg", "mfence", "rep movsb", "rep stosb", "ud2", "ssei", "sseidef", "vex", "cpuid", "xgetbv", "bitscan", "bswap", "stackalloc"];
     names[op]
 }
 
@@ -536,6 +540,10 @@ struct MFunc {
     List<int> slotOff;
     int outArg;
     bool hasCall;
+    // dynStack: the function moves its stack pointer after the prologue
+    // (M_STACKALLOC): it keeps a frame pointer, addresses its slots from
+    // it and restores the stack pointer from it
+    bool dynStack = false;
     int raRounds;
     bool winCallee;
     bool arm64;

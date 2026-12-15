@@ -86,10 +86,10 @@ fn parseProfile(view List<str> args, ref str err) : drvlib.Profile {
 
 fn TestProfiles(ref t.T tt) {
     let args = ["", "--release", "--debug", "-O0", "-Og", "-O 1", "-O=3 -g", "-Os", "--release --unchecked", "--release -O3", "--debug -O2", "-O3 -O0"];
-    let want = ["-O2", "-O2", "-O1 -g", "-O0", "-O1", "-O1", "-O3 -g", "-Os", "-O2 --unchecked", "-O3", "-O2 -g", "-O0"];
+    let want = ["-O2", "-O2", "-Og -g", "-O0", "-Og", "-O1", "-O3 -g", "-Os", "-O2 --unchecked", "-O3", "-O2 -g", "-O0"];
     // --debug -O2: the level overrides the profile's; -O3 -O0: the last -O
     // wins, as in gcc
-    let fp = [false, false, true, true, true, true, true, false, false, false, true, true];
+    let fp = [false, false, true, true, true, false, true, false, false, false, true, true];
     var i = 0;
     while i < 12 {
         var a = ss(args[i]);

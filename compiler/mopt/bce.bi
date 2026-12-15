@@ -745,7 +745,7 @@ struct VRange {
 }
 
 fn versionLoops(view opt.Ctx c, ref ir.Func f) : bool {
-    if !c.versionLoops || c.size || c.level < 2 { return false; }
+    if !c.versionLoops || c.size { return false; }
     var maxLoop = VER_MAX_LOOP;
     var budget = VER_BUDGET;
     if c.level >= 3 {

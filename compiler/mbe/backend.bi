@@ -368,7 +368,7 @@ fn selectChunk(ref Chunk ch, view ir.Module m, view Options opts, bool fp, view 
             ch.fb.mf.trackSpills = tracker.on;
         }
         ch.fb.mf.shareSpills = share;
-        let ffp = fp || ch.fb.mf.maxAlign() > 16;
+        let ffp = fp || ch.fb.mf.maxAlign() > 16 || ch.fb.mf.dynStack;
         var colors = List<int>();
         let used = regalloc.allocate(ref ch.fb.mf, ffp, ref colors);
         if tracker.on { tracker.colors = colors; }

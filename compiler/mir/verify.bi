@@ -101,6 +101,13 @@ fn checkTypes(view ir.Func f, int v) : str {
         let e = checkVec(f, v);
         if e != "" || vop || ir.isIntVec(t) || op == ir.OP_VOP || op == ir.OP_BITCAST { return e; }
     }
+    if op == ir.OP_STACKALLOC {
+        let e = nArgs(f, v, 1);
+        if e != "" { return e; }
+        if t != ir.PTR { return "StackAlloc of {ir.typeName(t)}, want ptr"; }
+        if f.vType[f.vArgs[v][0]] != ir.I64 { return "StackAlloc of {ir.typeName(f.vType[f.vArgs[v][0]])} bytes, want i64"; }
+        return "";
+    }
     if op == ir.OP_CPUID {
         let e = nArgs(f, v, 2);
         if e != "" { return e; }

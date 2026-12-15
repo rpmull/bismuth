@@ -148,7 +148,9 @@ fn phiStep(view ir.Func f, int h, int lat, int p, ref int s) : bool {
 // constant on the back edge, or such a phi plus a constant.
 fn ivStep(view ir.Func f, view analysis.LoopForest lf, int l, int v, ref int s) : bool {
     let h = lf.header[l];
-    let lat = lf.latches(f, l)[0];
+    let lats = lf.latches(f, l);
+    if lats.len() != 1 { return false; }
+    let lat = lats[0];
     if phiStep(f, h, lat, v, ref s) { return true; }
     // the incremented value itself (a latch test of i+1 < n)
     if (f.vOp[v] == ir.OP_ADD || f.vOp[v] == ir.OP_SUB) && f.vOp[f.vArgs[v][1]] == ir.OP_CONST {

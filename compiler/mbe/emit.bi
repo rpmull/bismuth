@@ -87,6 +87,9 @@ fn layoutFrame(ref Emitter e, ref mir.MFunc mf, view List<bool> used) {
     e.frame = frame;
     let a = mf.maxAlign();
     if a > 16 { e.realign = a; }
+    // slots are found from the frame pointer in a function that moves its
+    // stack pointer, and realigning puts them at an unknown distance
+    if e.realign > 0 && mf.dynStack { panic("backend: {mf.name} takes stack memory at run time (alloca) and has values aligned to {a} bytes, which is not supported together"); }
 }
 
 fn preg(view mir.MFunc mf, int r) : int {
@@ -109,7 +112,12 @@ fn mem(view Emitter e, view mir.MFunc mf, view mir.Opnd o) : x86.Mem {
         m.disp = x86.toI32(disp);
         return m;
     }
-    if o.frame == mir.F_SLOT {
+    if o.frame == mir.F_SLOT && mf.dynStack {
+        // the stack pointer has moved: from the frame pointer, which is
+        // the saved registers and the frame above the slots
+        m.base = x86.RBP;
+        disp += mf.slotOff[o.slot] - e.frame - 8 * e.saved.len();
+    } else if o.frame == mir.F_SLOT {
         m.base = x86.RSP;
         disp += mf.slotOff[o.slot];
     } else if o.frame == mir.F_OUTARG {
@@ -203,6 +211,13 @@ fn emitInst(ref Emitter e, ref asm.Asm a, ref mir.MFunc mf, int h, int i) {
         ref a.bitScan(ins.sub == 1, sz, preg(mf, ins.a.reg), op(e, mf, ins.b));
     } else if o == mir.M_BSWAP {
         ref a.bswap(sz, preg(mf, ins.a.reg));
+    } else if o == mir.M_STACKALLOC {
+        // round up to 16 bytes, move the stack pointer and answer the
+        // address above the outgoing arguments, which stay at its foot
+        ref a.alu(insts.ADD, 8, x86.R(x86.RAX), x86.Imm(15));
+        ref a.alu(insts.AND, 8, x86.R(x86.RAX), x86.Imm(-16));
+        ref a.alu(insts.SUB, 8, x86.R(x86.RSP), x86.R(x86.RAX));
+        ref a.lea(8, x86.RAX, x86.baseDisp(x86.RSP, (mf.outArg + 15) & -16));
     } else if o == mir.M_CPUID {
         ref a.cpuid();
     } else if o == mir.M_XGETBV {
@@ -444,7 +459,7 @@ fn epilogue(ref Emitter e, ref asm.Asm a, view mir.MFunc mf) {
         ref a.movups(x86.R(e.xmmReg[i]), x86.M(mem(e, mf, mir.slotOp(e.xmmSlot[i], 0))));
         i += 1;
     }
-    if e.realign > 0 {
+    if e.realign > 0 || mf.dynStack {
         ref a.lea(8, x86.RSP, x86.baseDisp(x86.RBP, -8 * e.saved.len()));
     } else if e.frame > 0 {
         ref a.alu(insts.ADD, 8, x86.R(x86.RSP), x86.Imm(e.frame));

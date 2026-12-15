@@ -208,6 +208,23 @@ and `core.bswap`, behind the integers' `leadingZeros`, `trailingZeros`
 and `swapBytes`: `bsr` or `bsf` with a `cmov` for 0, and `bswap`, on
 x86-64 (whose baseline has no `lzcnt` or `tzcnt`), `clz`, `rbit` and
 `clz`, and `rev` on arm64.
+`StackAlloc` is its argument's bytes of the function's own stack frame,
+16-byte aligned, that last until the function returns: C's `alloca`
+(`core.stackAlloc(n)`, which `bic c2bi` writes for it). On x86-64 Linux
+the backend moves the stack pointer down for it; such a function keeps a
+frame pointer, addresses its slots from it and restores the stack pointer
+from it on return, while the arguments its calls pass on the stack stay
+at the foot of the stack, below the memory handed out. The function is
+never inlined and its self-calls stay calls, so the memory is released
+where the source says. It cannot hold a value aligned to more than 16
+bytes (the frame would be realigned to an unknown distance from the frame
+pointer): the backend stops with an error. On the other targets
+(arm64, Windows, macOS, WebAssembly, UEFI) the lowering calls the heap
+allocator instead and the memory is never freed, as `alloca` was
+everywhere before; the interpreter does the same. QuickJS allocates each
+call frame of its interpreter with `alloca`: with a heap allocation that
+leaked on every JavaScript call, `fib(30)` took 265 ms at `-O1`, and
+97 ms with the stack (and small functions inlined).
 `CPUID [reg]` is a register of x86-64's `cpuid` (or `xgetbv`'s,
 reg 4): `core.cpuid` and `core.xgetbv`, which tell whether the CPU has
 AVX2 (the interpreter answers as one that does, with SSSE3). `Load`/`Store` move vectors
@@ -230,13 +247,36 @@ on pairs of them for 64-bit lanes);
 
 ## Optimizer (`compiler/mopt`)
 
-`-O1` (and `-Og`) runs per-function cleanups (simplifycfg, state threading, SROA, mem2reg, instcombine,
-SCCP, GVN, DSE, DCE). `-O2` (default) adds global optimization, bottom-up
-cost-model inlining, devirtualization of closure calls, closure
-specialization, loop simplification, LICM, rotation, full unrolling of
-short loops, dead-loop deletion, strength reduction, bounds-check
-elimination, if-conversion, switch formation and tail-recursion
-elimination, iterated to a fixed point. `-O3` raises inlining and unrolling
+`-O1` runs per-function cleanups (simplifycfg, state threading, SROA, mem2reg, instcombine,
+SCCP, GVN, DSE, DCE), then one round of the inliner with a small budget
+(15 units for a call, 20 in a loop, 40 for an `@inline` function or one
+with a single call site, against 25, 45, 80 and 300 at `-O2`): what gcc
+and clang inline at `-O1`, and what C written with `static inline`
+helpers and Bismuth written with small methods both count on. It then
+runs the final stage of `-O2` on each function, with one round of the
+loop pipeline instead of two: loop simplification, LICM, rotation,
+unrolling, strength reduction, bounds-check elimination and loop
+versioning, if-conversion, tail-recursion elimination, recursive
+self-inlining and loop vectorization. What it leaves to `-O2` is everything that works on the
+whole program (argument and return-value propagation, devirtualization,
+closure specialization, the larger inlining budgets and the second
+inlining round) and SLP vectorization, which counts on calls having been
+inlined: a vector load of a struct argument that the caller of an
+out-of-line function has just written field by field is not forwarded
+from the store buffer, and the ray tracer ran three times slower at
+`-O1` with it. `-O1` costs compile time for that: the compiler itself
+builds in 8.4 s at `-Og`, 22.8 s at `-O1` and 34 s at `-O2` (4 cores),
+and the bic built at `-O1` compiles within 6% of the one built at `-O2`
+(it took 1.8 times as long before `-O1` inlined). `-Og`
+(`--debug`) runs only the cleanups, twice, and inlines nothing, so that
+every function and every call is still there to step through. `-O2`
+(default) adds global optimization, bottom-up cost-model inlining with
+the full budgets, devirtualization of closure calls, closure
+specialization, SLP vectorization and a second round of the loop
+pipeline (loop simplification, LICM, rotation, full unrolling of short
+loops, dead-loop deletion, strength reduction, bounds-check elimination,
+if-conversion, switch formation), which it also runs on every function
+before inlining it. `-O3` raises inlining and unrolling
 budgets. `-Os` (`opt.Ctx.Size`) runs the `-O2` pipeline with small inlining
 and unrolling budgets, no recursive self-inlining, no closure
 specialization and no vectorization. Every pass is checked by the IR verifier and a differential fuzzer
@@ -286,8 +326,8 @@ Passes that matter most for library-heavy code:
   loop-invariant, are proved in the preheader instead by testing the
   first and the last index: the loop is versioned into a copy without
   them, entered when the test passes, and the original, which panics at
-  the same iteration as before (matmul: 339 → 264 ms; at `-O2` and
-  `-O3`, in the last per-function stage, not at `-Os`).
+  the same iteration as before (matmul: 339 → 264 ms; at `-O1` and
+  up, in the last per-function stage, not at `-Os`).
 - **Private arguments.** The frontend marks the result slot and the owned
   copies of aggregate arguments `NoAlias`: nothing else the function
   receives points into them, so a function that doesn't let their
@@ -360,6 +400,32 @@ Passes that matter most for library-heavy code:
   `fib(30)` went from 650 ms to 340 ms at `-O1` and from 1010 ms to 310 ms
   at `-O2`, and its `-O2` build from 50 s to 13 s, because the passes that
   are superlinear in a function's size no longer see one 1,243-way merge.
+- **Inlining inside a large call cycle** (`inline.inlineInto`). The
+  functions of a call-graph cycle inline one another only when the cycle
+  is small (at most four functions), so that no recursion is unrolled
+  without bound. An interpreter is one cycle with nearly everything it
+  calls (a property read can run a getter, which calls the interpreter),
+  and none of its small helpers were inlined: QuickJS's `JS_FreeValue`,
+  `js_poll_interrupts` and `JS_GetGlobalVar` stayed calls in its
+  interpreter loop. In a larger cycle a function now inlines, within the
+  usual budget, the calls it makes itself, but not the calls of a body it
+  inlined, so no path around the cycle is followed twice.
+- **The next state stays a branch** (`cfg.picksState`). If-conversion
+  leaves a diamond alone when its phi chooses between two constants and
+  is what a switch branches on (`st = c ? 3 : 7` in a `match st` loop).
+  As a branch the choice is predicted, and corrected, before the
+  dispatch's indirect jump; as a select it is only found wrong once that
+  jump resolves (the generated state machine: 116 ms with selects, 107 ms
+  with branches).
+- **Dispatch loops keep their back edges** (`loops.MAX_LATCHES`). Loop
+  simplification gives a loop one latch, which the passes for counted
+  loops need. A loop with more than eight back edges keeps them: it is a
+  dispatch loop (`loop { match st { ... } }`, an interpreter), where a
+  shared latch needs a phi for every variable of the loop in front of the
+  header's own, and the allocator then moves every variable twice per
+  iteration. A generated state machine of 600 states over 200 variables
+  ran 7 times slower at `-O2` than at `-O1` for it (775 against 108 ms;
+  now 116 ms, gcc `-O2` 170 ms).
 - **Virtual calls** with at most six structs behind the receiver compare
   the vtable pointer with theirs and call each method directly (see
   [Inheritance](#inheritance-and-virtual-methods-cvirtbi-lvirtbi)):
@@ -749,14 +815,15 @@ ReleaseSafe. `bic run` and `bic build` share it. The named profiles are:
 | flags | optimizer | frame pointers | checks | use |
 |---|---|---|---|---|
 | (none), `--release` | `-O2` | no | yes | everyday builds and shipping |
-| `--debug` | `-Og` (= `-O1`) | yes | yes | stepping in a debugger: no inlining |
+| `--debug` | `-Og` (cleanups only) | yes | yes | stepping in a debugger: no inlining |
 | `--unchecked` (with any profile) | as the profile | as the profile | **no** | best-case speed, measured first |
 
 gcc's spellings adjust a profile: `-O0`..`-O3`, `-Os`, `-Og` (also `-O 2`
 and `-O=2`; the last level given wins) and `-g`. `-g` adds debug
 information (see [Debug information](#debug-information)) and keeps frame
-pointers. `-O0` and `-O1` keep frame pointers too, because they cost
-nothing measurable there. `bic version` prints what each profile means.
+pointers. `-O0` and `-Og` keep frame pointers too; `-O1` does not: it
+optimizes for run time as `-O2` does, and a frame pointer costs a
+register and two instructions a call. `bic version` prints what each profile means.
 
 Why:
 
@@ -834,7 +901,7 @@ explains `--unchecked` coming out slower than checked.
 
 The optimizer differs by level. In the backend only these vary:
 
-- **frame pointers** at `-O0`, `-O1`/`-Og` and with `-g`. Keeping them at
+- **frame pointers** at `-O0`, `-Og` and with `-g`. Keeping them at
   `-O2` costs about 1% (7% on call-bound fib), so they stay off there.
 - **function alignment**: 16 bytes, or none at `-Os`.
 

@@ -71,7 +71,7 @@ flags (before or after the file; for run, what follows the file is the program's
   --debug      debug profile: -Og -g (no inlining, frame pointers, all checks)
   --release    release profile, the same as the default: -O2 with all checks
   -O0 .. -O3   optimization level (also -O 2); -O0 compiles fastest
-  -Os          optimize for size; -Og: for debugging (the same as -O1)
+  -Os          optimize for size; -Og: for debugging (cleanups only, no inlining)
   -g           debug information (DWARF; a .pdb beside Windows executables)
                and frame pointers
   --target os  linux, windows, macos, web, uefi or osmx (default: this machine's);
@@ -519,6 +519,7 @@ fn main() {
     // free it before the optimizer and backend, which use the most memory
     if true { let done = mem.take(c); }
     var oc = opt.newCtx(mem.take(m), prof.level, prof.size);
+    oc.og = prof.og;
     // SIMD vectors are lowered for x86-64 (SSE2, AVX2), arm64 (NEON) and
     // wasm32 (simd128: functions it cannot lower run as scalars)
     oc.vectorize = true;

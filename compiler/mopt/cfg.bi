@@ -373,11 +373,42 @@ fn shortCircuitOfFloats(view ir.Func f, int b, int m, int ti, int fi) : bool {
     f.vOp[cond] == ir.OP_FCMP || f.vOp[f.vArgs[c][ti]] == ir.OP_FCMP || f.vOp[f.vArgs[c][fi]] == ir.OP_FCMP
 }
 
+// switchControls returns the phis that switches of f branch on.
+fn switchControls(view ir.Func f) : List<int> {
+    var out = List<int>();
+    for b in f.blocks {
+        if f.bKind[b] != ir.BLOCK_SWITCH { continue; }
+        let x = f.bControls[b][0];
+        if f.vOp[x] == ir.OP_PHI { ref out.push(x); }
+    }
+    out
+}
+
+// picksState reports whether a phi of m chooses between two constants
+// (its inputs on edges ti and fi) and is what a switch branches on, itself
+// or as an input of the phi the switch branches on: the next state of a
+// state machine (`st = c ? 3 : 7` in a `match st` loop). As a branch, the
+// choice is predicted and resolved before the dispatch's indirect jump; as
+// a select it is only found wrong once that jump is.
+fn picksState(view ir.Func f, int m, int ti, int fi, view List<int> ctl) : bool {
+    if ctl.len() == 0 { return false; }
+    for v in phisOf(f, m) {
+        let a = f.vArgs[v][ti];
+        let b = f.vArgs[v][fi];
+        if a == b || f.vOp[a] != ir.OP_CONST || f.vOp[b] != ir.OP_CONST { continue; }
+        for x in ctl {
+            if x == v || f.vArgs[x].contains(v) { return true; }
+        }
+    }
+    false
+}
+
 // ifConvert turns small diamonds and triangles that only compute phi
 // inputs into selects.
 fn ifConvert(view opt.Ctx c, ref ir.Func f) : bool {
     var changed = false;
     let bs = f.blocks;
+    let ctl = switchControls(f);
     for b in bs {
         if f.bKind[b] != ir.BLOCK_IF || f.bLikely[b] != 0 { continue; }
         let cond = f.bControls[b][0];
@@ -407,7 +438,7 @@ fn ifConvert(view opt.Ctx c, ref ir.Func f) : bool {
         // incoming edges into m for the true and false paths
         let ti = if armT >= 0 { f.predIndex(m, armT) } else { f.edgePredIndex(b, 0) };
         let fi = if armF >= 0 { f.predIndex(m, armF) } else { f.edgePredIndex(b, 1) };
-        if shortCircuitOfFloats(f, b, m, ti, fi) { continue; }
+        if shortCircuitOfFloats(f, b, m, ti, fi) || picksState(f, m, ti, fi, ctl) { continue; }
         // hoist
         var arms = List<int>();
         ref arms.push(armT);

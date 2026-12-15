@@ -18,6 +18,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCParse");
     ref s.add("TestCEndToEndBasics");
     ref s.add("TestCEndToEndLowLevel");
+    ref s.add("TestCAllocaAndInlineHints");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -25,6 +26,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCParse" { TestCParse(ref tt); return true; }
     if name == "TestCEndToEndBasics" { TestCEndToEndBasics(ref tt); return true; }
     if name == "TestCEndToEndLowLevel" { TestCEndToEndLowLevel(ref tt); return true; }
+    if name == "TestCAllocaAndInlineHints" { TestCAllocaAndInlineHints(ref tt); return true; }
     false
 }
 
@@ -207,4 +209,43 @@ inf -0 1.235e+04 0.333333 2
 363 32
 4 -32768 -4
 ", 3);
+}
+
+const C_ALLOCA = "typedef unsigned long size_t;
+int printf(const char *fmt, ...);
+void *alloca(size_t n);
+static inline int twice(int x) \{ return x * 2; \}
+static __attribute__((noinline)) int slow(int x) \{ return x + 1; \}
+static long sum(int n, int salt) \{
+    long *a = alloca(n * sizeof(long));
+    int *b = __builtin_alloca(16);
+    long s = 0;
+    b[0] = salt;
+    for (int i = 0; i < n; i++) a[i] = twice(i) + b[0];
+    for (int i = 0; i < n; i++) s += a[i];
+    return s + slow(n);
+\}
+int main(void) \{
+    long t = 0;
+    for (int k = 0; k < 300000; k++) t += sum(200, k & 3);
+    printf(\"%ld\\n\", t);
+    return 0;
+\}
+";
+
+// alloca is the calling function's stack frame (core.stackAlloc), released
+// on return: 300000 calls of 1.6 KB would otherwise hold 480 MB. C's inline
+// and noinline come through as Bismuth's hints.
+fn TestCAllocaAndInlineHints(ref t.T tt) {
+    let List<(str, str)> sources = [("main.c", C_ALLOCA)];
+    let r = transpile.translate(sources, transpile.Options {});
+    for e in r.errors { ref tt.errorf("translate: {e}"); }
+    if r.errors.len() > 0 { return; }
+    if r.code.contains("crt.alloca") || r.code.split("core.stackAlloc(").len() != 3 {
+        ref tt.errorf("alloca should be core.stackAlloc at both calls:\n{r.code}");
+    }
+    if !r.code.contains("@inline\nfn twice(") { ref tt.errorf("inline not kept as @inline:\n{r.code}"); }
+    if !r.code.contains("@noinline\nfn slow(") { ref tt.errorf("noinline not kept as @noinline:\n{r.code}"); }
+    // 300000 * (sum of 2i for i < 200 + 201) + 200 * (sum of k & 3)
+    runC(ref tt, C_ALLOCA, "12090300000\n", 0);
 }

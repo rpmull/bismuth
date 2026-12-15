@@ -24,6 +24,8 @@ struct VarAttr {
     bool isStatic = false;
     bool isExtern = false;
     bool isInline = false;
+    // __attribute__((noinline))
+    bool noInline = false;
     int align = 0;
 }
 
@@ -232,6 +234,8 @@ impl Parser {
         while i < end {
             let s = self.toks[i].text;
             if s == "packed" || s == "__packed__" { packed = true; }
+            if s == "noinline" || s == "__noinline__" { attr.noInline = true; }
+            if s == "always_inline" || s == "__always_inline__" { attr.isInline = true; }
             if (s == "aligned" || s == "__aligned__") && i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
                 attr.align = int(self.toks[i + 2].ival);
             }
@@ -694,16 +698,20 @@ impl Parser {
             var a = VarAttr {};
             var pk = false;
             if self.isWord("__attribute__") { ref self.skipAttribute(ref a, ref pk); } else { ref self.next(); ref self.skipParens(); }
+            if a.noInline { attr.noInline = true; }
+            if a.isInline { attr.isInline = true; }
         }
         var fo = self.findGlobal(name);
         if fo < 0 {
-            fo = ref self.prog.addObj(ast.Obj { name: name, ty: ty, isFunction: true, isStatic: attr.isStatic, isInline: attr.isInline, file: self.tok().file });
+            fo = ref self.prog.addObj(ast.Obj { name: name, ty: ty, isFunction: true, isStatic: attr.isStatic, isInline: attr.isInline, noInline: attr.noInline, file: self.tok().file });
             ref self.pushVar(name, VarScope { obj: fo });
             ref self.prog.globals.push(fo);
         } else {
             // a later declaration may carry the prototype
             if self.prog.types[self.prog.objs[fo].ty].oldStyle && !self.prog.types[ty].oldStyle { self.prog.objs[fo].ty = ty; }
             if attr.isStatic { self.prog.objs[fo].isStatic = true; }
+            if attr.isInline { self.prog.objs[fo].isInline = true; }
+            if attr.noInline { self.prog.objs[fo].noInline = true; }
         }
         if ref self.consume(";") { return; }
         if self.is(",") {

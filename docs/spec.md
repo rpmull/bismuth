@@ -294,7 +294,7 @@ fn main() {
 }
 ```
 
-Nothing is inlined at `-O0`, `-O1` or `-Og` (`--debug`), and a function whose result is returned through memory (a struct too big for registers) stays a call at every level.
+Nothing is inlined at `-O0` or `-Og` (`--debug`), `-O1` inlines only small functions, and a function whose result is returned through memory (a struct too big for registers) stays a call at every level.
 
 ### Default and named arguments
 
