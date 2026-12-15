@@ -253,6 +253,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestSlotsPadding");
     ref s.add("TestSlotsCopies");
     ref s.add("TestSpillSlotsShare");
+    ref s.add("TestSpillSlotsJoinCopies");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -262,6 +263,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestSlotsPadding" { TestSlotsPadding(ref tt); return true; }
     if name == "TestSlotsCopies" { TestSlotsCopies(ref tt); return true; }
     if name == "TestSpillSlotsShare" { TestSpillSlotsShare(ref tt); return true; }
+    if name == "TestSpillSlotsJoinCopies" { TestSpillSlotsJoinCopies(ref tt); return true; }
     false
 }
 
@@ -388,11 +390,12 @@ fn TestSpillSlotsShare(ref t.T tt) {
     ref mf.blocks.push(h);
     let r0 = mir.regOp(0);
     let r1 = mir.regOp(16);
-    // s0 is written and read back before s1 is written; s2 is written
-    // while s1 holds a value
+    let r2 = mir.regOp(1);
+    // s0 is written and read back before s1 is written (from another
+    // register: no copy); s2 is written while s1 holds a value
     ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, mir.slotOp(s0, 0), r0));
     ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, r0, mir.slotOp(s0, 0)));
-    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, mir.slotOp(s1, 0), r0));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, mir.slotOp(s1, 0), r2));
     ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 16, mir.slotOp(s2, 0), r1));
     ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, r0, mir.slotOp(s1, 0)));
     ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 16, r1, mir.slotOp(s2, 0)));
@@ -408,6 +411,41 @@ fn TestSpillSlotsShare(ref t.T tt) {
     var used = 0;
     for z in mf.slotSize { used += z; }
     if used != 24 { ref tt.errorf("spill slots: want 24 bytes in all, got {used}"); }
+}
+
+// TestSpillSlotsJoinCopies: a slot loaded into a register and stored
+// from it into another slot (a copy between spilled registers) shares that
+// slot when the two are never live together, the store into itself goes,
+// and so does the load once nothing reads it.
+fn TestSpillSlotsJoinCopies(ref t.T tt) {
+    var mf = mir.newMfunc("spills", false);
+    let s0 = ref mf.newSlot(8, 8);
+    let s1 = ref mf.newSlot(8, 8);
+    let s2 = ref mf.newSlot(8, 8);
+    ref mf.spillSlots.push(s0);
+    ref mf.spillSlots.push(s1);
+    ref mf.spillSlots.push(s2);
+    let h = ref mf.newBlockH(0, "b0");
+    ref mf.blocks.push(h);
+    let r0 = mir.regOp(0);
+    let r1 = mir.regOp(1);
+    let r2 = mir.regOp(2);
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, mir.slotOp(s0, 0), r0));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, mir.slotOp(s2, 0), r2));
+    // the copy s0 -> s1 through r1
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, r1, mir.slotOp(s0, 0)));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, mir.slotOp(s1, 0), r1));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, r1, mir.slotOp(s2, 0)));
+    ref mf.bl[h].insts.push(mir.mk(mir.M_MOV, 8, r0, mir.slotOp(s1, 0)));
+    regalloc.shareSpillSlots(ref mf, regalloc.spillLiveness(mf));
+    let ins = mf.bl[h].insts;
+    if ins.len() != 4 {
+        ref tt.errorf("the copy's store and load: want both gone (4 instructions), got {ins.len()}");
+        return;
+    }
+    let j = ins[0].a.slot;
+    if ins[3].b.slot != j { ref tt.errorf("s0 is copied into s1: want one slot, got {j} and {ins[3].b.slot}"); }
+    if ins[1].a.slot == j || ins[2].b.slot != ins[1].a.slot { ref tt.errorf("s2 is live across the copy: want its own slot, got {ins[1].a.slot} and {ins[2].b.slot} beside {j}"); }
 }
 
 // spillFunc is a function of one block with n 8-byte spill slots.

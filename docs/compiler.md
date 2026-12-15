@@ -429,7 +429,15 @@ StackSlotColoring does): spill slots of registers never live together
 get one, at the same optimization levels and not under `-g`, whose
 variable locations name spill slots. Together this took `quic.newCore`'s
 frame from 53.7 KB to 12.7 KB and `ssh.onKexEcdh`'s from 44.2 KB to
-8.6 KB. Before the spill slots are shared, and under the same conditions,
+8.6 KB. Slots that a copy joins (one loaded into a register and stored
+from it, unchanged, into the other: a phi's copy between spilled
+registers) are put together first when no member of one is live with a
+member of the other, and the store of a register into the slot it came
+from then goes, with its load once nothing reads the register. A
+600-state `loop { match st }` with 200 variables spilled nearly all of
+them and copied each between its loop phis' slots on every edge back:
+1.85 MB of code and 2.0 s at `-O2` against 0.12 s at `-O1`; joined, it is
+0.30 MB and 0.18 s. Before the spill slots are shared, and under the same conditions,
 the allocator takes out the reloads spilling leaves behind: a spilled
 register is stored after each definition and loaded before each use, so a
 load often follows a store or a load of the same slot whose register
