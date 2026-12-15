@@ -70,7 +70,7 @@ struct Ctx {
     bool traceIR;
     // type-based alias analysis (see Go's Ctx.TypeBasedAlias)
     bool typeBasedAlias;
-    // vectorize runs the SLP vectorizer (levels 2 and 3, not -Os)
+    // vectorize runs the loop and SLP vectorizers (levels 1 to 3, not -Os)
     bool vectorize;
     util.StrMap punning;
 
@@ -564,11 +564,7 @@ fn vectorizeStage(view Ctx c, ref ir.Func f) {
         run(c, ref f, P_SCCP);
         run(c, ref f, P_SIMPLIFYCFG);
     }
-    // SLP at -O2 and up: it counts on calls having been inlined. A
-    // vector load of a struct argument that an out-of-line callee's
-    // caller has just written field by field is not forwarded from the
-    // store buffer (the ray tracer ran three times slower at -O1 for one)
-    if (c.level >= 2 && run(c, ref f, P_SLP)) || lv {
+    if run(c, ref f, P_SLP) || lv {
         // SLP turns lane-by-lane copies through a stack temporary into
         // whole-vector ones: promote those slots and fold what that exposes
         if run(c, ref f, P_MEM2REG) { run(c, ref f, P_INSTCOMBINE); }

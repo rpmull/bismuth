@@ -362,7 +362,7 @@ fn build(ref Tree tr, ref ir.Func f, view Blk bk, view List<int> lanes, int dept
     for l in lanes {
         if f.vOp[l] != op || f.vType[l] != t { alike = false; }
     }
-    if alike && op == ir.OP_LOAD && consecutive(f, lanes, ir.size(t)) {
+    if alike && op == ir.OP_LOAD && consecutive(f, lanes, ir.size(t)) && !freshArgument(f, lanes) {
         let k = addNode(ref tr, K_LOAD, vt, op, lanes, lb);
         claim(ref tr, bk, k);
         return k;
@@ -435,6 +435,21 @@ fn baseOff(view ir.Func f, int p0, ref int off) : int {
         }
     }
     p
+}
+
+// freshArgument reports whether loads lanes read, in the entry block, an
+// aggregate argument passed by value: memory the caller has just written,
+// usually a field at a time. One wide load of it is not forwarded from the
+// store buffer and waits for those stores to retire (the ray tracer's
+// sphere test ran three times slower for one); the lanes stay scalar
+// loads, each forwarded from its own store.
+fn freshArgument(view ir.Func f, view List<int> lanes) : bool {
+    if f.vBlock[lanes[0]] != f.entry() { return false; }
+    var off = 0;
+    let base = baseOff(f, f.vArgs[lanes[0]][0], ref off);
+    if f.vOp[base] != ir.OP_PARAM { return false; }
+    let i = f.paramValues.indexOf(base) ?? -1;
+    i >= 0 && i < f.noAlias.len() && f.noAlias[i]
 }
 
 // consecutive reports whether loads lanes read one base at offsets

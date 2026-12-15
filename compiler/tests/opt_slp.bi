@@ -417,6 +417,121 @@ fn TestSLPPipeline(ref t.T t) {
     }
 }
 
+// SLP_ARGUMENT: ka adds the two f64 fields at its first parameter into
+// the two at its second, the loads in the entry block; kb does the same
+// after a branch.
+const SLP_ARGUMENT = "func @ka(ptr, ptr) void noinline \{
+b0:
+  v0:ptr = Param [0]
+  v1:ptr = Param [1]
+  v2:i64 = Const [8]
+  v3:ptr = PtrAdd v0 v2
+  v4:ptr = PtrAdd v1 v2
+  v5:f64 = Load v0
+  v6:f64 = Load v3
+  v7:f64 = Load v1
+  v8:f64 = Load v4
+  v9:f64 = FAdd v5 v7
+  v10:f64 = FAdd v6 v8
+  v11:void = Store v1 v9
+  v12:void = Store v4 v10
+  Ret
+\}
+func @kb(ptr, ptr) void noinline \{
+b0:
+  v0:ptr = Param [0]
+  v1:ptr = Param [1]
+  v2:i64 = Const [8]
+  v3:ptr = PtrAdd v0 v2
+  v4:ptr = PtrAdd v1 v2
+  Plain -> b1
+b1: <- b0
+  v5:f64 = Load v0
+  v6:f64 = Load v3
+  v7:f64 = Load v1
+  v8:f64 = Load v4
+  v9:f64 = FAdd v5 v7
+  v10:f64 = FAdd v6 v8
+  v11:void = Store v1 v9
+  v12:void = Store v4 v10
+  Ret
+\}
+func @main(i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:ptr = Alloca [16, 8]
+  v2:ptr = Alloca [16, 8]
+  v3:i64 = Const [8]
+  v4:ptr = PtrAdd v1 v3
+  v5:ptr = PtrAdd v2 v3
+  v6:f64 = SIToFP v0
+  v7:f64 = Const [2.5]
+  v8:f64 = FMul v6 v7
+  v9:void = Store v1 v6
+  v10:void = Store v4 v8
+  v11:void = Store v2 v7
+  v12:void = Store v5 v6
+  v13:void = Call @ka (ptr, ptr) void v1 v2
+  v14:void = Call @kb (ptr, ptr) void v2 v1
+  v15:i64 = Load v1
+  v16:i64 = Load v4
+  v17:i64 = Load v5
+  v18:i64 = Xor v15 v16
+  v19:i64 = Xor v18 v17
+  Ret v19
+\}
+";
+
+// loadsFrom counts the loads of type t in f whose address is value p.
+fn loadsFrom(view ir.Func f, int p, int t) : int {
+    var n = 0;
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            if f.vOp[v] == ir.OP_LOAD && f.vType[v] == t && f.vArgs[v][0] == p { n += 1; }
+        }
+    }
+    n
+}
+
+// TestSLPArgumentLoads: an aggregate argument passed by value (a
+// parameter marked noAlias) is memory the caller has just stored a field
+// at a time, so its entry-block loads stay scalar, each forwarded from its
+// own store, while the other operand's loads and the stores still pack;
+// the same loads pack when the parameter is a plain pointer, and after a
+// branch.
+fn TestSLPArgumentLoads(ref t.T t) {
+    let src = "entry @main\n{SLP_ARGUMENT}";
+    let before = parse.parseModule(src);
+    for byValue in [false, true] {
+        var m = parse.parseModule(src);
+        if byValue {
+            for name in ["ka", "kb"] { m.funcs[m.funcIndex(name)].noAlias = [true, false]; }
+        }
+        for p in ["slp", "dce"] {
+            let e = h.runPass(ref m, p);
+            if e != "" {
+                ref t.errorf("{p}: {e}");
+                return;
+            }
+        }
+        let ka = h.fnOf(m, "ka");
+        let p0 = ka.paramValues[0];
+        let wide = loadsFrom(ka, p0, ir.F64X2);
+        if byValue && (wide != 0 || loadsFrom(ka, p0, ir.F64) != 1) {
+            ref t.errorf("ka: the by-value argument's loads must stay scalar:\n{h.funcText(m, ka)}");
+        }
+        if !byValue && wide != 1 { ref t.errorf("ka: a pointer's loads not packed:\n{h.funcText(m, ka)}"); }
+        if storesOf(ka, ir.F64X2) != 1 { ref t.errorf("ka: stores not packed (by value: {byValue}):\n{h.funcText(m, ka)}"); }
+        let kb = h.fnOf(m, "kb");
+        if loadsFrom(kb, kb.paramValues[0], ir.F64X2) != 1 {
+            ref t.errorf("kb: loads after a branch not packed (by value: {byValue}):\n{h.funcText(m, kb)}");
+        }
+        for x in [0, 3, -41] {
+            if !h.sameBehaviour(ref t, before, m, "main", [x]) { return; }
+        }
+    }
+}
+
 // TestVectorIRRoundTrip: vector types and ops print and parse back, and
 // the verifier rejects what vectors may not do.
 fn TestVectorIRRoundTrip(ref t.T t) {
@@ -466,6 +581,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestSLPKernels");
     ref s.add("TestSLPPipeline");
     ref s.add("TestSLPLoopPhis");
+    ref s.add("TestSLPArgumentLoads");
     ref s.add("TestVectorIRRoundTrip");
 }
 
@@ -473,6 +589,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestSLPKernels" { TestSLPKernels(ref tt); return true; }
     if name == "TestSLPPipeline" { TestSLPPipeline(ref tt); return true; }
     if name == "TestSLPLoopPhis" { TestSLPLoopPhis(ref tt); return true; }
+    if name == "TestSLPArgumentLoads" { TestSLPArgumentLoads(ref tt); return true; }
     if name == "TestVectorIRRoundTrip" { TestVectorIRRoundTrip(ref tt); return true; }
     false
 }
