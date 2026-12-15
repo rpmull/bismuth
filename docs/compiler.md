@@ -377,6 +377,32 @@ Passes that matter most for library-heavy code:
   `fib(30)` went from 650 ms to 340 ms at `-O1` and from 1010 ms to 310 ms
   at `-O2`, and its `-O2` build from 50 s to 13 s, because the passes that
   are superlinear in a function's size no longer see one 1,243-way merge.
+- **Inlining inside a large call cycle** (`inline.inlineInto`). The
+  functions of a call-graph cycle inline one another only when the cycle
+  is small (at most four functions), so that no recursion is unrolled
+  without bound. An interpreter is one cycle with nearly everything it
+  calls (a property read can run a getter, which calls the interpreter),
+  and none of its small helpers were inlined: QuickJS's `JS_FreeValue`,
+  `js_poll_interrupts` and `JS_GetGlobalVar` stayed calls in its
+  interpreter loop. In a larger cycle a function now inlines, within the
+  usual budget, the calls it makes itself, but not the calls of a body it
+  inlined, so no path around the cycle is followed twice.
+- **The next state stays a branch** (`cfg.picksState`). If-conversion
+  leaves a diamond alone when its phi chooses between two constants and
+  is what a switch branches on (`st = c ? 3 : 7` in a `match st` loop).
+  As a branch the choice is predicted, and corrected, before the
+  dispatch's indirect jump; as a select it is only found wrong once that
+  jump resolves (the generated state machine: 116 ms with selects, 107 ms
+  with branches).
+- **Dispatch loops keep their back edges** (`loops.MAX_LATCHES`). Loop
+  simplification gives a loop one latch, which the passes for counted
+  loops need. A loop with more than eight back edges keeps them: it is a
+  dispatch loop (`loop { match st { ... } }`, an interpreter), where a
+  shared latch needs a phi for every variable of the loop in front of the
+  header's own, and the allocator then moves every variable twice per
+  iteration. A generated state machine of 600 states over 200 variables
+  ran 7 times slower at `-O2` than at `-O1` for it (775 against 108 ms;
+  now 116 ms, gcc `-O2` 170 ms).
 - **Virtual calls** with at most six structs behind the receiver compare
   the vtable pointer with theirs and call each method directly (see
   [Inheritance](#inheritance-and-virtual-methods-cvirtbi-lvirtbi)):

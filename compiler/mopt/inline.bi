@@ -649,8 +649,12 @@ fn aliasInfos(view opt.Ctx c, view List<int> fs) : List<alias.Info> {
 // level's functions one function at a time, in the call graph's order (the
 // site counts they share change as they go), and then the functions that
 // changed are cleaned up on every core: nothing in the level reads them as
-// a callee. A component of several functions, whose members inline one
-// another, cleans each member up as soon as calls were inlined into it.
+// a callee. A small component of several functions, whose members inline
+// one another, cleans each member up as soon as calls were inlined into
+// it. In a large one (over MAX_INLINE_CYCLE functions: an interpreter and
+// all it can call back into) a member inlines only the calls it makes
+// itself, and may take a member that was changed before it as it stands,
+// before its cleanup.
 fn inlineModule(ref opt.Ctx c) : bool {
     ref c.refresh();
     if !c.hasAttrs { computeAttrs(ref c); }
@@ -678,6 +682,9 @@ fn inlineModule(ref opt.Ctx c) : bool {
                         forgetSize(ref g, fi);
                     } else {
                         ref idx.push(fi);
+                        // a member of a large cycle may be a callee of the
+                        // next: its size is no longer what was remembered
+                        if sccs[k].len() > 1 { forgetSize(ref g, fi); }
                     }
                 }
                 opt.putFunc(ref c, fi, ref f);
@@ -803,7 +810,16 @@ fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool
             let cname = c.m.funcs[ci].name;
             let k = g.sccOf.get(cname);
             if k == g.sccOf.get(f.name) {
-                if c.sccSize.get(k) > MAX_INLINE_CYCLE || cs > b.normal || depthOf(depth, cv) >= 3 || selfRecursive(c.m.funcs[ci]) { continue; }
+                if c.sccSize.get(k) > MAX_INLINE_CYCLE {
+                    // a large cycle (an interpreter and everything it can
+                    // call back into): the calls the function itself
+                    // makes, within the usual budget, but not the calls of
+                    // an inlined body, so no path around the cycle is
+                    // unrolled
+                    if depthOf(depth, cv) >= 1 || selfRecursive(c.m.funcs[ci]) { continue; }
+                } else if cs > b.normal || depthOf(depth, cv) >= 3 || selfRecursive(c.m.funcs[ci]) {
+                    continue;
+                }
             }
             var limit = b.normal;
             if c.m.funcs[ci].inlineHint { limit = b.hint; }

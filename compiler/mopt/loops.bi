@@ -33,8 +33,18 @@ fn dirtyDown(view analysis.LoopForest lf, view List<bool> dirty, int x) : bool {
     false
 }
 
-// loopSimplify gives every natural loop a preheader, a single latch and
-// dedicated exit blocks.
+// A loop with more back edges than MAX_LATCHES keeps them: a dispatch loop
+// (`loop { match st { ... } }`, an interpreter) has one for every arm, and
+// a shared latch would need a phi for every variable of the loop, merging
+// what each arm left unchanged, in front of the header's own phis. The
+// allocator then moves every variable twice an iteration (a state machine
+// of 600 states over 200 variables ran 7 times slower than without, #855).
+// The passes that need a single latch leave such a loop alone; there is no
+// counted loop to rotate or unroll in one.
+const MAX_LATCHES = 8;
+
+// loopSimplify gives every natural loop a preheader, a single latch (but
+// see MAX_LATCHES) and dedicated exit blocks.
 fn loopSimplify(ref ir.Func f) : bool {
     var lc = LoopCtx { dom: analysis.emptyDom(), lf: analysis.emptyLoops() };
     simplifyLoops(ref f, ref lc)
@@ -76,7 +86,7 @@ fn simplifyLoops(ref ir.Func f, ref LoopCtx lc) : bool {
             // single latch
             if !fixed {
                 let lat = lf.latches(f, l);
-                if lat.len() > 1 {
+                if lat.len() > 1 && lat.len() <= MAX_LATCHES {
                     analysis.splitPreds(ref f, h, lat);
                     fixed = true;
                 }
