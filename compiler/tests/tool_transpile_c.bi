@@ -19,6 +19,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCEndToEndBasics");
     ref s.add("TestCEndToEndLowLevel");
     ref s.add("TestCAllocaAndInlineHints");
+    ref s.add("TestCBitfieldSharedUnit");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -27,6 +28,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCEndToEndBasics" { TestCEndToEndBasics(ref tt); return true; }
     if name == "TestCEndToEndLowLevel" { TestCEndToEndLowLevel(ref tt); return true; }
     if name == "TestCAllocaAndInlineHints" { TestCAllocaAndInlineHints(ref tt); return true; }
+    if name == "TestCBitfieldSharedUnit" { TestCBitfieldSharedUnit(ref tt); return true; }
     false
 }
 
@@ -248,4 +250,42 @@ fn TestCAllocaAndInlineHints(ref t.T tt) {
     if !r.code.contains("@noinline\nfn slow(") { ref tt.errorf("noinline not kept as @noinline:\n{r.code}"); }
     // 300000 * (sum of 2i for i < 200 + 201) + 200 * (sum of k & 3)
     runC(ref tt, C_ALLOCA, "12090300000\n", 0);
+}
+
+const C_BITFIELD_UNIT = "typedef unsigned int uint32_t;
+typedef unsigned char uint8_t;
+int printf(const char *fmt, ...);
+struct S \{ int ref; uint32_t len : 31; uint8_t wide : 1; uint32_t hash : 30; uint8_t kind : 2; uint32_t next; \};
+static __attribute__((noinline)) void init(struct S *s, int n, int w) \{
+    s->ref = 1; s->wide = w; s->len = n; s->kind = 2; s->hash = n * 7; s->next = 9;
+\}
+int main(void) \{
+    struct S s;
+    unsigned char *p = (unsigned char *)&s;
+    long t = 0;
+    for (int i = 0; i < 16; i++) p[i] = 0xff;
+    for (int k = 0; k < 1000; k++) \{
+        init(&s, k, k & 1);
+        t += s.len + s.wide * 3 + s.hash + s.kind + s.next;
+    \}
+    printf(\"%ld %d %d\\n\", t, (int)sizeof(struct S), p[7] >> 7);
+    return 0;
+\}
+";
+
+// Bit-fields that share a storage unit go through the widest of them: the
+// 1-bit uint8_t flag in the top byte of the 31-bit length's word is read
+// and written as part of that u32, not as the byte at offset 7 (a byte
+// store followed by the word's load is not forwarded from the store
+// buffer).
+fn TestCBitfieldSharedUnit(ref t.T tt) {
+    let List<(str, str)> sources = [("main.c", C_BITFIELD_UNIT)];
+    let r = transpile.translate(sources, transpile.Options {});
+    for e in r.errors { ref tt.errorf("translate: {e}"); }
+    if r.errors.len() > 0 { return; }
+    if r.code.contains("mem.offset(mem.cast<u8>(s), 7)") || r.code.contains("mem.offset(mem.cast<u8>(s), 11)") {
+        ref tt.errorf("the flag is accessed as its own byte:\n{r.code}");
+    }
+    // the sum over k < 1000 of k + 3 * (k & 1) + 7 * k + 2 + 9
+    runC(ref tt, C_BITFIELD_UNIT, "4008500 16 1\n", 0);
 }
