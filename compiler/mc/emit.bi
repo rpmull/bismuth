@@ -596,7 +596,7 @@ impl Emitter {
             ast.ND_CAST => self.prog.isNumeric(nd.ty) && self.isConstExpr(nd.lhs),
             ast.ND_NEG | ast.ND_BITNOT | ast.ND_NOT => self.isConstExpr(nd.lhs),
             ast.ND_ADD | ast.ND_SUB | ast.ND_MUL | ast.ND_DIV | ast.ND_MOD | ast.ND_BITAND | ast.ND_BITOR | ast.ND_BITXOR |
-            ast.ND_SHL | ast.ND_SHR | ast.ND_EQ | ast.ND_NE | ast.ND_LT | ast.ND_LE | ast.ND_LOGAND | ast.ND_LOGOR =>
+                ast.ND_SHL | ast.ND_SHR | ast.ND_EQ | ast.ND_NE | ast.ND_LT | ast.ND_LE | ast.ND_LOGAND | ast.ND_LOGOR =>
                 self.isConstExpr(nd.lhs) && self.isConstExpr(nd.rhs),
             ast.ND_COND => self.isConstExpr(nd.cond) && self.isConstExpr(nd.then) && self.isConstExpr(nd.els),
             _ => false,
@@ -674,7 +674,6 @@ impl Emitter {
             }
         }
     }
-
 
     fn emitFunction(ref self, int o) {
         self.curFn = o;
@@ -1330,7 +1329,7 @@ impl Emitter {
         match nd.kind {
             ast.ND_NUM | ast.ND_VAR | ast.ND_STR | ast.ND_ZERO => true,
             ast.ND_CALL | ast.ND_ASSIGN | ast.ND_OPASSIGN | ast.ND_PREINC | ast.ND_POSTINC | ast.ND_STMT_EXPR |
-            ast.ND_VA_ARG | ast.ND_VA_START | ast.ND_VA_END | ast.ND_VA_COPY | ast.ND_BUILTIN | ast.ND_COMPOUND => false,
+                ast.ND_VA_ARG | ast.ND_VA_START | ast.ND_VA_END | ast.ND_VA_COPY | ast.ND_BUILTIN | ast.ND_COMPOUND => false,
             ast.ND_COND => self.pure(nd.cond) && self.pure(nd.then) && self.pure(nd.els),
             _ => self.pure(nd.lhs) && self.pure(nd.rhs),
         }

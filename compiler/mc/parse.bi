@@ -210,11 +210,11 @@ impl Parser {
         if t.kind != lex.TK_IDENT { return false; }
         match t.text {
             "void" | "_Bool" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" |
-            "__signed__" | "__signed" | "struct" | "union" | "enum" | "typedef" | "static" | "extern" | "inline" |
-            "__inline" | "__inline__" | "const" | "__const" | "volatile" | "__volatile__" | "restrict" | "__restrict" |
-            "__restrict__" | "register" | "auto" | "_Noreturn" | "_Thread_local" | "__thread" | "_Alignas" |
-            "__attribute__" | "__attribute" | "typeof" | "__typeof__" | "__typeof" | "__int128" | "__int128_t" |
-            "__uint128_t" | "__builtin_va_list" | "__extension__" | "_Atomic" | "__auto_type" => true,
+                "__signed__" | "__signed" | "struct" | "union" | "enum" | "typedef" | "static" | "extern" | "inline" |
+                "__inline" | "__inline__" | "const" | "__const" | "volatile" | "__volatile__" | "restrict" | "__restrict" |
+                "__restrict__" | "register" | "auto" | "_Noreturn" | "_Thread_local" | "__thread" | "_Alignas" |
+                "__attribute__" | "__attribute" | "typeof" | "__typeof__" | "__typeof" | "__int128" | "__int128_t" |
+                "__uint128_t" | "__builtin_va_list" | "__extension__" | "_Atomic" | "__auto_type" => true,
             _ => self.isTypedefName(t.text),
         }
     }
@@ -441,8 +441,8 @@ impl Parser {
         // isTypename looks at the current token; emulate for pos+1
         match t.text {
             "void" | "_Bool" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" |
-            "struct" | "union" | "enum" | "const" | "volatile" | "register" | "__int128" | "__builtin_va_list" |
-            "typeof" | "__typeof__" | "restrict" | "__restrict" | "_Bool" | "__extension__" | "__signed__" => true,
+                "struct" | "union" | "enum" | "const" | "volatile" | "register" | "__int128" | "__builtin_va_list" |
+                "typeof" | "__typeof__" | "restrict" | "__restrict" | "_Bool" | "__extension__" | "__signed__" => true,
             _ => self.isTypedefName(t.text),
         }
     }
@@ -1814,7 +1814,6 @@ impl Parser {
         ref self.unary()
     }
 
-
     fn unary(ref self) : int {
         if ref self.consume("+") { let e = ref self.castExpr(); let d = ref self.decay(e); return ref self.convert(d, self.promote(self.ty(d))); }
         if ref self.consume("-") {
@@ -2305,8 +2304,8 @@ fn truncInt(i64 v, int size, bool isUnsigned) : i64 {
 fn builtinResult(view str name) : int {
     match name {
         "__builtin_clz" | "__builtin_ctz" | "__builtin_clzl" | "__builtin_ctzl" | "__builtin_clzll" | "__builtin_ctzll" |
-        "__builtin_popcount" | "__builtin_popcountl" | "__builtin_popcountll" | "__builtin_ffs" | "__builtin_ffsl" |
-        "__builtin_ffsll" | "__builtin_parity" | "__builtin_parityl" | "__builtin_parityll" | "__builtin_clrsb" => ast.T_INT,
+            "__builtin_popcount" | "__builtin_popcountl" | "__builtin_popcountll" | "__builtin_ffs" | "__builtin_ffsl" |
+            "__builtin_ffsll" | "__builtin_parity" | "__builtin_parityl" | "__builtin_parityll" | "__builtin_clrsb" => ast.T_INT,
         "__builtin_bswap16" => ast.T_USHORT,
         "__builtin_bswap32" => ast.T_UINT,
         "__builtin_bswap64" => ast.T_ULONG,

@@ -1270,6 +1270,12 @@ fn matchInto(ref lower.Lower L, int m, int dst) {
     let dead = scrutDead(ref L, x, xr, isTail);
     let sp = lexpr.placeOfLval(ref L, xr, st);
     let join = ref L.newBlock();
+    if switchMatch(ref L, m, st, sp, join, dst, isTail) {
+        ref L.setBlock(join);
+        if L.m.funcs[L.fs.fi].bPreds[join].len() == 0 { L.fs.b = -1; }
+        lstmt.stmtEnd(ref L, mk, false);
+        return;
+    }
     var ai = 0;
     while ai < L.c.tr.count(m) {
         let arm = L.c.tr.kid(m, ai);
@@ -1325,6 +1331,97 @@ fn matchInto(ref lower.Lower L, int m, int dst) {
     ref L.setBlock(join);
     if L.m.funcs[L.fs.fi].bPreds[join].len() == 0 { L.fs.b = -1; }
     lstmt.stmtEnd(ref L, mk, false);
+}
+
+// switchMatch lowers a match of an integer on integer literals (one
+// literal or several per arm, no guards, an optional last `_` arm) to one
+// switch block, a jump table where the values are dense, instead of a test
+// per arm: state machines transpiled from C match on hundreds of states.
+// False, with nothing emitted, for any other match.
+fn switchMatch(ref lower.Lower L, int m, int st, int sp, int join, int dst, bool isTail) : bool {
+    if L.c.ty.kind[st] == types.T_NULLABLE || !L.c.ty.isInt(st) { return false; }
+    let n = L.c.tr.count(m);
+    if n < 4 { return false; }
+    var vals = List<int>();
+    var armOf = List<int>();
+    var seen = Map<int, bool>();
+    var wild = -1;
+    var ai = 0;
+    while ai < n {
+        let arm = L.c.tr.kid(m, ai);
+        if L.c.tr.e.get(arm) >= 0 { return false; }
+        let np = L.c.tr.count(arm);
+        var pi = 0;
+        while pi < np {
+            let p = L.c.tr.kid(arm, pi);
+            let k = L.c.tr.kind[p];
+            if k == ast.N_PWILD && np == 1 && ai == n - 1 {
+                wild = ai;
+            } else {
+                if k != ast.N_PINT { return false; }
+                let cv = cconst.constEval(ref L.c, L.c.nRef[p]);
+                if cv < 0 || L.c.cvKind[cv] != checker.CV_INT { return false; }
+                let v = L.c.cvI[cv];
+                // a repeated value: the first arm wins, as the tests would
+                if !seen.has(v) {
+                    ref seen.set(v, true);
+                    ref vals.push(v);
+                    ref armOf.push(ai);
+                }
+            }
+            pi += 1;
+        }
+        ai += 1;
+    }
+    let x = ref L.load(ref L.scalarOf(st), sp);
+    var bodies = List<int>();
+    ai = 0;
+    while ai < n {
+        ref bodies.push(ref L.newBlock());
+        ai += 1;
+    }
+    var def = -1;
+    if wild >= 0 { def = bodies[wild]; } else { def = ref L.newBlock(); }
+    if L.fs.b >= 0 {
+        let b = L.fs.b;
+        L.m.funcs[L.fs.fi].bKind[b] = ir.BLOCK_SWITCH;
+        L.m.funcs[L.fs.fi].bPos[b] = L.fs.pos;
+        ref L.m.funcs[L.fs.fi].setControl(b, x);
+        let xt = L.m.funcs[L.fs.fi].vType[x];
+        var i = 0;
+        while i < vals.len() {
+            ref L.m.funcs[L.fs.fi].bSwitchVals[b].push(ir.normInt(xt, vals[i]));
+            ref L.m.funcs[L.fs.fi].addEdge(b, bodies[armOf[i]]);
+            i += 1;
+        }
+        ref L.m.funcs[L.fs.fi].addEdge(b, def);
+        L.fs.b = -1;
+    }
+    if wild < 0 {
+        // exhaustive over the type's values only in theory: unreachable
+        ref L.setBlock(def);
+        ref L.unreachable();
+    }
+    ai = 0;
+    while ai < n {
+        let arm = L.c.tr.kid(m, ai);
+        ref L.setBlock(bodies[ai]);
+        let ab = L.c.tr.a[arm];
+        if L.c.tr.kind[ab] == ast.N_BLOCK {
+            if isTail { L.fs.tail = ab; }
+            lstmt.branchInto(ref L, ab, dst);
+            L.fs.tail = -1;
+        } else if dst >= 0 && L.c.tyOf(ab) != types.K_NEVER && L.c.finalType(ab) != types.K_VOID {
+            let bm = lstmt.stmtBegin(ref L);
+            lexpr.storeMove(ref L, dst, ab);
+            lstmt.stmtEnd(ref L, bm, false);
+        } else {
+            lstmt.exprStmt(ref L, ab);
+        }
+        ref L.jump(join);
+        ai += 1;
+    }
+    true
 }
 
 // scrutDead reports whether nothing reads match scrutinee x (lowered as
