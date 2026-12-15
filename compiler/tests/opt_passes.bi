@@ -861,18 +861,137 @@ fn TestStateThreadingKeepsComputedState(ref t.T t) {
     }
 }
 
+// The next state of a state machine chosen between two constants stays a
+// branch: as a select, the choice is only found wrong once the dispatch's
+// indirect jump is.
+fn TestIfConvertKeepsStateChoice(ref t.T t) {
+    let before = parse.parseModule(STATE_CHOICE);
+    let m = h.runPasses(ref t, STATE_CHOICE, ["ifconvert", "simplifycfg"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f");
+    if opt.countOps(f, [ir.OP_SELECT]) != 0 {
+        ref t.errorf("the state choice became a select:\n{h.funcText(m, f)}");
+        return;
+    }
+    for x in [0, 1, 2, 7, 10] {
+        if !h.sameBehaviour(ref t, before, m, "f", [x]) { return; }
+    }
+}
+
+// A dispatch loop's back edges are not merged into one latch: that would
+// put a phi for every variable of the loop in front of the header's own
+// (#855). A loop with a few back edges still gets its single latch.
+fn TestLoopSimplifyKeepsManyLatches(ref t.T t) {
+    for arms in [3, 12] {
+        var b = StrBuf.new();
+        ref b.write("func @f(i64) i64 \{\nb0:\n  v0:i64 = Param [0]\n  v1:i64 = Const [0]\n  v2:i64 = Const [1]\n  Plain -> b1\nb1: <- b0");
+        for k in 0..arms { ref b.write(" b{k + 2}"); }
+        ref b.write("\n  v3:i64 = Phi v1");
+        for k in 0..arms { ref b.write(" v{k + 10}"); }
+        ref b.write("\n  v4:i64 = Phi v0");
+        for k in 0..arms { ref b.write(" v5"); }
+        ref b.write("\n  v5:i64 = Sub v4 v2\n  v6:i64 = And v5 v{arms + 10}\n  Switch v6");
+        for k in 0..arms { ref b.write(" [{k}]"); }
+        ref b.write(" ->");
+        for k in 0..arms { ref b.write(" b{k + 2}"); }
+        ref b.write(" b{arms + 2}\n");
+        for k in 0..arms { ref b.write("b{k + 2}: <- b1\n  v{k + 10}:i64 = Add v3 v5\n  Plain -> b1\n"); }
+        // the mask leaves value `arms` and above to the default arm, which
+        // leaves the loop
+        ref b.write("b{arms + 2}: <- b1\n  v{arms + 10}:i64 = Const [15]\n  Ret v3\n\}");
+        let src = b.str();
+        let before = parse.parseModule(src);
+        let m = h.runPasses(ref t, src, ["loopsimplify"]);
+        if t.failed() { return; }
+        let f = h.fnOf(m, "f");
+        // the header is the block with the phis
+        var header = -1;
+        for bl in f.blocks {
+            if f.numPhis(bl) > 0 && f.bKind[bl] == ir.BLOCK_SWITCH { header = bl; }
+        }
+        if header < 0 {
+            ref t.errorf("{arms} arms: no header:\n{h.funcText(m, f)}");
+            return;
+        }
+        let want = if arms > 8 { arms + 1 } else { 2 };
+        if f.bPreds[header].len() != want {
+            ref t.errorf("{arms} arms: the header has {f.bPreds[header].len()} predecessors, want {want}:\n{h.funcText(m, f)}");
+            return;
+        }
+        for x in [0, 1, 5, 40] {
+            if !h.sameBehaviour(ref t, before, m, "f", [x]) { return; }
+        }
+    }
+}
+
+// -O1 inlines small functions; a function that takes stack memory at run
+// time keeps its self-call a call (as a loop the memory would pile up).
+fn TestLevel1InlinesSmallFunctions(ref t.T t) {
+    let before = parse.parseModule(LEVEL1_INLINE);
+    let m = h.optimized(ref t, LEVEL1_INLINE, 1);
+    if t.failed() { return; }
+    if opt.countOps(h.fnOf(m, "main"), [ir.OP_CALL]) != 0 {
+        ref t.errorf("small callee not inlined at -O1:\n{h.modText(m)}");
+        return;
+    }
+    for x in [0, 3, -9] {
+        if !h.sameBehaviour(ref t, before, m, "main", [x]) { return; }
+    }
+    let m2 = h.runPasses(ref t, STACKALLOC_TAIL, ["tailrec"]);
+    if t.failed() { return; }
+    if opt.countOps(h.fnOf(m2, "f"), [ir.OP_CALL]) != 1 || opt.countOps(h.fnOf(m2, "f"), [ir.OP_STACKALLOC]) != 1 {
+        ref t.errorf("the self-call of a function with StackAlloc must stay a call:\n{h.modText(m2)}");
+        return;
+    }
+    let before2 = parse.parseModule(STACKALLOC_TAIL);
+    for x in [0, 1, 6] {
+        if !h.sameBehaviour(ref t, before2, m2, "f", [x, 0]) { return; }
+    }
+}
+
+// In a call cycle of more than MAX_INLINE_CYCLE functions (an interpreter
+// and what it calls back into) a member still inlines the small functions
+// it calls itself.
+fn TestInlineInLargeCycle(ref t.T t) {
+    var b = StrBuf.new();
+    // step is small and part of the cycle: f0 -> step -> f1 -> ... -> f5 -> f0
+    ref b.write("func @step(i64) i64 \{\nb0:\n  v0:i64 = Param [0]\n  v1:i64 = Const [1]\n  v2:i1 = ICmp [sle] v0 v1\n  If v2 -> b1 b2\nb1: <- b0\n  Ret v0\nb2: <- b0\n  v3:i64 = Sub v0 v1\n  v4:i64 = Call @f1 (i64) i64 v3\n  Ret v4\n\}\n");
+    for k in 1..6 {
+        let next = if k == 5 { 0 } else { k + 1 };
+        ref b.write("func @f{k}(i64) i64 noinline \{\nb0:\n  v0:i64 = Param [0]\n  v1:i64 = Const [{k}]\n  v2:i64 = Add v0 v1\n  v3:i64 = Const [3]\n  v4:i64 = AShr v2 v3\n  v5:i64 = Call @f{next} (i64) i64 v4\n  v6:i64 = Add v5 v1\n  Ret v6\n\}\n");
+    }
+    ref b.write("func @f0(i64) i64 export \{\nb0:\n  v0:i64 = Param [0]\n  v1:i64 = Call @step (i64) i64 v0\n  v2:i64 = Const [7]\n  v3:i64 = Add v1 v2\n  Ret v3\n\}");
+    let src = b.str();
+    let before = parse.parseModule(src);
+    let m = h.runPasses(ref t, src, ["inline"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f0");
+    for bl in f.blocks {
+        for v in f.bValues[bl] {
+            if f.vOp[v] == ir.OP_CALL && f.vSym[v] == "step" {
+                ref t.errorf("step not inlined into f0:\n{h.funcText(m, f)}");
+                return;
+            }
+        }
+    }
+    for x in [0, 1, 9, 1000, 123456] {
+        if !h.sameBehaviour(ref t, before, m, "f0", [x]) { return; }
+    }
+}
+
 fn register(ref t.Suite s) {
     for n in ["TestMem2RegDiamond", "TestMem2RegLoop", "TestSROAStructCopies", "TestSROAEscapingStructKept",
         "TestSCCPFoldsThroughBranches", "TestSCCPLoopInvariantPhi", "TestInstCombineRules", "TestInstCombineICmpCanonical", "TestUMulHFolds",
         "TestArithExhaustiveI8", "TestSignedDivByPow2", "TestGVNCSEAndLoadForwarding", "TestGVNNoForwardAcrossClobber",
         "TestGVNMemcpyForwarding", "TestDSE", "TestLICMAndRotate", "TestLICMNoHoistAcrossStore", "TestUnrollConstantTrip",
         "TestUnrollUndefInLoop", "TestTailRecursion", "TestSwitchFormation", "TestSwitchFormationKeepsChainConsts",
-        "TestIfConvert", "TestSimplifyCFG", "TestInlineRespectsNoInlineAndRecursion", "TestInlineFoldsConstantSwitch", "TestPlaceConsts",
+        "TestIfConvert", "TestIfConvertKeepsStateChoice", "TestSimplifyCFG", "TestInlineRespectsNoInlineAndRecursion", "TestInlineFoldsConstantSwitch", "TestPlaceConsts",
         "TestBCEReverseAndMaskedIndex", "TestLikelyHints", "TestPureCalls", "TestJumpThreadingShortCircuit",
         "TestAccumulatorTailRecursion", "TestSROAMixedWidth", "TestTypeBasedAlias", "TestCallSlot", "TestPromote",
         "TestCopyForward", "TestVectorLoadFromLanes", "TestIntVectorLoadFromLanes", "TestFloatBitsPhiAndLoad",
         "TestFloatShortCircuitBranches", "TestSinkFloatCompares", "TestStateThreading",
-        "TestStateThreadingKeepsComputedState"] {
+        "TestStateThreadingKeepsComputedState", "TestLoopSimplifyKeepsManyLatches", "TestLevel1InlinesSmallFunctions",
+        "TestInlineInLargeCycle"] {
         ref s.add(n);
     }
 }
@@ -902,6 +1021,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestSwitchFormation" => TestSwitchFormation(ref tt),
         "TestSwitchFormationKeepsChainConsts" => TestSwitchFormationKeepsChainConsts(ref tt),
         "TestIfConvert" => TestIfConvert(ref tt),
+        "TestIfConvertKeepsStateChoice" => TestIfConvertKeepsStateChoice(ref tt),
         "TestSimplifyCFG" => TestSimplifyCFG(ref tt),
         "TestInlineRespectsNoInlineAndRecursion" => TestInlineRespectsNoInlineAndRecursion(ref tt),
         "TestInlineFoldsConstantSwitch" => TestInlineFoldsConstantSwitch(ref tt),
@@ -912,6 +1032,9 @@ fn run(str name, ref t.T tt) : bool {
         "TestJumpThreadingShortCircuit" => TestJumpThreadingShortCircuit(ref tt),
         "TestStateThreading" => TestStateThreading(ref tt),
         "TestStateThreadingKeepsComputedState" => TestStateThreadingKeepsComputedState(ref tt),
+        "TestLoopSimplifyKeepsManyLatches" => TestLoopSimplifyKeepsManyLatches(ref tt),
+        "TestLevel1InlinesSmallFunctions" => TestLevel1InlinesSmallFunctions(ref tt),
+        "TestInlineInLargeCycle" => TestInlineInLargeCycle(ref tt),
         "TestAccumulatorTailRecursion" => TestAccumulatorTailRecursion(ref tt),
         "TestSROAMixedWidth" => TestSROAMixedWidth(ref tt),
         "TestTypeBasedAlias" => TestTypeBasedAlias(ref tt),
@@ -1377,6 +1500,37 @@ b2: <- b0
   Plain -> b3
 b3: <- b1 b2
   v5:i64 = Phi v0 v4
+  Ret v5
+\}";
+
+// state 0 counts down and goes to state 1 (which goes back) or to the
+// exit state, by a choice between two constants
+const STATE_CHOICE = "func @f(i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Const [0]
+  v2:i64 = Const [1]
+  v3:i64 = Const [2]
+  Plain -> b1
+b1: <- b0 b5 b6
+  v4:i64 = Phi v1 v9 v1
+  v5:i64 = Phi v0 v6 v5
+  Switch v4 [0] [1] -> b2 b6 b7
+b2: <- b1
+  v6:i64 = Sub v5 v2
+  v7:i64 = And v6 v2
+  v8:i1 = ICmp [eq] v7 v1
+  If v8 -> b3 b4
+b3: <- b2
+  Plain -> b5
+b4: <- b2
+  Plain -> b5
+b5: <- b3 b4
+  v9:i64 = Phi v2 v3
+  Plain -> b1
+b6: <- b1
+  Plain -> b1
+b7: <- b1
   Ret v5
 \}";
 
@@ -2152,4 +2306,42 @@ b7: <- b4
   v31:i32 = Const [3]
   v32:void = Store v2 v31
   Plain -> b1
+\}";
+
+const LEVEL1_INLINE = "func @sq(i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Mul v0 v0
+  v2:i64 = Const [1]
+  v3:i64 = Add v1 v2
+  Ret v3
+\}
+func @main(i64) i64 export \{
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Call @sq (i64) i64 v0
+  v2:i64 = Call @sq (i64) i64 v1
+  Ret v2
+\}";
+
+// f(n, acc): 16 bytes of stack a call, then the tail call
+const STACKALLOC_TAIL = "func @f(i64, i64) i64 export \{
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Param [1]
+  v2:i64 = Const [16]
+  v3:ptr = StackAlloc v2
+  v4:void = Store v3 v0
+  v5:i64 = Const [0]
+  v6:i1 = ICmp [sle] v0 v5
+  If v6 -> b1 b2
+b1: <- b0
+  Ret v1
+b2: <- b0
+  v7:i64 = Load v3
+  v8:i64 = Add v1 v7
+  v9:i64 = Const [-1]
+  v10:i64 = Add v0 v9
+  v11:i64 = Call @f (i64, i64) i64 v10 v8
+  Ret v11
 \}";

@@ -540,6 +540,8 @@ const NO_BIG = 1000000000;
 fn budget(view opt.Ctx c) : Budget {
     if c.size { return Budget { tiny: 6, hint: 12, single: 300, normal: 6, loop_: 8, maxCaller: 6000, big: NO_BIG }; }
     if c.level >= 3 { return Budget { tiny: 30, hint: 250, single: 2000, normal: 80, loop_: 150, maxCaller: 6000, big: O3_BIG_CALLER }; }
+    // -O1: small functions only, as gcc and clang inline at -O1
+    if c.level <= 1 { return Budget { tiny: 12, hint: 40, single: 40, normal: 15, loop_: 20, maxCaller: 6000, big: NO_BIG }; }
     budget2()
 }
 

@@ -60,6 +60,8 @@ struct Ctx {
     int level;
     // size optimizes for code size (-Os)
     bool size;
+    // og is -Og: level 1 without inlining
+    bool og = false;
     // verify runs verifyFunc after every pass and panics on failure
     bool verify;
     // trace prints every pass and the function after it to stderr
@@ -438,7 +440,25 @@ fn optimizeWith(ref Ctx c, int level) : str {
     }
     if level == 1 {
         inline.computeAttrs(ref c);
-        eachFunc(ref c, ST_LEVEL1);
+        if c.og {
+            eachFunc(ref c, ST_LEVEL1);
+            inline.globalDCE(ref c);
+            return verify.verifyModule(c.m);
+        }
+        // -O1: one cleanup, small functions inlined (the inliner cleans
+        // the functions it changed), then the final stage of -O2 with one
+        // round of its pipeline instead of two: -O2 without the global
+        // passes, the larger inlining budgets, closure specialization and
+        // the second inlining round, which is where its compile time goes
+        eachFunc(ref c, ST_CLEANUP);
+        c.curPass = "inline";
+        inline.inlineModule(ref c);
+        c.curPass = "";
+        traceModule(c, "inline");
+        ref c.refresh();
+        inline.computeAttrs(ref c);
+        c.versionLoops = true;
+        eachFunc(ref c, ST_FINAL);
         inline.globalDCE(ref c);
         return verify.verifyModule(c.m);
     }
@@ -538,13 +558,17 @@ fn stageOnly(view Ctx c, ref ir.Func f, int st) {
 // when they made vectors, folds the vector loops' guards, hoists
 // loop-invariant splats and cleans up.
 fn vectorizeStage(view Ctx c, ref ir.Func f) {
-    if !c.vectorize || c.size || c.level < 2 { return; }
+    if !c.vectorize || c.size { return; }
     let lv = run(c, ref f, P_LOOPVEC);
     if lv {
         run(c, ref f, P_SCCP);
         run(c, ref f, P_SIMPLIFYCFG);
     }
-    if run(c, ref f, P_SLP) || lv {
+    // SLP at -O2 and up: it counts on calls having been inlined. A
+    // vector load of a struct argument that an out-of-line callee's
+    // caller has just written field by field is not forwarded from the
+    // store buffer (the ray tracer ran three times slower at -O1 for one)
+    if (c.level >= 2 && run(c, ref f, P_SLP)) || lv {
         // SLP turns lane-by-lane copies through a stack temporary into
         // whole-vector ones: promote those slots and fold what that exposes
         if run(c, ref f, P_MEM2REG) { run(c, ref f, P_INSTCOMBINE); }
@@ -559,7 +583,6 @@ fn vectorizeStage(view Ctx c, ref ir.Func f) {
 // so it reaches the vector loops they made, then folds the duplicates it
 // made and deletes what it left unused.
 fn addressStage(view Ctx c, ref ir.Func f) {
-    if c.level < 2 { return; }
     if run(c, ref f, P_HOISTADDR) {
         run(c, ref f, P_GVN);
         run(c, ref f, P_DCE);
@@ -678,6 +701,8 @@ fn mainPipeline(view Ctx c, ref ir.Func f) {
     // a third round at -O3, for functions of the size it pays off for:
     // in large ones (inlined call trees) it is slow and finds little
     if c.level >= 3 && countInstrs(f) <= O3_BIG_FUNC { iters = 3; }
+    // one round at -O1
+    if c.level <= 1 { iters = 1; }
     var i = 0;
     while i < iters {
         var changed = false;

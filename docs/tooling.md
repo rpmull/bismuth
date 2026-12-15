@@ -80,7 +80,7 @@ installed version, which `bic version` shows:
 $ bic version
 bic 0.1.31
 installed: bic 0.1.31 in /home/you/.local/bin
-profiles: default -O2, --debug -O1 -g, --release -O2
+profiles: default -O2, --debug -Og -g, --release -O2
 ```
 
 What `bic install` prints is what it changed. Its flags (`uninstall` and
