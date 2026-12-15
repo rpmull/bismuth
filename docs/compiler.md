@@ -419,6 +419,17 @@ Passes that matter most for library-heavy code:
   dispatch's indirect jump; as a select it is only found wrong once that
   jump resolves (the generated state machine: 116 ms with selects, 107 ms
   with branches).
+- **One live value for a byte and its extension** (`combine.widenCompares`,
+  the `widencmp` pass, at the end of the last stage). The combiner
+  compares the narrow value (`x == 35` for `zext(x) == 35`), which saves
+  the extension when nothing else uses it. When something does, the byte
+  and its extension are both live from there on: QuickJS's
+  `switch (opcode = *pc++)`, with `opcode == OP_x` in a few of its arms,
+  loaded the opcode, extended it and stored both to the stack for every
+  bytecode. Where every use of a value other than its one zero-extension
+  is an equality or unsigned compare with a constant, or a wider
+  zero-extension, and the extension comes first, those use the extension
+  (bench.js at `-O2`: 448 to 423 ms; `fib(30)`: 83 to 78).
 - **Dispatch loops keep their back edges** (`loops.MAX_LATCHES`). Loop
   simplification gives a loop one latch, which the passes for counted
   loops need. A loop with more than eight back edges keeps them: it is a

@@ -6,6 +6,7 @@
 import util;
 import mir.ir;
 import mir.eval;
+import mir.analysis;
 import mopt.opt;
 import mopt.alias;
 
@@ -1335,4 +1336,71 @@ fn indexIn(view List<int> xs, int x) : int {
         i += 1;
     }
     -1
+}
+
+// widenCompares undoes one of instCombine's canonical forms where it costs
+// a register. instCombine compares the narrow value (x == 35 for
+// zext(x) == 35), which is one instruction less when the extension dies,
+// but when the extension has other uses, x and zext(x) are then both live
+// from there on: an interpreter's `switch (opcode = *pc++)` with a few
+// `opcode == K` in its arms kept the byte and the int in two registers (or
+// two stack slots) across the whole dispatch. Where every use of x other
+// than its one zero-extension z is an equality or unsigned compare with a
+// constant that z dominates, those compare z instead, and x lives only
+// from its definition to z. It runs after the last instCombine.
+fn widenCompares(ref ir.Func f) : bool {
+    var cands = List<int>();
+    for b in f.blocks {
+        for z in f.bValues[b] {
+            if f.vOp[z] != ir.OP_ZEXT { continue; }
+            let x = f.vArgs[z][0];
+            if f.vType[x] == ir.I1 || f.vOp[x] == ir.OP_CONST || f.vBlock[x] != b { continue; }
+            ref cands.push(z);
+        }
+    }
+    if cands.len() == 0 { return false; }
+    let ui = analysis.users(f);
+    var changed = false;
+    for z in cands {
+        let x = f.vArgs[z][0];
+        let us = ui.valueUsers(x);
+        if us.len() < 2 || ui.controlCount(x) != 0 { continue; }
+        let b = f.vBlock[z];
+        let zi = f.bValues[b].indexOf(z) ?? -1;
+        var ok = true;
+        for u in us {
+            if u == z { continue; }
+            let wider = f.vOp[u] == ir.OP_ZEXT && ir.size(f.vType[u]) > ir.size(f.vType[z]);
+            if !wider {
+                if f.vOp[u] != ir.OP_ICMP || f.vArgs[u][0] != x || f.vOp[f.vArgs[u][1]] != ir.OP_CONST {
+                    ok = false;
+                    break;
+                }
+                let p = f.vAuxInt[u];
+                if p != ir.PRED_EQ && p != ir.PRED_NE && p < ir.PRED_ULT {
+                    ok = false;
+                    break;
+                }
+            }
+            if f.vBlock[u] == b && (f.bValues[b].indexOf(u) ?? -1) < zi {
+                ok = false;
+                break;
+            }
+        }
+        if !ok { continue; }
+        let st = f.vType[x];
+        let cmps = us.toList();
+        for u in cmps {
+            if u == z { continue; }
+            if f.vOp[u] == ir.OP_ZEXT {
+                rw1(ref f, u, ir.OP_ZEXT, 0, z);
+                changed = true;
+                continue;
+            }
+            let k = eval.constOfBits(ref f, f.vType[z], eval.mask(st, eval.constBits(f, f.vArgs[u][1])));
+            rw2(ref f, u, ir.OP_ICMP, f.vAuxInt[u], z, k);
+            changed = true;
+        }
+    }
+    changed
 }
