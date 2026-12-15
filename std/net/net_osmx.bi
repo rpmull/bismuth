@@ -686,6 +686,11 @@ fn c_poll(*u8 fds, u64 n, i32 timeout) : i32 unsafe {
     var waited = 0;
     let limit = int(timeout);
     loop {
+        // netd's word for this process, read before the look: a socket
+        // that becomes ready after it changes the word, so the wait below
+        // ends at once rather than at its next look
+        let word = core.osmPollNotified() ? core.osmPollWord() : mem.null<int>();
+        let seen = mem.isNull(word) ? 0 : core.atomicLoad(word);
         var ready = 0;
         for i in 0..count {
             let p = mem.offset(fds, i * POLLFD_SIZE);
@@ -699,6 +704,15 @@ fn c_poll(*u8 fds, u64 n, i32 timeout) : i32 unsafe {
         }
         if ready > 0 || limit == 0 { return i32.wrap(ready); }
         if limit > 0 && waited >= limit { return i32(0); }
+        if !mem.isNull(word) {
+            // woken by netd (or the runtime's own poller wake): look again;
+            // a look now and then in case, as the poller does
+            let step = (limit > 0 && limit - waited < 250) ? (limit - waited) : 250;
+            let t0 = core.nowNanos();
+            let _ = core.osmFutexWait(word, seen, step * 1000000);
+            waited += (core.nowNanos() - t0) / 1000000;
+            continue;
+        }
         let step = (limit > 0 && limit - waited < 5) ? (limit - waited) : 5;
         var [8]int sw = [0; 8];
         sw[0] = step * 1000000;

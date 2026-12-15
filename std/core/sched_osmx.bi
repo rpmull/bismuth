@@ -126,6 +126,7 @@ struct OsmPollState {
     int active;
     int word;    // where the poller waits (osmPollUseWord); 0: seq
     int useWord; // 1 once netd bumps it
+    int seen;    // netd's bumps when every armed socket last looked
 }
 
 // The word counts two things in one atomic add, so the poller tells them
@@ -157,6 +158,7 @@ fn osmPollWord() : *int unsafe {
 fn osmPollUseWord(int va) unsafe {
     let st = osmPollSt();
     core.atomicStore(mem.addr(st[0].word), va);
+    if va != 0 { core.atomicStore(mem.addr(st[0].seen), osmPollBumps(core.atomicLoad(core.bitcast<*int>(va)))); }
     core.atomicStore(mem.addr(st[0].useWord), va != 0 ? 1 : 0);
     if va != 0 {
         let _ = osmFutexWake(core.bitcast<*int>(va), 1000000);
@@ -262,8 +264,17 @@ fn pollDeregister(*PollDesc pd) unsafe {
 }
 
 fn pollWait(int timeoutNs) unsafe {
+    let st = osmPollSt();
     let wp = osmPollWord();
     let seq = core.atomicLoad(wp);
+    // netd bumped while no worker waited here (running tasks, say): every
+    // armed socket looks now, not after a wait for a bump already made
+    let seen = core.atomicLoad(mem.addr(st[0].seen));
+    if osmPollBumps(seq) != seen {
+        core.atomicStore(mem.addr(st[0].seen), osmPollBumps(seq));
+        let _ = osmPollScan(nowNanos(), true, true);
+        return;
+    }
     var waitNs = timeoutNs;
     if waitNs < 0 { waitNs = 10000000; }
     // until the next armed socket is due a look (pollArm wakes this wait
@@ -278,7 +289,10 @@ fn pollWait(int timeoutNs) unsafe {
     }
     // netd bumped: every armed socket looks again now (pollWake's own
     // bumps, for a socket armed meanwhile, wake only those due)
-    let _ = osmPollScan(nowNanos(), true, osmPollBumps(core.atomicLoad(wp)) != osmPollBumps(seq));
+    let v = osmPollBumps(core.atomicLoad(wp));
+    let all = v != osmPollBumps(seq);
+    if all { core.atomicStore(mem.addr(st[0].seen), v); }
+    let _ = osmPollScan(nowNanos(), true, all);
 }
 
 fn pollWake() unsafe {
