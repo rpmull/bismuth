@@ -57,8 +57,8 @@ usage:
                                 types marked @ts, as std.encoding.json writes them
   bic fmt   [-w|-l|--check] [paths...]   format source (stdin without paths)
   bic bindgen [flags] header.h   write Bismuth declarations for a C header
-  bic transpile [flags] [dir]    transpile C++, Go or Rust to optimized Bismuth
-                                (--lang; aliases cpp2bi, go2bi, rs2bi)
+  bic transpile [flags] [dir]    transpile C, C++, Go or Rust to optimized Bismuth
+                                (--lang; aliases c2bi, cpp2bi, go2bi, rs2bi)
   bic lsp                       run the language server (bils) on stdio
   bic make [args...]            run bimake, the build tool for a project's
                                 BiMakeLists.txt (bic make --help; docs/bimake.md)

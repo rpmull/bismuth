@@ -1,0 +1,2305 @@
+// mc.emit: Bismuth from a typed C program, keeping C's meaning.
+//
+// Every function body is `unsafe`: C's pointers are Bismuth's raw pointers
+// (`*T`), pointer arithmetic is mem.offset, globals live in core.static
+// storage reached through accessor functions, unions are byte storage read
+// through pointer casts, and bit-fields are masked loads and stores of their
+// storage unit. Local variables are declared once at the top of their
+// function, so C's gotos stay Bismuth's forward gotos; a function whose gotos
+// Bismuth can't express (backward, or into a block) is lowered to a state
+// machine. libc comes from std.crt.
+
+import mc.ast;
+
+struct Emitter {
+    ast.Prog prog;
+    str pkg = "c";
+    str crtImport = "std.crt";
+    int mainObj = -1;
+    Map<str, bool> cabi = Map<str, bool>();      // functions called through C pointers (by Bismuth name)
+    str retOut = "";
+    Map<str, int> crtValues = Map<str, int>();   // libc functions used as values: wrapped here                             // the current function returns its struct through this pointer
+    StrBuf out = StrBuf.new();
+    List<str> notes = List<str>();
+    List<str> errors = List<str>();
+    // names
+    Map<str, bool> topNames = Map<str, bool>();
+    // the function being emitted
+    int curFn = -1;
+    int tmp = 0;
+    int ind = 1;
+    Map<str, bool> localNames = Map<str, bool>();
+    List<int> breakTargets = List<int>();    // >0: goto brkN; 0: plain break
+    List<int> contTargets = List<int>();     // >0: goto contN; 0: plain continue
+    Map<int, int> caseMarks = Map<int, int>();   // ND_CASE node -> mark id
+    // function whose gotos need the state machine
+    bool sm = false;
+    Map<str, bool> crtNames = Map<str, bool>();
+    Map<str, str> crtTypes = Map<str, str>();    // record tags provided by std.crt
+    List<int> varFns = List<int>();              // variadic functions defined here
+}
+
+const KEYWORDS = [
+    "fn", "let", "var", "const", "struct", "enum", "impl", "type", "distinct", "import", "if", "else", "for",
+    "while", "loop", "match", "return", "break", "continue", "defer", "unsafe", "extern", "export", "async",
+    "await", "spawn", "parallel", "reduce", "in", "is", "as", "ref", "view", "self", "true", "false", "null",
+    "new", "priv", "virtual", "super", "int", "byte", "float", "bool", "char", "str", "void", "i8", "i16",
+    "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "print", "eprint", "printRaw", "panic", "assert",
+    "unreachable", "todo", "min", "max", "abs", "clamp", "lerp", "swap", "sizeof", "alignof", "core", "mem",
+    "List", "Map", "Slice", "MutSlice", "Shared", "Weak", "Arena", "Result", "StrBuf", "Task", "Chan",
+    "Atomic", "Mutex", "Ok", "Err", "goto", "comptime", "crt", "sleep", "join", "all", "race", "select",
+    "timeout", "blocking", "vec2", "vec3", "vec4", "mat3", "mat4", "quat", "Angle", "Duration", "PI", "TAU",
+    "E", "sqrt", "pow", "floor", "round", "trunc", "dot", "cross", "length", "normalized", "distance",
+    "Option", "Some", "None", "where", "pub", "mod", "use", "static", "macro", "yield", "try", "catch",
+    "throw", "module", "package", "interface", "trait", "with", "do", "case", "default", "switch",
+];
+
+// libc names std.crt provides, with the C headers' types (mc/include).
+const CRT_FUNCS = [
+    "malloc", "calloc", "realloc", "free", "abort", "exit", "atoi", "atol", "strtol", "strtoll", "strtoul",
+    "strtoull", "strtod", "atof", "abs", "labs", "llabs", "qsort", "getenv", "rand", "srand",
+    "malloc_usable_size", "memcpy", "memmove", "memset", "memcmp", "memchr", "strlen", "strnlen", "strcmp",
+    "strncmp", "strcpy", "strncpy", "strcat", "strncat", "strchr", "strrchr", "strstr", "strdup", "strspn",
+    "strcspn", "strerror", "printf", "fprintf", "sprintf", "snprintf", "vprintf", "vfprintf", "vsnprintf",
+    "vsprintf", "putchar", "puts", "fputc", "putc", "fputs", "fwrite", "fread", "fflush", "getchar", "fgetc",
+    "getc", "fopen", "fclose", "fseek", "ftell", "ferror", "feof", "perror", "__mc_assert_fail", "__mc_isnan",
+    "__mc_isinf", "__mc_isfinite", "__mc_signbit", "__mc_fpclassify", "acos", "asin", "atan", "atan2", "cos",
+    "sin", "tan", "acosh", "asinh", "atanh", "cosh", "sinh", "tanh", "exp", "exp2", "expm1", "log", "log10",
+    "log1p", "log2", "pow", "sqrt", "cbrt", "hypot", "ceil", "floor", "round", "trunc", "rint", "nearbyint",
+    "lrint", "lround", "llrint", "fabs", "fmod", "fmax", "fmin", "frexp", "ldexp", "modf", "copysign",
+    "nextafter", "scalbn", "fabsf", "sqrtf", "floorf", "ceilf", "roundf", "truncf", "fminf", "fmaxf", "powf",
+    "fesetround", "fegetround", "__mc_errno", "time", "clock", "clock_gettime", "localtime_r", "gmtime_r",
+    "mktime", "gettimeofday", "isalpha", "isdigit", "isalnum", "isspace", "isupper", "islower", "isxdigit",
+    "isprint", "toupper", "tolower", "strtoimax", "strtoumax", "alloca",
+];
+
+const CRT_VARS = ["stdin", "stdout", "stderr"];
+
+fn newEmitter(ast.Prog prog, str pkg) : Emitter {
+    var e = Emitter { prog: prog, pkg: pkg };
+    for k in KEYWORDS { ref e.topNames.set(k, true); }
+    for f in CRT_FUNCS { ref e.crtNames.set(f, true); }
+    ref e.crtTypes.set("MC_FILE", "crt.File");
+    ref e.crtTypes.set("timeval", "crt.Timeval");
+    ref e.crtTypes.set("timespec", "crt.Timespec");
+    ref e.crtTypes.set("tm", "crt.Tm");
+    e
+}
+
+fn isKeyword(view str s) : bool {
+    for k in KEYWORDS {
+        if k == s { return true; }
+    }
+    false
+}
+
+// emitProgram writes the whole Bismuth module.
+fn emitProgram(ref Emitter e, view List<str> sources) : str {
+    ref e.out.write("// Code generated by bic transpile --lang c from {sources.join(", ")}; DO NOT EDIT.\n");
+    ref e.out.write("//\n// C translated keeping its meaning: unsafe code over raw pointers (see\n// docs/transpile.md, C mode). Rewrite it into idiomatic Bismuth step by step.\n\n");
+    ref e.out.write("import {e.crtImport};\n\n");
+    ref e.assignNames();
+    ref e.emitRecords();
+    ref e.emitGlobals();
+    ref e.emitFunctions();
+    e.out.str()
+}
+
+impl Emitter {
+    fn w(ref self, view str s) { ref self.out.write(s); }
+    fn line(ref self, view str s) {
+        var i = 0;
+        while i < self.ind { ref self.out.write("    "); i += 1; }
+        ref self.out.write(s);
+        ref self.out.write("\n");
+    }
+    fn note(ref self, view str s) { ref self.notes.push(s); }
+    fn err(ref self, view str s) { ref self.errors.push(s); }
+
+    fn newTmp(ref self, view str base) : str {
+        self.tmp += 1;
+        "{base}{self.tmp}"
+    }
+
+    // ------------------------------------------------------------ names
+
+    fn uniqueTop(ref self, view str base) : str {
+        var name = base;
+        if name == "" { name = "anon"; }
+        if self.topNames.has(name) || name.startsWith("__") {
+            var n = name;
+            if n.startsWith("__") { n = "c{n}"; }
+            var k = 1;
+            var cand = n;
+            if self.topNames.has(cand) { cand = "{n}_"; }
+            while self.topNames.has(cand) {
+                k += 1;
+                cand = "{n}_{k}";
+            }
+            name = cand;
+        }
+        ref self.topNames.set(name, true);
+        name
+    }
+
+    // mergeRecords makes one record of each struct that several C files
+    // declare alike: their types then name the same Bismuth struct.
+    fn mergeRecords(ref self) {
+        var Map<str, int> canon = Map<str, int>();
+        var Map<str, int> byTag = Map<str, int>();
+        for r in 0..self.prog.recs.len() {
+            let rec = self.prog.recs[r];
+            if !rec.complete { continue; }
+            let key = self.recordKey(r);
+            let c = canon.get(key);
+            if c != null {
+                self.prog.recs[r].alias = c;
+            } else {
+                ref canon.set(key, r);
+                if rec.tag != "" {
+                    if byTag.has(rec.tag) { ref byTag.set(rec.tag, -1); } else { ref byTag.set(rec.tag, r); }
+                }
+            }
+        }
+        // an incomplete struct takes the one complete struct of its tag
+        for r in 0..self.prog.recs.len() {
+            let rec = self.prog.recs[r];
+            if rec.complete || rec.tag == "" { continue; }
+            let c = byTag.get(rec.tag) ?? -1;
+            if c >= 0 { self.prog.recs[r].alias = c; }
+        }
+        for t in 0..self.prog.types.len() {
+            let r = self.prog.types[t].rec;
+            if r >= 0 && self.prog.recs[r].alias >= 0 { self.prog.types[t].rec = self.prog.recs[r].alias; }
+        }
+    }
+
+    fn recordKey(view self, int r) : str {
+        let rec = self.prog.recs[r];
+        var b = StrBuf.new();
+        ref b.write("{rec.tag}|{rec.isUnion}|{rec.size}|{rec.packed}");
+        for m in rec.members {
+            let t = self.prog.types[m.ty];
+            ref b.write("|{m.name}:{t.kind}:{t.size}:{t.isUnsigned}:{m.offset}:{m.bitWidth}:{m.bitOffset}");
+            if t.kind == ast.TY_STRUCT || t.kind == ast.TY_UNION {
+                let rr = self.prog.recs[t.rec];
+                if rr.tag == "" { ref b.write(":\{{self.recordKey(t.rec)}\}"); } else { ref b.write(":{rr.tag}"); }
+            }
+        }
+        b.str()
+    }
+
+    fn assignNames(ref self) {
+        ref self.mergeRecords();
+        // records first: their names are types
+        for r in 0..self.prog.recs.len() {
+            if self.prog.recs[r].alias >= 0 { continue; }
+            let tag = self.prog.recs[r].tag;
+            let crtName = self.crtTypes.get(tag);
+            if crtName != null {
+                self.prog.recs[r].biName = crtName;
+                continue;
+            }
+            var base = tag;
+            if base == "" { base = "Anon{r}"; }
+            self.prog.recs[r].biName = ref self.uniqueTop(base);
+        }
+        for r in 0..self.prog.recs.len() {
+            let a = self.prog.recs[r].alias;
+            if a >= 0 { self.prog.recs[r].biName = self.prog.recs[a].biName; }
+        }
+        // which objects code refers to
+        var Map<int, bool> referenced = Map<int, bool>();
+        for nd in self.prog.nodes {
+            if nd.kind == ast.ND_VAR { ref referenced.set(nd.obj, true); }
+        }
+        for o in self.prog.globals { self.prog.objs[o].used = referenced.has(o); }
+        // definitions: one per name (static ones per C file)
+        var Map<str, int> defs = Map<str, int>();
+        for o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            if !ob.isDefinition { continue; }
+            let key = ob.isStatic ? "{ob.tu}:{ob.name}" : ob.name;
+            let prev = defs.get(key);
+            if prev != null {
+                // a tentative definition met again (int x; int x = 1;): one object
+                self.prog.objs[o].dup = true;
+                self.prog.objs[o].biName = self.prog.objs[prev].biName;
+                if ob.init >= 0 && self.prog.objs[prev].init < 0 { self.prog.objs[prev].init = ob.init; }
+                continue;
+            }
+            ref defs.set(key, o);
+            var base = ob.name;
+            if !ob.isFunction { base = "g_{ob.name}"; }
+            if ob.isFunction && ob.name == "main" && !ob.isStatic {
+                base = "cmain";
+                self.mainObj = o;
+            }
+            self.prog.objs[o].biName = ref self.uniqueTop(base);
+        }
+        // declarations: the definition in their C file, then a global one, then libc
+        for o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            if ob.isDefinition { continue; }
+            var d = defs.get("{ob.tu}:{ob.name}");
+            if d == null { d = defs.get(ob.name); }
+            if d != null {
+                self.prog.objs[o].biName = self.prog.objs[d].biName;
+                self.prog.objs[o].linked = true;
+                if ob.used { self.prog.objs[d].used = true; }
+                continue;
+            }
+            var isCrt = ob.isFunction && self.crtNames.has(ob.name);
+            if !ob.isFunction {
+                for v in CRT_VARS { if v == ob.name { isCrt = true; } }
+            }
+            if isCrt {
+                self.prog.objs[o].biName = "crt.{ob.name}";
+                self.prog.objs[o].isBuiltin = true;
+                continue;
+            }
+            let ext = defs.get("extern:{ob.name}");
+            if ext != null {
+                self.prog.objs[o].biName = self.prog.objs[ext].biName;
+                self.prog.objs[o].dup = true;
+                if ob.used { self.prog.objs[ext].used = true; }
+                continue;
+            }
+            ref defs.set("extern:{ob.name}", o);
+            var base = ob.name;
+            if !ob.isFunction { base = "g_{ob.name}"; }
+            self.prog.objs[o].biName = ref self.uniqueTop(base);
+        }
+        // struct member names
+        for r in 0..self.prog.recs.len() {
+            var used = Map<str, bool>();
+            for i in 0..self.prog.recs[r].members.len() {
+                let m = self.prog.recs[r].members[i];
+                if m.isBitfield { continue; }
+                var n = m.name;
+                if n == "" { n = "anon{i}"; }
+                if isKeyword(n) { n = "{n}_"; }
+                while used.has(n) { n = "{n}_"; }
+                ref used.set(n, true);
+                self.prog.recs[r].members[i].biName = n;
+            }
+        }
+    }
+
+    // emits: whether a definition is written out (static ones nobody uses are not).
+    fn emits(view self, int o) : bool {
+        let ob = self.prog.objs[o];
+        if !ob.isDefinition || ob.dup || ob.isBuiltin { return false; }
+        if ob.isStatic && !ob.used && !ob.fnAddrTaken { return false; }
+        true
+    }
+
+    // ------------------------------------------------------------ types
+
+    fn biType(view self, int t) : str {
+        let c = self.prog.types[t];
+        match c.kind {
+            ast.TY_VOID => "u8",
+            ast.TY_BOOL => "u8",
+            ast.TY_CHAR => c.isUnsigned ? "u8" : "i8",
+            ast.TY_SHORT => c.isUnsigned ? "u16" : "i16",
+            ast.TY_INT => c.isUnsigned ? "u32" : "i32",
+            ast.TY_LONG => c.isUnsigned ? "u64" : "i64",
+            ast.TY_INT128 => c.isUnsigned ? "crt.U128" : "crt.I128",
+            ast.TY_FLOAT => "f32",
+            ast.TY_DOUBLE => "f64",
+            ast.TY_VALIST => "crt.VaList",
+            ast.TY_PTR => {
+                let b = self.prog.types[c.base];
+                if b.kind == ast.TY_FUNC { return self.fnPtrType(c.base); }
+                "*{self.biType(c.base)}"
+            },
+            ast.TY_ARRAY => "[{c.arrayLen < 0 ? 0 : c.arrayLen}]{self.biType(c.base)}",
+            ast.TY_STRUCT | ast.TY_UNION => self.prog.recs[c.rec].biName,
+            ast.TY_FUNC => self.fnPtrType(t),
+            _ => "u8",
+        }
+    }
+
+    fn fnPtrType(view self, int ft) : str {
+        let c = self.prog.types[ft];
+        var b = StrBuf.new();
+        ref b.write("extern c fn(");
+        var List<str> ps = List<str>();
+        let sret = self.isRecord(c.ret);
+        if sret { ref ps.push("*{self.biType(c.ret)}"); }
+        for p in c.params { ref ps.push(self.isRecord(p) ? "*{self.biType(p)}" : self.biType(p)); }
+        if c.variadic {
+            ref ps.push("*crt.Va");
+            ref ps.push("i64");
+        }
+        ref b.write(ps.join(", "));
+        ref b.write(")");
+        if !sret && self.prog.types[c.ret].kind != ast.TY_VOID { ref b.write(" : {self.biType(c.ret)}"); }
+        b.str()
+    }
+
+    // isRecord: a struct or union (or va_list), which C function pointers pass by address here.
+    fn isRecord(view self, int t) : bool {
+        let k = self.prog.types[t].kind;
+        k == ast.TY_STRUCT || k == ast.TY_UNION || k == ast.TY_VALIST
+    }
+
+    // lowered: calls of function type ft through a C pointer pass records by address.
+    fn lowered(view self, int ft) : bool {
+        let c = self.prog.types[ft];
+        if self.isRecord(c.ret) { return true; }
+        for p in c.params { if self.isRecord(p) { return true; } }
+        false
+    }
+
+    fn isVoid(view self, int t) : bool { self.prog.types[t].kind == ast.TY_VOID }
+    fn isFnPtr(view self, int t) : bool {
+        let c = self.prog.types[t];
+        c.kind == ast.TY_PTR && self.prog.types[c.base].kind == ast.TY_FUNC
+    }
+
+    fn zeroOf(view self, int t) : str {
+        let c = self.prog.types[t];
+        match c.kind {
+            ast.TY_FLOAT => "0.0f32",
+            ast.TY_DOUBLE => "0.0f64",
+            ast.TY_PTR => {
+                if self.isFnPtr(t) { return "core.bitcast<{self.biType(t)}>(u64(0))"; }
+                "mem.null<{self.biType(c.base)}>()"
+            },
+            ast.TY_ARRAY => "[{self.zeroOf(c.base)}; {c.arrayLen < 0 ? 0 : c.arrayLen}]",
+            ast.TY_STRUCT | ast.TY_UNION => "{self.prog.recs[c.rec].biName} \{\}",
+            ast.TY_VALIST => "crt.VaList \{\}",
+            ast.TY_INT128 => "{self.biType(t)} \{\}",
+            _ => "{self.biType(t)}(0)",
+        }
+    }
+
+    // ------------------------------------------------------------ records
+
+    fn emitRecords(ref self) {
+        for r in 0..self.prog.recs.len() {
+            let rec = self.prog.recs[r];
+            if rec.biName.startsWith("crt.") || rec.alias >= 0 { continue; }
+            if !rec.complete {
+                ref self.w("struct {rec.biName} \{\}\n\n");
+                continue;
+            }
+            if rec.isUnion {
+                var unit = 1;
+                var ut = "u8";
+                if rec.align >= 8 { unit = 8; ut = "u64"; }
+                else if rec.align == 4 { unit = 4; ut = "u32"; }
+                else if rec.align == 2 { unit = 2; ut = "u16"; }
+                let n = rec.size / unit;
+                var names = StrBuf.new();
+                for i, m in rec.members {
+                    if i > 0 { ref names.write(", "); }
+                    ref names.write(m.name == "" ? "(anonymous)" : m.name);
+                }
+                ref self.w("// union of {names.str()}\n");
+                ref self.w("struct {rec.biName} \{\n    [{n}]{ut} raw = [0; {n}];\n\}\n\n");
+                continue;
+            }
+            ref self.w("struct {rec.biName}{rec.packed ? " packed" : ""} \{\n");
+            // fields at their C offsets; bit-fields live in byte runs
+            var cursor = 0;
+            var pad = 0;
+            var i = 0;
+            let ms = rec.members;
+            while i < ms.len() {
+                let m = ms[i];
+                if m.isBitfield {
+                    // the bytes this run of bit-fields covers
+                    var lo = m.offset + m.bitOffset / 8;
+                    var hi = m.offset + (m.bitOffset + m.bitWidth + 7) / 8;
+                    var j = i + 1;
+                    while j < ms.len() && ms[j].isBitfield {
+                        let b = ms[j];
+                        if b.bitWidth > 0 {
+                            let h2 = b.offset + (b.bitOffset + b.bitWidth + 7) / 8;
+                            if h2 > hi { hi = h2; }
+                        }
+                        j += 1;
+                    }
+                    if m.bitWidth == 0 { lo = cursor; }
+                    if lo < cursor { lo = cursor; }
+                    if lo > cursor {
+                        ref self.w("    [{lo - cursor}]u8 pad{pad} = [0; {lo - cursor}];\n");
+                        pad += 1;
+                    }
+                    if hi > lo {
+                        ref self.w("    [{hi - lo}]u8 bits{lo} = [0; {hi - lo}];\n");
+                        cursor = hi;
+                    }
+                    i = j;
+                    continue;
+                }
+                let mt = self.prog.types[m.ty];
+                let natural = rec.packed ? cursor : alignUp(cursor, mt.align);
+                if m.offset > natural {
+                    ref self.w("    [{m.offset - cursor}]u8 pad{pad} = [0; {m.offset - cursor}];\n");
+                    pad += 1;
+                }
+                ref self.w("    {self.biType(m.ty)} {m.biName} = {self.zeroOf(m.ty)};\n");
+                cursor = m.offset + mt.size;
+                i += 1;
+            }
+            let natSize = alignUp(cursor, rec.align);
+            if rec.size > natSize {
+                ref self.w("    [{rec.size - cursor}]u8 pad{pad} = [0; {rec.size - cursor}];\n");
+            }
+            ref self.w("\}\n\n");
+        }
+    }
+
+    // ------------------------------------------------------------ globals
+
+    fn emitGlobals(ref self) {
+        for o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            if ob.isFunction || !self.emits(o) { continue; }
+            let t = self.biType(ob.ty);
+            ref self.w("fn {ob.biName}() : *{t} unsafe \{\n");
+            if ob.init < 0 {
+                ref self.w("    core.static<{t}>(\"{self.pkg}.{ob.biName}\")\n\}\n\n");
+                continue;
+            }
+            ref self.w("    let p = core.static<{t}>(\"{self.pkg}.{ob.biName}\");\n");
+            ref self.w("    let done = core.static<u8>(\"{self.pkg}.{ob.biName}.init\");\n");
+            ref self.w("    if *done == 0 \{\n        *done = 1;\n");
+            self.ind = 2;
+            self.curFn = -1;
+            ref self.initInto("p[0]", ob.ty, ob.init);
+            self.ind = 1;
+            ref self.w("    \}\n    p\n\}\n\n");
+        }
+        // extern variables nobody defines become link-time C symbols: unsupported
+        for o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            if ob.isFunction || ob.isBuiltin || ob.isDefinition || ob.linked || ob.dup || !ob.used { continue; }
+            if ob.isExtern {
+                ref self.note("extern variable {ob.name} is not defined: it is zero storage here");
+                let t = self.biType(ob.ty);
+                ref self.w("fn {ob.biName}() : *{t} unsafe \{ core.static<{t}>(\"{self.pkg}.{ob.biName}\") \}\n\n");
+            }
+        }
+    }
+
+    // initInto writes statements storing initializer init (of type ty) into place.
+    fn initInto(ref self, str place, int ty, int init) {
+        if init < 0 { return; }
+        let it = self.prog.inits[init];
+        let whole = ref self.initValue(ty, init);
+        if whole != null {
+            ref self.line("{place} = {whole};");
+            return;
+        }
+        let k = self.prog.types[ty].kind;
+        if it.expr >= 0 {
+            ref self.storeTo(place, ty, it.expr);
+            return;
+        }
+        if k == ast.TY_ARRAY {
+            let et = self.prog.types[ty].base;
+            for i, kid in it.kids {
+                if kid >= 0 { ref self.initInto("{place}[{i}]", et, kid); }
+            }
+            return;
+        }
+        let r = self.prog.types[ty].rec;
+        let rec = self.prog.recs[r];
+        for i, kid in it.kids {
+            if kid < 0 { continue; }
+            let m = rec.members[i];
+            if m.isBitfield {
+                let iv = self.prog.inits[kid];
+                if iv.expr >= 0 {
+                    let v = ref self.exprV(iv.expr);
+                    ref self.line(self.bitStore("mem.addr({place})", r, i, v));
+                }
+                continue;
+            }
+            if rec.isUnion {
+                ref self.initInto("mem.cast<{self.biType(m.ty)}>(mem.addr({place}))[0]", m.ty, kid);
+            } else {
+                ref self.initInto("{place}.{m.biName}", m.ty, kid);
+            }
+        }
+    }
+
+    // storeTo writes the value of expression n to place (a struct copy or a scalar).
+    fn storeTo(ref self, view str place, int ty, int n) {
+        let v = ref self.exprV(n);
+        ref self.line("{place} = {v};");
+    }
+
+    // initValue: the whole initializer as one Bismuth value, when every part is a
+    // constant scalar (arrays of numbers: the tables).
+    fn initValue(ref self, int ty, int init) : str? {
+        let it = self.prog.inits[init];
+        let k = self.prog.types[ty].kind;
+        if it.strBytes >= 0 {
+            let et = self.prog.types[ty].base;
+            let bytes = self.prog.strs[it.strBytes];
+            let n = self.prog.types[ty].arrayLen;
+            let w = self.prog.types[et].size;
+            var b = StrBuf.new();
+            ref b.write("[");
+            for i in 0..n {
+                if i > 0 { ref b.write(", "); }
+                var i64 v = 0;
+                var kk = w - 1;
+                while kk >= 0 {
+                    let bi = i * w + kk;
+                    if bi < bytes.len() { v = (v << 8) | i64(bytes[bi]); }
+                    kk -= 1;
+                }
+                if w == 1 && !self.prog.types[et].isUnsigned && v >= 128 { v -= 256; }
+                ref b.write("{v}");
+            }
+            ref b.write("]");
+            return b.str();
+        }
+        if it.expr >= 0 {
+            if !self.prog.isScalar(ty) { return null; }
+            if !self.isConstExpr(it.expr) { return null; }
+            return ref self.exprV(it.expr);
+        }
+        if k == ast.TY_ARRAY {
+            let et = self.prog.types[ty].base;
+            if !self.prog.isNumeric(et) { return null; }
+            let n = self.prog.types[ty].arrayLen;
+            var b = StrBuf.new();
+            ref b.write("[");
+            for i in 0..n {
+                if i > 0 { ref b.write(", "); }
+                if i < it.kids.len() && it.kids[i] >= 0 {
+                    let v = ref self.initValue(et, it.kids[i]);
+                    if v == null { return null; }
+                    ref b.write(v);
+                } else {
+                    ref b.write(self.zeroOf(et));
+                }
+            }
+            ref b.write("]");
+            return b.str();
+        }
+        null
+    }
+
+    fn isConstExpr(view self, int n) : bool {
+        let nd = self.prog.nodes[n];
+        match nd.kind {
+            ast.ND_NUM => true,
+            ast.ND_CAST => self.prog.isNumeric(nd.ty) && self.isConstExpr(nd.lhs),
+            ast.ND_NEG | ast.ND_BITNOT | ast.ND_NOT => self.isConstExpr(nd.lhs),
+            ast.ND_ADD | ast.ND_SUB | ast.ND_MUL | ast.ND_DIV | ast.ND_MOD | ast.ND_BITAND | ast.ND_BITOR | ast.ND_BITXOR |
+            ast.ND_SHL | ast.ND_SHR | ast.ND_EQ | ast.ND_NE | ast.ND_LT | ast.ND_LE | ast.ND_LOGAND | ast.ND_LOGOR =>
+                self.isConstExpr(nd.lhs) && self.isConstExpr(nd.rhs),
+            ast.ND_COND => self.isConstExpr(nd.cond) && self.isConstExpr(nd.then) && self.isConstExpr(nd.els),
+            _ => false,
+        }
+    }
+
+    // ------------------------------------------------------------ functions
+
+    fn emitFunctions(ref self) {
+        // which functions are used as values: those are C-callable
+        var Map<int, int> refs = Map<int, int>();
+        for nd in self.prog.nodes {
+            if nd.kind == ast.ND_VAR && self.prog.objs[nd.obj].isFunction { ref refs.set(nd.obj, (refs.get(nd.obj) ?? 0) + 1); }
+        }
+        for nd in self.prog.nodes {
+            if nd.kind == ast.ND_CALL {
+                let c = self.prog.nodes[nd.lhs];
+                if c.kind == ast.ND_VAR { ref refs.set(c.obj, (refs.get(c.obj) ?? 0) - 1); }
+            }
+        }
+        for o, k in refs {
+            if k > 0 {
+                self.prog.objs[o].fnAddrTaken = true;
+                ref self.cabi.set(self.prog.objs[o].biName, true);
+            }
+        }
+        // functions declared but defined nowhere (and not libc): extern C
+        for o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            if !ob.isFunction || ob.isBuiltin || ob.isDefinition || ob.linked || ob.dup || !ob.used { continue; }
+            ref self.note("function {ob.name} is declared but not defined: it panics when called");
+            let c = self.prog.types[ob.ty];
+            var b = StrBuf.new();
+            ref b.write("fn {ob.biName}(");
+            var List<str> ps = List<str>();
+            for i, p in c.params { ref ps.push("{self.biType(p)} a{i}"); }
+            if c.variadic {
+                ref ps.push("*crt.Va va_args");
+                ref ps.push("i64 va_count");
+            }
+            ref b.write(ps.join(", "));
+            ref b.write(")");
+            if !self.isVoid(c.ret) { ref b.write(" : {self.biType(c.ret)}"); }
+            ref b.write(" \{\n    panic(\"C function {ob.name} is declared but not defined\")\n\}\n\n");
+            ref self.w(b.str());
+        }
+        for o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            if !ob.isFunction || ob.body < 0 || !self.emits(o) { continue; }
+            ref self.emitFunction(o);
+        }
+        for name, ty in self.crtValues {
+            let c = self.prog.types[ty];
+            var List<str> ps = List<str>();
+            var List<str> cargs = List<str>();
+            for i, p in c.params {
+                ref ps.push("{self.biType(p)} a{i}");
+                ref cargs.push("a{i}");
+            }
+            let ret = self.isVoid(c.ret) ? "" : " : {self.biType(c.ret)}";
+            ref self.w("fn crt_{name}({ps.join(", ")}){ret} unsafe \{ crt.{name}({cargs.join(", ")}) \}\n\n");
+        }
+        if self.mainObj >= 0 {
+            let mo = self.prog.objs[self.mainObj];
+            let mt = self.prog.types[mo.ty];
+            var call = "{mo.biName}()";
+            if mo.params.len() >= 2 {
+                call = "{mo.biName}(crt.argc(), mem.cast<*i8>(crt.argv()))";
+            }
+            ref self.w("fn main() unsafe \{\n");
+            if self.isVoid(mt.ret) {
+                ref self.w("    {call};\n    crt.exit(0);\n\}\n");
+            } else {
+                ref self.w("    let rc = {call};\n    crt.exit(i32.wrap(rc));\n\}\n");
+            }
+        }
+    }
+
+
+    fn emitFunction(ref self, int o) {
+        self.curFn = o;
+        self.tmp = 0;
+        self.localNames = Map<str, bool>();
+        self.caseMarks = Map<int, int>();
+        let ob = self.prog.objs[o];
+        let ft = self.prog.types[ob.ty];
+        // names: parameters, then locals, unique in the function
+        for k in KEYWORDS { ref self.localNames.set(k, true); }
+        for p in ob.params { self.prog.objs[p].biName = ref self.localName(self.prog.objs[p].name); }
+        for l in ob.locals {
+            if self.prog.objs[l].biName == "" { self.prog.objs[l].biName = ref self.localName(self.prog.objs[l].name); }
+        }
+        var sig = StrBuf.new();
+        let lower = self.cabi.has(ob.biName) && self.lowered(ob.ty);
+        self.retOut = "";
+        if lower && self.isRecord(ft.ret) { self.retOut = ref self.localName("ret_out"); }
+        ref sig.write("fn ");
+        ref sig.write(ob.biName);
+        ref sig.write("(");
+        var List<str> ps = List<str>();
+        if self.retOut != "" { ref ps.push("*{self.biType(ft.ret)} {self.retOut}"); }
+        for p in ob.params {
+            let po = self.prog.objs[p];
+            if lower && self.isRecord(po.ty) {
+                ref ps.push("*{self.biType(po.ty)} {po.biName}_p");
+            } else {
+                ref ps.push("{self.biType(po.ty)} {po.addrTaken ? "{po.biName}_in" : po.biName}");
+            }
+        }
+        if ft.variadic {
+            ref ps.push("*crt.Va va_args");
+            ref ps.push("i64 va_count");
+        }
+        ref sig.write(ps.join(", "));
+        ref sig.write(")");
+        if self.retOut == "" && !self.isVoid(ft.ret) { ref sig.write(" : {self.biType(ft.ret)}"); }
+        ref sig.write(" unsafe \{\n");
+        ref self.w(sig.str());
+        self.ind = 1;
+        for p in ob.params {
+            let po = self.prog.objs[p];
+            if lower && self.isRecord(po.ty) {
+                ref self.line("var {self.biType(po.ty)} {po.biName} = {po.biName}_p[0];");
+            } else if po.addrTaken {
+                ref self.line("var {self.biType(po.ty)} {po.biName} = {po.biName}_in;");
+            }
+        }
+        for l in ob.locals {
+            let lo = self.prog.objs[l];
+            if self.isParam(o, l) { continue; }
+            ref self.line("var {self.biType(lo.ty)} {lo.biName} = {self.zeroOf(lo.ty)};");
+        }
+        // gotos Bismuth can express directly, or the state machine
+        self.sm = !self.gotosStructured(ob.body);
+        if self.sm {
+            ref self.emitStateMachine(ob.body);
+        } else {
+            ref self.stmtList(ob.body);
+        }
+        if self.retOut == "" && !self.isVoid(ft.ret) && !self.endsInReturn(ob.body) {
+            ref self.line("return {self.zeroOf(ft.ret)};");
+        }
+        self.retOut = "";
+        ref self.w("\}\n\n");
+        self.curFn = -1;
+    }
+
+    fn isParam(view self, int f, int l) : bool {
+        for p in self.prog.objs[f].params {
+            if p == l { return true; }
+        }
+        false
+    }
+
+    fn localName(ref self, view str base) : str {
+        var n = base;
+        if n == "" { n = "v"; }
+        if n.startsWith("__") { n = "c{n}"; }
+        if self.localNames.has(n) || self.topNames.has(n) {
+            var k = 1;
+            var cand = "{n}_";
+            while self.localNames.has(cand) || self.topNames.has(cand) {
+                k += 1;
+                cand = "{n}_{k}";
+            }
+            n = cand;
+        }
+        ref self.localNames.set(n, true);
+        n
+    }
+
+    fn endsInReturn(view self, int b) : bool {
+        let nd = self.prog.nodes[b];
+        if nd.kind == ast.ND_RETURN { return true; }
+        if nd.kind == ast.ND_BLOCK && nd.kids.len() > 0 { return self.endsInReturn(nd.kids[nd.kids.len() - 1]); }
+        false
+    }
+
+    // ------------------------------------------------------------ goto analysis
+
+    // gotosStructured: every goto of the function body jumps forward to a
+    // label in its own region or an enclosing one, and every case label is at
+    // the top of its switch's region (regions as the emitter writes them).
+    fn gotosStructured(view self, int body) : bool {
+        var List<GotoSite> gotos = List<GotoSite>();
+        var Map<str, GotoSite> labels = Map<str, GotoSite>();
+        var List<int> path = List<int>();
+        var ok = true;
+        var nextRegion = 1;
+        self.collectRegion(body, 0, ref path, ref gotos, ref labels, ref ok, ref nextRegion);
+        if !ok { return false; }
+        for g in gotos {
+            let l = labels.get(g.label);
+            if l == null { return false; }
+            // the label's region must be on the goto's path, before the goto's position there
+            let lp = l.path;
+            if lp.len() == 0 { return false; }
+            let lregion = lp[lp.len() - 2];
+            let lidx = lp[lp.len() - 1];
+            var found = false;
+            var k = 0;
+            while k + 1 < g.path.len() {
+                if g.path[k] == lregion {
+                    found = true;
+                    if g.path[k + 1] >= lidx { return false; }
+                    break;
+                }
+                k += 2;
+            }
+            if !found { return false; }
+        }
+        true
+    }
+
+    // collectRegion walks the statements of one emitted region (its id) the
+    // way stmtList flattens them; path holds (region, index) pairs.
+    fn collectRegion(view self, int n, int region, ref List<int> path, ref List<GotoSite> gotos, ref Map<str, GotoSite> labels, ref bool ok, ref int nextRegion) {
+        var List<int> flat = List<int>();
+        self.flatten(n, ref flat);
+        var idx = 0;
+        for s in flat {
+            ref path.push(region);
+            ref path.push(idx);
+            self.collectStmt(s, ref path, ref gotos, ref labels, ref ok, ref nextRegion);
+            ref path.pop();
+            ref path.pop();
+            idx += 1;
+        }
+    }
+
+    fn collectStmt(view self, int s, ref List<int> path, ref List<GotoSite> gotos, ref Map<str, GotoSite> labels, ref bool ok, ref int nextRegion) {
+        let nd = self.prog.nodes[s];
+        match nd.kind {
+            ast.ND_GOTO => { ref gotos.push(GotoSite { label: nd.name, path: path.clone() }); },
+            ast.ND_GOTO_PTR => { ok = false; },
+            ast.ND_LABEL => { ref labels.set(nd.name, GotoSite { label: nd.name, path: path.clone() }); },
+            ast.ND_IF => {
+                let r1 = nextRegion;
+                nextRegion += 1;
+                self.collectRegion(nd.then, r1, ref path, ref gotos, ref labels, ref ok, ref nextRegion);
+                if nd.els >= 0 {
+                    let r2 = nextRegion;
+                    nextRegion += 1;
+                    self.collectRegion(nd.els, r2, ref path, ref gotos, ref labels, ref ok, ref nextRegion);
+                }
+                self.collectExpr(nd.cond, ref ok);
+            },
+            ast.ND_FOR | ast.ND_DO => {
+                let r1 = nextRegion;
+                nextRegion += 1;
+                self.collectRegion(nd.body, r1, ref path, ref gotos, ref labels, ref ok, ref nextRegion);
+            },
+            ast.ND_SWITCH => {
+                // the body is one region; every case must be at its top level
+                let r1 = nextRegion;
+                nextRegion += 1;
+                var List<int> flat = List<int>();
+                self.flatten(nd.body, ref flat);
+                var Map<int, bool> top = Map<int, bool>();
+                for f in flat {
+                    if self.prog.nodes[f].kind == ast.ND_CASE { ref top.set(f, true); }
+                }
+                for c in nd.kids {
+                    if !top.has(c) { ok = false; }
+                }
+                self.collectRegion(nd.body, r1, ref path, ref gotos, ref labels, ref ok, ref nextRegion);
+            },
+            ast.ND_EXPR_STMT => { self.collectExpr(nd.lhs, ref ok); },
+            ast.ND_RETURN => { if nd.lhs >= 0 { self.collectExpr(nd.lhs, ref ok); } },
+            _ => {},
+        }
+    }
+
+    // collectExpr: statement expressions with labels inside are not supported structurally.
+    fn collectExpr(view self, int n, ref bool ok) {
+        if n < 0 { return; }
+        let nd = self.prog.nodes[n];
+        if nd.kind == ast.ND_STMT_EXPR {
+            if self.hasLabelOrGoto(nd.body) { ok = false; }
+        }
+    }
+
+    fn hasLabelOrGoto(view self, int n) : bool {
+        if n < 0 { return false; }
+        let nd = self.prog.nodes[n];
+        if nd.kind == ast.ND_LABEL || nd.kind == ast.ND_GOTO { return true; }
+        for k in nd.kids {
+            if self.prog.nodes[k].kind >= ast.ND_BLOCK && self.hasLabelOrGoto(k) { return true; }
+        }
+        if nd.kind >= ast.ND_BLOCK {
+            if self.hasLabelOrGoto(nd.then) || self.hasLabelOrGoto(nd.els) || self.hasLabelOrGoto(nd.body) || self.hasLabelOrGoto(nd.init) { return true; }
+        }
+        false
+    }
+
+    // flatten: the statements of a region, blocks and labels/cases opened up
+    // (a label or case becomes a mark followed by its statement).
+    fn flatten(view self, int n, ref List<int> out) {
+        if n < 0 { return; }
+        let nd = self.prog.nodes[n];
+        if nd.kind == ast.ND_BLOCK {
+            for k in nd.kids { self.flatten(k, ref out); }
+            return;
+        }
+        if nd.kind == ast.ND_LABEL || nd.kind == ast.ND_CASE {
+            ref out.push(n);
+            self.flatten(nd.body, ref out);
+            return;
+        }
+        ref out.push(n);
+    }
+
+    // ------------------------------------------------------------ statements
+
+    fn stmtList(ref self, int n) {
+        var List<int> flat = List<int>();
+        self.flatten(n, ref flat);
+        for s in flat { ref self.stmt(s); }
+    }
+
+    fn block(ref self, int n) {
+        self.ind += 1;
+        ref self.stmtList(n);
+        self.ind -= 1;
+    }
+
+    fn stmt(ref self, int s) {
+        let nd = self.prog.nodes[s];
+        match nd.kind {
+            ast.ND_EMPTY => {},
+            ast.ND_BLOCK => { ref self.stmtList(s); },
+            ast.ND_EXPR_STMT => { ref self.exprStmt(nd.lhs); },
+            ast.ND_RETURN => {
+                if nd.lhs < 0 {
+                    ref self.line("return;");
+                } else if self.isVoid(self.prog.nodes[nd.lhs].ty) {
+                    ref self.exprStmt(nd.lhs);
+                    ref self.line("return;");
+                } else if self.retOut != "" {
+                    let v = ref self.exprV(nd.lhs);
+                    ref self.line("{self.retOut}[0] = {v};");
+                    ref self.line("return;");
+                } else {
+                    let v = ref self.exprV(nd.lhs);
+                    ref self.line("return {v};");
+                }
+            },
+            ast.ND_IF => {
+                let c = ref self.exprB(nd.cond);
+                ref self.line("if {c} \{");
+                ref self.block(nd.then);
+                if nd.els >= 0 {
+                    ref self.line("\} else \{");
+                    ref self.block(nd.els);
+                }
+                ref self.line("\}");
+            },
+            ast.ND_FOR => {
+                if nd.init >= 0 { ref self.stmt(nd.init); }
+                self.tmp += 1;
+                let id = self.tmp;
+                let needCont = nd.inc >= 0 && self.hasContinue(nd.body);
+                ref self.breakTargets.push(0);
+                ref self.contTargets.push(needCont ? id : 0);
+                ref self.line("loop \{");
+                self.ind += 1;
+                if nd.cond >= 0 {
+                    let c = ref self.exprB(nd.cond);
+                    ref self.line("if !({c}) \{ break; \}");
+                }
+                ref self.stmtList(nd.body);
+                if needCont { ref self.line("cont{id}:"); }
+                if nd.inc >= 0 { ref self.exprStmt(nd.inc); }
+                self.ind -= 1;
+                ref self.line("\}");
+                ref self.breakTargets.pop();
+                ref self.contTargets.pop();
+            },
+            ast.ND_DO => {
+                self.tmp += 1;
+                let id = self.tmp;
+                let needCont = self.hasContinue(nd.body);
+                ref self.breakTargets.push(0);
+                ref self.contTargets.push(needCont ? id : 0);
+                ref self.line("loop \{");
+                self.ind += 1;
+                ref self.stmtList(nd.body);
+                if needCont { ref self.line("cont{id}:"); }
+                let c = ref self.exprB(nd.cond);
+                ref self.line("if !({c}) \{ break; \}");
+                self.ind -= 1;
+                ref self.line("\}");
+                ref self.breakTargets.pop();
+                ref self.contTargets.pop();
+            },
+            ast.ND_SWITCH => { ref self.switchStmt(s); },
+            ast.ND_CASE => {
+                let m = self.caseMarks.get(s);
+                if m != null { ref self.line("case{m}:"); }
+            },
+            ast.ND_BREAK => {
+                if self.breakTargets.len() == 0 { ref self.err("break outside a loop"); return; }
+                let t = self.breakTargets[self.breakTargets.len() - 1];
+                if t > 0 { ref self.line("goto brk{t};"); } else { ref self.line("break;"); }
+            },
+            ast.ND_CONTINUE => {
+                // the innermost loop's (a switch doesn't take continue)
+                var i = self.contTargets.len() - 1;
+                while i >= 0 && self.contTargets[i] < 0 { i -= 1; }
+                if i < 0 { ref self.err("continue outside a loop"); return; }
+                let t = self.contTargets[i];
+                if t > 0 { ref self.line("goto cont{t};"); } else { ref self.line("continue;"); }
+            },
+            ast.ND_GOTO => { ref self.line("goto L_{nd.name};"); },
+            ast.ND_LABEL => { ref self.line("L_{nd.name}:"); },
+            ast.ND_GOTO_PTR => { ref self.err("computed goto is not supported"); },
+            _ => { ref self.err("unexpected statement kind {nd.kind}"); },
+        }
+    }
+
+    fn hasContinue(view self, int n) : bool {
+        if n < 0 { return false; }
+        let nd = self.prog.nodes[n];
+        match nd.kind {
+            ast.ND_CONTINUE => true,
+            ast.ND_FOR | ast.ND_DO => false,
+            ast.ND_BLOCK => {
+                for k in nd.kids { if self.hasContinue(k) { return true; } }
+                false
+            },
+            ast.ND_IF => self.hasContinue(nd.then) || self.hasContinue(nd.els),
+            ast.ND_SWITCH | ast.ND_LABEL | ast.ND_CASE => self.hasContinue(nd.body),
+            _ => false,
+        }
+    }
+
+    fn switchStmt(ref self, int s) {
+        let nd = self.prog.nodes[s];
+        self.tmp += 1;
+        let id = self.tmp;
+        let ct = self.prog.nodes[nd.cond].ty;
+        let bt = self.biType(ct);
+        let v = ref self.exprV(nd.cond);
+        ref self.line("\{");
+        self.ind += 1;
+        let sv = "sw{id}";
+        ref self.line("let {bt} {sv} = {v};");
+        // dispatch: a match whose arms jump to the case marks
+        var defaultMark = -1;
+        var List<str> arms = List<str>();
+        for c in nd.kids {
+            self.tmp += 1;
+            let m = self.tmp;
+            ref self.caseMarks.set(c, m);
+            let cn = self.prog.nodes[c];
+            if cn.isDefault {
+                defaultMark = m;
+                continue;
+            }
+            if cn.ival == cn.ival2 {
+                ref arms.push("{self.caseLit(cn.ival, ct)} => \{ goto case{m}; \},");
+            } else {
+                ref arms.push("{self.caseLit(cn.ival, ct)}..={self.caseLit(cn.ival2, ct)} => \{ goto case{m}; \},");
+            }
+        }
+        if arms.len() > 0 {
+            ref self.line("match {sv} \{");
+            self.ind += 1;
+            for a in arms { ref self.line(a); }
+            if defaultMark >= 0 { ref self.line("_ => \{ goto case{defaultMark}; \},"); } else { ref self.line("_ => \{ goto brk{id}; \},"); }
+            self.ind -= 1;
+            ref self.line("\}");
+        } else if defaultMark >= 0 {
+            ref self.line("goto case{defaultMark};");
+        } else {
+            ref self.line("goto brk{id};");
+        }
+        ref self.breakTargets.push(id);
+        ref self.contTargets.push(-1);
+        ref self.stmtList(nd.body);
+        ref self.breakTargets.pop();
+        ref self.contTargets.pop();
+        ref self.line("brk{id}:");
+        self.ind -= 1;
+        ref self.line("\}");
+    }
+
+    fn caseLit(view self, i64 v, int t) : str {
+        let c = self.prog.types[t];
+        if c.isUnsigned {
+            let u = core.bitcast<u64>(v);
+            if c.size == 4 { return "{u & 0xffffffff}"; }
+            return "{u}";
+        }
+        "{v}"
+    }
+
+    // ------------------------------------------------------------ the state machine
+
+    // emitStateMachine: for a function with gotos Bismuth can't express, the
+    // body becomes `loop { match st { ... } }`: every label and every point
+    // control flow joins starts a state.
+    fn emitStateMachine(ref self, int body) {
+        var sm = StateMachine {};
+        ref sm.newState();       // state 0: the entry
+        ref self.smLower(ref sm, body, -1, -1);
+        ref sm.add(SmOp { kind: SM_FALL_END });
+        // resolve labels
+        ref self.line("var int st = 0;");
+        ref self.line("loop \{");
+        self.ind += 1;
+        ref self.line("match st \{");
+        self.ind += 1;
+        for i in 0..sm.states.len() {
+            ref self.line("{i} => \{");
+            self.ind += 1;
+            for op in sm.states[i] { ref self.smOp(ref sm, op); }
+            self.ind -= 1;
+            ref self.line("\},");
+        }
+        ref self.line("_ => \{ return{self.retZero()}; \},");
+        self.ind -= 1;
+        ref self.line("\}");
+        self.ind -= 1;
+        ref self.line("\}");
+    }
+
+    fn retZero(view self) : str {
+        let rt = self.prog.types[self.prog.objs[self.curFn].ty].ret;
+        if self.isVoid(rt) || self.retOut != "" { return ""; }
+        " {self.zeroOf(rt)}"
+    }
+
+    fn smOp(ref self, ref StateMachine sm, SmOp op) {
+        match op.kind {
+            SM_STMT => { ref self.stmt(op.node); },
+            SM_JUMP => {
+                ref self.line("st = {sm.target(op)};");
+                ref self.line("continue;");
+            },
+            SM_COND_JUMP => {
+                let c = ref self.exprB(op.node);
+                ref self.line("if {op.negate ? "!(" : ""}{c}{op.negate ? ")" : ""} \{ st = {sm.target(op)}; continue; \}");
+            },
+            SM_SWITCH => {
+                let nd = self.prog.nodes[op.node];
+                let ct = self.prog.nodes[nd.cond].ty;
+                let v = ref self.exprV(nd.cond);
+                ref self.line("match {v} \{");
+                self.ind += 1;
+                var deflt = op.target;
+                for i, c in nd.kids {
+                    let cn = self.prog.nodes[c];
+                    let tgt = sm.caseStates[op.extra + i];
+                    if cn.isDefault { deflt = tgt; continue; }
+                    if cn.ival == cn.ival2 {
+                        ref self.line("{self.caseLit(cn.ival, ct)} => \{ st = {tgt}; \},");
+                    } else {
+                        ref self.line("{self.caseLit(cn.ival, ct)}..={self.caseLit(cn.ival2, ct)} => \{ st = {tgt}; \},");
+                    }
+                }
+                ref self.line("_ => \{ st = {deflt}; \},");
+                self.ind -= 1;
+                ref self.line("\}");
+                ref self.line("continue;");
+            },
+            SM_RETURN => { ref self.stmt(op.node); },
+            SM_FALL_END => {
+                let rt = self.prog.types[self.prog.objs[self.curFn].ty].ret;
+                if self.isVoid(rt) || self.retOut != "" { ref self.line("return;"); } else { ref self.line("return {self.zeroOf(rt)};"); }
+            },
+            _ => {},
+        }
+    }
+
+    // smLower appends the statements of n to the state machine; brk/cont are
+    // the states break and continue go to (-1: none).
+    fn smLower(ref self, ref StateMachine sm, int n, int brk, int cont) {
+        if n < 0 { return; }
+        let nd = self.prog.nodes[n];
+        match nd.kind {
+            ast.ND_BLOCK => { for k in nd.kids { ref self.smLower(ref sm, k, brk, cont); } },
+            ast.ND_LABEL => {
+                let st = ref sm.labelState(nd.name);
+                ref sm.add(SmOp { kind: SM_JUMP, target: st });
+                ref sm.start(st);
+                ref self.smLower(ref sm, nd.body, brk, cont);
+            },
+            ast.ND_GOTO => {
+                let st = ref sm.labelState(nd.name);
+                ref sm.add(SmOp { kind: SM_JUMP, target: st });
+                ref sm.start(ref sm.newState());
+            },
+            ast.ND_IF => {
+                let els = ref sm.newState();
+                let end = ref sm.newState();
+                ref sm.add(SmOp { kind: SM_COND_JUMP, node: nd.cond, negate: true, target: els });
+                ref self.smLower(ref sm, nd.then, brk, cont);
+                ref sm.add(SmOp { kind: SM_JUMP, target: end });
+                ref sm.start(els);
+                ref self.smLower(ref sm, nd.els, brk, cont);
+                ref sm.add(SmOp { kind: SM_JUMP, target: end });
+                ref sm.start(end);
+            },
+            ast.ND_FOR => {
+                if nd.init >= 0 { ref self.smLower(ref sm, nd.init, brk, cont); }
+                let top = ref sm.newState();
+                let next = ref sm.newState();
+                let end = ref sm.newState();
+                ref sm.add(SmOp { kind: SM_JUMP, target: top });
+                ref sm.start(top);
+                if nd.cond >= 0 { ref sm.add(SmOp { kind: SM_COND_JUMP, node: nd.cond, negate: true, target: end }); }
+                ref self.smLower(ref sm, nd.body, end, next);
+                ref sm.add(SmOp { kind: SM_JUMP, target: next });
+                ref sm.start(next);
+                if nd.inc >= 0 {
+                    let es = ref self.prog.addNode(ast.Node { kind: ast.ND_EXPR_STMT, lhs: nd.inc });
+                    ref sm.add(SmOp { kind: SM_STMT, node: es });
+                }
+                ref sm.add(SmOp { kind: SM_JUMP, target: top });
+                ref sm.start(end);
+            },
+            ast.ND_DO => {
+                let top = ref sm.newState();
+                let next = ref sm.newState();
+                let end = ref sm.newState();
+                ref sm.add(SmOp { kind: SM_JUMP, target: top });
+                ref sm.start(top);
+                ref self.smLower(ref sm, nd.body, end, next);
+                ref sm.add(SmOp { kind: SM_JUMP, target: next });
+                ref sm.start(next);
+                ref sm.add(SmOp { kind: SM_COND_JUMP, node: nd.cond, negate: false, target: top });
+                ref sm.add(SmOp { kind: SM_JUMP, target: end });
+                ref sm.start(end);
+            },
+            ast.ND_SWITCH => {
+                let end = ref sm.newState();
+                let base = sm.caseStates.len();
+                for c in nd.kids {
+                    let cs = ref sm.newState();
+                    ref sm.caseStates.push(cs);
+                    ref sm.caseOf.set(c, cs);
+                }
+                ref sm.add(SmOp { kind: SM_SWITCH, node: n, target: end, extra: base });
+                ref sm.start(ref sm.newState());
+                ref self.smLower(ref sm, nd.body, end, cont);
+                ref sm.add(SmOp { kind: SM_JUMP, target: end });
+                ref sm.start(end);
+            },
+            ast.ND_CASE => {
+                let cs = sm.caseOf.get(n) ?? -1;
+                ref sm.add(SmOp { kind: SM_JUMP, target: cs });
+                ref sm.start(cs);
+                ref self.smLower(ref sm, nd.body, brk, cont);
+            },
+            ast.ND_BREAK => {
+                ref sm.add(SmOp { kind: SM_JUMP, target: brk });
+                ref sm.start(ref sm.newState());
+            },
+            ast.ND_CONTINUE => {
+                ref sm.add(SmOp { kind: SM_JUMP, target: cont });
+                ref sm.start(ref sm.newState());
+            },
+            ast.ND_RETURN => {
+                ref sm.add(SmOp { kind: SM_RETURN, node: n });
+                ref sm.start(ref sm.newState());
+            },
+            _ => { ref sm.add(SmOp { kind: SM_STMT, node: n }); },
+        }
+    }
+
+    // ------------------------------------------------------------ expressions
+
+    // exprStmt: an expression evaluated for its effects.
+    fn exprStmt(ref self, int n) {
+        let nd = self.prog.nodes[n];
+        match nd.kind {
+            ast.ND_ASSIGN => { ref self.assignStmt(nd.lhs, nd.rhs); },
+            ast.ND_OPASSIGN => { ref self.opAssignStmt(n); },
+            ast.ND_PREINC | ast.ND_POSTINC => { ref self.incStmt(nd.lhs, nd.ival); },
+            ast.ND_COMMA => {
+                ref self.exprStmt(nd.lhs);
+                ref self.exprStmt(nd.rhs);
+            },
+            ast.ND_CAST => {
+                if self.isVoid(nd.ty) { ref self.exprStmt(nd.lhs); return; }
+                ref self.exprStmt(nd.lhs);
+            },
+            ast.ND_COND => {
+                let c = ref self.exprB(nd.cond);
+                ref self.line("if {c} \{");
+                self.ind += 1;
+                ref self.exprStmt(nd.then);
+                self.ind -= 1;
+                ref self.line("\} else \{");
+                self.ind += 1;
+                ref self.exprStmt(nd.els);
+                self.ind -= 1;
+                ref self.line("\}");
+            },
+            ast.ND_LOGAND | ast.ND_LOGOR => {
+                let c = ref self.exprB(nd.lhs);
+                ref self.line(nd.kind == ast.ND_LOGAND ? "if {c} \{" : "if !({c}) \{");
+                self.ind += 1;
+                ref self.exprStmt(nd.rhs);
+                self.ind -= 1;
+                ref self.line("\}");
+            },
+            ast.ND_CALL | ast.ND_BUILTIN | ast.ND_VA_START | ast.ND_VA_END | ast.ND_VA_COPY | ast.ND_STMT_EXPR => {
+                let v = ref self.exprV(n);
+                if self.isVoid(nd.ty) || nd.kind == ast.ND_STMT_EXPR {
+                    ref self.line("{v};");
+                } else {
+                    ref self.line("\{ let _ = {v}; \}");
+                }
+            },
+            ast.ND_NUM | ast.ND_VAR => {},
+            _ => {
+                if !self.pure(n) {
+                    let v = ref self.exprV(n);
+                    ref self.line("\{ let _ = {v}; \}");
+                }
+            },
+        }
+    }
+
+    // pure: evaluating n has no side effects (so its place may be read twice).
+    fn pure(view self, int n) : bool {
+        if n < 0 { return true; }
+        let nd = self.prog.nodes[n];
+        match nd.kind {
+            ast.ND_NUM | ast.ND_VAR | ast.ND_STR | ast.ND_ZERO => true,
+            ast.ND_CALL | ast.ND_ASSIGN | ast.ND_OPASSIGN | ast.ND_PREINC | ast.ND_POSTINC | ast.ND_STMT_EXPR |
+            ast.ND_VA_ARG | ast.ND_VA_START | ast.ND_VA_END | ast.ND_VA_COPY | ast.ND_BUILTIN | ast.ND_COMPOUND => false,
+            ast.ND_COND => self.pure(nd.cond) && self.pure(nd.then) && self.pure(nd.els),
+            _ => self.pure(nd.lhs) && self.pure(nd.rhs),
+        }
+    }
+
+    // bitfield: the record and member index when n is a bit-field member access.
+    fn bitfieldOf(view self, int n, ref int r, ref int mi) : bool {
+        let nd = self.prog.nodes[n];
+        if nd.kind != ast.ND_MEMBER { return false; }
+        let bt = self.prog.nodes[nd.lhs].ty;
+        let rr = self.prog.types[bt].rec;
+        if !self.prog.recs[rr].members[nd.member].isBitfield { return false; }
+        r = rr;
+        mi = nd.member;
+        true
+    }
+
+    fn unitType(view self, int size) : str {
+        match size {
+            1 => "u8",
+            2 => "u16",
+            4 => "u32",
+            _ => "u64",
+        }
+    }
+
+    // bitLoad: the value of bit-field member mi of record r, at the struct pointed to by sp.
+    fn bitLoad(view self, view str sp, int r, int mi) : str {
+        let m = self.prog.recs[r].members[mi];
+        let mt = self.prog.types[m.ty];
+        let ut = self.unitType(m.unitSize);
+        let unitPtr = "mem.cast<{ut}>(mem.offset(mem.cast<u8>({sp}), {m.offset}))";
+        let bits = "u64(*{unitPtr})";
+        let t = self.biType(m.ty);
+        if mt.isUnsigned || mt.kind == ast.TY_BOOL {
+            let mask = m.bitWidth >= 64 ? "0xffffffffffffffff" : "{(i64(1) << i64(m.bitWidth)) - 1}";
+            return "{t}.wrap(({bits} >> {m.bitOffset}) & {mask})";
+        }
+        // signed: shift the field to the top, then arithmetic shift down
+        "{t}.wrap(core.bitcast<i64>({bits} << {64 - m.bitOffset - m.bitWidth}) >> {64 - m.bitWidth})"
+    }
+
+    // bitStore: a statement storing v (of the member's type) into the bit-field.
+    fn bitStore(view self, view str sp, int r, int mi, view str v) : str {
+        let m = self.prog.recs[r].members[mi];
+        let ut = self.unitType(m.unitSize);
+        let unitPtr = "mem.cast<{ut}>(mem.offset(mem.cast<u8>({sp}), {m.offset}))";
+        let ones = m.bitWidth >= 64 ? u64(0xffffffffffffffff) : (u64(1) << u64(m.bitWidth)) - 1;
+        let mask = ones << u64(m.bitOffset);
+        let notMask = ~mask;
+        let unitMask = m.unitSize >= 8 ? u64(0xffffffffffffffff) : (u64(1) << u64(m.unitSize * 8)) - 1;
+        "\{ let bp = {unitPtr}; *bp = {ut}.wrap((u64(*bp) & {notMask & unitMask}) | ((u64.wrap({v}) << {m.bitOffset}) & {mask})); \}"
+    }
+
+    // structPtr: a pointer to the struct a member access reads from.
+    fn structPtr(ref self, int baseNode) : str { ref self.addrOf(baseNode) }
+
+    fn assignStmt(ref self, int lhs, int rhs) {
+        var r = 0;
+        var mi = 0;
+        if self.bitfieldOf(lhs, ref r, ref mi) {
+            let sp = ref self.structPtr(self.prog.nodes[lhs].lhs);
+            let v = ref self.exprV(rhs);
+            ref self.line(self.bitStore(sp, r, mi, v));
+            return;
+        }
+        let v = ref self.exprV(rhs);
+        if self.pure(lhs) {
+            let p = ref self.place(lhs);
+            ref self.line("{p} = {v};");
+        } else {
+            let a = ref self.addrOf(lhs);
+            ref self.line("\{ let lp = {a}; *lp = {v}; \}");
+        }
+    }
+
+    // assignValue: lhs = rhs as an expression.
+    fn assignValue(ref self, int lhs, int rhs) : str {
+        var r = 0;
+        var mi = 0;
+        if self.bitfieldOf(lhs, ref r, ref mi) {
+            let sp = ref self.structPtr(self.prog.nodes[lhs].lhs);
+            let v = ref self.exprV(rhs);
+            let t = self.biType(self.prog.nodes[lhs].ty);
+            return "\{ let sp = {sp}; let {t} bv = {v}; {self.bitStore("sp", r, mi, "bv")} {self.bitLoad("sp", r, mi)} \}";
+        }
+        let v = ref self.exprV(rhs);
+        let a = ref self.addrOf(lhs);
+        "\{ let lp = {a}; *lp = {v}; *lp \}"
+    }
+
+    fn incStmt(ref self, int lhs, i64 delta) {
+        let t = self.prog.nodes[lhs].ty;
+        var r = 0;
+        var mi = 0;
+        if self.bitfieldOf(lhs, ref r, ref mi) {
+            let sp = ref self.structPtr(self.prog.nodes[lhs].lhs);
+            let bt = self.biType(t);
+            ref self.line("\{ let sp = {sp}; {self.bitStore("sp", r, mi, "{bt}.wrap({self.bitLoad("sp", r, mi)} + {delta < 0 ? "-1" : "1"})")} \}");
+            return;
+        }
+        let k = self.prog.types[t].kind;
+        if self.pure(lhs) {
+            let p = ref self.place(lhs);
+            if k == ast.TY_PTR {
+                ref self.line("{p} = mem.offset({p}, {delta});");
+            } else if k == ast.TY_BOOL {
+                ref self.line(delta > 0 ? "{p} = 1;" : "{p} = {p} == 0 ? u8(1) : u8(0);");
+            } else if k == ast.TY_FLOAT || k == ast.TY_DOUBLE {
+                ref self.line("{p} {delta > 0 ? "+=" : "-="} 1.0{k == ast.TY_FLOAT ? "f32" : "f64"};");
+            } else if k == ast.TY_INT128 {
+                ref self.line("{p} = crt.add{self.biType(t).sub(4, self.biType(t).len())}({p}, {self.biType(t)}.from(i64({delta})));");
+            } else {
+                ref self.line("{p} {delta > 0 ? "+=" : "-="} 1;");
+            }
+            return;
+        }
+        let a = ref self.addrOf(lhs);
+        ref self.line("\{ let lp = {a}; {self.incOf("*lp", t, delta)} \}");
+    }
+
+    fn incOf(view self, view str p, int t, i64 delta) : str {
+        let k = self.prog.types[t].kind;
+        if k == ast.TY_PTR { return "{p} = mem.offset({p}, {delta});"; }
+        if k == ast.TY_FLOAT || k == ast.TY_DOUBLE { return "{p} {delta > 0 ? "+=" : "-="} 1.0{k == ast.TY_FLOAT ? "f32" : "f64"};"; }
+        if k == ast.TY_BOOL { return delta > 0 ? "{p} = 1;" : "{p} = {p} == 0 ? u8(1) : u8(0);"; }
+        "{p} {delta > 0 ? "+=" : "-="} 1;"
+    }
+
+    fn incValue(ref self, int lhs, i64 delta, bool post) : str {
+        let t = self.prog.nodes[lhs].ty;
+        let bt = self.biType(t);
+        var r = 0;
+        var mi = 0;
+        if self.bitfieldOf(lhs, ref r, ref mi) {
+            let sp = ref self.structPtr(self.prog.nodes[lhs].lhs);
+            let nv = "{bt}.wrap(old + {delta < 0 ? "-1" : "1"})";
+            return "\{ let sp = {sp}; let old = {self.bitLoad("sp", r, mi)}; {self.bitStore("sp", r, mi, nv)} {post ? "old" : self.bitLoad("sp", r, mi)} \}";
+        }
+        let a = ref self.addrOf(lhs);
+        if post { return "\{ let lp = {a}; let old = *lp; {self.incOf("*lp", t, delta)} old \}"; }
+        "\{ let lp = {a}; {self.incOf("*lp", t, delta)} *lp \}"
+    }
+
+    // opText: the Bismuth operator of a binary node kind.
+    fn opText(view self, int kind) : str {
+        match kind {
+            ast.ND_ADD => "+",
+            ast.ND_SUB => "-",
+            ast.ND_MUL => "*",
+            ast.ND_DIV => "/",
+            ast.ND_MOD => "%",
+            ast.ND_BITAND => "&",
+            ast.ND_BITOR => "|",
+            ast.ND_BITXOR => "^",
+            ast.ND_SHL => "<<",
+            ast.ND_SHR => ">>",
+            ast.ND_EQ => "==",
+            ast.ND_NE => "!=",
+            ast.ND_LT => "<",
+            ast.ND_LE => "<=",
+            _ => "?",
+        }
+    }
+
+    // opAssignResult: the new value of lhs op= rhs, given the old value's text.
+    fn opAssignResult(ref self, int n, view str old) : str {
+        let nd = self.prog.nodes[n];
+        let lt = nd.ty;
+        let op = int(nd.ival);
+        if op == ast.ND_PTRADD || op == ast.ND_PTRSUB {
+            let rv = ref self.exprV(nd.rhs);
+            if op == ast.ND_PTRADD { return "mem.offset({old}, {rv})"; }
+            return "mem.offset({old}, 0 - ({rv}))";
+        }
+        let opTy = nd.fnTy;
+        let rv0 = ref self.exprV(nd.rhs);
+        var rv = rv0;
+        if op == ast.ND_SHL || op == ast.ND_SHR {
+            rv = self.conv(rv0, self.prog.nodes[nd.rhs].ty, opTy);
+        }
+        let ov = self.conv(old, lt, opTy);
+        let res = self.binText(op, ov, rv, opTy);
+        self.conv(res, opTy, lt)
+    }
+
+    fn opAssignStmt(ref self, int n) {
+        let nd = self.prog.nodes[n];
+        var r = 0;
+        var mi = 0;
+        if self.bitfieldOf(nd.lhs, ref r, ref mi) {
+            let sp = ref self.structPtr(self.prog.nodes[nd.lhs].lhs);
+            let nv = ref self.opAssignResult(n, self.bitLoad("sp", r, mi));
+            ref self.line("\{ let sp = {sp}; {self.bitStore("sp", r, mi, nv)} \}");
+            return;
+        }
+        if self.pure(nd.lhs) {
+            let p = ref self.place(nd.lhs);
+            let nv = ref self.opAssignResult(n, p);
+            ref self.line("{p} = {nv};");
+            return;
+        }
+        let a = ref self.addrOf(nd.lhs);
+        let nv = ref self.opAssignResult(n, "*lp");
+        ref self.line("\{ let lp = {a}; *lp = {nv}; \}");
+    }
+
+    fn opAssignValue(ref self, int n) : str {
+        let nd = self.prog.nodes[n];
+        var r = 0;
+        var mi = 0;
+        if self.bitfieldOf(nd.lhs, ref r, ref mi) {
+            let sp = ref self.structPtr(self.prog.nodes[nd.lhs].lhs);
+            let nv = ref self.opAssignResult(n, self.bitLoad("sp", r, mi));
+            return "\{ let sp = {sp}; {self.bitStore("sp", r, mi, nv)} {self.bitLoad("sp", r, mi)} \}";
+        }
+        let a = ref self.addrOf(nd.lhs);
+        let nv = ref self.opAssignResult(n, "*lp");
+        "\{ let lp = {a}; *lp = {nv}; *lp \}"
+    }
+
+    // binText: a op b, both of type t (Bismuth type rules: same operand types).
+    fn binText(view self, int op, view str a, view str b, int t) : str {
+        let c = self.prog.types[t];
+        if c.kind == ast.TY_INT128 {
+            let fn_ = match op {
+                ast.ND_ADD => "add",
+                ast.ND_SUB => "sub",
+                ast.ND_MUL => "mul",
+                ast.ND_DIV => "div",
+                ast.ND_MOD => "rem",
+                ast.ND_BITAND => "and",
+                ast.ND_BITOR => "or",
+                ast.ND_BITXOR => "xor",
+                ast.ND_SHL => "shl",
+                ast.ND_SHR => "shr",
+                _ => "unsupported",
+            };
+            let bt = self.biType(t);
+            if op == ast.ND_SHL || op == ast.ND_SHR { return "{bt}.{fn_}({a}, int({b}))"; }
+            return "{bt}.{fn_}({a}, {b})";
+        }
+        "({a} {self.opText(op)} {b})"
+    }
+
+    // ------------------------------------------------------------ places
+
+    // place: an assignable Bismuth place for lvalue n (no bit-fields).
+    fn place(ref self, int n) : str {
+        let nd = self.prog.nodes[n];
+        match nd.kind {
+            ast.ND_VAR => {
+                let o = self.prog.objs[nd.obj];
+                if o.isLocal { return o.biName; }
+                if o.isBuiltin { return "{o.biName}()[0]"; }
+                return "{o.biName}()[0]";
+            },
+            ast.ND_DEREF => {
+                let p = ref self.exprV(nd.lhs);
+                return "({p})[0]";
+            },
+            ast.ND_INDEX => {
+                let bt = self.prog.nodes[nd.lhs].ty;
+                let i = ref self.exprV(nd.rhs);
+                if self.prog.types[bt].kind == ast.TY_ARRAY {
+                    if self.prog.types[bt].arrayLen > 0 {
+                        let b = ref self.place(nd.lhs);
+                        return "{b}[{i}]";
+                    }
+                    let b = ref self.addrOf(nd.lhs);
+                    return "mem.cast<{self.biType(self.prog.types[bt].base)}>({b})[{i}]";
+                }
+                let p = ref self.exprV(nd.lhs);
+                return "({p})[{i}]";
+            },
+            ast.ND_MEMBER => {
+                let bt = self.prog.nodes[nd.lhs].ty;
+                let r = self.prog.types[bt].rec;
+                let m = self.prog.recs[r].members[nd.member];
+                if self.prog.recs[r].isUnion {
+                    let a = ref self.addrOf(nd.lhs);
+                    return "mem.cast<{self.biType(m.ty)}>({a})[0]";
+                }
+                let b = ref self.place(nd.lhs);
+                return "{b}.{m.biName}";
+            },
+            ast.ND_COMPOUND => {
+                // the initialization runs first
+                let o = self.prog.objs[nd.obj];
+                let init = ref self.stmtsText(nd.kids);
+                return "\{ {init} mem.addr({o.biName}) \}[0]";
+            },
+            ast.ND_CAST => {
+                // a cast lvalue (GNU) or a struct passed through
+                return ref self.place(nd.lhs);
+            },
+            ast.ND_STR => {
+                let s = ref self.exprV(n);
+                return "mem.cast<{self.biType(nd.ty)}>({s})[0]";
+            },
+            _ => {
+                // an rvalue struct (a call's result): a temporary
+                let v = ref self.exprV(n);
+                return "\{ var t = {v}; mem.addr(t) \}[0]";
+            },
+        }
+    }
+
+    // addrOf: a pointer to lvalue n.
+    fn addrOf(ref self, int n) : str {
+        let nd = self.prog.nodes[n];
+        match nd.kind {
+            ast.ND_VAR => {
+                let o = self.prog.objs[nd.obj];
+                if o.isFunction { return ref self.fnValue(nd.obj); }
+                if !o.isLocal { return "{o.biName}()"; }
+                return "mem.addr({o.biName})";
+            },
+            ast.ND_DEREF => { return ref self.exprV(nd.lhs); },
+            ast.ND_INDEX => {
+                let bt = self.prog.nodes[nd.lhs].ty;
+                let i = ref self.exprV(nd.rhs);
+                if self.prog.types[bt].kind == ast.TY_ARRAY {
+                    let b = ref self.addrOf(nd.lhs);
+                    return "mem.offset(mem.cast<{self.biType(self.prog.types[bt].base)}>({b}), {i})";
+                }
+                let p = ref self.exprV(nd.lhs);
+                return "mem.offset({p}, {i})";
+            },
+            ast.ND_MEMBER => {
+                let bt = self.prog.nodes[nd.lhs].ty;
+                let r = self.prog.types[bt].rec;
+                let m = self.prog.recs[r].members[nd.member];
+                let a = ref self.addrOf(nd.lhs);
+                if self.prog.recs[r].isUnion || m.offset == 0 {
+                    return "mem.cast<{self.biType(m.ty)}>({a})";
+                }
+                if self.pure(nd.lhs) {
+                    let p = ref self.place(nd.lhs);
+                    return "mem.addr({p}.{m.biName})";
+                }
+                return "mem.cast<{self.biType(m.ty)}>(mem.offset(mem.cast<u8>({a}), {m.offset}))";
+            },
+            ast.ND_COMPOUND => {
+                let o = self.prog.objs[nd.obj];
+                let init = ref self.stmtsText(nd.kids);
+                return "\{ {init} mem.addr({o.biName}) \}";
+            },
+            ast.ND_STR => {
+                let s = ref self.exprV(n);
+                return "mem.cast<{self.biType(nd.ty)}>({s})";
+            },
+            ast.ND_CAST => { return ref self.addrOf(nd.lhs); },
+            _ => {
+                let v = ref self.exprV(n);
+                // the address of a temporary: only valid within the expression
+                return "\{ var t = {v}; mem.addr(t) \}";
+            },
+        }
+    }
+
+    // stmtsText: statements as one line (inside a block expression).
+    fn stmtsText(ref self, view List<int> stmts) : str {
+        let saved = self.out;
+        let savedInd = self.ind;
+        self.out = StrBuf.new();
+        self.ind = 0;
+        for s in stmts { ref self.stmt(s); }
+        var text = self.out.str().replace("\n", " ");
+        self.out = saved;
+        self.ind = savedInd;
+        text
+    }
+
+    fn fnValue(ref self, int o) : str {
+        let ob = self.prog.objs[o];
+        if ob.isBuiltin {
+            ref self.crtValues.set(ob.name, ob.ty);
+            return "core.bitcast<{self.fnPtrType(ob.ty)}>(core.fnAddr(crt_{ob.name}))";
+        }
+        "core.bitcast<{self.fnPtrType(ob.ty)}>(core.fnAddr({ob.biName}))"
+    }
+
+    // ------------------------------------------------------------ values
+
+    // exprB: n as a bool.
+    fn exprB(ref self, int n) : str {
+        let nd = self.prog.nodes[n];
+        match nd.kind {
+            ast.ND_EQ | ast.ND_NE | ast.ND_LT | ast.ND_LE => { return ref self.compareText(n); },
+            ast.ND_LOGAND => {
+                let a = ref self.exprB(nd.lhs);
+                let b = ref self.exprB(nd.rhs);
+                return "({a} && {b})";
+            },
+            ast.ND_LOGOR => {
+                let a = ref self.exprB(nd.lhs);
+                let b = ref self.exprB(nd.rhs);
+                return "({a} || {b})";
+            },
+            ast.ND_NOT => {
+                let a = ref self.exprB(nd.lhs);
+                return "!{a}";
+            },
+            ast.ND_NUM => {
+                if self.prog.isFlonum(nd.ty) { return nd.fval != 0.0 ? "true" : "false"; }
+                return nd.ival != 0 ? "true" : "false";
+            },
+            _ => {},
+        }
+        let t = nd.ty;
+        let v = ref self.exprV(n);
+        if self.isFnPtr(t) { return "(core.bitcast<u64>({v}) != 0)"; }
+        if self.prog.isPtr(t) || self.prog.types[t].kind == ast.TY_ARRAY { return "!mem.isNull({v})"; }
+        if self.prog.types[t].kind == ast.TY_FLOAT { return "({v} != 0.0f32)"; }
+        if self.prog.types[t].kind == ast.TY_DOUBLE { return "({v} != 0.0f64)"; }
+        if self.prog.types[t].kind == ast.TY_INT128 { return "!{v}.isZero()"; }
+        "({v} != 0)"
+    }
+
+    fn compareText(ref self, int n) : str {
+        let nd = self.prog.nodes[n];
+        let swapped = nd.ival2 == 1;
+        // evaluate in source order: the swapped operand came first
+        var a = "";
+        var b = "";
+        if swapped {
+            b = ref self.exprV(nd.rhs);
+            a = ref self.exprV(nd.lhs);
+        } else {
+            a = ref self.exprV(nd.lhs);
+            b = ref self.exprV(nd.rhs);
+        }
+        let lt = self.prog.nodes[nd.lhs].ty;
+        if self.prog.isPtr(lt) {
+            if self.isFnPtr(lt) || nd.kind == ast.ND_LT || nd.kind == ast.ND_LE {
+                return "(core.bitcast<u64>({a}) {self.opText(nd.kind)} core.bitcast<u64>({b}))";
+            }
+            return "({a} {self.opText(nd.kind)} {b})";
+        }
+        if self.prog.types[lt].kind == ast.TY_INT128 {
+            let bt = self.biType(lt);
+            return "({bt}.cmp({a}, {b}) {self.opText(nd.kind)} 0)";
+        }
+        "({a} {self.opText(nd.kind)} {b})"
+    }
+
+    // exprV: n's value, of Bismuth type biType(n.ty).
+    fn exprV(ref self, int n) : str {
+        let nd = self.prog.nodes[n];
+        match nd.kind {
+            ast.ND_NUM => { return self.numText(n); },
+            ast.ND_STR => {
+                // an array value: only meaningful through decay (handled by the cast)
+                return self.strPtr(n);
+            },
+            ast.ND_VAR => {
+                let o = self.prog.objs[nd.obj];
+                if o.isFunction { return ref self.fnValue(nd.obj); }
+                if o.isLocal { return o.biName; }
+                return "{o.biName}()[0]";
+            },
+            ast.ND_MEMBER => {
+                var r = 0;
+                var mi = 0;
+                if self.bitfieldOf(n, ref r, ref mi) {
+                    let sp = ref self.structPtr(nd.lhs);
+                    return self.bitLoad(sp, r, mi);
+                }
+                return ref self.place(n);
+            },
+            ast.ND_DEREF | ast.ND_INDEX => { return ref self.place(n); },
+            ast.ND_ADDR => { return ref self.addrOf(nd.lhs); },
+            ast.ND_CAST => { return ref self.castText(n); },
+            ast.ND_NEG => {
+                let v = ref self.exprV(nd.lhs);
+                let c = self.prog.types[nd.ty];
+                if c.kind == ast.TY_INT128 { return "{self.biType(nd.ty)}.neg({v})"; }
+                if c.isUnsigned { return "(0 - {v})"; }
+                return "(-{v})";
+            },
+            ast.ND_NOT => {
+                let b = ref self.exprB(nd.lhs);
+                return "i32(!{b})";
+            },
+            ast.ND_BITNOT => {
+                let v = ref self.exprV(nd.lhs);
+                if self.prog.types[nd.ty].kind == ast.TY_INT128 { return "{self.biType(nd.ty)}.not({v})"; }
+                return "(~{v})";
+            },
+            ast.ND_ADD | ast.ND_SUB | ast.ND_MUL | ast.ND_DIV | ast.ND_MOD | ast.ND_BITAND | ast.ND_BITOR | ast.ND_BITXOR => {
+                let a = ref self.exprV(nd.lhs);
+                let b = ref self.exprV(nd.rhs);
+                return self.binText(nd.kind, a, b, nd.ty);
+            },
+            ast.ND_SHL | ast.ND_SHR => {
+                let a = ref self.exprV(nd.lhs);
+                let b0 = ref self.exprV(nd.rhs);
+                let rt = self.prog.nodes[nd.rhs].ty;
+                if self.prog.types[nd.ty].kind == ast.TY_INT128 { return self.binText(nd.kind, a, self.conv(b0, rt, ast.T_LONG), nd.ty); }
+                let b = self.conv(b0, rt, nd.ty);
+                return self.binText(nd.kind, a, b, nd.ty);
+            },
+            ast.ND_EQ | ast.ND_NE | ast.ND_LT | ast.ND_LE | ast.ND_LOGAND | ast.ND_LOGOR => {
+                let b = ref self.exprB(n);
+                return "i32({b})";
+            },
+            ast.ND_ASSIGN => { return ref self.assignValue(nd.lhs, nd.rhs); },
+            ast.ND_OPASSIGN => { return ref self.opAssignValue(n); },
+            ast.ND_PREINC => { return ref self.incValue(nd.lhs, nd.ival, false); },
+            ast.ND_POSTINC => { return ref self.incValue(nd.lhs, nd.ival, true); },
+            ast.ND_COND => {
+                let c = ref self.exprB(nd.cond);
+                if self.isVoid(nd.ty) {
+                    let a = ref self.voidText(nd.then);
+                    let b = ref self.voidText(nd.els);
+                    return "(if {c} \{ {a} \} else \{ {b} \})";
+                }
+                let a = ref self.exprV(nd.then);
+                let b = ref self.exprV(nd.els);
+                return "({c} ? {a} : {b})";
+            },
+            ast.ND_COMMA => {
+                let a = ref self.voidText(nd.lhs);
+                if self.isVoid(nd.ty) {
+                    let b = ref self.voidText(nd.rhs);
+                    return "\{ {a} {b} \}";
+                }
+                let b = ref self.exprV(nd.rhs);
+                return "\{ {a} {b} \}";
+            },
+            ast.ND_CALL => { return ref self.callText(n); },
+            ast.ND_STMT_EXPR => { return ref self.stmtExprText(n); },
+            ast.ND_PTRADD => {
+                let p = ref self.exprV(nd.lhs);
+                let i = ref self.exprV(nd.rhs);
+                return "mem.offset({p}, {i})";
+            },
+            ast.ND_PTRSUB => {
+                let p = ref self.exprV(nd.lhs);
+                let i = ref self.exprV(nd.rhs);
+                return "mem.offset({p}, 0 - ({i}))";
+            },
+            ast.ND_PTRDIFF => {
+                let a = ref self.exprV(nd.lhs);
+                let b = ref self.exprV(nd.rhs);
+                let et = self.prog.types[self.prog.nodes[nd.lhs].ty].base;
+                var sz = self.prog.types[et].size;
+                if sz <= 0 || self.isVoid(et) { sz = 1; }
+                return "((core.bitcast<i64>({a}) - core.bitcast<i64>({b})) / {sz})";
+            },
+            ast.ND_VA_START => {
+                let ap = ref self.place(nd.lhs);
+                return "\{ {ap} = crt.VaList \{ args: va_args, n: va_count, i: 0 \}; \}";
+            },
+            ast.ND_VA_END => { return "\{\}"; },
+            ast.ND_VA_COPY => {
+                let d = ref self.place(nd.lhs);
+                let s = ref self.exprV(nd.rhs);
+                return "\{ {d} = {s}; \}";
+            },
+            ast.ND_VA_ARG => {
+                let ap = ref self.addrOf(nd.lhs);
+                return self.vaArgText(ap, nd.ty);
+            },
+            ast.ND_BUILTIN => { return ref self.builtinText(n); },
+            ast.ND_ZERO => { return self.zeroOf(nd.ty); },
+            ast.ND_COMPOUND => {
+                let o = self.prog.objs[nd.obj];
+                let init = ref self.stmtsText(nd.kids);
+                return "\{ {init} {o.biName} \}";
+            },
+            _ => {
+                ref self.err("unsupported expression kind {nd.kind}");
+                return "0";
+            },
+        }
+    }
+
+    // voidText: n evaluated for effects, as statements on one line.
+    fn voidText(ref self, int n) : str {
+        let saved = self.out;
+        let savedInd = self.ind;
+        self.out = StrBuf.new();
+        self.ind = 0;
+        ref self.exprStmt(n);
+        let text = self.out.str().replace("\n", " ");
+        self.out = saved;
+        self.ind = savedInd;
+        text
+    }
+
+    fn stmtExprText(ref self, int n) : str {
+        let nd = self.prog.nodes[n];
+        let kids = self.prog.nodes[nd.body].kids;
+        if kids.len() == 0 { return "\{\}"; }
+        let last = kids[kids.len() - 1];
+        var List<int> first = List<int>();
+        for i in 0..kids.len() - 1 { ref first.push(kids[i]); }
+        let init = ref self.stmtsText(first);
+        let ln = self.prog.nodes[last];
+        if ln.kind == ast.ND_EXPR_STMT && !self.isVoid(nd.ty) {
+            let v = ref self.exprV(ln.lhs);
+            return "\{ {init} {v} \}";
+        }
+        var List<int> l1 = List<int>();
+        ref l1.push(last);
+        let tail = ref self.stmtsText(l1);
+        "\{ {init} {tail} \}"
+    }
+
+    fn vaArgText(view self, view str ap, int t) : str {
+        let c = self.prog.types[t];
+        if c.kind == ast.TY_DOUBLE { return "crt.vaF64({ap})"; }
+        if c.kind == ast.TY_FLOAT { return "f32(crt.vaF64({ap}))"; }
+        if c.kind == ast.TY_PTR {
+            if self.isFnPtr(t) { return "core.bitcast<{self.biType(t)}>(crt.vaPtr({ap}))"; }
+            return "mem.cast<{self.biType(c.base)}>(crt.vaPtr({ap}))";
+        }
+        "{self.biType(t)}.wrap(crt.vaI64({ap}))"
+    }
+
+    fn numText(view self, int n) : str {
+        let nd = self.prog.nodes[n];
+        let c = self.prog.types[nd.ty];
+        if c.kind == ast.TY_DOUBLE { return f64Text(nd.fval); }
+        if c.kind == ast.TY_FLOAT { return f32Text(f32(nd.fval)); }
+        if c.kind == ast.TY_INT128 { return "{self.biType(nd.ty)}.from(i64({nd.ival}))"; }
+        let suffix = self.biType(nd.ty);
+        if c.isUnsigned {
+            var u = core.bitcast<u64>(nd.ival);
+            if c.size == 4 { u = u & 0xffffffff; }
+            if c.size == 2 { u = u & 0xffff; }
+            if c.size == 1 { u = u & 0xff; }
+            return "{u}{suffix}";
+        }
+        if nd.ival == -9223372036854775807 - 1 { return "i64.min"; }
+        if nd.ival < 0 { return "({nd.ival}{suffix})"; }
+        "{nd.ival}{suffix}"
+    }
+
+    // strPtr: a pointer to a string literal's bytes (static, terminated).
+    fn strPtr(view self, int n) : str {
+        let nd = self.prog.nodes[n];
+        let bytes = self.prog.strs[nd.sval];
+        let et = self.prog.types[nd.ty].base;
+        let w = self.prog.types[et].size;
+        var b = StrBuf.new();
+        ref b.write("core.strData(\"");
+        for x in bytes { ref b.write(byteEscape(x)); }
+        var k = 0;
+        while k < w { ref b.write("\\0"); k += 1; }
+        ref b.write("\")");
+        "mem.cast<{self.biType(et)}>({b.str()})"
+    }
+
+    // ------------------------------------------------------------ conversions
+
+    fn castText(ref self, int n) : str {
+        let nd = self.prog.nodes[n];
+        let from = self.prog.nodes[nd.lhs].ty;
+        let to = nd.ty;
+        let fk = self.prog.types[from].kind;
+        // array to pointer (decay)
+        if fk == ast.TY_ARRAY {
+            let src = self.prog.nodes[nd.lhs];
+            let et = self.prog.types[from].base;
+            var p = "";
+            if src.kind == ast.ND_STR {
+                p = self.strPtr(nd.lhs);
+            } else {
+                let a = ref self.addrOf(nd.lhs);
+                p = "mem.cast<{self.biType(et)}>({a})";
+            }
+            let pt = ref self.prog.pointerTo(et);
+            return self.conv(p, pt, to);
+        }
+        if self.isVoid(to) {
+            let v = ref self.voidText(nd.lhs);
+            return "\{ {v} \}";
+        }
+        // a null pointer constant
+        if self.prog.isPtr(to) && self.prog.nodes[nd.lhs].kind == ast.ND_NUM && self.prog.nodes[nd.lhs].ival == 0 && self.prog.isInteger(from) {
+            return self.zeroOf(to);
+        }
+        let v = ref self.exprV(nd.lhs);
+        self.conv(v, from, to)
+    }
+
+    // conv: Bismuth text converting value v of C type from to C type to.
+    fn conv(view self, view str v, int from, int to) : str {
+        let f = self.prog.types[from];
+        let t = self.prog.types[to];
+        let ft = self.biType(from);
+        let tt = self.biType(to);
+        if f.kind == ast.TY_STRUCT || f.kind == ast.TY_UNION || f.kind == ast.TY_VALIST || f.kind == ast.TY_ARRAY { return v; }
+        if ft == tt { return v; }
+        if t.kind == ast.TY_BOOL {
+            if f.kind == ast.TY_PTR {
+                if self.isFnPtr(from) { return "(core.bitcast<u64>({v}) != 0 ? u8(1) : u8(0))"; }
+                return "(mem.isNull({v}) ? u8(0) : u8(1))";
+            }
+            if f.kind == ast.TY_FLOAT || f.kind == ast.TY_DOUBLE { return "({v} != 0.0{ft} ? u8(1) : u8(0))"; }
+            if f.kind == ast.TY_INT128 { return "({v}.isZero() ? u8(0) : u8(1))"; }
+            return "({v} != 0 ? u8(1) : u8(0))";
+        }
+        if t.kind == ast.TY_PTR {
+            if f.kind == ast.TY_PTR {
+                if self.isFnPtr(to) || self.isFnPtr(from) { return "core.bitcast<{tt}>({v})"; }
+                return "mem.cast<{self.biType(t.base)}>({v})";
+            }
+            // an integer as a pointer
+            var iv = v;
+            if f.size != 8 { iv = self.conv(v, from, f.isUnsigned ? ast.T_ULONG : ast.T_LONG); }
+            return "core.bitcast<{tt}>({iv})";
+        }
+        if f.kind == ast.TY_PTR {
+            let bits = "core.bitcast<i64>({v})";
+            return self.conv(bits, ast.T_LONG, to);
+        }
+        if t.kind == ast.TY_INT128 {
+            if f.kind == ast.TY_INT128 { return "{tt}.of({v})"; }
+            if f.kind == ast.TY_FLOAT || f.kind == ast.TY_DOUBLE { return "{tt}.fromF64(f64({v}))"; }
+            if f.isUnsigned { return "{tt}.fromU64(u64({v}))"; }
+            return "{tt}.from(i64({v}))";
+        }
+        if f.kind == ast.TY_INT128 {
+            if t.kind == ast.TY_FLOAT || t.kind == ast.TY_DOUBLE { return "{tt}({v}.toF64())"; }
+            return "{tt}.wrap({v}.lo())";
+        }
+        let fflo = f.kind == ast.TY_FLOAT || f.kind == ast.TY_DOUBLE;
+        let tflo = t.kind == ast.TY_FLOAT || t.kind == ast.TY_DOUBLE;
+        if fflo && tflo { return "{tt}({v})"; }
+        if tflo { return "{tt}({v})"; }
+        if fflo { return "crt.ftoi_{tt}(f64({v}))"; }
+        // integer to integer
+        if f.kind == ast.TY_BOOL && !tflo {
+            return "{tt}({v})";
+        }
+        if t.size > f.size && (f.isUnsigned || !t.isUnsigned) { return "{tt}({v})"; }
+        if t.size == f.size && f.isUnsigned == t.isUnsigned { return v; }
+        "{tt}.wrap({v})"
+    }
+
+    // ------------------------------------------------------------ calls
+
+    fn callText(ref self, int n) : str {
+        let nd = self.prog.nodes[n];
+        let ft = self.prog.types[nd.fnTy];
+        let callee = self.prog.nodes[nd.lhs];
+        var fnText = "";
+        var lower = false;
+        if callee.kind == ast.ND_VAR && self.prog.objs[callee.obj].isFunction {
+            fnText = self.prog.objs[callee.obj].biName;
+            lower = self.cabi.has(fnText) && self.lowered(nd.fnTy);
+        } else {
+            let v = ref self.exprV(nd.lhs);
+            fnText = "({v})";
+            lower = self.lowered(nd.fnTy);
+        }
+        var List<str> args = List<str>();
+        var List<str> pre = List<str>();     // temporaries of a lowered call
+        var sret = "";
+        if lower && self.isRecord(ft.ret) {
+            sret = ref self.newTmp("rv");
+            ref args.push("mem.addr({sret})");
+        }
+        var i = 0;
+        while i < nd.kids.len() && i < ft.params.len() {
+            let v = ref self.exprV(nd.kids[i]);
+            if lower {
+                let t = ref self.newTmp("a");
+                if self.isRecord(ft.params[i]) {
+                    ref pre.push("var {self.biType(ft.params[i])} {t} = {v};");
+                    ref args.push("mem.addr({t})");
+                } else {
+                    ref pre.push("let {self.biType(ft.params[i])} {t} = {v};");
+                    ref args.push(t);
+                }
+            } else {
+                ref args.push(v);
+            }
+            i += 1;
+        }
+        if lower {
+            if sret != "" { ref pre.push("var {self.biType(ft.ret)} {sret} = {self.zeroOf(ft.ret)};"); }
+            // the variadic part (if any) is added below, into the same block
+        }
+        let nfixed = ft.params.len();
+        if ft.variadic || (ft.oldStyle && nd.kids.len() > nfixed) {
+            // variadic arguments travel in an array of crt.Va
+            var List<str> va = List<str>();
+            while i < nd.kids.len() {
+                let a = nd.kids[i];
+                let at = self.prog.nodes[a].ty;
+                let v = ref self.exprV(a);
+                ref va.push(self.vaValue(v, at));
+                i += 1;
+            }
+            if va.len() == 0 {
+                ref args.push("mem.null<crt.Va>()");
+                ref args.push("0");
+            } else {
+                let vt = ref self.newTmp("va");
+                ref args.push("mem.addr({vt}[0])");
+                ref args.push("{va.len()}");
+                ref pre.push("var [{va.len()}]crt.Va {vt} = [{va.join(", ")}];");
+            }
+        }
+        let call = "{fnText}({args.join(", ")})";
+        if sret != "" { return "\{ {pre.join(" ")} {call}; {sret} \}"; }
+        if pre.len() > 0 { return "\{ {pre.join(" ")} {call} \}"; }
+        call
+    }
+
+    fn vaValue(view self, view str v, int t) : str {
+        let c = self.prog.types[t];
+        if c.kind == ast.TY_DOUBLE || c.kind == ast.TY_FLOAT { return "crt.vaOfF64(f64({v}))"; }
+        if c.kind == ast.TY_PTR {
+            if self.isFnPtr(t) { return "crt.vaOfPtr(core.bitcast<*u8>({v}))"; }
+            return "crt.vaOfPtr(mem.cast<u8>({v}))";
+        }
+        if c.kind == ast.TY_INT128 { return "crt.vaOfI64(core.bitcast<i64>({v}.lo()))"; }
+        if c.isUnsigned { return "crt.vaOfI64(core.bitcast<i64>(u64({v})))"; }
+        "crt.vaOfI64(i64({v}))"
+    }
+
+    fn builtinText(ref self, int n) : str {
+        let nd = self.prog.nodes[n];
+        var List<str> a = List<str>();
+        for k in nd.kids { ref a.push(ref self.exprV(k)); }
+        let name = nd.name;
+        let a0 = a.len() > 0 ? a[0] : "";
+        let t0 = nd.kids.len() > 0 ? self.prog.nodes[nd.kids[0]].ty : ast.T_INT;
+        match name {
+            "__builtin_clz" => "crt.clz32(u32.wrap({a0}))",
+            "__builtin_ctz" => "crt.ctz32(u32.wrap({a0}))",
+            "__builtin_clzl" | "__builtin_clzll" => "crt.clz64(u64.wrap({a0}))",
+            "__builtin_ctzl" | "__builtin_ctzll" => "crt.ctz64(u64.wrap({a0}))",
+            "__builtin_popcount" => "crt.popcount64(u64(u32.wrap({a0})))",
+            "__builtin_popcountl" | "__builtin_popcountll" => "crt.popcount64(u64.wrap({a0}))",
+            "__builtin_ffs" => "crt.ffs64(u64(u32.wrap({a0})))",
+            "__builtin_ffsl" | "__builtin_ffsll" => "crt.ffs64(u64.wrap({a0}))",
+            "__builtin_bswap16" => "crt.bswap16(u16.wrap({a0}))",
+            "__builtin_bswap32" => "crt.bswap32(u32.wrap({a0}))",
+            "__builtin_bswap64" => "crt.bswap64(u64.wrap({a0}))",
+            "__builtin_unreachable" => "crt.unreachable()",
+            "__builtin_trap" | "__builtin_abort" => "crt.abort()",
+            "__sync_synchronize" | "__builtin_prefetch" => "\{\}",
+            "__builtin_frame_address" | "__builtin_return_address" => "crt.frameAddress()",
+            "__builtin_inf" | "__builtin_huge_val" => "crt.inf()",
+            "__builtin_inff" | "__builtin_huge_valf" => "f32(crt.inf())",
+            "__builtin_nan" => "crt.nan()",
+            "__builtin_nanf" => "f32(crt.nan())",
+            "__builtin_fabs" => "crt.fabs({a0})",
+            "__builtin_fabsf" => "crt.fabsf({a0})",
+            "__builtin_isnan" => "crt.__mc_isnan(f64({a0}))",
+            "__builtin_memcpy" => "crt.memcpy({a.join(", ")})",
+            "__builtin_memmove" => "crt.memmove({a.join(", ")})",
+            "__builtin_memset" => "crt.memset({a.join(", ")})",
+            "__builtin_memcmp" => "crt.memcmp({a.join(", ")})",
+            "__builtin_strcmp" => "crt.strcmp({a.join(", ")})",
+            "__builtin_strlen" => "crt.strlen({a.join(", ")})",
+            "__builtin_alloca" => "crt.alloca(u64.wrap({a0}))",
+            _ => {
+                ref self.err("unsupported builtin {name}");
+                "0"
+            },
+        }
+    }
+}
+
+// GotoSite: a goto or a label and its (region, index) path.
+struct GotoSite {
+    str label = "";
+    List<int> path = List<int>();
+}
+
+const SM_STMT = 1;
+const SM_JUMP = 2;
+const SM_COND_JUMP = 3;
+const SM_SWITCH = 4;
+const SM_RETURN = 5;
+const SM_FALL_END = 6;
+
+struct SmOp {
+    int kind = 0;
+    int node = -1;
+    int target = -1;
+    bool negate = false;
+    int extra = 0;
+    str label = "";
+}
+
+struct StateMachine {
+    List<List<SmOp>> states = List<List<SmOp>>();
+    int cur = 0;
+    Map<str, int> labels = Map<str, int>();
+    List<int> caseStates = List<int>();
+    Map<int, int> caseOf = Map<int, int>();
+}
+
+impl StateMachine {
+    fn newState(ref self) : int {
+        ref self.states.push(List<SmOp>());
+        self.states.len() - 1
+    }
+    fn start(ref self, int s) { self.cur = s; }
+    fn add(ref self, SmOp op) { ref self.states[self.cur].push(op); }
+    fn labelState(ref self, view str name) : int {
+        let s = self.labels.get(name);
+        if s != null { return s; }
+        let n = ref self.newState();
+        ref self.labels.set(name, n);
+        n
+    }
+    fn target(view self, SmOp op) : int { op.target }
+}
+
+fn alignUp(int n, int a) : int {
+    if a <= 1 { return n; }
+    (n + a - 1) / a * a
+}
+
+fn byteEscape(u8 x) : str {
+    let c = int(x);
+    if c == 34 { return "\\\""; }
+    if c == 92 { return "\\\\"; }
+    if c == 123 { return "\\\{"; }
+    if c == 125 { return "\\\}"; }
+    if c >= 32 && c < 127 {
+        let printable = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\{|\}~";
+        return printable.sub(c - 32, c - 31);
+    }
+    let hex = "0123456789abcdef";
+    "\\x{hex.sub(c / 16, c / 16 + 1)}{hex.sub(c % 16, c % 16 + 1)}"
+}
+
+// f64Text: an exact f64 literal.
+fn f64Text(f64 v) : str {
+    let bits = core.bitcast<u64>(v);
+    if v != v || v == crt_inf() || v == -crt_inf() { return "core.bitcast<f64>({bits}u64)"; }
+    let s = "{v}";
+    match s.parseFloat() {
+        Ok(back) => {
+            if core.bitcast<u64>(back) == bits {
+                if s.contains(".") || s.contains("e") || s.contains("inf") { return "{s}f64"; }
+                return "{s}.0f64";
+            }
+        },
+        Err(e) => {},
+    }
+    "core.bitcast<f64>({bits}u64)"
+}
+
+fn f32Text(f32 v) : str {
+    let bits = core.bitcast<u32>(v);
+    if v != v { return "core.bitcast<f32>({bits}u32)"; }
+    let s = "{v}";
+    match s.parseFloat() {
+        Ok(back) => {
+            if core.bitcast<u32>(f32(back)) == bits {
+                if s.contains(".") || s.contains("e") { return "{s}f32"; }
+                return "{s}.0f32";
+            }
+        },
+        Err(e) => {},
+    }
+    "core.bitcast<f32>({bits}u32)"
+}
+
+fn crt_inf() : f64 { core.bitcast<f64>(u64(0x7ff0000000000000)) }

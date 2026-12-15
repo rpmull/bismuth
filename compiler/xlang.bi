@@ -8,11 +8,13 @@ import std.io.fs;
 import mcpp.transpile as cpp;
 import mgo.transpile as gotr;
 import mrust.transpile as rstr;
+import mc.transpile as ctr;
 
 // langOfCommand maps a bic subcommand to the language it transpiles, or "".
 fn langOfCommand(view str cmd) : str {
     match cmd {
         "cpp2bi" => "cpp",
+        "c2bi" => "c",
         "go2bi" => "go",
         "rs2bi" | "rust2bi" => "rust",
         "transpile" => "auto",
@@ -22,6 +24,7 @@ fn langOfCommand(view str cmd) : str {
 
 fn normLang(view str l) : str {
     match l.toLower() {
+        "c" => "c",
         "c++" | "cpp" | "cxx" => "cpp",
         "go" | "golang" => "go",
         "rust" | "rs" => "rust",
@@ -63,6 +66,7 @@ fn run(view str lang, view List<str> argv) : int {
     match lang {
         "go" => gotr.goMain(argv),
         "rust" => rstr.rustMain(argv),
+        "c" => ctr.cMain(argv),
         _ => cpp.transpileMain(argv),
     }
 }
@@ -79,7 +83,7 @@ fn transpileMain(view str cmd, view List<str> argv) : int {
             i += 1;
             let n = normLang(argv[i]);
             if n == "" {
-                eprint("bic {cmd}: unknown source language {argv[i]} (cpp, go, rust)");
+                eprint("bic {cmd}: unknown source language {argv[i]} (c, cpp, go, rust)");
                 return 2;
             }
             lang = n;
@@ -108,15 +112,16 @@ fn takesValue(view str flag) : bool {
     }
 }
 
-const USAGE = "bic transpile — transpile C++, Go or Rust to optimized Bismuth
+const USAGE = "bic transpile — transpile C, C++, Go or Rust to optimized Bismuth
 
 usage:
-  bic transpile [--lang cpp|go|rust] [flags] [dir|file]
+  bic transpile [--lang c|cpp|go|rust] [flags] [dir|file]
 
-The source language is taken from --lang, else from the input: go.mod or
+The source language is taken from --lang (C only by --lang c), else from the input: go.mod or
 .go files are Go, Cargo.toml or .rs files Rust, anything else C++. Each
 language also has its own command:
 
+  bic c2bi     C files, kept exact        (bic c2bi --help)
   bic cpp2bi   C++ project or file        (bic cpp2bi --help)
   bic go2bi    Go module, package or file (bic go2bi --help)
   bic rs2bi    Rust crate or file         (bic rs2bi --help)

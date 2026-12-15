@@ -1,6 +1,6 @@
 ---
 name: bismuth
-description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen, transpile, go2bi, rs2bi, --target web for WebAssembly), build EFI applications and kernels (--target uefi, std.uefi), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16, cooperative matrices, core.bitcast, @precise), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
+description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen, transpile, c2bi, go2bi, rs2bi, --target web for WebAssembly), build EFI applications and kernels (--target uefi, std.uefi), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16, cooperative matrices, core.bitcast, @precise), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
 ---
 
 # Bismuth
@@ -68,6 +68,7 @@ bic bindgen lib.h -o lib.bi    # Bismuth declarations for a C header
 bic transpile . -o out/        # transpile a C++ project to optimized Bismuth (alias: cpp2bi)
 bic go2bi . -o out/            # a Go module to Bismuth (--file x.go for one file)
 bic rs2bi . -o out/            # a Cargo crate to Bismuth (--file x.rs for one file)
+bic c2bi a.c b.c -o lib.bi     # C kept exact: unsafe Bismuth over raw pointers, libc from std.crt
 bic shader -o out game.bi      # compile @vertex/@fragment/@compute stages to SPIR-V, MSL, HLSL, WGSL
 bic lsp                        # language server on stdio (also the bils binary)
 bic version                    # this bic and the installed one

@@ -1,0 +1,2384 @@
+// mc.parse: a C11 parser (with the GNU extensions system and library code
+// uses) that builds Prog: typed nodes, with C's implicit conversions made
+// explicit as ND_CAST nodes. After chibicc's design: types are computed as
+// the nodes are made, local variables belong to their function, and local
+// initializers become assignments.
+
+import mc.lex;
+import mc.ast;
+
+struct VarScope {
+    int obj = -1;
+    int typedefTy = -1;
+    bool isEnumConst = false;
+    i64 enumVal = 0;
+}
+
+struct Scope {
+    Map<str, VarScope> vars = Map<str, VarScope>();
+    Map<str, int> tags = Map<str, int>();
+}
+
+struct VarAttr {
+    bool isTypedef = false;
+    bool isStatic = false;
+    bool isExtern = false;
+    bool isInline = false;
+    int align = 0;
+}
+
+struct Parser {
+    List<lex.Token> toks;
+    int pos = 0;
+    ast.Prog prog;
+    List<Scope> scopes = List<Scope>();
+    int curFn = -1;
+    List<int> curSwitch = List<int>();  // stack of ND_SWITCH nodes
+    int fileOfFn = 0;
+    int anon = 0;
+    bool failed = false;
+    List<str> lastParamNames = List<str>();
+    int tu = 0;
+}
+
+fn newParser(view lex.Lexer lx) : Parser {
+    var p = Parser { toks: lx.toks, prog: ast.newProg() };
+    p.prog.files = lx.files;
+    ref p.scopes.push(Scope {});
+    p
+}
+
+// newParserWith parses another translation unit into prog (its objects
+// carry tu): one program of several C files.
+fn newParserWith(view lex.Lexer lx, ast.Prog prog, int tu) : Parser {
+    var p = Parser { toks: lx.toks, prog: prog };
+    let off = p.prog.files.len();
+    for f in lx.files { ref p.prog.files.push(f); }
+    for i in 0..p.toks.len() { p.toks[i].file += off; }
+    p.tu = tu;
+    ref p.scopes.push(Scope {});
+    p
+}
+
+// parseProgram parses a whole translation unit into p.prog.
+fn parseProgram(ref Parser p) {
+    let firstObj = p.prog.objs.len();
+    while p.tok().kind != lex.TK_EOF && !p.failed {
+        if ref p.consume(";") { continue; }
+        if p.isWord("_Static_assert") { ref p.skipStaticAssert(); continue; }
+        if p.isWord("asm") || p.isWord("__asm__") || p.isWord("__asm") {
+            ref p.next();
+            ref p.skipParens();
+            ref p.consume(";");
+            continue;
+        }
+        var attr = VarAttr {};
+        let base = ref p.declspec(ref attr);
+        if attr.isTypedef {
+            ref p.parseTypedef(base);
+            continue;
+        }
+        if ref p.isFunctionDecl() {
+            ref p.function(base, attr);
+            continue;
+        }
+        ref p.globalVariable(base, attr);
+    }
+    for i in firstObj..p.prog.objs.len() { p.prog.objs[i].tu = p.tu; }
+}
+
+impl Parser {
+    // ------------------------------------------------------------ tokens
+
+    fn tok(view self) : lex.Token { self.toks[self.pos] }
+    fn peekText(view self, int k) : str {
+        let i = self.pos + k;
+        if i < self.toks.len() { return self.toks[i].text; }
+        ""
+    }
+    fn is(view self, view str s) : bool {
+        let t = self.toks[self.pos];
+        (t.kind == lex.TK_PUNCT || t.kind == lex.TK_IDENT) && t.text == s
+    }
+    fn isWord(view self, view str s) : bool {
+        let t = self.toks[self.pos];
+        t.kind == lex.TK_IDENT && t.text == s
+    }
+    fn next(ref self) {
+        if self.pos < self.toks.len() - 1 { self.pos += 1; }
+    }
+    fn consume(ref self, view str s) : bool {
+        if self.is(s) {
+            ref self.next();
+            return true;
+        }
+        false
+    }
+    fn expect(ref self, view str s) {
+        if !ref self.consume(s) { ref self.error("expected '{s}', found '{self.tok().text}'"); }
+    }
+    fn where(view self) : str {
+        let t = self.toks[self.pos];
+        "{self.prog.files[t.file]}:{t.line}"
+    }
+    fn error(ref self, view str msg) {
+        if self.failed { return; }
+        ref self.prog.errors.push("{self.where()}: {msg}");
+        self.failed = true;
+        // stop parsing: jump to EOF
+        self.pos = self.toks.len() - 1;
+    }
+    fn note(ref self, view str msg) { ref self.prog.notes.push("{self.where()}: {msg}"); }
+
+    fn ident(ref self) : str {
+        let t = self.tok();
+        if t.kind != lex.TK_IDENT {
+            ref self.error("expected an identifier, found '{t.text}'");
+            return "";
+        }
+        ref self.next();
+        t.text
+    }
+
+    fn skipParens(ref self) {
+        if !self.is("(") { return; }
+        var depth = 0;
+        loop {
+            if self.tok().kind == lex.TK_EOF { return; }
+            if self.is("(") { depth += 1; }
+            if self.is(")") {
+                depth -= 1;
+                if depth == 0 {
+                    ref self.next();
+                    return;
+                }
+            }
+            ref self.next();
+        }
+    }
+
+    fn skipStaticAssert(ref self) {
+        ref self.next();
+        ref self.skipParens();
+        ref self.consume(";");
+    }
+
+    // ------------------------------------------------------------ scopes
+
+    fn enterScope(ref self) { ref self.scopes.push(Scope {}); }
+    fn leaveScope(ref self) { ref self.scopes.pop(); }
+
+    fn findVar(view self, view str name) : VarScope? {
+        var i = self.scopes.len() - 1;
+        while i >= 0 {
+            let v = self.scopes[i].vars.get(name);
+            if v != null { return v; }
+            i -= 1;
+        }
+        null
+    }
+
+    fn findTag(view self, view str name) : int {
+        var i = self.scopes.len() - 1;
+        while i >= 0 {
+            let v = self.scopes[i].tags.get(name);
+            if v != null { return v; }
+            i -= 1;
+        }
+        -1
+    }
+
+    fn pushVar(ref self, str name, VarScope v) {
+        let top = self.scopes.len() - 1;
+        ref self.scopes[top].vars.set(name, v);
+    }
+
+    fn pushTag(ref self, str name, int ty) {
+        let top = self.scopes.len() - 1;
+        ref self.scopes[top].tags.set(name, ty);
+    }
+
+    fn isTypedefName(view self, view str name) : bool {
+        let v = self.findVar(name);
+        v != null && v.typedefTy >= 0
+    }
+
+    fn isTypename(view self) : bool { self.isTypenameAt(self.pos) }
+
+    fn isTypenameAt(view self, int i) : bool {
+        let t = self.toks[i];
+        if t.kind != lex.TK_IDENT { return false; }
+        match t.text {
+            "void" | "_Bool" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" |
+            "__signed__" | "__signed" | "struct" | "union" | "enum" | "typedef" | "static" | "extern" | "inline" |
+            "__inline" | "__inline__" | "const" | "__const" | "volatile" | "__volatile__" | "restrict" | "__restrict" |
+            "__restrict__" | "register" | "auto" | "_Noreturn" | "_Thread_local" | "__thread" | "_Alignas" |
+            "__attribute__" | "__attribute" | "typeof" | "__typeof__" | "__typeof" | "__int128" | "__int128_t" |
+            "__uint128_t" | "__builtin_va_list" | "__extension__" | "_Atomic" | "__auto_type" => true,
+            _ => self.isTypedefName(t.text),
+        }
+    }
+
+    // ------------------------------------------------------------ declarations
+
+    fn skipAttribute(ref self, ref VarAttr attr, ref bool packed) {
+        // __attribute__((...)): packed and aligned(n) matter for layout
+        ref self.next();
+        if !self.is("(") { return; }
+        let start = self.pos;
+        ref self.skipParens();
+        let end = self.pos;
+        var i = start;
+        while i < end {
+            let s = self.toks[i].text;
+            if s == "packed" || s == "__packed__" { packed = true; }
+            if (s == "aligned" || s == "__aligned__") && i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
+                attr.align = int(self.toks[i + 2].ival);
+            }
+            i += 1;
+        }
+    }
+
+    fn declspec(ref self, ref VarAttr attr) : int {
+        // counts of the basic type words, as chibicc does
+        var void_ = 0;
+        var bool_ = 0;
+        var char_ = 0;
+        var short_ = 0;
+        var int_ = 0;
+        var long_ = 0;
+        var float_ = 0;
+        var double_ = 0;
+        var signed_ = 0;
+        var unsigned_ = 0;
+        var i128 = 0;
+        var ty = -1;
+        var isConst = false;
+        var packed = false;
+        loop {
+            if !self.isTypename() { break; }
+            let w = self.tok().text;
+            if w == "typedef" { attr.isTypedef = true; ref self.next(); continue; }
+            if w == "static" { attr.isStatic = true; ref self.next(); continue; }
+            if w == "extern" { attr.isExtern = true; ref self.next(); continue; }
+            if w == "inline" || w == "__inline" || w == "__inline__" { attr.isInline = true; ref self.next(); continue; }
+            if w == "const" || w == "__const" { isConst = true; ref self.next(); continue; }
+            if w == "volatile" || w == "__volatile__" || w == "restrict" || w == "__restrict" || w == "__restrict__" ||
+                w == "register" || w == "auto" || w == "_Noreturn" || w == "_Thread_local" || w == "__thread" ||
+                w == "__extension__" || w == "_Atomic" {
+                ref self.next();
+                continue;
+            }
+            if w == "__attribute__" || w == "__attribute" {
+                ref self.skipAttribute(ref attr, ref packed);
+                continue;
+            }
+            if w == "_Alignas" {
+                ref self.next();
+                ref self.expect("(");
+                if self.isTypename() {
+                    let t = ref self.typename();
+                    attr.align = self.prog.types[t].align;
+                } else {
+                    attr.align = int(ref self.constExpr());
+                }
+                ref self.expect(")");
+                continue;
+            }
+            if ty >= 0 && !(w == "long" || w == "short" || w == "signed" || w == "unsigned" || w == "int" || w == "char") {
+                break;
+            }
+            if w == "struct" || w == "union" {
+                if ty >= 0 { break; }
+                ref self.next();
+                ty = ref self.structDecl(w == "union");
+                continue;
+            }
+            if w == "enum" {
+                if ty >= 0 { break; }
+                ref self.next();
+                ty = ref self.enumDecl();
+                continue;
+            }
+            if w == "typeof" || w == "__typeof__" || w == "__typeof" {
+                if ty >= 0 { break; }
+                ref self.next();
+                ref self.expect("(");
+                if self.isTypename() {
+                    ty = ref self.typename();
+                } else {
+                    let e = ref self.expr();
+                    ty = self.prog.nodes[e].ty;
+                }
+                ref self.expect(")");
+                continue;
+            }
+            if w == "__builtin_va_list" { ty = ast.T_VALIST; ref self.next(); continue; }
+            if w == "__auto_type" { ref self.error("__auto_type is not supported"); return ast.T_INT; }
+            let total = void_ + bool_ + char_ + short_ + int_ + long_ + float_ + double_ + signed_ + unsigned_ + i128;
+            match w {
+                "void" => { void_ += 1; },
+                "_Bool" => { bool_ += 1; },
+                "char" => { char_ += 1; },
+                "short" => { short_ += 1; },
+                "int" => { int_ += 1; },
+                "long" => { long_ += 1; },
+                "float" => { float_ += 1; },
+                "double" => { double_ += 1; },
+                "signed" | "__signed__" | "__signed" => { signed_ += 1; },
+                "unsigned" => { unsigned_ += 1; },
+                "__int128" | "__int128_t" => { i128 += 1; },
+                "__uint128_t" => { i128 += 1; unsigned_ += 1; },
+                _ => {
+                    // a typedef name: only when no other type word came first
+                    if total > 0 || ty >= 0 { break; }
+                    let v = self.findVar(w);
+                    ty = v!.typedefTy;
+                    ref self.next();
+                    continue;
+                },
+            }
+            ref self.next();
+        }
+        if ty < 0 {
+            if void_ > 0 { ty = ast.T_VOID; }
+            else if bool_ > 0 { ty = ast.T_BOOL; }
+            else if char_ > 0 { ty = unsigned_ > 0 ? ast.T_UCHAR : ast.T_CHAR; }
+            else if short_ > 0 { ty = unsigned_ > 0 ? ast.T_USHORT : ast.T_SHORT; }
+            else if long_ > 0 && double_ > 0 { ty = ast.T_DOUBLE; }
+            else if long_ > 0 { ty = unsigned_ > 0 ? ast.T_ULONG : ast.T_LONG; }
+            else if i128 > 0 { ty = unsigned_ > 0 ? ast.T_UINT128 : ast.T_INT128; }
+            else if float_ > 0 { ty = ast.T_FLOAT; }
+            else if double_ > 0 { ty = ast.T_DOUBLE; }
+            else if int_ > 0 || signed_ > 0 || unsigned_ > 0 { ty = unsigned_ > 0 ? ast.T_UINT : ast.T_INT; }
+            else {
+                ref self.error("expected a type, found '{self.tok().text}'");
+                return ast.T_INT;
+            }
+        }
+        if isConst { ty = ref self.prog.withConst(ty); }
+        ty
+    }
+
+    fn qualifiers(ref self, ref bool isConst) {
+        loop {
+            if self.isWord("const") || self.isWord("__const") { isConst = true; ref self.next(); continue; }
+            if self.isWord("volatile") || self.isWord("__volatile__") || self.isWord("restrict") || self.isWord("__restrict") ||
+                self.isWord("__restrict__") || self.isWord("_Atomic") || self.isWord("__extension__") {
+                ref self.next();
+                continue;
+            }
+            if self.isWord("__attribute__") || self.isWord("__attribute") {
+                var a = VarAttr {};
+                var pk = false;
+                ref self.skipAttribute(ref a, ref pk);
+                continue;
+            }
+            if self.isWord("__asm__") || self.isWord("__asm") || self.isWord("asm") {
+                ref self.next();
+                ref self.skipParens();
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn pointers(ref self, int ty0) : int {
+        var ty = ty0;
+        loop {
+            ref self.skipAttrsOnly();
+            if !ref self.consume("*") { break; }
+            ty = ref self.prog.pointerTo(ty);
+            var c = false;
+            ref self.qualifiers(ref c);
+            if c { ty = ref self.prog.withConst(ty); }
+        }
+        ty
+    }
+
+    fn skipAttrsOnly(ref self) {
+        while self.isWord("__attribute__") || self.isWord("__attribute") || self.isWord("__extension__") {
+            if self.isWord("__extension__") { ref self.next(); continue; }
+            var a = VarAttr {};
+            var pk = false;
+            ref self.skipAttribute(ref a, ref pk);
+        }
+    }
+
+    // declarator: pointers, then a name or a parenthesized declarator, then suffixes.
+    fn declarator(ref self, int ty0, ref str name) : int {
+        var ty = ref self.pointers(ty0);
+        if self.is("(") && !self.parenStartsParams() {
+            // nested declarator: parse the suffix first, then come back
+            let start = self.pos;
+            ref self.skipParens();
+            ty = ref self.typeSuffix(ty);
+            let after = self.pos;
+            self.pos = start + 1;
+            let inner = ref self.declarator(ty, ref name);
+            ref self.expect(")");
+            self.pos = after;
+            return inner;
+        }
+        if self.tok().kind == lex.TK_IDENT && !self.isTypename() {
+            name = self.tok().text;
+            ref self.next();
+        }
+        var c = false;
+        ref self.qualifiers(ref c);
+        ty = ref self.typeSuffix(ty);
+        ref self.qualifiers(ref c);
+        ty
+    }
+
+    // parenStartsParams: "(" begins a parameter list rather than a nested declarator.
+    fn parenStartsParams(view self) : bool {
+        let t = self.toks[self.pos + 1];
+        if t.kind == lex.TK_PUNCT && t.text == ")" { return true; }
+        if t.kind == lex.TK_PUNCT && t.text == "..." { return true; }
+        if t.kind != lex.TK_IDENT { return false; }
+        if t.text == "__attribute__" { return false; }
+        // isTypename looks at the current token; emulate for pos+1
+        match t.text {
+            "void" | "_Bool" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" |
+            "struct" | "union" | "enum" | "const" | "volatile" | "register" | "__int128" | "__builtin_va_list" |
+            "typeof" | "__typeof__" | "restrict" | "__restrict" | "_Bool" | "__extension__" | "__signed__" => true,
+            _ => self.isTypedefName(t.text),
+        }
+    }
+
+    fn abstractDeclarator(ref self, int ty0) : int {
+        var name = "";
+        ref self.declarator(ty0, ref name)
+    }
+
+    fn typename(ref self) : int {
+        var attr = VarAttr {};
+        let base = ref self.declspec(ref attr);
+        ref self.abstractDeclarator(base)
+    }
+
+    fn typeSuffix(ref self, int ty) : int {
+        if self.is("(") {
+            ref self.next();
+            return ref self.funcParams(ty);
+        }
+        if self.is("[") {
+            ref self.next();
+            while self.isWord("static") || self.isWord("const") || self.isWord("restrict") || self.isWord("__restrict") { ref self.next(); }
+            if ref self.consume("]") {
+                let inner = ref self.typeSuffix(ty);
+                return ref self.prog.arrayOf(inner, -1);
+            }
+            let n = ref self.constExpr();
+            ref self.expect("]");
+            let inner = ref self.typeSuffix(ty);
+            return ref self.prog.arrayOf(inner, int(n));
+        }
+        ty
+    }
+
+    fn funcParams(ref self, int ret) : int {
+        let ft = ref self.prog.funcType(ret);
+        if self.isWord("void") && self.peekText(1) == ")" {
+            ref self.next();
+            ref self.next();
+            return ft;
+        }
+        if ref self.consume(")") {
+            self.prog.types[ft].oldStyle = true;
+            return ft;
+        }
+        var List<int> params = List<int>();
+        var List<str> names = List<str>();
+        var variadic = false;
+        loop {
+            if ref self.consume("...") {
+                variadic = true;
+                ref self.expect(")");
+                break;
+            }
+            var attr = VarAttr {};
+            let base = ref self.declspec(ref attr);
+            var name = "";
+            var pt = ref self.declarator(base, ref name);
+            // arrays and functions as parameters are pointers
+            let k = self.prog.types[pt].kind;
+            if k == ast.TY_ARRAY {
+                pt = ref self.prog.pointerTo(self.prog.types[pt].base);
+            } else if k == ast.TY_FUNC {
+                pt = ref self.prog.pointerTo(pt);
+            }
+            ref params.push(pt);
+            ref names.push(name);
+            if ref self.consume(")") { break; }
+            ref self.expect(",");
+            if self.failed { break; }
+        }
+        self.prog.types[ft].params = params;
+        self.prog.types[ft].variadic = variadic;
+        ref self.lastParamNames.clear();
+        for nm in names { ref self.lastParamNames.push(nm); }
+        ft
+    }
+
+    // ------------------------------------------------------------ struct, union, enum
+
+    fn structDecl(ref self, bool isUnion) : int {
+        var attr = VarAttr {};
+        var packed = false;
+        while self.isWord("__attribute__") || self.isWord("__attribute") { ref self.skipAttribute(ref attr, ref packed); }
+        var tag = "";
+        if self.tok().kind == lex.TK_IDENT {
+            tag = self.tok().text;
+            ref self.next();
+        }
+        if tag != "" && !self.is("\{") {
+            let t = self.findTag(tag);
+            if t >= 0 { return t; }
+            // a forward declaration
+            let r = self.prog.recs.len();
+            ref self.prog.recs.push(ast.Record { tag: tag, isUnion: isUnion });
+            let ty = ref self.prog.addType(ast.CType { kind: isUnion ? ast.TY_UNION : ast.TY_STRUCT, size: 0, align: 1, rec: r });
+            ref self.pushTag(tag, ty);
+            return ty;
+        }
+        ref self.expect("\{");
+        // a definition: complete an earlier declaration of the same scope, or make a new one
+        var ty = -1;
+        if tag != "" {
+            let top = self.scopes.len() - 1;
+            let t = self.scopes[top].tags.get(tag);
+            if t != null && !self.prog.recs[self.prog.types[t].rec].complete { ty = t; }
+        }
+        if ty < 0 {
+            let r = self.prog.recs.len();
+            ref self.prog.recs.push(ast.Record { tag: tag, isUnion: isUnion });
+            ty = ref self.prog.addType(ast.CType { kind: isUnion ? ast.TY_UNION : ast.TY_STRUCT, size: 0, align: 1, rec: r });
+            if tag != "" { ref self.pushTag(tag, ty); }
+        }
+        let r = self.prog.types[ty].rec;
+        var List<ast.Member> members = List<ast.Member>();
+        while !ref self.consume("}") {
+            if self.failed { return ty; }
+            if self.isWord("_Static_assert") { ref self.skipStaticAssert(); continue; }
+            var mattr = VarAttr {};
+            let base = ref self.declspec(ref mattr);
+            if self.is(";") {
+                // an anonymous struct or union member
+                ref self.next();
+                ref members.push(ast.Member { name: "", ty: base });
+                continue;
+            }
+            loop {
+                var name = "";
+                var mt = base;
+                if !self.is(":") { mt = ref self.declarator(base, ref name); }
+                var m = ast.Member { name: name, ty: mt };
+                if ref self.consume(":") {
+                    m.isBitfield = true;
+                    m.bitWidth = int(ref self.constExpr());
+                }
+                var c = false;
+                ref self.qualifiers(ref c);
+                if mattr.align > 0 { self.prog.types[m.ty].align = max(self.prog.types[m.ty].align, mattr.align); }
+                ref members.push(m);
+                if ref self.consume(";") { break; }
+                ref self.expect(",");
+                if self.failed { return ty; }
+            }
+        }
+        while self.isWord("__attribute__") || self.isWord("__attribute") { ref self.skipAttribute(ref attr, ref packed); }
+        layoutRecord(ref self.prog, r, members, isUnion, packed);
+        self.prog.types[ty].size = self.prog.recs[r].size;
+        self.prog.types[ty].align = attr.align > 0 ? max(attr.align, self.prog.recs[r].align) : self.prog.recs[r].align;
+        self.prog.recs[r].align = self.prog.types[ty].align;
+        // other type entries of the same record (const copies) share the layout
+        for i in 0..self.prog.types.len() {
+            if (self.prog.types[i].kind == ast.TY_STRUCT || self.prog.types[i].kind == ast.TY_UNION) && self.prog.types[i].rec == r {
+                self.prog.types[i].size = self.prog.types[ty].size;
+                self.prog.types[i].align = self.prog.types[ty].align;
+            }
+        }
+        ty
+    }
+
+    fn enumDecl(ref self) : int {
+        var tag = "";
+        if self.tok().kind == lex.TK_IDENT {
+            tag = self.tok().text;
+            ref self.next();
+        }
+        var ty = ref self.prog.addType(ast.CType { kind: ast.TY_INT, size: 4, align: 4, isEnum: true });
+        if tag != "" && !self.is("\{") {
+            let t = self.findTag(tag);
+            if t >= 0 { return t; }
+            ref self.pushTag(tag, ty);
+            return ty;
+        }
+        ref self.expect("\{");
+        var i64 val = 0;
+        var anyNeg = false;
+        var i64 maxv = 0;
+        while !ref self.consume("}") {
+            let name = ref self.ident();
+            if ref self.consume("=") { val = ref self.constExpr(); }
+            if val < 0 { anyNeg = true; }
+            if val > maxv { maxv = val; }
+            ref self.pushVar(name, VarScope { isEnumConst: true, enumVal: val });
+            val += 1;
+            if ref self.consume("}") { break; }
+            ref self.expect(",");
+            if self.failed { break; }
+        }
+        // an enum whose values don't fit int is unsigned int or long (GCC)
+        if maxv > 0x7fffffff {
+            self.prog.types[ty].isUnsigned = !anyNeg && maxv <= 0xffffffff;
+            if maxv > 0xffffffff || anyNeg {
+                self.prog.types[ty].kind = ast.TY_LONG;
+                self.prog.types[ty].size = 8;
+                self.prog.types[ty].align = 8;
+            }
+        }
+        if tag != "" { ref self.pushTag(tag, ty); }
+        ty
+    }
+
+    // ------------------------------------------------------------ typedefs, globals, functions
+
+    fn parseTypedef(ref self, int base) {
+        var first = true;
+        while !ref self.consume(";") {
+            if !first { ref self.expect(","); }
+            first = false;
+            var name = "";
+            let ty = ref self.declarator(base, ref name);
+            if name == "" { ref self.error("typedef without a name"); return; }
+            ref self.pushVar(name, VarScope { typedefTy: ty });
+            // an anonymous struct named by its typedef
+            let k = self.prog.types[ty].kind;
+            if k == ast.TY_STRUCT || k == ast.TY_UNION {
+                let r = self.prog.types[ty].rec;
+                if self.prog.recs[r].tag == "" { self.prog.recs[r].tag = name; }
+            }
+            if self.failed { return; }
+        }
+    }
+
+    // isFunctionDecl looks ahead: a declarator of function type, followed by a body or not.
+    fn isFunctionDecl(ref self) : bool {
+        if self.is(";") { return false; }
+        let save = self.pos;
+        let saveFailed = self.failed;
+        let saveErrs = self.prog.errors.len();
+        var name = "";
+        let ty = ref self.declarator(ast.T_INT, ref name);
+        let isFn = self.prog.types[ty].kind == ast.TY_FUNC;
+        self.pos = save;
+        self.failed = saveFailed;
+        while self.prog.errors.len() > saveErrs { ref self.prog.errors.pop(); }
+        isFn
+    }
+
+    fn findGlobal(view self, view str name) : int {
+        let v = self.scopes[0].vars.get(name);
+        if v != null && v.obj >= 0 { return v.obj; }
+        -1
+    }
+
+    fn function(ref self, int base, VarAttr attr) {
+        var name = "";
+        let ty = ref self.declarator(base, ref name);
+        let pnames = self.lastParamNames.clone();
+        while self.isWord("__attribute__") || self.isWord("__asm__") || self.isWord("__asm") {
+            var a = VarAttr {};
+            var pk = false;
+            if self.isWord("__attribute__") { ref self.skipAttribute(ref a, ref pk); } else { ref self.next(); ref self.skipParens(); }
+        }
+        var fo = self.findGlobal(name);
+        if fo < 0 {
+            fo = ref self.prog.addObj(ast.Obj { name: name, ty: ty, isFunction: true, isStatic: attr.isStatic, isInline: attr.isInline, file: self.tok().file });
+            ref self.pushVar(name, VarScope { obj: fo });
+            ref self.prog.globals.push(fo);
+        } else {
+            // a later declaration may carry the prototype
+            if self.prog.types[self.prog.objs[fo].ty].oldStyle && !self.prog.types[ty].oldStyle { self.prog.objs[fo].ty = ty; }
+            if attr.isStatic { self.prog.objs[fo].isStatic = true; }
+        }
+        if ref self.consume(";") { return; }
+        if self.is(",") {
+            // int f(void), g(void);
+            while ref self.consume(",") {
+                var n2 = "";
+                let t2 = ref self.declarator(base, ref n2);
+                if self.findGlobal(n2) < 0 {
+                    let o2 = ref self.prog.addObj(ast.Obj { name: n2, ty: t2, isFunction: self.prog.types[t2].kind == ast.TY_FUNC, isStatic: attr.isStatic, isExtern: true });
+                    ref self.pushVar(n2, VarScope { obj: o2 });
+                    ref self.prog.globals.push(o2);
+                }
+            }
+            ref self.expect(";");
+            return;
+        }
+        // a definition
+        if self.prog.objs[fo].isDefinition { ref self.error("redefinition of {name}"); return; }
+        self.prog.objs[fo].isDefinition = true;
+        self.prog.objs[fo].ty = ty;
+        self.prog.objs[fo].file = self.tok().file;
+        self.curFn = fo;
+        ref self.enterScope();
+        let ft = self.prog.types[ty];
+        var List<int> params = List<int>();
+        for i, pt in ft.params {
+            var pn = i < pnames.len() ? pnames[i] : "";
+            if pn == "" { pn = "__p{i}"; }
+            let po = ref self.newLocal(pn, pt);
+            ref params.push(po);
+        }
+        self.prog.objs[fo].params = params;
+        // __func__
+        let fname = ref self.stringObj(name);
+        ref self.pushVar("__func__", VarScope { obj: fname });
+        ref self.pushVar("__FUNCTION__", VarScope { obj: fname });
+        ref self.expect("\{");
+        let body = ref self.compoundStmt();
+        self.prog.objs[fo].body = body;
+        ref self.leaveScope();
+        self.curFn = -1;
+    }
+
+    fn newLocal(ref self, str name, int ty) : int {
+        let o = ref self.prog.addObj(ast.Obj { name: name, ty: ty, isLocal: true });
+        ref self.pushVar(name, VarScope { obj: o });
+        if self.curFn >= 0 { ref self.prog.objs[self.curFn].locals.push(o); }
+        o
+    }
+
+    // stringObj makes a hidden static char array holding s.
+    fn stringObj(ref self, view str s) : int {
+        var List<u8> bytes = List<u8>();
+        for b in s.bytes() { ref bytes.push(b); }
+        let si = self.prog.strs.len();
+        ref self.prog.strs.push(bytes);
+        let at = ref self.prog.arrayOf(ast.T_CHAR, s.len() + 1);
+        let init = self.prog.inits.len();
+        ref self.prog.inits.push(ast.Init { ty: at, strBytes: si });
+        self.anon += 1;
+        let o = ref self.prog.addObj(ast.Obj { name: "__str{self.anon}", ty: at, isStatic: true, isDefinition: true, isConst: true, init: init });
+        ref self.prog.globals.push(o);
+        o
+    }
+
+    fn globalVariable(ref self, int base, VarAttr attr) {
+        var first = true;
+        while !ref self.consume(";") {
+            if !first { ref self.expect(","); }
+            first = false;
+            var name = "";
+            var ty = ref self.declarator(base, ref name);
+            ref self.skipAttrsOnly();
+            if name == "" { ref self.error("variable without a name"); return; }
+            var o = self.findGlobal(name);
+            if o < 0 {
+                o = ref self.prog.addObj(ast.Obj { name: name, ty: ty, isStatic: attr.isStatic, isExtern: attr.isExtern, isFunction: self.prog.types[ty].kind == ast.TY_FUNC, file: self.tok().file });
+                ref self.pushVar(name, VarScope { obj: o });
+                ref self.prog.globals.push(o);
+            } else if self.prog.types[self.prog.objs[o].ty].kind == ast.TY_ARRAY && self.prog.types[self.prog.objs[o].ty].arrayLen < 0 {
+                self.prog.objs[o].ty = ty;
+            }
+            if self.prog.types[ty].isConst { self.prog.objs[o].isConst = true; }
+            if !attr.isExtern { self.prog.objs[o].isDefinition = true; self.prog.objs[o].isExtern = false; }
+            if attr.isStatic { self.prog.objs[o].isStatic = true; }
+            if ref self.consume("=") {
+                let init = ref self.initializer(ref ty);
+                self.prog.objs[o].ty = ty;
+                self.prog.objs[o].init = init;
+                self.prog.objs[o].isDefinition = true;
+            }
+            if self.failed { return; }
+        }
+    }
+
+    // ------------------------------------------------------------ initializers
+
+    // initializer parses an initializer for an object of type ty (completing an
+    // array of unknown length) into an Init.
+    fn initializer(ref self, ref int ty) : int {
+        let k = self.prog.types[ty].kind;
+        if k == ast.TY_ARRAY {
+            let et = self.prog.types[ty].base;
+            let ek = self.prog.types[et].kind;
+            // char s[] = "abc"   or   = { "abc" }
+            var braced = false;
+            if self.is("\{") && self.toks[self.pos + 1].kind == lex.TK_STR && self.toks[self.pos + 2].text == "}" { braced = true; }
+            if (self.tok().kind == lex.TK_STR || braced) && (ek == ast.TY_CHAR || ek == ast.TY_SHORT || ek == ast.TY_INT) {
+                if braced { ref self.next(); }
+                let t = self.tok();
+                ref self.next();
+                if braced { ref self.expect("}"); }
+                let si = self.prog.strs.len();
+                var List<u8> bytes = t.bytes.clone();
+                let w = self.prog.types[et].size;
+                ref self.prog.strs.push(bytes);
+                if self.prog.types[ty].arrayLen < 0 {
+                    ty = ref self.prog.arrayOf(et, t.bytes.len() / w + 1);
+                }
+                let id = self.prog.inits.len();
+                ref self.prog.inits.push(ast.Init { ty: ty, strBytes: si });
+                return id;
+            }
+            if !self.is("\{") {
+                // brace elision only happens inside an enclosing initializer
+                ref self.error("expected an array initializer");
+                return -1;
+            }
+            ref self.next();
+            var List<int> kids = List<int>();
+            var idx = 0;
+            var maxIdx = 0;
+            while !ref self.consume("}") {
+                if ref self.consume("[") {
+                    idx = int(ref self.constExpr());
+                    if ref self.consume("...") {
+                        let hi = int(ref self.constExpr());
+                        ref self.expect("]");
+                        ref self.consume("=");
+                        var et2 = et;
+                        let e = ref self.initializer(ref et2);
+                        while idx <= hi {
+                            while kids.len() <= idx { ref kids.push(-1); }
+                            kids[idx] = e;
+                            idx += 1;
+                        }
+                        if idx > maxIdx { maxIdx = idx; }
+                        if ref self.consume("}") { break; }
+                        ref self.expect(",");
+                        continue;
+                    }
+                    ref self.expect("]");
+                    if self.is(".") || self.is("[") {
+                        while kids.len() <= idx { ref kids.push(-1); }
+                        kids[idx] = ref self.designatedInit(et, kids[idx]);
+                        idx += 1;
+                        if idx > maxIdx { maxIdx = idx; }
+                        if ref self.consume("}") { break; }
+                        ref self.expect(",");
+                        continue;
+                    }
+                    ref self.consume("=");
+                }
+                var et2 = et;
+                let e = ref self.elemInitializer(ref et2);
+                while kids.len() <= idx { ref kids.push(-1); }
+                kids[idx] = e;
+                idx += 1;
+                if idx > maxIdx { maxIdx = idx; }
+                if ref self.consume("}") { break; }
+                ref self.expect(",");
+                if self.failed { return -1; }
+            }
+            if self.prog.types[ty].arrayLen < 0 { ty = ref self.prog.arrayOf(et, maxIdx); }
+            let id = self.prog.inits.len();
+            ref self.prog.inits.push(ast.Init { ty: ty, kids: kids });
+            return id;
+        }
+        if k == ast.TY_STRUCT || k == ast.TY_UNION {
+            if !self.is("\{") {
+                // a struct from an expression of the same type
+                let e = ref self.assign();
+                let id = self.prog.inits.len();
+                ref self.prog.inits.push(ast.Init { ty: ty, expr: e });
+                return id;
+            }
+            ref self.next();
+            let r = self.prog.types[ty].rec;
+            let nm = self.prog.recs[r].members.len();
+            var List<int> kids = List<int>();
+            for i in 0..nm { ref kids.push(-1); }
+            var mi = 0;
+            let isUnion = k == ast.TY_UNION;
+            while !ref self.consume("}") {
+                if self.is(".") {
+                    let dpos = self.pos;
+                    ref self.next();
+                    let fname = ref self.ident();
+                    mi = self.memberIndex(r, fname);
+                    if mi < 0 {
+                        // a member of an anonymous struct or union member
+                        let ai = self.anonPath(r, fname);
+                        if ai < 0 { ref self.error("no member {fname}"); return -1; }
+                        self.pos = dpos;
+                        kids[ai] = ref self.designatedInit(self.prog.recs[r].members[ai].ty, kids[ai]);
+                        mi = ai + 1;
+                        if ref self.consume("}") { break; }
+                        ref self.expect(",");
+                        continue;
+                    }
+                    if self.is(".") || self.is("[") {
+                        kids[mi] = ref self.designatedInit(self.prog.recs[r].members[mi].ty, kids[mi]);
+                        mi += 1;
+                        if isUnion { mi = nm; }
+                        if ref self.consume("}") { break; }
+                        ref self.expect(",");
+                        continue;
+                    }
+                    ref self.consume("=");
+                }
+                if mi >= nm {
+                    ref self.error("too many initializers");
+                    return -1;
+                }
+                var mt = self.prog.recs[r].members[mi].ty;
+                let e = ref self.elemInitializer(ref mt);
+                kids[mi] = e;
+                mi += 1;
+                if isUnion { mi = nm; }
+                if ref self.consume("}") { break; }
+                ref self.expect(",");
+                if self.failed { return -1; }
+            }
+            let id = self.prog.inits.len();
+            ref self.prog.inits.push(ast.Init { ty: ty, kids: kids });
+            return id;
+        }
+        // a scalar, possibly in braces
+        var braces = 0;
+        while ref self.consume("\{") { braces += 1; }
+        let e0 = ref self.assign();
+        let e = ref self.convert(e0, ty);
+        while braces > 0 {
+            ref self.consume(",");
+            ref self.expect("}");
+            braces -= 1;
+        }
+        let id = self.prog.inits.len();
+        ref self.prog.inits.push(ast.Init { ty: ty, expr: e });
+        id
+    }
+
+    // designatedInit: a designator chain (".a.b[2] = v") into an object of
+    // type ty, merged with the elements already set in init (or -1).
+    fn designatedInit(ref self, int ty, int init) : int {
+        let k = self.prog.types[ty].kind;
+        var List<int> kids = List<int>();
+        if init >= 0 && self.prog.inits[init].expr < 0 && self.prog.inits[init].strBytes < 0 { kids = self.prog.inits[init].kids.clone(); }
+        var slot = -1;
+        var et = -1;
+        if k == ast.TY_STRUCT || k == ast.TY_UNION {
+            let r = self.prog.types[ty].rec;
+            let nm = self.prog.recs[r].members.len();
+            while kids.len() < nm { ref kids.push(-1); }
+            let dpos = self.pos;
+            ref self.expect(".");
+            let fname = ref self.ident();
+            slot = self.memberIndex(r, fname);
+            if slot < 0 {
+                let ai = self.anonPath(r, fname);
+                if ai < 0 { ref self.error("no member {fname}"); return -1; }
+                self.pos = dpos;
+                kids[ai] = ref self.designatedInit(self.prog.recs[r].members[ai].ty, kids[ai]);
+                let id = self.prog.inits.len();
+                ref self.prog.inits.push(ast.Init { ty: ty, kids: kids });
+                return id;
+            }
+            et = self.prog.recs[r].members[slot].ty;
+            if k == ast.TY_UNION {
+                // one member of a union at a time
+                for i in 0..nm { if i != slot { kids[i] = -1; } }
+            }
+        } else if k == ast.TY_ARRAY {
+            ref self.expect("[");
+            slot = int(ref self.constExpr());
+            ref self.expect("]");
+            et = self.prog.types[ty].base;
+            while kids.len() <= slot { ref kids.push(-1); }
+        } else {
+            ref self.error("designator into a scalar");
+            return -1;
+        }
+        if self.is(".") || self.is("[") {
+            kids[slot] = ref self.designatedInit(et, kids[slot]);
+        } else {
+            ref self.consume("=");
+            var et2 = et;
+            kids[slot] = ref self.elemInitializer(ref et2);
+        }
+        let id = self.prog.inits.len();
+        ref self.prog.inits.push(ast.Init { ty: ty, kids: kids });
+        id
+    }
+
+    // elemInitializer: an element of an aggregate initializer, with brace elision.
+    fn elemInitializer(ref self, ref int ty) : int {
+        let k = self.prog.types[ty].kind;
+        if self.is("\{") || (k != ast.TY_ARRAY && k != ast.TY_STRUCT && k != ast.TY_UNION) {
+            return ref self.initializer(ref ty);
+        }
+        if k == ast.TY_ARRAY && self.tok().kind == lex.TK_STR { return ref self.initializer(ref ty); }
+        if k == ast.TY_STRUCT || k == ast.TY_UNION {
+            // a struct-valued expression, or brace-elided members
+            let save = self.pos;
+            let e = ref self.assign();
+            let et = self.prog.nodes[e].ty;
+            if self.prog.types[et].kind == k && self.prog.types[et].rec == self.prog.types[ty].rec {
+                let id = self.prog.inits.len();
+                ref self.prog.inits.push(ast.Init { ty: ty, expr: e });
+                return id;
+            }
+            self.pos = save;
+            let r = self.prog.types[ty].rec;
+            let nm = self.prog.recs[r].members.len();
+            var List<int> kids = List<int>();
+            for i in 0..nm { ref kids.push(-1); }
+            var mi = 0;
+            while mi < nm {
+                var mt = self.prog.recs[r].members[mi].ty;
+                kids[mi] = ref self.elemInitializer(ref mt);
+                mi += 1;
+                if k == ast.TY_UNION { break; }
+                if mi < nm {
+                    if self.is(",") && !(self.peekText(1) == "}") && !(self.peekText(1) == ".") && !(self.peekText(1) == "[") {
+                        ref self.next();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let id = self.prog.inits.len();
+            ref self.prog.inits.push(ast.Init { ty: ty, kids: kids });
+            return id;
+        }
+        // brace-elided array
+        let et = self.prog.types[ty].base;
+        let n = self.prog.types[ty].arrayLen;
+        var List<int> kids = List<int>();
+        var i = 0;
+        while n < 0 || i < n {
+            var et2 = et;
+            ref kids.push(ref self.elemInitializer(ref et2));
+            i += 1;
+            if (n < 0 || i < n) && self.is(",") && !(self.peekText(1) == "}") && !(self.peekText(1) == ".") && !(self.peekText(1) == "[") {
+                ref self.next();
+            } else {
+                break;
+            }
+        }
+        let id = self.prog.inits.len();
+        ref self.prog.inits.push(ast.Init { ty: ty, kids: kids });
+        id
+    }
+
+    fn memberIndex(view self, int r, view str name) : int {
+        for i, m in self.prog.recs[r].members {
+            if m.name == name { return i; }
+        }
+        -1
+    }
+
+    // anonPath: the index of the anonymous member of r that holds name, or -1.
+    fn anonPath(view self, int r, view str name) : int {
+        for i, m in self.prog.recs[r].members {
+            if m.name == "" {
+                let k = self.prog.types[m.ty].kind;
+                if k == ast.TY_STRUCT || k == ast.TY_UNION {
+                    let r2 = self.prog.types[m.ty].rec;
+                    if self.memberIndex(r2, name) >= 0 || self.anonPath(r2, name) >= 0 { return i; }
+                }
+            }
+        }
+        -1
+    }
+
+    // localInit turns an initializer of local o into assignment statements.
+    fn localInit(ref self, int o, int init, ref List<int> stmts) {
+        let ty = self.prog.objs[o].ty;
+        let v = ref self.varNode(o);
+        // zero the whole object first for aggregates (C zero-fills the rest)
+        if self.prog.isAggregate(ty) {
+            let z = ref self.prog.addNode(ast.Node { kind: ast.ND_ZERO, ty: ty });
+            let a = ref self.prog.addNode(ast.Node { kind: ast.ND_ASSIGN, ty: ty, lhs: v, rhs: z });
+            ref stmts.push(ref self.exprStmt(a));
+        }
+        ref self.initAssign(v, init, ref stmts);
+    }
+
+    fn initAssign(ref self, int place, int init, ref List<int> stmts) {
+        if init < 0 { return; }
+        let it = self.prog.inits[init];
+        let ty = self.prog.nodes[place].ty;
+        if it.expr >= 0 {
+            let e = ref self.convert(it.expr, ty);
+            let a = ref self.prog.addNode(ast.Node { kind: ast.ND_ASSIGN, ty: ty, lhs: place, rhs: e });
+            ref stmts.push(ref self.exprStmt(a));
+            return;
+        }
+        if it.strBytes >= 0 {
+            // copy the string's bytes and its terminator
+            let et = self.prog.types[ty].base;
+            let bytes = self.prog.strs[it.strBytes];
+            let w = self.prog.types[et].size;
+            let n = self.prog.types[ty].arrayLen;
+            var i = 0;
+            while i < n {
+                var i64 v = 0;
+                if i * w < bytes.len() {
+                    var k = w - 1;
+                    while k >= 0 {
+                        if i * w + k < bytes.len() { v = (v << 8) | i64(bytes[i * w + k]); }
+                        k -= 1;
+                    }
+                }
+                if v != 0 {
+                    let idx = ref self.numNode(i64(i), ast.T_LONG);
+                    let el = ref self.prog.addNode(ast.Node { kind: ast.ND_INDEX, ty: et, lhs: place, rhs: idx });
+                    let num = ref self.numNode(w == 1 && v >= 128 ? v - 256 : v, et);
+                    let a = ref self.prog.addNode(ast.Node { kind: ast.ND_ASSIGN, ty: et, lhs: el, rhs: num });
+                    ref stmts.push(ref self.exprStmt(a));
+                }
+                i += 1;
+            }
+            return;
+        }
+        let k = self.prog.types[ty].kind;
+        if k == ast.TY_ARRAY {
+            let et = self.prog.types[ty].base;
+            for i, kid in it.kids {
+                if kid < 0 { continue; }
+                let idx = ref self.numNode(i64(i), ast.T_LONG);
+                let el = ref self.prog.addNode(ast.Node { kind: ast.ND_INDEX, ty: et, lhs: place, rhs: idx });
+                ref self.initAssign(el, kid, ref stmts);
+            }
+            return;
+        }
+        let r = self.prog.types[ty].rec;
+        for i, kid in it.kids {
+            if kid < 0 { continue; }
+            let m = ref self.prog.addNode(ast.Node { kind: ast.ND_MEMBER, ty: self.prog.recs[r].members[i].ty, lhs: place, member: i });
+            ref self.initAssign(m, kid, ref stmts);
+        }
+    }
+
+    // ------------------------------------------------------------ statements
+
+    fn exprStmt(ref self, int e) : int {
+        ref self.prog.addNode(ast.Node { kind: ast.ND_EXPR_STMT, lhs: e, file: self.tok().file, line: self.tok().line })
+    }
+
+    fn compoundStmt(ref self) : int {
+        var List<int> kids = List<int>();
+        ref self.enterScope();
+        while !ref self.consume("}") {
+            if self.failed { break; }
+            if self.isWord("_Static_assert") { ref self.skipStaticAssert(); continue; }
+            if self.isTypename() && !(self.peekText(1) == ":") {
+                var attr = VarAttr {};
+                let base = ref self.declspec(ref attr);
+                if attr.isTypedef {
+                    ref self.parseTypedef(base);
+                    continue;
+                }
+                if ref self.isFunctionDecl() && !attr.isStatic {
+                    // a local function declaration
+                    var name = "";
+                    let ft = ref self.declarator(base, ref name);
+                    let g = self.findGlobal(name);
+                    if g >= 0 {
+                        ref self.pushVar(name, VarScope { obj: g });
+                    } else {
+                        let o = ref self.prog.addObj(ast.Obj { name: name, ty: ft, isFunction: true, isExtern: true });
+                        ref self.scopes[0].vars.set(name, VarScope { obj: o });
+                        ref self.prog.globals.push(o);
+                        ref self.pushVar(name, VarScope { obj: o });
+                    }
+                    while ref self.consume(",") {
+                        var n2 = "";
+                        ref self.declarator(base, ref n2);
+                    }
+                    ref self.expect(";");
+                    continue;
+                }
+                ref self.declaration(base, attr, ref kids);
+                continue;
+            }
+            ref kids.push(ref self.stmt());
+        }
+        ref self.leaveScope();
+        ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: kids })
+    }
+
+    fn declaration(ref self, int base, VarAttr attr, ref List<int> stmts) {
+        var first = true;
+        while !ref self.consume(";") {
+            if !first { ref self.expect(","); }
+            first = false;
+            var name = "";
+            var ty = ref self.declarator(base, ref name);
+            ref self.skipAttrsOnly();
+            if self.prog.types[ty].kind == ast.TY_VOID { ref self.error("variable declared void"); return; }
+            if attr.isStatic || attr.isExtern {
+                // a static local is a global with a hidden name
+                if attr.isExtern {
+                    let g = self.findGlobal(name);
+                    if g >= 0 { ref self.pushVar(name, VarScope { obj: g }); continue; }
+                    let o = ref self.prog.addObj(ast.Obj { name: name, ty: ty, isExtern: true });
+                    ref self.scopes[0].vars.set(name, VarScope { obj: o });
+                    ref self.prog.globals.push(o);
+                    ref self.pushVar(name, VarScope { obj: o });
+                    continue;
+                }
+                let fname = self.curFn >= 0 ? self.prog.objs[self.curFn].name : "";
+                self.anon += 1;
+                let o = ref self.prog.addObj(ast.Obj { name: "{fname}_{name}", ty: ty, isStatic: true, isDefinition: true, file: self.tok().file });
+                if self.prog.types[ty].isConst { self.prog.objs[o].isConst = true; }
+                ref self.pushVar(name, VarScope { obj: o });
+                if ref self.consume("=") {
+                    let init = ref self.initializer(ref ty);
+                    self.prog.objs[o].ty = ty;
+                    self.prog.objs[o].init = init;
+                }
+                ref self.prog.globals.push(o);
+                continue;
+            }
+            if ref self.consume("=") {
+                // the variable is in scope in its own initializer
+                let o = ref self.newLocal(name, ty);
+                let init = ref self.initializer(ref ty);
+                self.prog.objs[o].ty = ty;
+                ref self.localInit(o, init, ref stmts);
+            } else {
+                let o = ref self.newLocal(name, ty);
+                // a fresh local each time its block is entered: zero is fine (C leaves it undefined)
+            }
+            if self.failed { return; }
+        }
+    }
+
+    fn stmt(ref self) : int {
+        let t = self.tok();
+        let file = t.file;
+        let line = t.line;
+        if ref self.consume("\{") { return ref self.compoundStmt(); }
+        if ref self.consume(";") { return ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY }); }
+        if t.kind == lex.TK_IDENT {
+            match t.text {
+                "return" => {
+                    ref self.next();
+                    if ref self.consume(";") { return ref self.prog.addNode(ast.Node { kind: ast.ND_RETURN, file: file, line: line }); }
+                    let e0 = ref self.expr();
+                    ref self.expect(";");
+                    let rt = self.prog.types[self.prog.objs[self.curFn].ty].ret;
+                    var e = e0;
+                    if self.prog.types[rt].kind != ast.TY_VOID { e = ref self.convert(e0, rt); }
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_RETURN, lhs: e, file: file, line: line });
+                },
+                "if" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    let c = ref self.expr();
+                    ref self.expect(")");
+                    let th = ref self.stmt();
+                    var el = -1;
+                    if self.isWord("else") {
+                        ref self.next();
+                        el = ref self.stmt();
+                    }
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_IF, cond: c, then: th, els: el, file: file, line: line });
+                },
+                "while" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    let c = ref self.expr();
+                    ref self.expect(")");
+                    let b = ref self.stmt();
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_FOR, cond: c, body: b, file: file, line: line });
+                },
+                "do" => {
+                    ref self.next();
+                    let b = ref self.stmt();
+                    if !self.isWord("while") { ref self.error("expected while"); return -1; }
+                    ref self.next();
+                    ref self.expect("(");
+                    let c = ref self.expr();
+                    ref self.expect(")");
+                    ref self.expect(";");
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_DO, cond: c, body: b, file: file, line: line });
+                },
+                "for" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    ref self.enterScope();
+                    var init = -1;
+                    if self.isTypename() {
+                        var attr = VarAttr {};
+                        let base = ref self.declspec(ref attr);
+                        var List<int> st = List<int>();
+                        ref self.declaration(base, attr, ref st);
+                        init = ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: st });
+                    } else if !ref self.consume(";") {
+                        let e = ref self.expr();
+                        ref self.expect(";");
+                        init = ref self.exprStmt(e);
+                    }
+                    var c = -1;
+                    if !self.is(";") { c = ref self.expr(); }
+                    ref self.expect(";");
+                    var inc = -1;
+                    if !self.is(")") { inc = ref self.expr(); }
+                    ref self.expect(")");
+                    let b = ref self.stmt();
+                    ref self.leaveScope();
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_FOR, init: init, cond: c, inc: inc, body: b, file: file, line: line });
+                },
+                "switch" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    var c = ref self.expr();
+                    ref self.expect(")");
+                    // the controlling expression is promoted
+                    c = ref self.convert(c, self.promote(self.prog.nodes[c].ty));
+                    let sw = ref self.prog.addNode(ast.Node { kind: ast.ND_SWITCH, cond: c, file: file, line: line });
+                    ref self.curSwitch.push(sw);
+                    let b = ref self.stmt();
+                    ref self.curSwitch.pop();
+                    self.prog.nodes[sw].body = b;
+                    return sw;
+                },
+                "case" => {
+                    ref self.next();
+                    let lo = ref self.constExpr();
+                    var hi = lo;
+                    if ref self.consume("...") { hi = ref self.constExpr(); }
+                    ref self.expect(":");
+                    let n = ref self.prog.addNode(ast.Node { kind: ast.ND_CASE, ival: lo, ival2: hi, file: file, line: line });
+                    if self.curSwitch.len() == 0 { ref self.error("case outside switch"); return n; }
+                    let sw = self.curSwitch[self.curSwitch.len() - 1];
+                    ref self.prog.nodes[sw].kids.push(n);
+                    let b = ref self.caseBody();
+                    self.prog.nodes[n].body = b;
+                    return n;
+                },
+                "default" => {
+                    if self.peekText(1) == ":" {
+                        ref self.next();
+                        ref self.next();
+                        let n = ref self.prog.addNode(ast.Node { kind: ast.ND_CASE, isDefault: true, file: file, line: line });
+                        if self.curSwitch.len() == 0 { ref self.error("default outside switch"); return n; }
+                        let sw = self.curSwitch[self.curSwitch.len() - 1];
+                        ref self.prog.nodes[sw].kids.push(n);
+                        let b = ref self.caseBody();
+                        self.prog.nodes[n].body = b;
+                        return n;
+                    }
+                },
+                "break" => {
+                    ref self.next();
+                    ref self.expect(";");
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_BREAK, file: file, line: line });
+                },
+                "continue" => {
+                    ref self.next();
+                    ref self.expect(";");
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_CONTINUE, file: file, line: line });
+                },
+                "goto" => {
+                    ref self.next();
+                    if ref self.consume("*") {
+                        let e = ref self.expr();
+                        ref self.expect(";");
+                        ref self.note("computed goto is not supported");
+                        return ref self.prog.addNode(ast.Node { kind: ast.ND_GOTO_PTR, lhs: e, file: file, line: line });
+                    }
+                    let lbl = ref self.ident();
+                    ref self.expect(";");
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_GOTO, name: lbl, file: file, line: line });
+                },
+                "__asm__" | "asm" | "__asm" => {
+                    ref self.next();
+                    while self.isWord("volatile") || self.isWord("__volatile__") || self.isWord("goto") { ref self.next(); }
+                    ref self.skipParens();
+                    ref self.expect(";");
+                    ref self.note("inline assembly dropped");
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY });
+                },
+                _ => {},
+            }
+            // a label
+            if self.peekText(1) == ":" && !self.isTypedefName(t.text) {
+                ref self.next();
+                ref self.next();
+                ref self.skipAttrsOnly();
+                var b = -1;
+                if self.is("}") {
+                    b = ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY });
+                } else {
+                    b = ref self.caseBody();
+                }
+                return ref self.prog.addNode(ast.Node { kind: ast.ND_LABEL, name: t.text, body: b, file: file, line: line });
+            }
+        }
+        let e = ref self.expr();
+        ref self.expect(";");
+        let n = ref self.exprStmt(e);
+        self.prog.nodes[n].file = file;
+        self.prog.nodes[n].line = line;
+        n
+    }
+
+    // caseBody: the statement after a label; a declaration there (C23) is allowed too.
+    fn caseBody(ref self) : int {
+        if self.is("}") { return ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY }); }
+        if self.isTypename() && !(self.peekText(1) == ":") {
+            var attr = VarAttr {};
+            let base = ref self.declspec(ref attr);
+            var List<int> st = List<int>();
+            ref self.declaration(base, attr, ref st);
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: st });
+        }
+        ref self.stmt()
+    }
+
+    // ------------------------------------------------------------ expressions: helpers
+
+    fn numNode(ref self, i64 v, int ty) : int {
+        ref self.prog.addNode(ast.Node { kind: ast.ND_NUM, ty: ty, ival: v })
+    }
+
+    fn varNode(ref self, int o) : int {
+        ref self.prog.addNode(ast.Node { kind: ast.ND_VAR, ty: self.prog.objs[o].ty, obj: o })
+    }
+
+    fn ty(view self, int n) : int { self.prog.nodes[n].ty }
+    fn kindOf(view self, int n) : int { self.prog.types[self.prog.nodes[n].ty].kind }
+
+    // promote: C's integer promotions.
+    fn promote(view self, int t) : int {
+        let c = self.prog.types[t];
+        if c.kind == ast.TY_BOOL || c.kind == ast.TY_CHAR || c.kind == ast.TY_SHORT { return ast.T_INT; }
+        if c.kind == ast.TY_INT && !c.isUnsigned { return ast.T_INT; }
+        if c.kind == ast.TY_INT && c.isUnsigned { return ast.T_UINT; }
+        if c.kind == ast.TY_LONG { return c.isUnsigned ? ast.T_ULONG : ast.T_LONG; }
+        if c.kind == ast.TY_INT128 { return c.isUnsigned ? ast.T_UINT128 : ast.T_INT128; }
+        t
+    }
+
+    // commonType: the usual arithmetic conversions.
+    fn commonType(view self, int a, int b) : int {
+        let x = self.prog.types[a];
+        let y = self.prog.types[b];
+        if x.kind == ast.TY_DOUBLE || y.kind == ast.TY_DOUBLE { return ast.T_DOUBLE; }
+        if x.kind == ast.TY_FLOAT || y.kind == ast.TY_FLOAT { return ast.T_FLOAT; }
+        let pa = self.promote(a);
+        let pb = self.promote(b);
+        let px = self.prog.types[pa];
+        let py = self.prog.types[pb];
+        if px.size != py.size { return px.size > py.size ? pa : pb; }
+        if px.isUnsigned { return pa; }
+        if py.isUnsigned { return pb; }
+        pa
+    }
+
+    // convert makes node n's value of type ty (an ND_CAST when they differ).
+    fn convert(ref self, int n, int ty) : int {
+        let from = self.prog.nodes[n].ty;
+        let fk = self.prog.types[from].kind;
+        let tk = self.prog.types[ty].kind;
+        if tk == ast.TY_VOID { return ref self.prog.addNode(ast.Node { kind: ast.ND_CAST, ty: ty, lhs: n }); }
+        if self.prog.sameRepr(from, ty) && fk != ast.TY_ARRAY && fk != ast.TY_FUNC && !self.prog.types[from].isEnum && !self.prog.types[ty].isEnum {
+            return n;
+        }
+        if (tk == ast.TY_STRUCT || tk == ast.TY_UNION) && (fk == tk) { return n; }
+        ref self.prog.addNode(ast.Node { kind: ast.ND_CAST, ty: ty, lhs: n })
+    }
+
+    // decay: arrays and functions as values are pointers.
+    fn decay(ref self, int n) : int {
+        let t = self.ty(n);
+        let k = self.prog.types[t].kind;
+        if k == ast.TY_ARRAY {
+            let pt = ref self.prog.pointerTo(self.prog.types[t].base);
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_CAST, ty: pt, lhs: n });
+        }
+        if k == ast.TY_FUNC {
+            let pt = ref self.prog.pointerTo(t);
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_ADDR, ty: pt, lhs: n });
+        }
+        n
+    }
+
+    fn arith(ref self, int kind, int a0, int b0) : int {
+        let a = ref self.decay(a0);
+        let b = ref self.decay(b0);
+        let ct = self.commonType(self.ty(a), self.ty(b));
+        let ca = ref self.convert(a, ct);
+        let cb = ref self.convert(b, ct);
+        ref self.prog.addNode(ast.Node { kind: kind, ty: ct, lhs: ca, rhs: cb })
+    }
+
+    fn compare(ref self, int kind, int a0, int b0) : int {
+        let a = ref self.decay(a0);
+        let b = ref self.decay(b0);
+        let ta = self.ty(a);
+        let tb = self.ty(b);
+        if self.prog.isPtr(ta) || self.prog.isPtr(tb) {
+            // pointers compare as pointers; a null constant becomes the other's type
+            var ca = a;
+            var cb = b;
+            if !self.prog.isPtr(ta) { ca = ref self.convert(a, tb); }
+            if !self.prog.isPtr(tb) { cb = ref self.convert(b, ta); }
+            if self.prog.isPtr(ta) && self.prog.isPtr(tb) && !self.prog.sameType(ta, tb) {
+                cb = ref self.prog.addNode(ast.Node { kind: ast.ND_CAST, ty: ta, lhs: b });
+            }
+            return ref self.prog.addNode(ast.Node { kind: kind, ty: ast.T_INT, lhs: ca, rhs: cb });
+        }
+        let ct = self.commonType(ta, tb);
+        let ca = ref self.convert(a, ct);
+        let cb = ref self.convert(b, ct);
+        ref self.prog.addNode(ast.Node { kind: kind, ty: ast.T_INT, lhs: ca, rhs: cb })
+    }
+
+    fn shift(ref self, int kind, int a0, int b0) : int {
+        let a = ref self.decay(a0);
+        let b = ref self.decay(b0);
+        let pt = self.promote(self.ty(a));
+        let ca = ref self.convert(a, pt);
+        let cb = ref self.convert(b, self.promote(self.ty(b)));
+        ref self.prog.addNode(ast.Node { kind: kind, ty: pt, lhs: ca, rhs: cb })
+    }
+
+    fn add(ref self, int a0, int b0) : int {
+        let a = ref self.decay(a0);
+        let b = ref self.decay(b0);
+        let ta = self.ty(a);
+        let tb = self.ty(b);
+        if self.prog.isNumeric(ta) && self.prog.isNumeric(tb) { return ref self.arith(ast.ND_ADD, a, b); }
+        if self.prog.isPtr(tb) && !self.prog.isPtr(ta) { return ref self.add(b, a); }
+        let ib = ref self.convert(b, ast.T_LONG);
+        ref self.prog.addNode(ast.Node { kind: ast.ND_PTRADD, ty: ta, lhs: a, rhs: ib })
+    }
+
+    fn sub(ref self, int a0, int b0) : int {
+        let a = ref self.decay(a0);
+        let b = ref self.decay(b0);
+        let ta = self.ty(a);
+        let tb = self.ty(b);
+        if self.prog.isNumeric(ta) && self.prog.isNumeric(tb) { return ref self.arith(ast.ND_SUB, a, b); }
+        if self.prog.isPtr(ta) && self.prog.isPtr(tb) {
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_PTRDIFF, ty: ast.T_LONG, lhs: a, rhs: b });
+        }
+        let ib = ref self.convert(b, ast.T_LONG);
+        ref self.prog.addNode(ast.Node { kind: ast.ND_PTRSUB, ty: ta, lhs: a, rhs: ib })
+    }
+
+    fn assignNode(ref self, int lhs, int rhs0) : int {
+        let lt = self.ty(lhs);
+        let rhs = ref self.decay(rhs0);
+        let ut = ref self.prog.unqual(lt);
+        let r = ref self.convert(rhs, ut);
+        ref self.prog.addNode(ast.Node { kind: ast.ND_ASSIGN, ty: ut, lhs: lhs, rhs: r })
+    }
+
+    // opAssign: lhs op= rhs. The operation's type is computed as for lhs op rhs.
+    fn opAssign(ref self, int kind, int lhs, int rhs0) : int {
+        let lt = self.ty(lhs);
+        let rhs = ref self.decay(rhs0);
+        if self.prog.isPtr(lt) {
+            let ib = ref self.convert(rhs, ast.T_LONG);
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_OPASSIGN, ty: lt, lhs: lhs, rhs: ib, ival: i64(kind == ast.ND_ADD ? ast.ND_PTRADD : ast.ND_PTRSUB) });
+        }
+        var opTy = -1;
+        if kind == ast.ND_SHL || kind == ast.ND_SHR {
+            opTy = self.promote(lt);
+            let rb = ref self.convert(rhs, self.promote(self.ty(rhs)));
+            let n = ref self.prog.addNode(ast.Node { kind: ast.ND_OPASSIGN, ty: lt, lhs: lhs, rhs: rb, ival: i64(kind) });
+            self.prog.nodes[n].fnTy = opTy;
+            return n;
+        }
+        opTy = self.commonType(lt, self.ty(rhs));
+        let rb = ref self.convert(rhs, opTy);
+        let n = ref self.prog.addNode(ast.Node { kind: ast.ND_OPASSIGN, ty: lt, lhs: lhs, rhs: rb, ival: i64(kind) });
+        self.prog.nodes[n].fnTy = opTy;    // the type the operation is computed in
+        n
+    }
+
+    // ------------------------------------------------------------ expressions
+
+    fn expr(ref self) : int {
+        var n = ref self.assign();
+        while ref self.consume(",") {
+            let r = ref self.assign();
+            n = ref self.prog.addNode(ast.Node { kind: ast.ND_COMMA, ty: self.ty(r), lhs: n, rhs: r });
+        }
+        n
+    }
+
+    fn constExpr(ref self) : i64 {
+        let n = ref self.conditional();
+        var ok = true;
+        let v = self.eval(n, ref ok);
+        if !ok { ref self.error("not a constant expression"); }
+        v
+    }
+
+    fn assign(ref self) : int {
+        let lhs = ref self.conditional();
+        let t = self.tok().text;
+        if self.tok().kind != lex.TK_PUNCT { return lhs; }
+        match t {
+            "=" => { ref self.next(); let r = ref self.assign(); return ref self.assignNode(lhs, r); },
+            "+=" => { ref self.next(); let r = ref self.assign(); return ref self.opAssign(ast.ND_ADD, lhs, r); },
+            "-=" => { ref self.next(); let r = ref self.assign(); return ref self.opAssign(ast.ND_SUB, lhs, r); },
+            "*=" => { ref self.next(); let r = ref self.assign(); return ref self.opAssign(ast.ND_MUL, lhs, r); },
+            "/=" => { ref self.next(); let r = ref self.assign(); return ref self.opAssign(ast.ND_DIV, lhs, r); },
+            "%=" => { ref self.next(); let r = ref self.assign(); return ref self.opAssign(ast.ND_MOD, lhs, r); },
+            "&=" => { ref self.next(); let r = ref self.assign(); return ref self.opAssign(ast.ND_BITAND, lhs, r); },
+            "|=" => { ref self.next(); let r = ref self.assign(); return ref self.opAssign(ast.ND_BITOR, lhs, r); },
+            "^=" => { ref self.next(); let r = ref self.assign(); return ref self.opAssign(ast.ND_BITXOR, lhs, r); },
+            "<<=" => { ref self.next(); let r = ref self.assign(); return ref self.opAssign(ast.ND_SHL, lhs, r); },
+            ">>=" => { ref self.next(); let r = ref self.assign(); return ref self.opAssign(ast.ND_SHR, lhs, r); },
+            _ => {},
+        }
+        lhs
+    }
+
+    fn conditional(ref self) : int {
+        let c = ref self.logor();
+        if !ref self.consume("?") { return c; }
+        if ref self.consume(":") {
+            // GNU a ?: b
+            let e = ref self.conditional();
+            return ref self.condNode(c, c, e);
+        }
+        let th = ref self.expr();
+        ref self.expect(":");
+        let el = ref self.conditional();
+        ref self.condNode(c, th, el)
+    }
+
+    fn condNode(ref self, int c, int th0, int el0) : int {
+        let th = ref self.decay(th0);
+        let el = ref self.decay(el0);
+        let tt = self.ty(th);
+        let et = self.ty(el);
+        var rt = tt;
+        var a = th;
+        var b = el;
+        if self.prog.kind(tt) == ast.TY_VOID || self.prog.kind(et) == ast.TY_VOID {
+            rt = ast.T_VOID;
+        } else if self.prog.isNumeric(tt) && self.prog.isNumeric(et) {
+            rt = self.commonType(tt, et);
+            a = ref self.convert(th, rt);
+            b = ref self.convert(el, rt);
+        } else if self.prog.isPtr(tt) && !self.prog.isPtr(et) {
+            b = ref self.convert(el, tt);
+        } else if self.prog.isPtr(et) && !self.prog.isPtr(tt) {
+            rt = et;
+            a = ref self.convert(th, et);
+        } else if self.prog.isPtr(tt) && self.prog.isPtr(et) && !self.prog.sameType(tt, et) {
+            // void* and T*: T*
+            if self.prog.types[self.prog.types[tt].base].kind == ast.TY_VOID {
+                rt = et;
+                a = ref self.prog.addNode(ast.Node { kind: ast.ND_CAST, ty: et, lhs: th });
+            } else {
+                b = ref self.prog.addNode(ast.Node { kind: ast.ND_CAST, ty: tt, lhs: el });
+            }
+        }
+        ref self.prog.addNode(ast.Node { kind: ast.ND_COND, ty: rt, cond: c, then: a, els: b })
+    }
+
+    fn logor(ref self) : int {
+        var n = ref self.logand();
+        while ref self.consume("||") {
+            let r = ref self.logand();
+            n = ref self.prog.addNode(ast.Node { kind: ast.ND_LOGOR, ty: ast.T_INT, lhs: n, rhs: r });
+        }
+        n
+    }
+
+    fn logand(ref self) : int {
+        var n = ref self.bitor();
+        while ref self.consume("&&") {
+            let r = ref self.bitor();
+            n = ref self.prog.addNode(ast.Node { kind: ast.ND_LOGAND, ty: ast.T_INT, lhs: n, rhs: r });
+        }
+        n
+    }
+
+    fn bitor(ref self) : int {
+        var n = ref self.bitxor();
+        while ref self.consume("|") {
+            let r = ref self.bitxor();
+            n = ref self.arith(ast.ND_BITOR, n, r);
+        }
+        n
+    }
+
+    fn bitxor(ref self) : int {
+        var n = ref self.bitand();
+        while ref self.consume("^") {
+            let r = ref self.bitand();
+            n = ref self.arith(ast.ND_BITXOR, n, r);
+        }
+        n
+    }
+
+    fn bitand(ref self) : int {
+        var n = ref self.equality();
+        while ref self.consume("&") {
+            let r = ref self.equality();
+            n = ref self.arith(ast.ND_BITAND, n, r);
+        }
+        n
+    }
+
+    fn equality(ref self) : int {
+        var n = ref self.relational();
+        loop {
+            if ref self.consume("==") { let r = ref self.relational(); n = ref self.compare(ast.ND_EQ, n, r); continue; }
+            if ref self.consume("!=") { let r = ref self.relational(); n = ref self.compare(ast.ND_NE, n, r); continue; }
+            break;
+        }
+        n
+    }
+
+    fn relational(ref self) : int {
+        var n = ref self.shiftExpr();
+        loop {
+            if ref self.consume("<") { let r = ref self.shiftExpr(); n = ref self.compare(ast.ND_LT, n, r); continue; }
+            if ref self.consume("<=") { let r = ref self.shiftExpr(); n = ref self.compare(ast.ND_LE, n, r); continue; }
+            if ref self.consume(">") {
+                let r = ref self.shiftExpr();
+                n = ref self.compare(ast.ND_LT, r, n);
+                self.prog.nodes[n].ival2 = 1;    // swapped: evaluate rhs after lhs when emitting
+                continue;
+            }
+            if ref self.consume(">=") {
+                let r = ref self.shiftExpr();
+                n = ref self.compare(ast.ND_LE, r, n);
+                self.prog.nodes[n].ival2 = 1;
+                continue;
+            }
+            break;
+        }
+        n
+    }
+
+    fn shiftExpr(ref self) : int {
+        var n = ref self.additive();
+        loop {
+            if ref self.consume("<<") { let r = ref self.additive(); n = ref self.shift(ast.ND_SHL, n, r); continue; }
+            if ref self.consume(">>") { let r = ref self.additive(); n = ref self.shift(ast.ND_SHR, n, r); continue; }
+            break;
+        }
+        n
+    }
+
+    fn additive(ref self) : int {
+        var n = ref self.multiplicative();
+        loop {
+            if ref self.consume("+") { let r = ref self.multiplicative(); n = ref self.add(n, r); continue; }
+            if ref self.consume("-") { let r = ref self.multiplicative(); n = ref self.sub(n, r); continue; }
+            break;
+        }
+        n
+    }
+
+    fn multiplicative(ref self) : int {
+        var n = ref self.castExpr();
+        loop {
+            if ref self.consume("*") { let r = ref self.castExpr(); n = ref self.arith(ast.ND_MUL, n, r); continue; }
+            if ref self.consume("/") { let r = ref self.castExpr(); n = ref self.arith(ast.ND_DIV, n, r); continue; }
+            if ref self.consume("%") { let r = ref self.castExpr(); n = ref self.arith(ast.ND_MOD, n, r); continue; }
+            break;
+        }
+        n
+    }
+
+    fn castExpr(ref self) : int {
+        if self.is("(") && self.isTypenameAt(self.pos + 1) {
+            let save = self.pos;
+            ref self.next();
+            let ty = ref self.typename();
+            ref self.expect(")");
+            if self.is("\{") {
+                // a compound literal
+                self.pos = save;
+                return ref self.unary();
+            }
+            let e0 = ref self.castExpr();
+            let e = ref self.decay(e0);
+            if self.prog.types[ty].kind == ast.TY_VOID {
+                return ref self.prog.addNode(ast.Node { kind: ast.ND_CAST, ty: ast.T_VOID, lhs: e });
+            }
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_CAST, ty: ref self.prog.unqual(ty), lhs: e });
+        }
+        ref self.unary()
+    }
+
+
+    fn unary(ref self) : int {
+        if ref self.consume("+") { let e = ref self.castExpr(); let d = ref self.decay(e); return ref self.convert(d, self.promote(self.ty(d))); }
+        if ref self.consume("-") {
+            let e = ref self.castExpr();
+            let d = ref self.decay(e);
+            let pt = self.promote(self.ty(d));
+            let c = ref self.convert(d, pt);
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_NEG, ty: pt, lhs: c });
+        }
+        if ref self.consume("&") {
+            let e = ref self.castExpr();
+            if self.prog.nodes[e].kind == ast.ND_VAR { self.prog.objs[self.prog.nodes[e].obj].addrTaken = true; }
+            let et = self.ty(e);
+            let pt = ref self.prog.pointerTo(et);
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_ADDR, ty: pt, lhs: e });
+        }
+        if ref self.consume("*") {
+            let e0 = ref self.castExpr();
+            let e = ref self.decay(e0);
+            let t = self.ty(e);
+            if self.prog.types[t].kind != ast.TY_PTR { ref self.error("dereferencing a non-pointer"); return e; }
+            let bt = self.prog.types[t].base;
+            if self.prog.types[bt].kind == ast.TY_FUNC { return e; }
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_DEREF, ty: bt, lhs: e });
+        }
+        if ref self.consume("!") {
+            let e = ref self.castExpr();
+            let d = ref self.decay(e);
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_NOT, ty: ast.T_INT, lhs: d });
+        }
+        if ref self.consume("~") {
+            let e = ref self.castExpr();
+            let pt = self.promote(self.ty(e));
+            let c = ref self.convert(e, pt);
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_BITNOT, ty: pt, lhs: c });
+        }
+        if ref self.consume("++") {
+            let e = ref self.unary();
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_PREINC, ty: self.ty(e), lhs: e, ival: 1 });
+        }
+        if ref self.consume("--") {
+            let e = ref self.unary();
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_PREINC, ty: self.ty(e), lhs: e, ival: -1 });
+        }
+        if self.isWord("sizeof") || self.isWord("_Alignof") || self.isWord("__alignof__") || self.isWord("alignof") {
+            let isSize = self.isWord("sizeof");
+            ref self.next();
+            var ty = -1;
+            if self.is("(") && self.isTypenameAt(self.pos + 1) {
+                let save = self.pos;
+                ref self.next();
+                ty = ref self.typename();
+                ref self.expect(")");
+                if self.is("\{") {
+                    // sizeof (T){...}
+                    self.pos = save;
+                    let e = ref self.unary();
+                    ty = self.ty(e);
+                }
+            } else {
+                let e = ref self.unary();
+                ty = self.ty(e);
+            }
+            let c = self.prog.types[ty];
+            return ref self.numNode(i64(isSize ? c.size : c.align), ast.T_ULONG);
+        }
+        if self.isWord("__extension__") { ref self.next(); return ref self.castExpr(); }
+        ref self.postfix()
+    }
+
+    fn memberAccess(ref self, int base, view str name) : int {
+        let t = self.ty(base);
+        let k = self.prog.types[t].kind;
+        if k != ast.TY_STRUCT && k != ast.TY_UNION { ref self.error("member access on a non-struct ({name})"); return base; }
+        let r = self.prog.types[t].rec;
+        let mi = self.memberIndex(r, name);
+        if mi >= 0 {
+            var mt = self.prog.recs[r].members[mi].ty;
+            if self.prog.types[t].isConst { mt = ref self.prog.withConst(mt); }
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_MEMBER, ty: mt, lhs: base, member: mi });
+        }
+        let ai = self.anonPath(r, name);
+        if ai < 0 { ref self.error("no member named {name}"); return base; }
+        let inner = ref self.prog.addNode(ast.Node { kind: ast.ND_MEMBER, ty: self.prog.recs[r].members[ai].ty, lhs: base, member: ai });
+        ref self.memberAccess(inner, name)
+    }
+
+    fn postfix(ref self) : int {
+        var n = -1;
+        if self.is("(") && self.isTypenameAt(self.pos + 1) {
+            // compound literal: a hidden local (or static at file scope)
+            ref self.next();
+            var ty = ref self.typename();
+            ref self.expect(")");
+            if self.curFn < 0 {
+                let init = ref self.initializer(ref ty);
+                self.anon += 1;
+                let o = ref self.prog.addObj(ast.Obj { name: "__lit{self.anon}", ty: ty, isStatic: true, isDefinition: true, init: init });
+                ref self.prog.globals.push(o);
+                n = ref self.varNode(o);
+            } else {
+                self.anon += 1;
+                let o = ref self.newLocal("__lit{self.anon}", ty);
+                let init = ref self.initializer(ref ty);
+                self.prog.objs[o].ty = ty;
+                var List<int> st = List<int>();
+                ref self.localInit(o, init, ref st);
+                n = ref self.prog.addNode(ast.Node { kind: ast.ND_COMPOUND, ty: ty, obj: o, kids: st });
+            }
+        } else {
+            n = ref self.primary();
+        }
+        loop {
+            if self.failed { return n; }
+            if ref self.consume("[") {
+                let idx = ref self.expr();
+                ref self.expect("]");
+                var base = n;
+                var ix = idx;
+                // i[a] is a[i]
+                if !self.prog.isPtrLike(self.ty(base)) && self.prog.isPtrLike(self.ty(idx)) {
+                    base = idx;
+                    ix = n;
+                }
+                let bt = self.ty(base);
+                let k = self.prog.types[bt].kind;
+                if k != ast.TY_PTR && k != ast.TY_ARRAY { ref self.error("subscript of a non-pointer"); return n; }
+                let ci = ref self.convert(ix, ast.T_LONG);
+                n = ref self.prog.addNode(ast.Node { kind: ast.ND_INDEX, ty: self.prog.types[bt].base, lhs: base, rhs: ci });
+                continue;
+            }
+            if ref self.consume(".") {
+                let name = ref self.ident();
+                n = ref self.memberAccess(n, name);
+                continue;
+            }
+            if ref self.consume("->") {
+                let name = ref self.ident();
+                let p = ref self.decay(n);
+                let pt = self.ty(p);
+                if self.prog.types[pt].kind != ast.TY_PTR { ref self.error("-> on a non-pointer"); return n; }
+                let d = ref self.prog.addNode(ast.Node { kind: ast.ND_DEREF, ty: self.prog.types[pt].base, lhs: p });
+                n = ref self.memberAccess(d, name);
+                continue;
+            }
+            if ref self.consume("++") {
+                n = ref self.prog.addNode(ast.Node { kind: ast.ND_POSTINC, ty: self.ty(n), lhs: n, ival: 1 });
+                continue;
+            }
+            if ref self.consume("--") {
+                n = ref self.prog.addNode(ast.Node { kind: ast.ND_POSTINC, ty: self.ty(n), lhs: n, ival: -1 });
+                continue;
+            }
+            if ref self.consume("(") {
+                n = ref self.call(n);
+                continue;
+            }
+            break;
+        }
+        n
+    }
+
+    fn call(ref self, int fnExpr) : int {
+        var ft = self.ty(fnExpr);
+        if self.prog.types[ft].kind == ast.TY_PTR { ft = self.prog.types[ft].base; }
+        if self.prog.types[ft].kind != ast.TY_FUNC { ref self.error("call of a non-function"); return fnExpr; }
+        if self.prog.nodes[fnExpr].kind == ast.ND_VAR {
+            let o = self.prog.nodes[fnExpr].obj;
+            if self.prog.objs[o].isFunction { self.prog.objs[o].used = true; }
+        }
+        let fty = self.prog.types[ft];
+        var List<int> args = List<int>();
+        var i = 0;
+        while !ref self.consume(")") {
+            if i > 0 { ref self.expect(","); }
+            let a0 = ref self.assign();
+            let a = ref self.decay(a0);
+            if i < fty.params.len() {
+                ref args.push(ref self.convert(a, fty.params[i]));
+            } else {
+                // default argument promotions
+                let at = self.ty(a);
+                if self.prog.types[at].kind == ast.TY_FLOAT {
+                    ref args.push(ref self.convert(a, ast.T_DOUBLE));
+                } else if self.prog.isInteger(at) {
+                    ref args.push(ref self.convert(a, self.promote(at)));
+                } else {
+                    ref args.push(a);
+                }
+            }
+            i += 1;
+            if self.failed { break; }
+        }
+        ref self.prog.addNode(ast.Node { kind: ast.ND_CALL, ty: fty.ret, lhs: fnExpr, kids: args, fnTy: ft, line: self.tok().line })
+    }
+
+    fn builtinCall(ref self, str name, int retTy) : int {
+        ref self.expect("(");
+        var List<int> args = List<int>();
+        while !ref self.consume(")") {
+            if args.len() > 0 { ref self.expect(","); }
+            let a = ref self.assign();
+            ref args.push(ref self.decay(a));
+            if self.failed { break; }
+        }
+        ref self.prog.addNode(ast.Node { kind: ast.ND_BUILTIN, ty: retTy, name: name, kids: args })
+    }
+
+    fn primary(ref self) : int {
+        let t = self.tok();
+        if ref self.consume("(") {
+            if self.is("\{") {
+                // GNU statement expression
+                ref self.next();
+                let b = ref self.compoundStmt();
+                ref self.expect(")");
+                var ty = ast.T_VOID;
+                let kids = self.prog.nodes[b].kids;
+                if kids.len() > 0 {
+                    let last = kids[kids.len() - 1];
+                    if self.prog.nodes[last].kind == ast.ND_EXPR_STMT { ty = self.ty(self.prog.nodes[last].lhs); }
+                }
+                return ref self.prog.addNode(ast.Node { kind: ast.ND_STMT_EXPR, ty: ty, body: b });
+            }
+            let e = ref self.expr();
+            ref self.expect(")");
+            return e;
+        }
+        if t.kind == lex.TK_NUM {
+            ref self.next();
+            if t.isFloat {
+                return ref self.prog.addNode(ast.Node { kind: ast.ND_NUM, ty: t.numKind == 8 ? ast.T_FLOAT : ast.T_DOUBLE, fval: t.fval });
+            }
+            var ty = ast.T_INT;
+            if t.numKind == 6 { ty = t.numUnsigned ? ast.T_ULONG : ast.T_LONG; } else { ty = t.numUnsigned ? ast.T_UINT : ast.T_INT; }
+            return ref self.numNode(t.ival, ty);
+        }
+        if t.kind == lex.TK_CHAR {
+            ref self.next();
+            return ref self.numNode(t.ival, ast.T_INT);
+        }
+        if t.kind == lex.TK_STR {
+            ref self.next();
+            let si = self.prog.strs.len();
+            ref self.prog.strs.push(t.bytes.clone());
+            var et = ast.T_CHAR;
+            if t.charWidth == 2 { et = ast.T_USHORT; }
+            if t.charWidth == 4 { et = ast.T_INT; }
+            let at = ref self.prog.arrayOf(et, t.bytes.len() / t.charWidth + 1);
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_STR, ty: at, sval: si });
+        }
+        if t.kind == lex.TK_IDENT {
+            let name = t.text;
+            // builtins
+            match name {
+                "__builtin_va_start" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    let ap = ref self.assign();
+                    ref self.expect(",");
+                    ref self.assign();
+                    ref self.expect(")");
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_VA_START, ty: ast.T_VOID, lhs: ap });
+                },
+                "__builtin_va_end" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    let ap = ref self.assign();
+                    ref self.expect(")");
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_VA_END, ty: ast.T_VOID, lhs: ap });
+                },
+                "__builtin_va_copy" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    let d = ref self.assign();
+                    ref self.expect(",");
+                    let s = ref self.assign();
+                    ref self.expect(")");
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_VA_COPY, ty: ast.T_VOID, lhs: d, rhs: s });
+                },
+                "__builtin_va_arg" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    let ap = ref self.assign();
+                    ref self.expect(",");
+                    let ty = ref self.typename();
+                    ref self.expect(")");
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_VA_ARG, ty: ty, lhs: ap });
+                },
+                "__builtin_offsetof" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    let ty = ref self.typename();
+                    ref self.expect(",");
+                    var off = 0;
+                    var cur = ty;
+                    loop {
+                        let mname = ref self.ident();
+                        var r = self.prog.types[cur].rec;
+                        var mi = self.memberIndex(r, mname);
+                        while mi < 0 {
+                            let ai = self.anonPath(r, mname);
+                            if ai < 0 { ref self.error("no member {mname}"); return ref self.numNode(0, ast.T_ULONG); }
+                            off += self.prog.recs[r].members[ai].offset;
+                            r = self.prog.types[self.prog.recs[r].members[ai].ty].rec;
+                            mi = self.memberIndex(r, mname);
+                        }
+                        off += self.prog.recs[r].members[mi].offset;
+                        cur = self.prog.recs[r].members[mi].ty;
+                        if ref self.consume("[") {
+                            let ix = ref self.constExpr();
+                            ref self.expect("]");
+                            let et = self.prog.types[cur].base;
+                            off += int(ix) * self.prog.types[et].size;
+                            cur = et;
+                        }
+                        if !ref self.consume(".") { break; }
+                    }
+                    ref self.expect(")");
+                    return ref self.numNode(i64(off), ast.T_ULONG);
+                },
+                "__builtin_types_compatible_p" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    let a = ref self.typename();
+                    ref self.expect(",");
+                    let b = ref self.typename();
+                    ref self.expect(")");
+                    return ref self.numNode(self.prog.sameType(a, b) ? 1 : 0, ast.T_INT);
+                },
+                "__builtin_constant_p" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    let e = ref self.assign();
+                    ref self.expect(")");
+                    var ok = true;
+                    self.eval(e, ref ok);
+                    return ref self.numNode(ok ? 1 : 0, ast.T_INT);
+                },
+                "__builtin_expect" | "__builtin_expect_with_probability" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    let e = ref self.assign();
+                    while ref self.consume(",") { ref self.assign(); }
+                    ref self.expect(")");
+                    return e;
+                },
+                "__builtin_choose_expr" => {
+                    ref self.next();
+                    ref self.expect("(");
+                    let c = ref self.constExpr();
+                    ref self.expect(",");
+                    let a = ref self.assign();
+                    ref self.expect(",");
+                    let b = ref self.assign();
+                    ref self.expect(")");
+                    return c != 0 ? a : b;
+                },
+                _ => {},
+            }
+            if name.startsWith("__builtin_") || name == "__sync_synchronize" {
+                ref self.next();
+                let rt = builtinResult(name);
+                if rt == -2 { ref self.error("unsupported builtin {name}"); return ref self.numNode(0, ast.T_INT); }
+                var retTy = rt;
+                if retTy == -1 {
+                    // the type of the first argument (e.g. __builtin_bswap*)
+                    let save = self.pos;
+                    let n = ref self.builtinCall(name, ast.T_INT);
+                    if self.prog.nodes[n].kids.len() > 0 { self.prog.nodes[n].ty = self.promote(self.ty(self.prog.nodes[n].kids[0])); }
+                    return n;
+                }
+                return ref self.builtinCall(name, retTy);
+            }
+            ref self.next();
+            let v = self.findVar(name);
+            if v != null {
+                if v.isEnumConst { return ref self.numNode(v.enumVal, ast.T_INT); }
+                if v.obj >= 0 { return ref self.varNode(v.obj); }
+            }
+            if self.is("(") {
+                // an implicitly declared function: int f()
+                let ft = ref self.prog.funcType(ast.T_INT);
+                self.prog.types[ft].oldStyle = true;
+                let o = ref self.prog.addObj(ast.Obj { name: name, ty: ft, isFunction: true, isExtern: true });
+                ref self.scopes[0].vars.set(name, VarScope { obj: o });
+                ref self.prog.globals.push(o);
+                ref self.note("implicit declaration of {name}");
+                return ref self.varNode(o);
+            }
+            ref self.error("undefined: {name}");
+            return ref self.numNode(0, ast.T_INT);
+        }
+        ref self.error("expected an expression, found '{t.text}'");
+        ref self.numNode(0, ast.T_INT)
+    }
+
+    // ------------------------------------------------------------ constant evaluation
+
+    fn eval(view self, int n, ref bool ok) : i64 {
+        let nd = self.prog.nodes[n];
+        let isU = self.prog.types[nd.ty].isUnsigned;
+        let sz = self.prog.types[nd.ty].size;
+        match nd.kind {
+            ast.ND_NUM => {
+                if self.prog.isFlonum(nd.ty) { return i64(nd.fval); }
+                return nd.ival;
+            },
+            ast.ND_ADD => truncInt(self.eval(nd.lhs, ref ok) + self.eval(nd.rhs, ref ok), sz, isU),
+            ast.ND_SUB => truncInt(self.eval(nd.lhs, ref ok) - self.eval(nd.rhs, ref ok), sz, isU),
+            ast.ND_MUL => truncInt(self.eval(nd.lhs, ref ok) * self.eval(nd.rhs, ref ok), sz, isU),
+            ast.ND_DIV => {
+                let b = self.eval(nd.rhs, ref ok);
+                if b == 0 { ok = false; return 0; }
+                let a = self.eval(nd.lhs, ref ok);
+                if isU { return truncInt(core.bitcast<i64>(core.bitcast<u64>(a) / core.bitcast<u64>(b)), sz, isU); }
+                truncInt(a / b, sz, isU)
+            },
+            ast.ND_MOD => {
+                let b = self.eval(nd.rhs, ref ok);
+                if b == 0 { ok = false; return 0; }
+                let a = self.eval(nd.lhs, ref ok);
+                if isU { return truncInt(core.bitcast<i64>(core.bitcast<u64>(a) % core.bitcast<u64>(b)), sz, isU); }
+                truncInt(a % b, sz, isU)
+            },
+            ast.ND_NEG => truncInt(-self.eval(nd.lhs, ref ok), sz, isU),
+            ast.ND_BITAND => self.eval(nd.lhs, ref ok) & self.eval(nd.rhs, ref ok),
+            ast.ND_BITOR => self.eval(nd.lhs, ref ok) | self.eval(nd.rhs, ref ok),
+            ast.ND_BITXOR => self.eval(nd.lhs, ref ok) ^ self.eval(nd.rhs, ref ok),
+            ast.ND_BITNOT => truncInt(~self.eval(nd.lhs, ref ok), sz, isU),
+            ast.ND_SHL => truncInt(self.eval(nd.lhs, ref ok) << self.eval(nd.rhs, ref ok), sz, isU),
+            ast.ND_SHR => {
+                let a = self.eval(nd.lhs, ref ok);
+                let b = self.eval(nd.rhs, ref ok);
+                if isU {
+                    var u = core.bitcast<u64>(a);
+                    if sz == 4 { u = u & 0xffffffff; }
+                    return core.bitcast<i64>(u >> u64(b));
+                }
+                a >> b
+            },
+            ast.ND_EQ => self.eval(nd.lhs, ref ok) == self.eval(nd.rhs, ref ok) ? 1 : 0,
+            ast.ND_NE => self.eval(nd.lhs, ref ok) != self.eval(nd.rhs, ref ok) ? 1 : 0,
+            ast.ND_LT => {
+                let a = self.eval(nd.lhs, ref ok);
+                let b = self.eval(nd.rhs, ref ok);
+                if self.prog.types[self.prog.nodes[nd.lhs].ty].isUnsigned { return core.bitcast<u64>(a) < core.bitcast<u64>(b) ? 1 : 0; }
+                a < b ? 1 : 0
+            },
+            ast.ND_LE => {
+                let a = self.eval(nd.lhs, ref ok);
+                let b = self.eval(nd.rhs, ref ok);
+                if self.prog.types[self.prog.nodes[nd.lhs].ty].isUnsigned { return core.bitcast<u64>(a) <= core.bitcast<u64>(b) ? 1 : 0; }
+                a <= b ? 1 : 0
+            },
+            ast.ND_LOGAND => (self.eval(nd.lhs, ref ok) != 0 && self.eval(nd.rhs, ref ok) != 0) ? 1 : 0,
+            ast.ND_LOGOR => (self.eval(nd.lhs, ref ok) != 0 || self.eval(nd.rhs, ref ok) != 0) ? 1 : 0,
+            ast.ND_NOT => self.eval(nd.lhs, ref ok) == 0 ? 1 : 0,
+            ast.ND_COND => self.eval(nd.cond, ref ok) != 0 ? self.eval(nd.then, ref ok) : self.eval(nd.els, ref ok),
+            ast.ND_COMMA => { self.eval(nd.lhs, ref ok); self.eval(nd.rhs, ref ok) },
+            ast.ND_CAST => {
+                let inner = self.prog.nodes[nd.lhs];
+                if self.prog.isFlonum(inner.ty) && inner.kind == ast.ND_NUM { return truncInt(i64(inner.fval), sz, isU); }
+                let v = self.eval(nd.lhs, ref ok);
+                if self.prog.isInteger(nd.ty) { return truncInt(v, sz, isU); }
+                v
+            },
+            _ => {
+                ok = false;
+                0
+            },
+        }
+    }
+}
+
+// truncInt wraps v to an integer of size bytes.
+fn truncInt(i64 v, int size, bool isUnsigned) : i64 {
+    if size >= 8 { return v; }
+    let bits = size * 8;
+    let mask = (i64(1) << i64(bits)) - 1;
+    var r = v & mask;
+    if !isUnsigned && (r >> i64(bits - 1)) != 0 { r = r - (i64(1) << i64(bits)); }
+    r
+}
+
+// builtinResult: the result type of a __builtin_ function, -1 when it is the
+// promoted type of the first argument, -2 when it is not supported.
+fn builtinResult(view str name) : int {
+    match name {
+        "__builtin_clz" | "__builtin_ctz" | "__builtin_clzl" | "__builtin_ctzl" | "__builtin_clzll" | "__builtin_ctzll" |
+        "__builtin_popcount" | "__builtin_popcountl" | "__builtin_popcountll" | "__builtin_ffs" | "__builtin_ffsl" |
+        "__builtin_ffsll" | "__builtin_parity" | "__builtin_parityl" | "__builtin_parityll" | "__builtin_clrsb" => ast.T_INT,
+        "__builtin_bswap16" => ast.T_USHORT,
+        "__builtin_bswap32" => ast.T_UINT,
+        "__builtin_bswap64" => ast.T_ULONG,
+        "__builtin_unreachable" | "__builtin_trap" | "__builtin_abort" | "__sync_synchronize" | "__builtin_prefetch" => ast.T_VOID,
+        "__builtin_frame_address" | "__builtin_return_address" | "__builtin_alloca" => ast.T_VOIDPTR,
+        "__builtin_inf" | "__builtin_huge_val" | "__builtin_nan" | "__builtin_fabs" | "__builtin_isnan" => ast.T_DOUBLE,
+        "__builtin_inff" | "__builtin_huge_valf" | "__builtin_nanf" | "__builtin_fabsf" => ast.T_FLOAT,
+        "__builtin_memcpy" | "__builtin_memmove" | "__builtin_memset" => ast.T_VOIDPTR,
+        "__builtin_memcmp" | "__builtin_strcmp" => ast.T_INT,
+        "__builtin_strlen" => ast.T_ULONG,
+        "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => ast.T_BOOL,
+        _ => -2,
+    }
+}
+
+// layoutRecord places the members of a struct or union (SysV rules,
+// bit-fields included) and records them in prog.recs[r].
+fn layoutRecord(ref ast.Prog prog, int r, List<ast.Member> members0, bool isUnion, bool packed) {
+    var members = members0;
+    var bits = 0;           // the next free bit of a struct
+    var align = 1;
+    var size = 0;
+    for i in 0..members.len() {
+        let mt = prog.types[members[i].ty];
+        let malign = packed ? 1 : mt.align;
+        if members[i].isBitfield {
+            let usz = mt.size;
+            members[i].unitSize = usz;
+            let w = members[i].bitWidth;
+            if isUnion {
+                members[i].offset = 0;
+                members[i].bitOffset = 0;
+                if usz > size { size = usz; }
+                if !packed && mt.align > align { align = mt.align; }
+                continue;
+            }
+            if w == 0 {
+                bits = alignTo(bits, usz * 8);
+                continue;
+            }
+            if !packed && bits / (usz * 8) != (bits + w - 1) / (usz * 8) { bits = alignTo(bits, usz * 8); }
+            var off = (bits / 8) / usz * usz;
+            if packed { off = bits / 8; }
+            members[i].offset = off;
+            members[i].bitOffset = bits - off * 8;
+            bits += w;
+            if !packed && mt.align > align { align = mt.align; }
+            continue;
+        }
+        if isUnion {
+            members[i].offset = 0;
+            if mt.size > size { size = mt.size; }
+        } else {
+            bits = alignTo(bits, malign * 8);
+            members[i].offset = bits / 8;
+            bits += mt.size * 8;
+        }
+        if malign > align { align = malign; }
+    }
+    if isUnion {
+        prog.recs[r].size = alignTo(size, align);
+    } else {
+        prog.recs[r].size = alignTo(alignTo(bits, 8) / 8, align);
+    }
+    prog.recs[r].align = align;
+    prog.recs[r].members = members;
+    prog.recs[r].isUnion = isUnion;
+    prog.recs[r].complete = true;
+    prog.recs[r].packed = packed;
+}
+
+fn alignTo(int n, int a) : int {
+    if a <= 1 { return n; }
+    (n + a - 1) / a * a
+}
