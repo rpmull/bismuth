@@ -1,7 +1,8 @@
 // std.io.fs's calls on paths, the same on every OS: stat, makeDirAll,
 // createNew, sync, rename over a file, setTimes, chmod's write bit,
-// realPath, removeDir and removeAll, syncDir, and a name outside ASCII
-// (the wide calls on Windows). It works in fs_calls.tmp beside itself.
+// realPath, removeDir and removeAll (read-only entries too), syncDir, and
+// a name outside ASCII (the wide calls on Windows). It works in
+// fs_calls.tmp beside itself.
 import std.io.fs;
 
 const T = "fs_calls.tmp";
@@ -107,6 +108,12 @@ fn main() : void ! fs.IoError {
     print("removeDir empty: gone {!fs.exists("{T}/a/b/c")}");
     fs.syncDir(T)?;
     print("listing: {fs.listDir(T)?}");
+    // removeAll takes read-only files and directories too, as git leaves
+    // its objects (Windows refuses to delete them as they are)
+    fs.write("{T}/a/locked", "x")?;
+    fs.chmod("{T}/a/locked", 292)?;
+    fs.makeDir("{T}/a/lockeddir")?;
+    fs.chmod("{T}/a/lockeddir", 365)?;
     fs.removeAll(T)?;
     print("removeAll: gone {!fs.exists(T)}");
     match fs.removeAll(T) {

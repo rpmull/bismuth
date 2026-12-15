@@ -266,16 +266,31 @@ fn removeDir(str path) : void ! IoError unsafe {
 }
 
 // removeAll removes a file, or a directory with everything in it, without
-// following symbolic links. A path that does not exist is NotFound.
+// following symbolic links. A path that does not exist is NotFound. On
+// Windows a read-only file or directory goes too, as git's objects are.
 fn removeAll(str path) : void ! IoError unsafe {
     var fi = FileInfo {};
     if !sysStat(path, false, ref fi) { return ioError(path); }
     if fi.kind != .dir {
-        if sysUnlink(path) != 0 { return ioError(path); }
+        if removeEntry(path, fi, false) != 0 { return ioError(path); }
         return;
     }
     for name in listDir(path)? { removeAll(joinPath(path, name))?; }
-    if sysRmdir(path) != 0 { return ioError(path); }
+    if removeEntry(path, fi, true) != 0 { return ioError(path); }
+}
+
+// Windows refuses to remove a read-only entry: clear the attribute and try
+// again, putting it back (and the first errno) if that fails too
+fn removeEntry(str path, view FileInfo fi, bool dir) : i32 unsafe {
+    let r = dir ? sysRmdir(path) : sysUnlink(path);
+    if r == 0 || !WINDOWS_PATHS || errnoValue() != 13 || (fi.mode & 128) != 0 { return r; }
+    let e = errnoValue();
+    if sysChmod(path, 438, false) == 0 {
+        if (dir ? sysRmdir(path) : sysUnlink(path)) == 0 { return 0; }
+        let _ = sysChmod(path, i32.wrap(fi.mode), false);
+    }
+    core.errnoPtr()[0] = e;
+    -1
 }
 
 fn joinPath(view str dir, view str name) : str {
