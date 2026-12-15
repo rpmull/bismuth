@@ -662,7 +662,11 @@ fn inlineModule(ref opt.Ctx c) : bool {
     for lv in levels {
         var idx = List<int>();
         for k in lv {
-            let several = sccs[k].len() > 1;
+            // the members of a cycle may inline one another only in a
+            // small one (MAX_INLINE_CYCLE): those are cleaned as they go,
+            // for the next member to see; a larger cycle's members are
+            // independent here, and cleaned with the level on every core
+            let several = sccs[k].len() > 1 && sccs[k].len() <= MAX_INLINE_CYCLE;
             for fi in sccs[k] {
                 if !opt.defined(c.m.funcs[fi]) { continue; }
                 var f = opt.takeFunc(ref c, fi);

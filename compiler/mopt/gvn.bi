@@ -211,6 +211,19 @@ struct Fwd {
 }
 
 fn loadForward(view opt.Ctx c, ref ir.Func f, view analysis.DomTree dom) : bool {
+    // the alias information costs a walk of every alloca's uses: none for
+    // a function without loads
+    var any = false;
+    for b in dom.order {
+        for v in f.bValues[b] {
+            if f.vOp[v] == ir.OP_LOAD {
+                any = true;
+                break;
+            }
+        }
+        if any { break; }
+    }
+    if !any { return false; }
     var lf = Fwd { ai: alias.newInfoDom(c, f, dom), budget: 0 };
     var changed = false;
     for b in dom.order {
@@ -373,6 +386,9 @@ fn buildLanes(ref ir.Func f, int ld, view List<int> lanes) : int {
 // stop set if w may clobber the location.
 fn match_(view opt.Ctx c, ref ir.Func f, ref Fwd lf, int w, int ld, view alias.Loc l, ref bool stop) : int {
     let op = f.vOp[w];
+    // most of what the walk passes neither touches memory nor holds a
+    // value: alias.writes would say no after building a location
+    if eval.isPure(op) || op == ir.OP_PHI || op == ir.OP_PARAM || op == ir.OP_ALLOCA { return -1; }
     if op == ir.OP_STORE {
         let sl = alias.typedLoc(f, f.vArgs[w][0], f.vType[f.vArgs[w][1]]);
         if alias.mustEqual(f, sl, l) {

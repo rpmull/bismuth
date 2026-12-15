@@ -557,7 +557,10 @@ gcc and its Rust twin with rustc, and checks that the outputs match
 build). The `bench` workflow runs it on the mesh's runner by hand, with
 the `main` branch's bic as the base, and can print a benchmark's
 optimized IR, machine code, compile time by phase
-(`BIC_TIME=1`) and gcc's assembly for its C twin. Default-profile
+(`BIC_TIME=1`) and gcc's assembly for its C twin. `BIC_TIME=passes`
+also prints, after the optimizer, the time each function pass took over
+the whole module (summed over every thread, with its number of runs) and
+the slowest single runs, each with its function and size. Default-profile
 numbers, x86-64 Linux, best of 5, all from one run, with bounds and
 conversion checks on in bic and Rust:
 

@@ -24,6 +24,7 @@
 // name and signature there, so lookups by name still work; module passes
 // (inline, globaldce, specialize) see every function in place.
 
+import std.os;
 import memtrim;
 import util;
 import mir.ir;
@@ -102,6 +103,13 @@ struct Ctx {
     // the pass running and the function it runs on, for a panic's report
     str curPass;
     str curFunc;
+
+    // BIC_TIME=passes: nanoseconds and runs of each function pass, summed
+    // over every function and thread (reportPasses prints them)
+    List<Atomic<int>> passNs = List<Atomic<int>>();
+    List<Atomic<int>> passRuns = List<Atomic<int>>();
+    // and the runs over 20 ms: (ns, pass, function, instructions)
+    Mutex<List<(int, int, str, int)>> slowRuns = Mutex<List<(int, int, str, int)>>(List<(int, int, str, int)>());
 }
 
 fn newCtx(view ir.Module m, int level, bool size) : Ctx {
@@ -113,6 +121,14 @@ fn newCtx(view ir.Module m, int level, bool size) : Ctx {
         resIdx: util.StrMap.new(), resParam: List<int>(), resLo: List<List<int>>(), resHi: List<List<int>>(), sccSize: util.IntMap.new(), versionLoops: false,
         cur: -1, curPass: "", curFunc: "",
     };
+    if (os.env("BIC_TIME") ?? "") == "passes" {
+        var p = 0;
+        while p < P_COUNT {
+            ref c.passNs.push(Atomic<int>(0));
+            ref c.passRuns.push(Atomic<int>(0));
+            p += 1;
+        }
+    }
     ref c.refresh();
     c
 }
@@ -338,7 +354,19 @@ fn dispatch(view Ctx c, ref ir.Func f, int p) : bool {
 
 // run applies a pass and handles verification / tracing.
 fn run(view Ctx c, ref ir.Func f, int p) : bool {
+    var t0 = 0;
+    if c.passNs.len() > 0 { t0 = core.nowNanos(); }
     let ch = dispatch(c, ref f, p);
+    if c.passNs.len() > 0 {
+        let dt = core.nowNanos() - t0;
+        c.passNs[p].add(dt);
+        c.passRuns[p].add(1);
+        if dt > 20000000 {
+            let name = f.name;
+            let n = countInstrs(f);
+            c.slowRuns.lock(l => { ref l.push((dt, p, name, n)); });
+        }
+    }
     if c.trace {
         var name = passName(p);
         if !ch { name = "{name}(unchanged)"; }
@@ -349,6 +377,31 @@ fn run(view Ctx c, ref ir.Func f, int p) : bool {
         if e != "" { panic("opt: invalid IR after {passName(p)}: {e}\n{irp.funcString(c.m, f)}"); }
     }
     ch
+}
+
+// reportPasses prints, for BIC_TIME=passes, the time each function pass
+// took over the whole module, the slowest first.
+fn reportPasses(view Ctx c) {
+    if c.passNs.len() == 0 { return; }
+    var order = List<int>();
+    var p = 0;
+    while p < P_COUNT {
+        ref order.push(p);
+        p += 1;
+    }
+    let sorted = order.sortBy((a, b) => c.passNs[a].load() > c.passNs[b].load());
+    for q in sorted {
+        let ns = c.passNs[q].load();
+        if ns == 0 { continue; }
+        eprint("  {passName(q):<12} {ns / 1000000:>7} ms {c.passRuns[q].load():>8} runs");
+    }
+    let slow = c.slowRuns.get().sortBy((a, b) => a.0 > b.0);
+    var i = 0;
+    for r in slow {
+        if i == 25 { break; }
+        eprint("  slow {r.0 / 1000000:>5} ms {passName(r.1):<12} {r.3:>6} instrs {r.2}");
+        i += 1;
+    }
 }
 
 fn traceFunc(view Ctx c, view ir.Func f, view str name) {

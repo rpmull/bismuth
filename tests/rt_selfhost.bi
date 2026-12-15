@@ -23,7 +23,8 @@ struct Stages {
 
 fn exeName(view rt.Ctx c, str name) : str { c.goos == "windows" ? name.concat(".exe") : name }
 
-// copyTree copies the .bi files under src to dst, leaving out the build
+// copyTree copies the .bi files (and the C headers bic includes) under
+// src to dst, leaving out the build
 // output (out/) and the generated files.
 fn copyTree(ref rt.T t, str src, str dst) : bool {
     match fs.listDir(src) {
@@ -40,7 +41,7 @@ fn copyTree(ref rt.T t, str src, str dst) : bool {
                         },
                     }
                     if !copyTree(ref t, p, "{dst}/{n}") { return false; }
-                } else if (n.endsWith(".bi") && n != "stdpack.bi" && n != "version.bi") || n.endsWith(".js") || n.endsWith(".html") {
+                } else if (n.endsWith(".bi") && n != "stdpack.bi" && n != "version.bi") || n.endsWith(".js") || n.endsWith(".html") || n.endsWith(".h") {
                     // .js and .html: what the web target embeds (core.includeStr)
                     let b = rt.readBytes(p);
                     if b == null {
