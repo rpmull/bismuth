@@ -11,7 +11,7 @@ maps o2-vs-gcc   # even
 trees o1-vs-gcc   # min +5%
 alloc o1-vs-gcc   # min +6%
 spectral o1-vs-gcc   # min +3%
-quickjs-bench o1-vs-gcc   # min +28%
-quickjs-bench o2-vs-gcc   # min +20%
-quickjs-fib o1-vs-gcc   # min +29%
-quickjs-fib o2-vs-gcc   # min +18%
+quickjs-bench o1-vs-gcc   # min +27%
+quickjs-bench o2-vs-gcc   # min +14%
+quickjs-fib o1-vs-gcc   # min +27%
+quickjs-fib o2-vs-gcc   # min +14%

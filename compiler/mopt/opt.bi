@@ -271,7 +271,8 @@ const P_SLP = 27;
 const P_LOOPVEC = 28;
 const P_HOISTADDR = 29;
 const P_STATETHREAD = 30;
-const P_COUNT = 31;
+const P_WIDENCMP = 31;
+const P_COUNT = 32;
 
 fn passName(int p) : str {
     match p {
@@ -305,7 +306,8 @@ fn passName(int p) : str {
         27 => "slp",
         28 => "loopvec",
         29 => "hoistaddr",
-        _ => "statethread",
+        30 => "statethread",
+        _ => "widencmp",
     }
 }
 
@@ -354,7 +356,8 @@ fn dispatch(view Ctx c, ref ir.Func f, int p) : bool {
         27 => slp.slpPass(c, ref f),
         28 => loopvec.loopVectorize(c, ref f),
         29 => loops.hoistAddresses(c, ref f),
-        _ => statethread.threadStates(c, ref f),
+        30 => statethread.threadStates(c, ref f),
+        _ => combine.widenCompares(ref f),
     }
 }
 
@@ -585,8 +588,10 @@ fn addressStage(view Ctx c, ref ir.Func f) {
     }
 }
 
-// finish is the end of the last stage: hints, constants, block layout.
+// finish is the end of the last stage: compares of a value that is also
+// widened, hints, constants, block layout.
 fn finish(view Ctx c, ref ir.Func f) {
+    run(c, ref f, P_WIDENCMP);
     run(c, ref f, P_LIKELY);
     run(c, ref f, P_PLACECONSTS);
     run(c, ref f, P_LAYOUT);

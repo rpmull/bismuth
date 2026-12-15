@@ -878,6 +878,52 @@ fn TestIfConvertKeepsStateChoice(ref t.T t) {
     }
 }
 
+// A value that is zero-extended once and otherwise only compared: the
+// compares (and a wider extension) use the extension, so that the narrow
+// value isn't live beside it (an interpreter's opcode across its
+// dispatch). A signed compare, or a compare ahead of the extension, keeps
+// the narrow value.
+fn TestWidenCompares(ref t.T t) {
+    let before = parse.parseModule(WIDEN_COMPARES);
+    let m = h.runPasses(ref t, WIDEN_COMPARES, ["widencmp", "dce"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f");
+    if narrowCompares(f) != 0 || byteExtensions(f) != 1 {
+        ref t.errorf("f: the byte has a use other than its first extension:\n{h.funcText(m, f)}");
+    }
+    for name in ["g", "k"] {
+        let g = h.fnOf(m, name);
+        if narrowCompares(g) != 1 { ref t.errorf("{name}: its compare must stay narrow:\n{h.funcText(m, g)}"); }
+    }
+    for name in ["f", "g", "k"] {
+        for x in [0, 34, 35, 36, 127, 128, 199, 200, 201, 255, 256 + 35, -1] {
+            if !h.sameBehaviour(ref t, before, m, name, [x]) { return; }
+        }
+    }
+}
+
+// byteExtensions counts the zero-extensions of an i8 in f.
+fn byteExtensions(view ir.Func f) : int {
+    var n = 0;
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            if f.vOp[v] == ir.OP_ZEXT && f.vType[f.vArgs[v][0]] == ir.I8 { n += 1; }
+        }
+    }
+    n
+}
+
+// narrowCompares counts the integer compares of f whose operands are i8.
+fn narrowCompares(view ir.Func f) : int {
+    var n = 0;
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            if f.vOp[v] == ir.OP_ICMP && f.vType[f.vArgs[v][0]] == ir.I8 { n += 1; }
+        }
+    }
+    n
+}
+
 // A dispatch loop's back edges are not merged into one latch: that would
 // put a phi for every variable of the loop in front of the header's own
 // (#855). A loop with a few back edges still gets its single latch.
@@ -985,7 +1031,7 @@ fn register(ref t.Suite s) {
         "TestArithExhaustiveI8", "TestSignedDivByPow2", "TestGVNCSEAndLoadForwarding", "TestGVNNoForwardAcrossClobber",
         "TestGVNMemcpyForwarding", "TestDSE", "TestLICMAndRotate", "TestLICMNoHoistAcrossStore", "TestUnrollConstantTrip",
         "TestUnrollUndefInLoop", "TestTailRecursion", "TestSwitchFormation", "TestSwitchFormationKeepsChainConsts",
-        "TestIfConvert", "TestIfConvertKeepsStateChoice", "TestSimplifyCFG", "TestInlineRespectsNoInlineAndRecursion", "TestInlineFoldsConstantSwitch", "TestPlaceConsts",
+        "TestIfConvert", "TestIfConvertKeepsStateChoice", "TestWidenCompares", "TestSimplifyCFG", "TestInlineRespectsNoInlineAndRecursion", "TestInlineFoldsConstantSwitch", "TestPlaceConsts",
         "TestBCEReverseAndMaskedIndex", "TestLikelyHints", "TestPureCalls", "TestJumpThreadingShortCircuit",
         "TestAccumulatorTailRecursion", "TestSROAMixedWidth", "TestTypeBasedAlias", "TestCallSlot", "TestPromote",
         "TestCopyForward", "TestVectorLoadFromLanes", "TestIntVectorLoadFromLanes", "TestFloatBitsPhiAndLoad",
@@ -1022,6 +1068,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestSwitchFormationKeepsChainConsts" => TestSwitchFormationKeepsChainConsts(ref tt),
         "TestIfConvert" => TestIfConvert(ref tt),
         "TestIfConvertKeepsStateChoice" => TestIfConvertKeepsStateChoice(ref tt),
+        "TestWidenCompares" => TestWidenCompares(ref tt),
         "TestSimplifyCFG" => TestSimplifyCFG(ref tt),
         "TestInlineRespectsNoInlineAndRecursion" => TestInlineRespectsNoInlineAndRecursion(ref tt),
         "TestInlineFoldsConstantSwitch" => TestInlineFoldsConstantSwitch(ref tt),
@@ -1501,6 +1548,62 @@ b2: <- b0
 b3: <- b1 b2
   v5:i64 = Phi v0 v4
   Ret v5
+\}";
+
+// f: a byte, its i32 extension, an equality and an unsigned compare of
+// the byte with constants (200 has the byte's top bit set) and an i64
+// extension. g: a signed compare. k: the compare comes before the
+// extension.
+const WIDEN_COMPARES = "func @f(i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:i8 = Trunc v0
+  v2:i32 = ZExt v1
+  v3:i8 = Const [35]
+  v4:i8 = Const [200]
+  v5:i1 = ICmp [eq] v1 v3
+  If v5 -> b1 b2
+b1: <- b0
+  v6:i64 = ZExt v1
+  v7:i64 = Const [1000]
+  v8:i64 = Add v6 v7
+  Ret v8
+b2: <- b0
+  v9:i1 = ICmp [ugt] v1 v4
+  v10:i64 = ZExt v9
+  v11:i64 = ZExt v2
+  v12:i64 = Const [8]
+  v13:i64 = Shl v10 v12
+  v14:i64 = Add v13 v11
+  Ret v14
+\}
+func @g(i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:i8 = Trunc v0
+  v2:i32 = ZExt v1
+  v3:i8 = Const [35]
+  v4:i1 = ICmp [slt] v1 v3
+  v5:i64 = ZExt v4
+  v6:i64 = ZExt v2
+  v7:i64 = Const [8]
+  v8:i64 = Shl v5 v7
+  v9:i64 = Add v8 v6
+  Ret v9
+\}
+func @k(i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:i8 = Trunc v0
+  v3:i8 = Const [35]
+  v4:i1 = ICmp [eq] v1 v3
+  v2:i32 = ZExt v1
+  v5:i64 = ZExt v4
+  v6:i64 = ZExt v2
+  v7:i64 = Const [8]
+  v8:i64 = Shl v5 v7
+  v9:i64 = Add v8 v6
+  Ret v9
 \}";
 
 // state 0 counts down and goes to state 1 (which goes back) or to the
