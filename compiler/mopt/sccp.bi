@@ -20,8 +20,11 @@ struct S {
     util.IntMap execE;      // edgeKey(block, succ index)
     analysis.UseInfo users;
     List<int> ssaWork;
-    List<int> flowWork;     // target blocks
+    List<int> flowWork;     // newly executable edges, as edgeKey(block, succ index)
     List<bool> forced;
+    // per block, the successor index of the edge from each predecessor
+    // (cfg.predEdges), filled when a phi of the block is first evaluated
+    List<List<int>> predEdge = List<List<int>>();
 }
 
 fn sccpPass(ref ir.Func f) : bool {
@@ -111,18 +114,27 @@ fn markEdge(view ir.Func f, ref S s, int b, int i) {
     let key = edgeKey(b, i);
     if s.execE.get(key) >= 0 { return; }
     ref s.execE.put(key, 1);
-    ref s.flowWork.push(f.bSuccs[b][i]);
+    ref s.flowWork.push(key);
 }
 
 fn solve(view ir.Func f, ref S s) {
     while s.flowWork.len() > 0 || s.ssaWork.len() > 0 {
         while s.flowWork.len() > 0 {
-            let t = s.flowWork[s.flowWork.len() - 1];
+            let key = s.flowWork[s.flowWork.len() - 1];
             ref s.flowWork.pop();
+            let eb = key % 4294967296;
+            let ei = key / 4294967296;
+            let t = f.bSuccs[eb][ei];
             if s.execB[t] {
+                // the block's phis were evaluated over its earlier edges:
+                // the lattice only falls, so meeting each with its
+                // argument on the new edge is the same as evaluating it
+                // again, without walking every predecessor (a state
+                // machine's loop head has thousands)
+                let j = f.edgePredIndex(eb, ei);
                 for v in f.bValues[t] {
                     if f.vOp[v] != ir.OP_PHI { break; }
-                    evalV(f, ref s, v);
+                    meetArg(f, ref s, v, j);
                 }
             } else {
                 markBlock(f, ref s, t);
@@ -134,7 +146,12 @@ fn solve(view ir.Func f, ref S s) {
             let us = s.users.valueUsers(v);
             for w in us {
                 let wb = f.vBlock[w];
-                if wb >= 0 && s.execB[wb] { evalV(f, ref s, w); }
+                if wb < 0 || !s.execB[wb] { continue; }
+                if f.vOp[w] == ir.OP_PHI {
+                    phiUse(f, ref s, w, v);
+                } else {
+                    evalV(f, ref s, w);
+                }
             }
             let cs = s.users.controlUsers(v);
             for b in cs {
@@ -142,6 +159,40 @@ fn solve(view ir.Func f, ref S s) {
             }
         }
     }
+}
+
+// meetArg lowers phi v by its argument on predecessor slot j, whose edge
+// has just become executable.
+fn meetArg(view ir.Func f, ref S s, int v, int j) {
+    if s.valK[v] == BOTTOM { return; }
+    let a = f.vArgs[v][j];
+    if f.vOp[a] == ir.OP_UNDEF { return; }
+    let k = s.valK[a];
+    if k == TOP { return; }
+    set(ref s, v, k, s.valC[a]);
+}
+
+// phiUse lowers phi w after its argument a fell: by a's new value, if a
+// comes in on an executable edge. The lattice only falls, so this is the
+// phi's full evaluation without its scan of every edge's executability.
+fn phiUse(view ir.Func f, ref S s, int w, int a) {
+    if s.valK[w] == BOTTOM { return; }
+    let b = f.vBlock[w];
+    ensureEdges(f, ref s, b);
+    var j = 0;
+    let n = f.vArgs[w].len();
+    while j < n {
+        if f.vArgs[w][j] == a && s.execE.get(edgeKey(f.bPreds[b][j], s.predEdge[b][j])) >= 0 {
+            meetArg(f, ref s, w, j);
+            return;
+        }
+        j += 1;
+    }
+}
+
+fn ensureEdges(view ir.Func f, ref S s, int b) {
+    while s.predEdge.len() <= b { ref s.predEdge.push(List<int>()); }
+    if s.predEdge[b].len() != f.bPreds[b].len() { s.predEdge[b] = cfg.predEdges(f, b); }
 }
 
 fn set(ref S s, int v, int k0, int c0) {
@@ -212,11 +263,12 @@ fn evalV(view ir.Func f, ref S s, int v) {
         var rk = TOP;
         var rc = 0;
         let b = f.vBlock[v];
+        ensureEdges(f, ref s, b);
         var j = 0;
         while j < f.vArgs[v].len() {
             let a = f.vArgs[v][j];
             let p = f.bPreds[b][j];
-            if s.execE.get(edgeKey(p, cfg.edgeOfPred(f, b, j))) < 0 || f.vOp[a] == ir.OP_UNDEF {
+            if s.execE.get(edgeKey(p, s.predEdge[b][j])) < 0 || f.vOp[a] == ir.OP_UNDEF {
                 j += 1;
                 continue;
             }

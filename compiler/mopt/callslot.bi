@@ -382,16 +382,32 @@ fn computeResultOnly(ref opt.Ctx c, view List<int> fs) {
     c.resParam = List<int>();
     c.resLo = List<List<int>>();
     c.resHi = List<List<int>>();
-    for fi in fs {
-        var k = -1;
-        var lo = List<int>();
-        var hi = List<int>();
-        if !resultOnly(c, c.m.funcs[fi], ref k, ref lo, ref hi) { continue; }
-        ref c.resIdx.put(c.m.funcs[fi].name, c.resParam.len());
-        ref c.resParam.push(k);
-        ref c.resLo.push(lo);
-        ref c.resHi.push(hi);
+    // each function is looked at alone, against attributes already fixed:
+    // on every core, then recorded in fs order
+    var outs = List<ResOut>.withCapacity(fs.len());
+    for fi in fs { ref outs.push(ResOut { fi: fi }); }
+    if c.trace || c.verify || outs.len() < 2 {
+        for o in ref outs { o.ok = resultOnly(c, c.m.funcs[o.fi], ref o.k, ref o.lo, ref o.hi); }
+    } else {
+        parallel for o in ref outs {
+            o.ok = resultOnly(c, c.m.funcs[o.fi], ref o.k, ref o.lo, ref o.hi);
+        }
     }
+    for o in ref outs {
+        if !o.ok { continue; }
+        ref c.resIdx.put(c.m.funcs[o.fi].name, c.resParam.len());
+        ref c.resParam.push(o.k);
+        ref c.resLo.push(mem.take(o.lo));
+        ref c.resHi.push(mem.take(o.hi));
+    }
+}
+
+struct ResOut {
+    int fi;
+    bool ok = false;
+    int k = -1;
+    List<int> lo = List<int>();
+    List<int> hi = List<int>();
 }
 
 // resultOnly reports whether g writes memory only through one parameter

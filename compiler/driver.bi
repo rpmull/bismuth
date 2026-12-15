@@ -511,6 +511,7 @@ fn main() {
     m = mem.take(oc.m);
     memtrim.release();
     if timing { t0 = phase("optimize", t0); }
+    opt.reportPasses(oc);
     if cmd == "ir" {
         printRaw(irp.moduleString(m));
         return;

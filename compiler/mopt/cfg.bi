@@ -682,6 +682,42 @@ fn negates(view ir.Func f, int a, int b) : bool {
     pa != pb && ir.inverted(pa) == pb
 }
 
+// predEdges gives, for each predecessor j of b, what edgeOfPred(f, b, j)
+// does, in one pass over the predecessors and their successor lists:
+// edgeOfPred per predecessor is quadratic at a block with thousands of
+// them (the loop head of a state machine transpiled from C).
+fn predEdges(view ir.Func f, int b) : List<int> {
+    let n = f.bPreds[b].len();
+    var out = List<int>();
+    // for each distinct predecessor, the successor indices that lead to b,
+    // and how many of them its earlier occurrences used
+    var at = Map<int, int>();
+    var idx = List<List<int>>();
+    var used = List<int>();
+    var j = 0;
+    while j < n {
+        let p = f.bPreds[b][j];
+        var slot = at.get(p) ?? -1;
+        if slot < 0 {
+            slot = idx.len();
+            ref at.set(p, slot);
+            var l = List<int>();
+            var i = 0;
+            for s in f.bSuccs[p] {
+                if s == b { ref l.push(i); }
+                i += 1;
+            }
+            ref idx.push(l);
+            ref used.push(0);
+        }
+        let k = used[slot];
+        used[slot] = k + 1;
+        if k < idx[slot].len() { ref out.push(idx[slot][k]); } else { ref out.push(-1); }
+        j += 1;
+    }
+    out
+}
+
 // edgeOfPred returns the index in p's successors of the edge for pred
 // slot j of b (p = b's pred j).
 fn edgeOfPred(view ir.Func f, int b, int j) : int {
