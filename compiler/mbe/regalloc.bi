@@ -1828,11 +1828,79 @@ fn shareSpillSlots(ref mir.MFunc mf, view SpillLive lv) {
         }
         i += 1;
     }
-    // greedy colouring, largest first
+    // copies: a slot loaded into a register and stored from it into
+    // another slot unchanged (what rewriteSpills leaves of a copy between
+    // spilled registers, a phi's above all). Joined classes of slots that
+    // never interfere share one slot, so such a copy stores a slot back
+    // into itself, and dropSelfCopies removes it.
+    var cls = util.ints(nt, 0);
+    var memb = util.ints(nt * words, 0);
+    i = 0;
+    while i < nt {
+        cls[i] = i;
+        memb[i * words + i / 64] = 1 << (i % 64);
+        i += 1;
+    }
+    var ld = util.ints(mir.FIRST_VIRT, -1);
+    for h in mf.blocks {
+        var r = 0;
+        while r < ld.len() {
+            ld[r] = -1;
+            r += 1;
+        }
+        for ins in mf.bl[h].insts {
+            if ins.op == mir.M_CALL {
+                r = 0;
+                while r < ld.len() {
+                    ld[r] = -1;
+                    r += 1;
+                }
+                continue;
+            }
+            if ins.op == mir.M_MOV && ins.b.kind == mir.O_REG && ins.b.reg >= 0 && ins.b.reg < ld.len() && ld[ins.b.reg] >= 0 {
+                let d = wholeTracked(mf, ins.a, ins.sz, tr);
+                let s0 = ld[ins.b.reg];
+                if d >= 0 && d != s0 {
+                    let ra = spillClass(ref cls, s0);
+                    let rb = spillClass(ref cls, d);
+                    if ra != rb && mf.slotSize[sl[ra]] == mf.slotSize[sl[rb]] && mf.slotAlign[sl[ra]] == mf.slotAlign[sl[rb]] {
+                        var free = true;
+                        var k = 0;
+                        while k < words && free {
+                            if adj[ra * words + k] & memb[rb * words + k] != 0 { free = false; }
+                            k += 1;
+                        }
+                        if free {
+                            k = 0;
+                            while k < words {
+                                adj[ra * words + k] = adj[ra * words + k] | adj[rb * words + k];
+                                memb[ra * words + k] = memb[ra * words + k] | memb[rb * words + k];
+                                k += 1;
+                            }
+                            cls[rb] = ra;
+                        }
+                    }
+                }
+            }
+            let refs = mir.regRefs(ins);
+            var k = 0;
+            while k < refs.len() {
+                if refs[k + 1] & mir.ROLE_DEF != 0 {
+                    let x = mir.getReg(ins, refs[k]);
+                    if x >= 0 && x < ld.len() { ld[x] = -1; }
+                }
+                k += 2;
+            }
+            if ins.op == mir.M_MOV && ins.a.kind == mir.O_REG && ins.a.reg >= 0 && ins.a.reg < ld.len() {
+                ld[ins.a.reg] = wholeTracked(mf, ins.b, ins.sz, tr);
+            }
+        }
+    }
+    // greedy colouring of the classes, largest first
     var order = List<int>();
     i = 0;
     while i < nt {
-        ref order.push(i);
+        if spillClass(ref cls, i) == i { ref order.push(i); }
         i += 1;
     }
     ref order.sortByInPlace((x, y) => {
@@ -1842,7 +1910,7 @@ fn shareSpillSlots(ref mir.MFunc mf, view SpillLive lv) {
     });
     var gBits = List<int>();
     var gRep = List<int>();
-    var to = util.ints(mf.slotSize.len(), -1);
+    var grp = util.ints(nt, -1);
     for t in order {
         let ro = t * words;
         var found = -1;
@@ -1857,26 +1925,37 @@ fn shareSpillSlots(ref mir.MFunc mf, view SpillLive lv) {
             if free { found = g; }
             g += 1;
         }
-        let x = sl[t];
         if found < 0 {
             found = gRep.len();
-            ref gRep.push(x);
+            ref gRep.push(sl[t]);
             var k = 0;
             while k < words {
                 ref gBits.push(0);
                 k += 1;
             }
-        } else {
-            let rep = gRep[found];
+        }
+        grp[t] = found;
+        var k = 0;
+        while k < words {
+            gBits[found * words + k] = gBits[found * words + k] | memb[ro + k];
+            k += 1;
+        }
+    }
+    if gRep.len() == nt { return; }
+    var to = util.ints(mf.slotSize.len(), -1);
+    i = 0;
+    while i < nt {
+        let x = sl[i];
+        let rep = gRep[grp[spillClass(ref cls, i)]];
+        if x != rep {
             if mf.slotSize[x] > mf.slotSize[rep] { mf.slotSize[rep] = mf.slotSize[x]; }
             if mf.slotAlign[x] > mf.slotAlign[rep] { mf.slotAlign[rep] = mf.slotAlign[x]; }
             mf.slotSize[x] = 0;
             mf.slotAlign[x] = 1;
             to[x] = rep;
         }
-        gBits[found * words + t / 64] = gBits[found * words + t / 64] | (1 << (t % 64));
+        i += 1;
     }
-    if gRep.len() == nt { return; }
     for h in mf.blocks {
         var ii = 0;
         while ii < mf.bl[h].insts.len() {
@@ -1886,7 +1965,139 @@ fn shareSpillSlots(ref mir.MFunc mf, view SpillLive lv) {
             moveSlot(ref mf.bl[h].insts[ii].d, to);
             ii += 1;
         }
+        dropSelfCopies(ref mf, h);
     }
+}
+
+// spillClass is the class of tracked slot t (its representative).
+fn spillClass(ref List<int> cls, int t) : int {
+    var x = t;
+    while cls[x] != x { x = cls[x]; }
+    var y = t;
+    while cls[y] != x {
+        let n = cls[y];
+        cls[y] = x;
+        y = n;
+    }
+    x
+}
+
+// wholeTracked is the tracked index of the spill slot o is all sz bytes
+// of, or -1.
+fn wholeTracked(view mir.MFunc mf, view mir.Opnd o, int sz, view List<int> tr) : int {
+    if o.kind != mir.O_MEM || o.frame != mir.F_SLOT || o.slot < 0 || o.slot >= tr.len() || o.disp != 0 || o.base != mir.NOREG || o.index != mir.NOREG {
+        return -1;
+    }
+    if sz != mf.slotSize[o.slot] { return -1; }
+    tr[o.slot]
+}
+
+// dropSelfCopies removes, in block h, the stores of a register into the
+// spill slot it was loaded from, neither having been written since (what
+// a copy between two registers given one slot leaves), and then the loads
+// into a general register whose next reference in the block writes all of
+// it before anything reads it.
+fn dropSelfCopies(ref mir.MFunc mf, int h) {
+    let n = mf.bl[h].insts.len();
+    var drop = util.bools(n, false);
+    var any = false;
+    // held[r]: the spill slot register r was loaded from, or -1
+    var held = util.ints(mir.FIRST_VIRT, -1);
+    var ii = 0;
+    while ii < n {
+        let x = mf.bl[h].insts[ii];
+        if x.op == mir.M_CALL {
+            var r = 0;
+            while r < held.len() {
+                held[r] = -1;
+                r += 1;
+            }
+            ii += 1;
+            continue;
+        }
+        if x.op == mir.M_MOV && x.b.kind == mir.O_REG && x.b.reg >= 0 && x.b.reg < held.len() && plainSlot(x.a) && held[x.b.reg] == x.a.slot &&
+            x.sz == mf.slotSize[x.a.slot] {
+            drop[ii] = true;
+            any = true;
+            ii += 1;
+            continue;
+        }
+        let refs = mir.regRefs(x);
+        var k = 0;
+        while k < refs.len() {
+            if refs[k + 1] & mir.ROLE_DEF != 0 {
+                let r = mir.getReg(x, refs[k]);
+                if r >= 0 && r < held.len() { held[r] = -1; }
+            }
+            k += 2;
+        }
+        if x.a.kind == mir.O_MEM && x.a.frame == mir.F_SLOT {
+            var r = 0;
+            while r < held.len() {
+                if held[r] == x.a.slot { held[r] = -1; }
+                r += 1;
+            }
+        }
+        if x.op == mir.M_MOV && x.a.kind == mir.O_REG && x.a.reg >= 0 && x.a.reg < held.len() && plainSlot(x.b) && x.sz == mf.slotSize[x.b.slot] &&
+            !emitterScratch(mf, x.a.reg) {
+            held[x.a.reg] = x.b.slot;
+        }
+        ii += 1;
+    }
+    if !any { return; }
+    // loads nothing reads
+    ii = 0;
+    while ii < n {
+        let lo = mf.bl[h].insts[ii];
+        let r = lo.a.reg;
+        if drop[ii] || lo.op != mir.M_MOV || lo.a.kind != mir.O_REG || !plainSlot(lo.b) || r < 0 || r >= mir.FIRST_VIRT || mf.cls[r] == mir.CLS_XMM ||
+            emitterScratch(mf, r) {
+            ii += 1;
+            continue;
+        }
+        var j = ii + 1;
+        var dead = false;
+        while j < n {
+            if drop[j] {
+                j += 1;
+                continue;
+            }
+            let x = mf.bl[h].insts[j];
+            if x.op == mir.M_CALL { break; }
+            var reads = false;
+            var writes = false;
+            let refs = mir.regRefs(x);
+            var k = 0;
+            while k < refs.len() {
+                if mir.getReg(x, refs[k]) == r {
+                    if refs[k + 1] & mir.ROLE_USE != 0 { reads = true; }
+                    if refs[k + 1] & mir.ROLE_DEF != 0 { writes = true; }
+                }
+                k += 2;
+            }
+            if reads { break; }
+            if writes {
+                dead = x.op == mir.M_MOV && x.a.kind == mir.O_REG && x.a.reg == r && x.sz >= 4 && x.b.kind == mir.O_MEM;
+                break;
+            }
+            j += 1;
+        }
+        if dead { drop[ii] = true; }
+        ii += 1;
+    }
+    var out = List<mir.Inst>();
+    var ins0 = mem.take(mf.bl[h].insts);
+    ii = 0;
+    while ii < ins0.len() {
+        if !drop[ii] { ref out.push(mem.take(ins0[ii])); }
+        ii += 1;
+    }
+    mf.bl[h].insts = mem.take(out);
+}
+
+// plainSlot reports whether o is a frame slot with no offset or registers.
+fn plainSlot(view mir.Opnd o) : bool {
+    o.kind == mir.O_MEM && o.frame == mir.F_SLOT && o.slot >= 0 && o.disp == 0 && o.base == mir.NOREG && o.index == mir.NOREG
 }
 
 // SpillAcc is one instruction's accesses to tracked spill slots (their
