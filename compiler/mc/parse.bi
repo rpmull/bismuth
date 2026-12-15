@@ -2373,6 +2373,26 @@ fn layoutRecord(ref ast.Prog prog, int r, List<ast.Member> members0, bool isUnio
         }
         if malign > align { align = malign; }
     }
+    // bit-fields whose storage units overlap are read and written through
+    // the widest of them. A 1-bit `uint8_t` flag declared after a 31-bit
+    // `uint32_t` length shares the length's four bytes: written with a byte
+    // store, it kept the length's 4-byte load that follows from being taken
+    // from the store buffer (QuickJS's JSString, on every string it makes).
+    if !isUnion {
+        for i in 0..members.len() {
+            if !members[i].isBitfield || members[i].bitWidth == 0 { continue; }
+            for j in 0..members.len() {
+                let a = members[i];
+                let b = members[j];
+                if j == i || !b.isBitfield || b.bitWidth == 0 || b.unitSize <= a.unitSize { continue; }
+                if b.offset <= a.offset && a.offset + a.unitSize <= b.offset + b.unitSize {
+                    members[i].bitOffset = a.bitOffset + (a.offset - b.offset) * 8;
+                    members[i].offset = b.offset;
+                    members[i].unitSize = b.unitSize;
+                }
+            }
+        }
+    }
     if isUnion {
         prog.recs[r].size = alignTo(size, align);
     } else {

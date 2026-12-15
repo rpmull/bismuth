@@ -891,7 +891,10 @@ then rewritten into idiomatic Bismuth step by step.
   `i8`, `T *` `*T`, `void *` `*u8`, function pointers `extern c fn`,
   arrays `[N]T`); structs keep C's layout; a union is raw storage read
   through pointer casts; bit-fields are masked loads and stores of their
-  storage unit; `__int128` is `crt.I128`/`crt.U128`.
+  storage unit, and bit-fields whose units overlap (a `uint8_t` flag in
+  the last byte of a `uint32_t` field's word) all go through the widest
+  one, so that a load of the word never follows a store of one of its
+  bytes; `__int128` is `crt.I128`/`crt.U128`.
 - Globals live in `core.static` storage behind an accessor (`g_x()[0]`),
   initialised on first use. Locals are declared at the top of their
   function, so C's forward `goto`s stay `goto`s; `switch` becomes a

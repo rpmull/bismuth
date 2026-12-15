@@ -1187,20 +1187,28 @@ fn emitField(ref Out o, view str prefix, view str body, int width, bool left, bo
     }
 }
 
-fn digitsText(u64 v0, u64 base, bool upper) : str {
+fn digitsText(u64 v0, u64 base, bool upper) : str unsafe {
     if v0 == 0 { return "0"; }
-    let digs = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     var [24]u8 tmp = [0; 24];
     var i = 24;
     var v = v0;
-    while v != 0 {
-        i -= 1;
-        tmp[i] = digs.byteAt(int(v % base));
-        v = v / base;
+    if base == 10 {
+        // its own loop: dividing by a constant is a multiplication, where
+        // dividing by `base` is two divisions a digit
+        while v != 0 {
+            i -= 1;
+            tmp[i] = u8.wrap(48 + v % 10);
+            v = v / 10;
+        }
+    } else {
+        let digs = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+        while v != 0 {
+            i -= 1;
+            tmp[i] = digs.byteAt(int(v % base));
+            v = v / base;
+        }
     }
-    var b = StrBuf.new();
-    while i < 24 { ref b.writeByte(tmp[i]); i += 1; }
-    b.str()
+    strFromBytes(mem.offset(mem.cast<u8>(mem.addr(tmp)), i), 24 - i)
 }
 
 // vformat is printf's engine: fmt with the arguments of ap, to o.
