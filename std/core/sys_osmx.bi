@@ -221,7 +221,9 @@ fn write(i32 fd, *u8 buf, int n) : int unsafe {
     if c[3] != 0 {
         let r = core.bitcast<EfiWriteHook>(core.bitcast<*u8>(c[3]))(fd, buf, n);
         if r < 0 {
+            // errno is per thread (errnoPtr): a task on a worker reads its own
             c[11] = -r;
+            errnoPtr()[0] = i32.wrap(-r);
             return -1;
         }
         return r;
@@ -251,7 +253,9 @@ fn read(i32 fd, *u8 buf, int n) : int unsafe {
     if c[4] != 0 {
         let r = core.bitcast<EfiReadHook>(core.bitcast<*u8>(c[4]))(fd, buf, n);
         if r < 0 {
+            // errno is per thread (errnoPtr): a task on a worker reads its own
             c[11] = -r;
+            errnoPtr()[0] = i32.wrap(-r);
             return -1;
         }
         return r;

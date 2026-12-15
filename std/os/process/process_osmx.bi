@@ -7,7 +7,6 @@ import std.io.fs;
 @cname("__bi_cpu_syscall") unsafe extern c fn osmProcSyscall(*u64 regs);
 
 const OSM_P_SYS_CALL = 2;
-const OSM_P_SYS_YIELD = 7;
 const OSM_P_SLOT_PROC = 2;
 const OSM_P_SLOT_VFS = 5;
 const OSM_P_IPCBUF_ADDR = 549756862464; // 0x0000008000100000
@@ -46,12 +45,6 @@ fn osmPRaw(int slot, int label, view [8]int w, int nWords, ref [8]int outMr) : i
     for i in 0..8 { outMr[i] = core.bitcast<int>(r[3 + i]); }
     if st != 0 { return -38; }
     outMr[0]
-}
-
-fn osmPYield() unsafe {
-    var [11]u64 r = [u64(0); 11];
-    r[0] = u64.wrap(OSM_P_SYS_YIELD);
-    osmProcSyscall(mem.addr(r[0]));
 }
 
 fn osmPPutBytes(*u8 src, int n) : int unsafe {
@@ -351,7 +344,8 @@ fn sysCollect(*Proc c, view str input) : (str, str) ! ProcessError unsafe {
             }
         }
         if !progress && (oh >= 0 || eh >= 0) {
-            osmPYield();
+            // the task-aware sleep: the worker runs other tasks meanwhile
+            let _ = sleep(1.ms);
         }
     }
     (ref outS.take(), ref errS.take())
