@@ -1,0 +1,210 @@
+// tool_transpile_c: tests for mc, the C to Bismuth transpiler (`bic c2bi`,
+// C mode). The end-to-end tests embed a C program (no #include, so no
+// preprocessor is needed) and the output cc's build of it printed: each one
+// translates the program, compiles the Bismuth, runs it and compares.
+
+import tests.t;
+import tests.toolutil;
+import drvlib;
+import app;
+import minstall.osys;
+import std.os.process;
+import mc.lex;
+import mc.parse;
+import mc.transpile;
+
+fn register(ref t.Suite s) {
+    ref s.add("TestCSmoke");
+    ref s.add("TestCParse");
+    ref s.add("TestCEndToEndBasics");
+    ref s.add("TestCEndToEndLowLevel");
+}
+
+fn run(str name, ref t.T tt) : bool {
+    if name == "TestCSmoke" { TestCSmoke(ref tt); return true; }
+    if name == "TestCParse" { TestCParse(ref tt); return true; }
+    if name == "TestCEndToEndBasics" { TestCEndToEndBasics(ref tt); return true; }
+    if name == "TestCEndToEndLowLevel" { TestCEndToEndLowLevel(ref tt); return true; }
+    false
+}
+
+fn TestCSmoke(ref t.T tt) {
+    let List<str> args = ["--help"];
+    if transpile.cMain(args) != 0 { ref tt.errorf("--help failed"); }
+}
+
+fn TestCParse(ref t.T tt) {
+    let src = "struct P \{ int x; unsigned f:3; \}; static int g(struct P *p) \{ return p->x + p->f; \}";
+    let lx = lex.tokenize(src);
+    var p = parse.newParser(lx);
+    parse.parseProgram(ref p);
+    if p.prog.errors.len() != 0 { ref tt.errorf("errors: {p.prog.errors}"); }
+    if p.prog.recs.len() != 1 || p.prog.recs[0].size != 8 { ref tt.errorf("struct P: {p.prog.recs.len()} records"); }
+}
+
+// runC translates src, builds the Bismuth, runs it and compares its output and exit code.
+fn runC(ref t.T tt, view str src, view str want, int wantCode) {
+    let dir = toolutil.tempDir();
+    defer toolutil.removeAll(dir);
+    let List<(str, str)> sources = [("main.c", src)];
+    let r = transpile.translate(sources, transpile.Options {});
+    for e in r.errors { ref tt.errorf("translate: {e}"); }
+    if r.errors.len() > 0 { return; }
+    toolutil.write("{dir}/main.bi", r.code);
+    var diags = "";
+    var m = toolutil.compileFile("{dir}/main.bi", toolutil.hostOS(), ref diags);
+    if diags != "" {
+        ref tt.errorf("compile:\n{diags}");
+        return;
+    }
+    let exe = "{dir}/prog";
+    let e = drvlib.writeExe(ref m, exe, drvlib.profileNamed("default"), toolutil.hostOS(), osys.hostArch(), false, app.noAppFlags());
+    if e != "" {
+        ref tt.errorf("link: {e}");
+        return;
+    }
+    let List<str> argv = [exe];
+    match process.run(argv, { stdin: .discard }) {
+        Ok(res) => {
+            if res.stdout != want { ref tt.errorf("output:\n{res.stdout}\nwant:\n{want}\nstderr:\n{res.stderr}"); }
+            if (res.status.code ?? -1) != wantCode { ref tt.errorf("exit code {res.status.code ?? -1}, want {wantCode}"); }
+        },
+        Err(err) => { ref tt.errorf("run: {err}"); },
+    }
+}
+
+// TestCEndToEndBasics: structs, bit-fields, unions, globals, function pointers, switch, printf.
+fn TestCEndToEndBasics(ref t.T tt) {
+    runC(ref tt, "typedef unsigned long size_t;
+typedef long int64_t;
+typedef unsigned int uint32_t;
+typedef __builtin_va_list va_list;
+int printf(const char *fmt, ...);
+int snprintf(char *buf, size_t n, const char *fmt, ...);
+int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap);
+void *malloc(size_t n);
+void *realloc(void *p, size_t n);
+void free(void *p);
+void *memset(void *d, int c, size_t n);
+void *memcpy(void *d, const void *s, size_t n);
+size_t strlen(const char *s);
+int strcmp(const char *a, const char *b);
+char *strcpy(char *d, const char *s);
+char *strcat(char *d, const char *s);
+void qsort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *));
+double strtod(const char *s, char **end);
+typedef struct Node \{ int v; struct Node *next; unsigned flag:1; unsigned kind:3; \} Node;
+typedef union \{ double d; unsigned long long u; \} DU;
+static int counter = 5;
+static const int table[4] = \{1, 2, 3, 4\};
+static const char *names[] = \{\"a\", \"bc\", \"def\"\};
+static int add(int a, int b) \{ return a + b; \}
+static int (*op)(int, int) = add;
+int sum(Node *n) \{ int s = 0; while (n) \{ s += n->v; n = n->next; \} return s; \}
+int classify(int x) \{
+    switch (x) \{ case 0: return 10; case 1: case 2: x += 5; break; default: x = -x; \}
+    return x;
+\}
+int main(void) \{
+    Node a = \{1, 0\}, b = \{2, &a\};
+    b.flag = 1; b.kind = 5;
+    DU du; du.d = 1.5;
+    char buf[32];
+    int i;
+    for (i = 0; i < 4; i++) counter += table[i];
+    snprintf(buf, sizeof buf, \"%d-%s\", counter, names[2]);
+    printf(\"%s %d %d %u %u %llx %d %d %d\\n\", buf, sum(&b), op(3, 4), b.flag, b.kind, du.u, classify(0), classify(2), classify(-7));
+    printf(\"%zu %d\\n\", strlen(buf), (int)(unsigned char)-1);
+    return 0;
+\}
+", "15-def 3 7 1 5 3ff8000000000000 10 7 7
+6 255
+", 0);
+}
+
+// TestCEndToEndLowLevel: varargs, qsort callbacks, static locals, a backward goto,
+// Duff's device, struct returns, wrapping arithmetic, realloc, 2-D arrays, %g %e %f.
+fn TestCEndToEndLowLevel(ref t.T tt) {
+    runC(ref tt, "typedef unsigned long size_t;
+typedef long int64_t;
+typedef unsigned int uint32_t;
+typedef __builtin_va_list va_list;
+int printf(const char *fmt, ...);
+int snprintf(char *buf, size_t n, const char *fmt, ...);
+int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap);
+void *malloc(size_t n);
+void *realloc(void *p, size_t n);
+void free(void *p);
+void *memset(void *d, int c, size_t n);
+void *memcpy(void *d, const void *s, size_t n);
+size_t strlen(const char *s);
+int strcmp(const char *a, const char *b);
+char *strcpy(char *d, const char *s);
+char *strcat(char *d, const char *s);
+void qsort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *));
+double strtod(const char *s, char **end);
+struct P \{ int x, y; \};
+struct S \{ signed int a:5; unsigned b:11; int c; char name[8]; struct P pts[2]; \};
+typedef int (*cmpfn)(const void *, const void *);
+struct Ops \{ const char *name; int (*f)(int); \};
+static int dbl(int x) \{ return x * 2; \}
+static int neg(int x) \{ return -x; \}
+static const struct Ops ops[] = \{ \{\"dbl\", dbl\}, \{\"neg\", neg\} \};
+static int cmpint(const void *a, const void *b) \{ return *(const int *)a - *(const int *)b; \}
+static int vsum(int n, ...) \{ __builtin_va_list ap; int s = 0; __builtin_va_start(ap, n); while (n-- > 0) s += __builtin_va_arg(ap, int); __builtin_va_end(ap); return s; \}
+static void logf2(const char *fmt, ...) \{ char buf[64]; __builtin_va_list ap; __builtin_va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); __builtin_va_end(ap); printf(\"[%s]\\n\", buf); \}
+static int counter(void) \{ static int n = 100; return n++; \}
+static int gcd(int a, int b) \{ while (b) \{ int t = a % b; a = b; b = t; \} return a; \}
+static int back(int n) \{
+    int acc = 0;
+again:
+    acc += n;
+    if (--n > 0) goto again;
+    return acc;
+\}
+static int duff(int count) \{ int n = (count + 3) / 4, k = 0; switch (count % 4) \{ case 0: do \{ k++; case 3: k++; case 2: k++; case 1: k++; \} while (--n > 0); \} return k; \}
+static struct P mk(int x, int y) \{ struct P p = \{ x, y \}; return p; \}
+int main(int argc, char **argv) \{
+    struct S s; memset(&s, 0, sizeof s);
+    s.a = -3; s.b = 1000; s.c = 7; strcpy(s.name, \"abc\");
+    s.pts[1] = mk(4, 5);
+    s.a += 1;
+    printf(\"%d %u %d %s %d %d\\n\", s.a, s.b, s.c, s.name, s.pts[1].x, s.pts[1].y);
+    int arr[5] = \{5, 3, 9, 1, 7\};
+    qsort(arr, 5, sizeof(int), cmpint);
+    for (int i = 0; i < 5; i++) printf(\"%d%c\", arr[i], i == 4 ? '\\n' : ',');
+    for (unsigned i = 0; i < sizeof ops / sizeof ops[0]; i++) printf(\"%s=%d \", ops[i].name, ops[i].f(21));
+    printf(\"\\n%d %d %d\\n\", vsum(3, 1, 2, 3), counter(), 0);
+    logf2(\"x=%5.2f|%-4d|%04x|%s\", 3.14159, 42, 255, \"hi\");
+    printf(\"%d %d %d %d %d\\n\", gcd(84, 36), back(4), duff(7), duff(8), argc);
+    long big = 1LL << 40; unsigned u = 0xffffffffu; u += 2;
+    printf(\"%lld %u %d %lu\\n\", (long long)big, u, (int)(char)200, (unsigned long)-1);
+    char *p = malloc(10); memcpy(p, \"hello\", 6); p = realloc(p, 100); strcat(p, \" world\");
+    printf(\"%s %zu %d\\n\", p, strlen(p), strcmp(p, \"hello\"));
+    free(p);
+    double d = 1e300; d *= 1e10;
+    printf(\"%g %g %.3e %f %d\\n\", d, -0.0, 12345.678, 1.0/3, (int)2.9);
+    int m[3][4]; int *q = &m[0][0];
+    for (int i = 0; i < 12; i++) q[i] = i;
+    printf(\"%d %d %ld\\n\", m[2][3], m[1][2], (long)(&m[2][0] - &m[0][0]));
+    const char *str = \"xyz\"; int cnt = 0;
+    while (*str) \{ cnt += *str++; \}
+    printf(\"%d %d\\n\", cnt, (int)sizeof(struct S));
+    unsigned char ub = 250; ub += 10; short sh = 32767; sh++;
+    printf(\"%d %d %d\\n\", ub, sh, -7 >> 1);
+    return 3;
+\}
+", "-2 1000 7 abc 4 5
+1,3,5,7,9
+dbl=42 neg=-21 
+6 100 0
+[x= 3.14|42  |00ff|hi]
+12 10 7 8 1
+1099511627776 1 -56 18446744073709551615
+hello world 11 32
+inf -0 1.235e+04 0.333333 2
+11 6 8
+363 32
+4 -32768 -4
+", 3);
+}

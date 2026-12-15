@@ -861,6 +861,49 @@ bic transpile Foo.cpp -o foo.bi         # a single C++ source/header file (also 
 
 Flags: `-o/--out DIR`, `--pkg PREFIX`, `--strip-prefix PREFIX` (default `src`, `include`), `--exclude DIR`, `--file FILE`, `--no-opt`, `--no-fmt`, `--no-check`, `--max-fix-passes N`, `--report PATH`, `--no-report`, `-v/--verbose`.
 
+## bic c2bi
+
+```sh
+bic c2bi a.c b.c -o lib.bi              # C files to one Bismuth module
+bic c2bi -I include -DNDEBUG main.c     # preprocessor flags pass to cc -E
+bic c2bi prog.i -o prog.bi              # already preprocessed C
+bic transpile --lang c ...              # the same, through bic transpile
+```
+
+`bic c2bi` (C mode) translates C so that it keeps C's meaning exactly,
+for low-level C (interpreters, codecs, compression) where an idiomatic
+rewrite would change behaviour. The result is one module of `unsafe`
+Bismuth over raw pointers, to be checked, run against the C program and
+then rewritten into idiomatic Bismuth step by step.
+
+- Each file is preprocessed with the host's C compiler (`cc -E`, or
+  `--cc CMD`) against bic's own freestanding libc headers; `.i` files are
+  taken as they are. The files are one program: `static` names stay per
+  file, external ones link, and a struct several files declare alike is
+  one Bismuth struct.
+- C types map to their Bismuth sizes (`int` `i32`, `long` `i64`, `char`
+  `i8`, `T *` `*T`, `void *` `*u8`, function pointers `extern c fn`,
+  arrays `[N]T`); structs keep C's layout; a union is raw storage read
+  through pointer casts; bit-fields are masked loads and stores of their
+  storage unit; `__int128` is `crt.I128`/`crt.U128`.
+- Globals live in `core.static` storage behind an accessor (`g_x()[0]`),
+  initialised on first use. Locals are declared at the top of their
+  function, so C's forward `goto`s stay `goto`s; `switch` becomes a
+  `match` that jumps to case labels (fallthrough and Duff's device
+  included); a function whose gotos Bismuth can't express (backward, or
+  into a block) becomes a state machine.
+- Conversions are C's: wrapping (`T.wrap`), truncating float to integer,
+  pointer casts (`mem.cast`), pointer arithmetic (`mem.offset`).
+- A variadic function takes its extra arguments as a `crt.Va` array and a
+  count; `va_list` is `crt.VaList`. A function called through a function
+  pointer passes structs by address.
+- `std.crt` is the libc: the printf family, strings and memory, `malloc`,
+  `strtod`, math, time and `FILE`.
+
+It writes `MIGRATION_REPORT.md` (`--report PATH`) with what could not be
+translated. Flags: `-o/--out FILE`, `--pkg NAME`, `-I`, `-D`, `-U`, `--cc
+CMD`, `--crt MODULE`, `--report PATH`.
+
 ## bic go2bi
 
 ```sh
