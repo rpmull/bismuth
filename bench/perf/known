@@ -5,7 +5,7 @@
 # last measured. The ones within a few percent pass on some runs.
 fib o1-vs-gcc   # min +12%
 fib o2-vs-gcc   # min +9%
-nbody o1-vs-gcc   # min +14%
+nbody o1-vs-gcc   # min +4%
 maps o1-vs-gcc   # min +5%
 maps o2-vs-gcc   # even
 trees o1-vs-gcc   # min +5%
