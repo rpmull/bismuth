@@ -637,6 +637,46 @@ The optimizer also has type-based alias analysis behind
 guarantees that memory is never reread with a different scalar class
 outside `unsafe` punning.
 
+### The performance gate
+
+`bench/perf/run.sh path/to/bic` is the check that a change made nothing
+slower. It builds each benchmark with bic at `-O1` and at `-O2`, with a
+base bic too when `BASE=` names one (main's, in the `perf` workflow), and
+its C source with `gcc -O2` and `clang -O2` where it has one. Every build
+of a benchmark must print the same. Each is then run `RUNS` times (5)
+pinned to one core, the builds taking turns so that a slow spell of the
+machine falls on all of them, and the minimum and the median are kept.
+The gate fails when
+
+- bic `-O2` is slower than bic `-O1` (`o2-vs-o1`),
+- bic is slower than the base bic at the same level (`o1-vs-base`,
+  `o2-vs-base`), or
+- bic is slower than `gcc -O2` (`o1-vs-gcc`, `o2-vs-gcc`),
+
+"slower" meaning by more than `TOL` percent (3) in both the minimum and
+the median. `bench/perf/known` lists the checks that fail today, one
+`benchmark check` a line: those are reported without failing the gate,
+and a listed check that passes is reported so its line can go (`STRICT=1`
+fails on one). A change that fixes a check takes its line out; no change
+adds one without saying why on its ticket. The last lines give the
+geometric mean of bic's time over gcc's at each level.
+
+The benchmarks:
+
+| benchmark | what it is | C build |
+|---|---|---|
+| `fib` .. `aead` | the twins of `bench/` (above) | its C twin |
+| `json`, `regex`, `deflate`, `sqlite` | `bench/perf/*.bi`: `std.encoding.json`, `std.text.regex`, `std.io.compression.deflate` and `std.db.sqlite` (the bundled engine) on generated input | none |
+| `statemachine` | `bench/perf/gen-statemachine.sh`: `loop { match st }` with 600 states over 200 `i32` variables, 100M steps | the same program in C |
+| `quickjs-bench`, `quickjs-fib` | QuickJS 2024-01-13 (`bench/quickjs/c`) translated by `bic c2bi` and built by bic, running `bench.js` (calls, a loop, objects, strings) and `fib(30)` | the same preprocessed C, each file compiled on its own, with `bench/quickjs/shim.c` for the helpers `c2bi`'s headers name |
+| `selfbuild` | bic built at each level, compiling the compiler at `-O1` (its output is the hash of the bic it wrote) | none |
+
+The machine it runs on is shared and has no hardware counters, so it
+times: a few percent of noise is normal, which is why a check needs both
+the minimum and the median to be worse. `GATE=0` only reports, `OUT=`
+writes the numbers as a table, `KEEP=` keeps the built programs, and
+naming benchmarks after the bic runs only those.
+
 ### bic's own heap
 
 The released bic is built with `--allocator=bismuth` (`tools/ci/package.sh`):
