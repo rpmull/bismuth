@@ -382,7 +382,15 @@ no number with one. Programs exporting C-callable functions set the flag at star
 Instruction selection fuses compares into branches and `cmov`s, folds
 loads, immediates and address arithmetic into x86 operands, uses `lea` and
 magic-number division, emits jump tables for dense switches and inlines
-small memory copies. A scalar float select on a strict compare of its own
+small memory copies. A copy of at most 32 bytes moves 8 bytes at a time
+through a general register and only longer ones 16 at a time through
+`xmm`: a 16-byte load from memory that was just written by two 8-byte
+stores (a two-word struct built field by field, or returned through a
+result slot, then copied) cannot be forwarded from the store buffer and
+waits about a dozen cycles for the stores to retire, where two 8-byte
+loads forward at once. That stall was 60% of the samples of QuickJS's
+interpreter loop, whose values are 16-byte structs (`fib(30)` at `-O2`:
+310 → 205 ms). A scalar float select on a strict compare of its own
 two operands (`a < b ? a : b` and the three like it: what `min`, `max` and
 `clampTo` are) is one `minss`/`maxss` (`minsd`/`maxsd`), whose answer for
 a NaN or for equal operands is its second operand, as the select's is; a
