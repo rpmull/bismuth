@@ -68,6 +68,17 @@ const OSM_NET_SOCK_LISTEN = 19;
 const OSM_NET_SOCK_ACCEPT = 20;
 const OSM_NET_SOCK_UNLISTEN = 21;
 const OSM_NET_SOCK_POLL = 23;
+// UDP (netd's NET_UDP_*): bind -> socket id, port; send: socket, address
+// (big-endian), port, length, the bytes -> sent or -errno; recv: socket,
+// maxLen, timeout ms -> length, address, port, whole length, the bytes
+const OSM_NET_UDP_BIND = 27;
+const OSM_NET_UDP_SEND = 28;
+const OSM_NET_UDP_RECV = 29;
+const OSM_NET_SOCK_NOTIFY = 30;
+const OSM_PROC_SHM_CREATE = 19;
+const OSM_PROC_SHM_GRANT = 44;
+const ERR_MSGSIZE = 90;
+const ERR_NOSYS = 38;
 
 const OSM_SOCK_BASE = 10000;
 const OSM_SOCK_MAX = 512;
@@ -81,6 +92,7 @@ struct OsmSock {
     int localPort;   // host byte order
     int peerIp;
     int peerPort;
+    int dgram;       // 1: a UDP socket (netId its netd socket, once bound)
 }
 
 struct OsmNetState {
@@ -90,6 +102,85 @@ struct OsmNetState {
 }
 
 fn osmNetSt() : *OsmNetState unsafe { core.static<OsmNetState>("net.osmx.state") }
+
+// The word the runtime's poller waits on, in a page this process shares
+// with netd: netd bumps it when a socket told of it (osmNotify) becomes
+// ready. state 0: not made yet, 1: made, -1: none (an older netd, or no
+// shared memory): the poller then looks on its own as before. active: the
+// poller waits on it (from netd's first yes)
+struct OsmNotifyState {
+    int state;
+    int active;
+    int shm;
+    int va;
+}
+
+fn osmNotifySt() : *OsmNotifyState unsafe { core.static<OsmNotifyState>("net.osmx.notify") }
+
+// osmNotifyGrant lets the netd running now map the page (a grant names the
+// pid that had the name when it was made)
+fn osmNotifyGrant(int id) : int unsafe {
+    let nm = "net";
+    let len = osmNetPutBytes(nm.cstr(), nm.len());
+    var [8]int gw = [0; 8];
+    gw[0] = id;
+    var [8]int gmr = [0; 8];
+    osmNetCall(OSM_NET_SLOT_PROC, OSM_PROC_SHM_GRANT, gw, len, ref gmr)
+}
+
+fn osmNotifyCall(int ep, int nid, int shm) : int unsafe {
+    var [8]int w = [0; 8];
+    w[0] = nid;
+    w[1] = shm;
+    w[2] = 0;
+    var [8]int mr = [0; 8];
+    osmNetCall(ep, OSM_NET_SOCK_NOTIFY, w, 3, ref mr)
+}
+
+// osmNotify: netd tells the poller when socket nid becomes ready
+fn osmNotify(int nid) unsafe {
+    let ns = osmNotifySt();
+    if core.atomicLoad(mem.addr(ns[0].state)) < 0 || nid <= 0 { return; }
+    let ep = osmNetEp();
+    if ep < 0 { return; }
+    osmNetLock();
+    if ns[0].state == 0 {
+        var [8]int w = [0; 8];
+        var [8]int mr = [0; 8];
+        w[0] = 4096;
+        let rc = osmNetCall(OSM_NET_SLOT_PROC, OSM_PROC_SHM_CREATE, w, 1, ref mr);
+        if rc != 0 || osmNotifyGrant(mr[1]) != 0 {
+            ns[0].state = -1;
+        } else {
+            ns[0].shm = mr[1];
+            ns[0].va = mr[2];
+            ns[0].state = 1;
+        }
+    }
+    let state = ns[0].state;
+    let shm = ns[0].shm;
+    osmNetUnlock();
+    if state != 1 { return; }
+    var rc = osmNotifyCall(ep, nid, shm);
+    if rc == -22 {
+        // netd restarted since the grant, or the socket is gone already
+        let _ = osmNotifyGrant(shm);
+        rc = osmNotifyCall(ep, nid, shm);
+    }
+    osmNetLock();
+    if rc == 0 && ns[0].active == 0 && ns[0].state == 1 {
+        ns[0].active = 1;
+        core.osmPollUseWord(ns[0].va);
+    } else if rc == -ERR_NOSYS {
+        // a netd that doesn't tell: regular looks, as before
+        ns[0].state = -1;
+        if ns[0].active != 0 {
+            ns[0].active = 0;
+            core.osmPollUseWord(0);
+        }
+    }
+    osmNetUnlock();
+}
 
 fn osmNetLock() unsafe {
     let w = mem.addr(osmNetSt()[0].lock);
@@ -204,7 +295,7 @@ fn c_socket(i32 domain, i32 kind, i32 proto) : i32 unsafe {
     osmNetLock();
     for i in 0..OSM_SOCK_MAX {
         if st[0].socks[i].inUse == 0 {
-            st[0].socks[i] = OsmSock { inUse: 1, kind: 0, netId: 0, nonBlock: 0, localIp: 0, localPort: 0, peerIp: 0, peerPort: 0 };
+            st[0].socks[i] = OsmSock { inUse: 1, kind: 0, netId: 0, nonBlock: 0, localIp: 0, localPort: 0, peerIp: 0, peerPort: 0, dgram: (int(kind) & 15) == 2 ? 1 : 0 };
             osmNetUnlock();
             return i32.wrap(OSM_SOCK_BASE + i);
         }
@@ -224,8 +315,102 @@ fn c_bind(i32 fd, *u8 addr, u32 len) : i32 unsafe {
     if st[0].socks[idx].inUse == 0 { osmNetUnlock(); return osmSetErr(9); }
     st[0].socks[idx].localIp = ip;
     st[0].socks[idx].localPort = port;
+    let dgram = st[0].socks[idx].dgram;
     osmNetUnlock();
+    if dgram != 0 {
+        let e = osmUdpBound(idx);
+        if e != 0 { return osmSetErr(e); }
+    }
     i32(0)
+}
+
+// osmBe: a packed address (osmPackIp) as netd's big-endian int
+fn osmBe(int ip) : int { ((ip & 255) << 24) | (((ip >> 8) & 255) << 16) | (((ip >> 16) & 255) << 8) | ((ip >> 24) & 255) }
+
+// osmUdpBound: UDP socket idx has its netd socket (bound to its local
+// address and port, 0 for any); 0, or the errno
+fn osmUdpBound(int idx) : int unsafe {
+    let st = osmNetSt();
+    osmNetLock();
+    let nid = st[0].socks[idx].netId;
+    let ip = st[0].socks[idx].localIp;
+    let port = st[0].socks[idx].localPort;
+    osmNetUnlock();
+    if nid > 0 { return 0; }
+    let ep = osmNetEp();
+    if ep < 0 { return ERR_NETDOWN; }
+    var [8]int w = [0; 8];
+    w[0] = port;
+    w[1] = osmBe(ip);
+    var [8]int mr = [0; 8];
+    let id = osmNetCall(ep, OSM_NET_UDP_BIND, w, 2, ref mr);
+    if id <= 0 {
+        if id == -ERR_NOSYS { return ERR_AFNOSUPPORT; }
+        return id == -ERR_ADDRINUSE ? ERR_ADDRINUSE : ERR_NETDOWN;
+    }
+    osmNetLock();
+    st[0].socks[idx].netId = id;
+    st[0].socks[idx].localPort = mr[1];
+    osmNetUnlock();
+    osmNotify(id);
+    0
+}
+
+fn osmUdpSend(int idx, *u8 buf, int n, int ip, int port) : int unsafe {
+    let e = osmUdpBound(idx);
+    if e != 0 { return int(osmSetErr(e)); }
+    if n > OSM_NET_BYTES_MAX { return int(osmSetErr(ERR_MSGSIZE)); }
+    let ep = osmNetEp();
+    if ep < 0 { return int(osmSetErr(ERR_NETDOWN)); }
+    let st = osmNetSt();
+    osmNetLock();
+    let nid = st[0].socks[idx].netId;
+    osmNetUnlock();
+    let len = osmNetPutBytes(buf, n);
+    var [8]int w = [0; 8];
+    w[0] = nid;
+    w[1] = osmBe(ip);
+    w[2] = port;
+    w[3] = n;
+    var [8]int mr = [0; 8];
+    let rc = osmNetCall(ep, OSM_NET_UDP_SEND, w, len, ref mr);
+    if rc < 0 { return int(osmSetErr(-rc)); }
+    rc
+}
+
+// osmUdpRecv: the next datagram into buf (cut to n), its sender into addr
+// when there is one; a blocking socket waits for it
+fn osmUdpRecv(int idx, *u8 buf, int n, *u8 addr, *u32 alen) : int unsafe {
+    let e = osmUdpBound(idx);
+    if e != 0 { return int(osmSetErr(e)); }
+    let ep = osmNetEp();
+    if ep < 0 { return int(osmSetErr(ERR_NETDOWN)); }
+    let st = osmNetSt();
+    osmNetLock();
+    let nid = st[0].socks[idx].netId;
+    let nb = st[0].socks[idx].nonBlock;
+    osmNetUnlock();
+    loop {
+        var [8]int w = [0; 8];
+        w[0] = nid;
+        w[1] = n < OSM_NET_BYTES_MAX ? (n < 1 ? 1 : n) : OSM_NET_BYTES_MAX;
+        w[2] = nb != 0 ? 0 : 1000;
+        var [8]int mr = [0; 8];
+        let rc = osmNetCall(ep, OSM_NET_UDP_RECV, w, 3, ref mr);
+        if rc == -11 && nb == 0 { continue; }
+        if rc < 0 { return int(osmSetErr(-rc)); }
+        if rc > 0 && n > 0 {
+            let src = core.bitcast<*u8>(osmNetIpcBuf() + OSM_NET_BYTES_AT);
+            core.memcpy(buf, src, rc < n ? rc : n);
+        }
+        if !mem.isNull(addr) && !mem.isNull(mem.cast<u8>(alen)) && int(alen[0]) >= 16 {
+            let a = mr[1];
+            osmWriteSaIpv4(addr, osmPackIp(u8.wrap(a >> 24), u8.wrap(a >> 16), u8.wrap(a >> 8), u8.wrap(a)), mr[2]);
+            alen[0] = u32(16);
+        }
+        return rc;
+    }
+    0
 }
 
 fn c_listen(i32 fd, i32 backlog) : i32 unsafe {
@@ -251,6 +436,7 @@ fn c_listen(i32 fd, i32 backlog) : i32 unsafe {
     st[0].socks[idx].netId = lid;
     st[0].socks[idx].localPort = actualPort;
     osmNetUnlock();
+    osmNotify(lid);
     i32(0)
 }
 
@@ -293,6 +479,7 @@ fn c_accept(i32 fd, *u8 addr, *u32 len) : i32 unsafe {
                 localPort: lPort,
                 peerIp: pIp,
                 peerPort: pPort,
+                dgram: 0,
             };
             newIdx = i;
             break;
@@ -306,6 +493,7 @@ fn c_accept(i32 fd, *u8 addr, *u32 len) : i32 unsafe {
         let _ = osmNetCall(ep, OSM_NET_SOCK_CLOSE, cw, 1, ref cmr);
         return osmSetErr(24);
     }
+    osmNotify(cid);
     if !mem.isNull(addr) && !mem.isNull(mem.cast<u8>(len)) && int(len[0]) >= 16 {
         osmWriteSaIpv4(addr, pIp, pPort);
         len[0] = u32(16);
@@ -319,6 +507,17 @@ fn c_connect(i32 fd, *u8 addr, u32 len) : i32 unsafe {
     var ip = 0;
     var port = 0;
     if !osmReadSaIpv4(addr, ref ip, ref port) { return osmSetErr(ERR_AFNOSUPPORT); }
+    if osmIsDgram(idx) {
+        let e = osmUdpBound(idx);
+        if e != 0 { return osmSetErr(e); }
+        let st = osmNetSt();
+        osmNetLock();
+        st[0].socks[idx].kind = 2;
+        st[0].socks[idx].peerIp = ip;
+        st[0].socks[idx].peerPort = port;
+        osmNetUnlock();
+        return i32(0);
+    }
     let ep = osmNetEp();
     if ep < 0 { return osmSetErr(ERR_NETDOWN); }
     var [8]int w = [0; 8];
@@ -343,6 +542,7 @@ fn c_connect(i32 fd, *u8 addr, u32 len) : i32 unsafe {
         st[0].socks[idx].localIp = (ip & 255) == 127 ? osmPackIp(u8(127), u8(0), u8(0), u8(1)) : 0;
     }
     osmNetUnlock();
+    osmNotify(cid);
     i32(0)
 }
 
@@ -467,7 +667,9 @@ fn osmPollOne(i32 fd, bool wantWrite) : int unsafe {
     osmNetLock();
     let used = st[0].socks[idx].inUse;
     let nid = st[0].socks[idx].netId;
+    let dgram = st[0].socks[idx].dgram;
     osmNetUnlock();
+    if used != 0 && dgram != 0 && nid <= 0 { return POLLOUT; }
     if used == 0 || nid <= 0 { return 0; }
     let ep = osmNetEp();
     if ep < 0 { return 0; }
@@ -538,12 +740,42 @@ fn c_getpeername(i32 fd, *u8 addr, *u32 len) : i32 unsafe {
 
 fn c_shutdown(i32 fd, i32 how) : i32 { i32(0) }
 
-fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int unsafe { c_send(fd, buf, n, flags) }
-fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int unsafe { c_recv(fd, buf, n, flags) }
+fn osmIsDgram(int idx) : bool unsafe {
+    let st = osmNetSt();
+    osmNetLock();
+    let d = st[0].socks[idx].inUse != 0 && st[0].socks[idx].dgram != 0;
+    osmNetUnlock();
+    d
+}
+
+fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 || !osmIsDgram(idx) { return c_send(fd, buf, n, flags); }
+    var ip = 0;
+    var port = 0;
+    if mem.isNull(addr) {
+        let st = osmNetSt();
+        osmNetLock();
+        ip = st[0].socks[idx].peerIp;
+        port = st[0].socks[idx].peerPort;
+        osmNetUnlock();
+        if port == 0 { return int(osmSetErr(89)); } // EDESTADDRREQ
+    } else if !osmReadSaIpv4(addr, ref ip, ref port) {
+        return int(osmSetErr(ERR_AFNOSUPPORT));
+    }
+    osmUdpSend(idx, buf, n, ip, port)
+}
+
+fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int unsafe {
+    let idx = osmSockIdx(fd);
+    if idx < 0 || !osmIsDgram(idx) { return c_recv(fd, buf, n, flags); }
+    osmUdpRecv(idx, buf, n, addr, len)
+}
 
 fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int unsafe {
     let idx = osmSockIdx(fd);
     if idx < 0 { return int(osmSetErr(9)); }
+    if osmIsDgram(idx) { return c_sendto(fd, buf, n, flags, mem.null<u8>(), u32(0)); }
     let ep = osmNetEp();
     if ep < 0 { return int(osmSetErr(ERR_NETDOWN)); }
     let st = osmNetSt();
@@ -569,6 +801,7 @@ fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int unsafe {
 fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int unsafe {
     let idx = osmSockIdx(fd);
     if idx < 0 { return int(osmSetErr(9)); }
+    if osmIsDgram(idx) { return osmUdpRecv(idx, buf, n, mem.null<u8>(), mem.null<u32>()); }
     let ep = osmNetEp();
     if ep < 0 { return int(osmSetErr(ERR_NETDOWN)); }
     let st = osmNetSt();
@@ -648,5 +881,9 @@ fn bindDevice(i32 fd, i32 family, str name) : void ! NetError {
     NetError.Io("bindDevice not supported on OSMX")
 }
 
-fn dgRecv(i32 fd, ref Datagrams b, *SockBox sb) : int { -1 }
-fn dgSend(i32 fd, view Datagrams b, int from, *SockBox sb) : int { -1 }
+// a datagram a call: netd has no batch call yet
+fn dgRecv(i32 fd, ref Datagrams b, *SockBox sb) : int unsafe { dgRecvLoop(fd, ref b) }
+fn dgSend(i32 fd, view Datagrams b, int from, *SockBox sb) : int unsafe { dgSendLoop(fd, b, from, sb[0].family) }
+
+// no UDP GRO here
+fn udpSetGro(i32 fd, bool on) : bool { false }
