@@ -232,6 +232,15 @@ fn copyLd(ref isel.FB fb, view mir.Opnd src, int off, int size) : int {
     r
 }
 
+// A copy of at most SMALL_COPY bytes moves 8 bytes at a time through
+// general registers, a longer one 16 at a time through xmm registers. A
+// small struct is usually copied just after it was written field by
+// field (a result slot the callee filled, a literal), and a 16-byte load
+// from memory that two 8-byte stores have just written cannot be forwarded
+// from the store buffer: it waits a dozen cycles for them to retire. An
+// 8-byte load is forwarded from an 8-byte store, and from a 16-byte one.
+const SMALL_COPY = 32;
+
 // copyMem copies n bytes from src to dst (both memory operands) through
 // temporaries. If move is set, all loads happen before any store.
 fn copyMem(ref isel.FB fb, view mir.Opnd dst, view mir.Opnd src, int n, bool move) {
@@ -241,7 +250,7 @@ fn copyMem(ref isel.FB fb, view mir.Opnd dst, view mir.Opnd src, int n, bool mov
     while off < n {
         let rem = n - off;
         var sz = 1;
-        if rem >= 16 { sz = 16; } else if rem >= 8 { sz = 8; } else if rem >= 4 { sz = 4; } else if rem >= 2 { sz = 2; }
+        if rem >= 16 && n > SMALL_COPY { sz = 16; } else if rem >= 8 { sz = 8; } else if rem >= 4 { sz = 4; } else if rem >= 2 { sz = 2; }
         ref offs.push(off);
         ref sizes.push(sz);
         off += sz;

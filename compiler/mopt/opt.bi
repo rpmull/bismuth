@@ -52,6 +52,7 @@ import mopt.specialize;
 import mopt.tailrec;
 import mopt.slp;
 import mopt.loopvec;
+import mopt.statethread;
 
 // Ctx carries module-level information shared by passes.
 struct Ctx {
@@ -267,7 +268,8 @@ const P_RECINLINE = 26;
 const P_SLP = 27;
 const P_LOOPVEC = 28;
 const P_HOISTADDR = 29;
-const P_COUNT = 30;
+const P_STATETHREAD = 30;
+const P_COUNT = 31;
 
 fn passName(int p) : str {
     match p {
@@ -300,7 +302,8 @@ fn passName(int p) : str {
         26 => "recinline",
         27 => "slp",
         28 => "loopvec",
-        _ => "hoistaddr",
+        29 => "hoistaddr",
+        _ => "statethread",
     }
 }
 
@@ -348,7 +351,8 @@ fn dispatch(view Ctx c, ref ir.Func f, int p) : bool {
         26 => inline.recursiveInline(c, ref f),
         27 => slp.slpPass(c, ref f),
         28 => loopvec.loopVectorize(c, ref f),
-        _ => loops.hoistAddresses(c, ref f),
+        29 => loops.hoistAddresses(c, ref f),
+        _ => statethread.threadStates(c, ref f),
     }
 }
 
@@ -650,6 +654,9 @@ fn eachFunc(ref Ctx c, int st) {
 // cleanup is the cheap scalar pipeline.
 fn cleanup(view Ctx c, ref ir.Func f, bool full) {
     run(c, ref f, P_SIMPLIFYCFG);
+    // before mem2reg: a state variable is still a stack slot, so its
+    // transitions are threaded without repairing SSA
+    run(c, ref f, P_STATETHREAD);
     run(c, ref f, P_SROA);
     run(c, ref f, P_MEM2REG);
     run(c, ref f, P_INSTCOMBINE);

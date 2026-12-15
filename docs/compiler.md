@@ -230,7 +230,7 @@ on pairs of them for 64-bit lanes);
 
 ## Optimizer (`compiler/mopt`)
 
-`-O1` (and `-Og`) runs per-function cleanups (simplifycfg, SROA, mem2reg, instcombine,
+`-O1` (and `-Og`) runs per-function cleanups (simplifycfg, state threading, SROA, mem2reg, instcombine,
 SCCP, GVN, DSE, DCE). `-O2` (default) adds global optimization, bottom-up
 cost-model inlining, devirtualization of closure calls, closure
 specialization, loop simplification, LICM, rotation, full unrolling of
@@ -242,6 +242,11 @@ and unrolling budgets, no recursive self-inlining, no closure
 specialization and no vectorization. Every pass is checked by the IR verifier and a differential fuzzer
 that runs random programs through the interpreter before and after
 optimization.
+
+`BIC_VERIFY=1` in bic's environment runs the IR verifier after every pass
+of a build and names the pass that broke a function (the passes then run
+on one thread, so it is slow: for finding a miscompile, not for everyday
+builds).
 
 Passes that matter most for library-heavy code:
 
@@ -337,6 +342,24 @@ Passes that matter most for library-heavy code:
   access. A constant `a` is left to the displacement. Integers wrap, so
   this is exact. matmul's inner loop became gcc's instruction for
   instruction (about 22% fewer cycles on an x86-64 laptop).
+- **State threading** (`statethread.bi`, in the cleanup of every level
+  from `-O1`). A state machine written as `loop { match st { ... } }`
+  sends every transition through one switch: an indirect jump that
+  predicts badly. `bic c2bi` writes a C function this way when it has
+  `goto`s Bismuth has no form for (QuickJS's interpreter is one loop of
+  1,243 states), and lexers and protocol code are written so by hand. The
+  pass looks for a dispatch block: a block that ends in a switch on what a
+  stack slot holds on entry and otherwise only loads and stores slots. A
+  predecessor whose last store to that slot (looked for back through
+  single-predecessor blocks) is a constant `K` gets its edges pointed at a
+  copy of the dispatch block that jumps straight to `K`'s arm. It runs
+  before mem2reg, while the state is still a slot, so there is no SSA to
+  repair: mem2reg, SCCP and DCE then reduce each copy to nothing, and a
+  state nothing reaches through the switch any more loses its case. A
+  transition to a state computed at run time keeps the switch. QuickJS's
+  `fib(30)` went from 650 ms to 340 ms at `-O1` and from 1010 ms to 310 ms
+  at `-O2`, and its `-O2` build from 50 s to 13 s, because the passes that
+  are superlinear in a function's size no longer see one 1,243-way merge.
 - **Virtual calls** with at most six structs behind the receiver compare
   the vtable pointer with theirs and call each method directly (see
   [Inheritance](#inheritance-and-virtual-methods-cvirtbi-lvirtbi)):
@@ -359,7 +382,15 @@ no number with one. Programs exporting C-callable functions set the flag at star
 Instruction selection fuses compares into branches and `cmov`s, folds
 loads, immediates and address arithmetic into x86 operands, uses `lea` and
 magic-number division, emits jump tables for dense switches and inlines
-small memory copies. A scalar float select on a strict compare of its own
+small memory copies. A copy of at most 32 bytes moves 8 bytes at a time
+through a general register and only longer ones 16 at a time through
+`xmm`: a 16-byte load from memory that was just written by two 8-byte
+stores (a two-word struct built field by field, or returned through a
+result slot, then copied) cannot be forwarded from the store buffer and
+waits about a dozen cycles for the stores to retire, where two 8-byte
+loads forward at once. That stall was 60% of the samples of QuickJS's
+interpreter loop, whose values are 16-byte structs (`fib(30)` at `-O2`:
+310 → 205 ms). A scalar float select on a strict compare of its own
 two operands (`a < b ? a : b` and the three like it: what `min`, `max` and
 `clampTo` are) is one `minss`/`maxss` (`minsd`/`maxsd`), whose answer for
 a NaN or for equal operands is its second operand, as the select's is; a
@@ -636,6 +667,46 @@ The optimizer also has type-based alias analysis behind
 `opt.Ctx.TypeBasedAlias`. It is off by default until the frontend formally
 guarantees that memory is never reread with a different scalar class
 outside `unsafe` punning.
+
+### The performance gate
+
+`bench/perf/run.sh path/to/bic` is the check that a change made nothing
+slower. It builds each benchmark with bic at `-O1` and at `-O2`, with a
+base bic too when `BASE=` names one (main's, in the `perf` workflow), and
+its C source with `gcc -O2` and `clang -O2` where it has one. Every build
+of a benchmark must print the same. Each is then run `RUNS` times (5)
+pinned to one core, the builds taking turns so that a slow spell of the
+machine falls on all of them, and the minimum and the median are kept.
+The gate fails when
+
+- bic `-O2` is slower than bic `-O1` (`o2-vs-o1`),
+- bic is slower than the base bic at the same level (`o1-vs-base`,
+  `o2-vs-base`), or
+- bic is slower than `gcc -O2` (`o1-vs-gcc`, `o2-vs-gcc`),
+
+"slower" meaning by more than `TOL` percent (3) in both the minimum and
+the median. `bench/perf/known` lists the checks that fail today, one
+`benchmark check` a line: those are reported without failing the gate,
+and a listed check that passes is reported so its line can go (`STRICT=1`
+fails on one). A change that fixes a check takes its line out; no change
+adds one without saying why on its ticket. The last lines give the
+geometric mean of bic's time over gcc's at each level.
+
+The benchmarks:
+
+| benchmark | what it is | C build |
+|---|---|---|
+| `fib` .. `aead` | the twins of `bench/` (above) | its C twin |
+| `json`, `regex`, `deflate`, `sqlite` | `bench/perf/*.bi`: `std.encoding.json`, `std.text.regex`, `std.io.compression.deflate` and `std.db.sqlite` (the bundled engine) on generated input | none |
+| `statemachine` | `bench/perf/gen-statemachine.sh`: `loop { match st }` with 600 states over 200 `i32` variables, 100M steps | the same program in C |
+| `quickjs-bench`, `quickjs-fib` | QuickJS 2024-01-13 (`bench/quickjs/c`) translated by `bic c2bi` and built by bic, running `bench.js` (calls, a loop, objects, strings) and `fib(30)` | the same preprocessed C, each file compiled on its own, with `bench/quickjs/shim.c` for the helpers `c2bi`'s headers name |
+| `selfbuild` | bic built at each level, compiling the compiler at `-O1` (its output is the hash of the bic it wrote) | none |
+
+The machine it runs on is shared and has no hardware counters, so it
+times: a few percent of noise is normal, which is why a check needs both
+the minimum and the median to be worse. `GATE=0` only reports, `OUT=`
+writes the numbers as a table, `KEEP=` keeps the built programs, and
+naming benchmarks after the bic runs only those.
 
 ### bic's own heap
 

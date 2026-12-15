@@ -503,6 +503,9 @@ fn main() {
     // SIMD vectors are lowered for x86-64 (SSE2, AVX2), arm64 (NEON) and
     // wasm32 (simd128: functions it cannot lower run as scalars)
     oc.vectorize = true;
+    // BIC_VERIFY=1 checks the IR after every optimizer pass (slow: for
+    // working on the optimizer)
+    if (os.env("BIC_VERIFY") ?? "") != "" { oc.verify = true; }
     let e = opt.optimizeWith(ref oc, prof.level);
     if e != "" {
         ew("optimizer: {e}\n");

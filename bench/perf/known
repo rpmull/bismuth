@@ -1,0 +1,27 @@
+# The checks of bench/perf/run.sh that fail today, one "benchmark check" a
+# line (#856 tracks them). A listed check is reported and doesn't fail the
+# gate; when it passes, the gate says so and its line comes out. Text after
+# the check is a note: bic's time over the other build's when the line was
+# last measured.
+fib o1-vs-gcc   # min +169%
+fib o2-vs-gcc   # min +7%
+sieve o1-vs-gcc   # min +87%
+nbody o1-vs-gcc   # min +523%
+mandel o1-vs-gcc   # min +4%
+maps o1-vs-gcc   # min +87%
+maps o2-vs-gcc   # min +11%
+strs o1-vs-gcc   # min +16%
+trees o1-vs-gcc   # min +74%
+dispatch o1-vs-gcc   # min +32%
+sha256 o1-vs-gcc   # min +172%
+alloc o1-vs-gcc   # min +34%
+matmul o1-vs-gcc   # min +745%
+particles o1-vs-gcc   # min +499%
+spectral o1-vs-gcc   # min +96%
+raytrace o1-vs-gcc   # min +25%
+statemachine o2-vs-o1   # min +617%
+statemachine o2-vs-gcc   # min +358%
+quickjs-bench o1-vs-gcc   # min +136%
+quickjs-bench o2-vs-gcc   # min +45%
+quickjs-fib o1-vs-gcc   # min +297%
+quickjs-fib o2-vs-gcc   # min +198%

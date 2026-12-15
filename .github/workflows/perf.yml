@@ -1,0 +1,62 @@
+# The performance gate, run by hand (Actions › perf › Run workflow, on any
+# branch): bench/perf/run.sh with this branch's bic against the bic built
+# from a base branch (main unless another is given). It fails when bic -O2
+# is slower than bic -O1, when either level is slower than the base's, or
+# when either is slower than gcc -O2, on a benchmark and check that
+# bench/perf/known doesn't list. The table of every build's minimum and
+# median is in the job's log; docs/compiler.md#the-performance-gate
+# describes the benchmarks and the checks.
+#
+# One run at a time on the runner: timings from two runs sharing its cores
+# mean nothing.
+name: perf
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Runs of each build (the minimum and the median are compared)
+        default: "5"
+      tol:
+        description: Percent a build may be slower before its check fails
+        default: "3"
+      only:
+        description: Benchmarks to run (space-separated; empty for all)
+        default: ""
+      base:
+        description: The branch or commit whose bic is the base (empty for none)
+        default: "main"
+      strict:
+        description: Also fail on a line of bench/perf/known whose check now passes
+        type: boolean
+        default: false
+concurrency:
+  group: perf
+  cancel-in-progress: false
+jobs:
+  perf:
+    runs-on: [ubuntu-24.04, x64]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: bic
+        env:
+          BASE_REF: ${{ inputs.base }}
+        run: |
+          bash tools/ci/bootstrap.sh ./bic
+          if [ -n "$BASE_REF" ]; then
+            git fetch -q --depth=1 origin "$BASE_REF"
+            git worktree add -q /tmp/perf-base FETCH_HEAD
+            # the base's compiler, built by this branch's
+            bash /tmp/perf-base/compiler/build.sh ./bic bic-base 0.1.9999 --allocator=bismuth
+            git worktree remove --force /tmp/perf-base
+          fi
+      - name: benchmarks
+        env:
+          RUNS: ${{ inputs.runs }}
+          TOL: ${{ inputs.tol }}
+          ONLY: ${{ inputs.only }}
+          STRICT_IN: ${{ inputs.strict }}
+        run: |
+          if [ -x bic-base ]; then export BASE=./bic-base; fi
+          if [ "$STRICT_IN" = "true" ]; then export STRICT=1; fi
+          nice bash bench/perf/run.sh ./bic $ONLY
