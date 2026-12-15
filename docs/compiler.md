@@ -230,7 +230,7 @@ on pairs of them for 64-bit lanes);
 
 ## Optimizer (`compiler/mopt`)
 
-`-O1` (and `-Og`) runs per-function cleanups (simplifycfg, SROA, mem2reg, instcombine,
+`-O1` (and `-Og`) runs per-function cleanups (simplifycfg, state threading, SROA, mem2reg, instcombine,
 SCCP, GVN, DSE, DCE). `-O2` (default) adds global optimization, bottom-up
 cost-model inlining, devirtualization of closure calls, closure
 specialization, loop simplification, LICM, rotation, full unrolling of
@@ -242,6 +242,11 @@ and unrolling budgets, no recursive self-inlining, no closure
 specialization and no vectorization. Every pass is checked by the IR verifier and a differential fuzzer
 that runs random programs through the interpreter before and after
 optimization.
+
+`BIC_VERIFY=1` in bic's environment runs the IR verifier after every pass
+of a build and names the pass that broke a function (the passes then run
+on one thread, so it is slow: for finding a miscompile, not for everyday
+builds).
 
 Passes that matter most for library-heavy code:
 
@@ -337,6 +342,24 @@ Passes that matter most for library-heavy code:
   access. A constant `a` is left to the displacement. Integers wrap, so
   this is exact. matmul's inner loop became gcc's instruction for
   instruction (about 22% fewer cycles on an x86-64 laptop).
+- **State threading** (`statethread.bi`, in the cleanup of every level
+  from `-O1`). A state machine written as `loop { match st { ... } }`
+  sends every transition through one switch: an indirect jump that
+  predicts badly. `bic c2bi` writes a C function this way when it has
+  `goto`s Bismuth has no form for (QuickJS's interpreter is one loop of
+  1,243 states), and lexers and protocol code are written so by hand. The
+  pass looks for a dispatch block: a block that ends in a switch on what a
+  stack slot holds on entry and otherwise only loads and stores slots. A
+  predecessor whose last store to that slot (looked for back through
+  single-predecessor blocks) is a constant `K` gets its edges pointed at a
+  copy of the dispatch block that jumps straight to `K`'s arm. It runs
+  before mem2reg, while the state is still a slot, so there is no SSA to
+  repair: mem2reg, SCCP and DCE then reduce each copy to nothing, and a
+  state nothing reaches through the switch any more loses its case. A
+  transition to a state computed at run time keeps the switch. QuickJS's
+  `fib(30)` went from 650 ms to 340 ms at `-O1` and from 1010 ms to 310 ms
+  at `-O2`, and its `-O2` build from 50 s to 13 s, because the passes that
+  are superlinear in a function's size no longer see one 1,243-way merge.
 - **Virtual calls** with at most six structs behind the receiver compare
   the vtable pointer with theirs and call each method directly (see
   [Inheritance](#inheritance-and-virtual-methods-cvirtbi-lvirtbi)):

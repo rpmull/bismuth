@@ -823,6 +823,44 @@ fn TestSinkFloatCompares(ref t.T t) {
     }
 }
 
+// A loop around a switch on a state slot: every transition stores a
+// constant state, so each one is threaded to its arm and the switch goes.
+fn TestStateThreading(ref t.T t) {
+    let before = parse.parseModule(STATE_MACHINE);
+    let m = h.runPasses(ref t, STATE_MACHINE, ["statethread", "mem2reg", "simplifycfg", "dce"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f");
+    for b in f.blocks {
+        if f.bKind[b] == ir.BLOCK_SWITCH {
+            ref t.errorf("the dispatch switch is still reached:\n{h.funcText(m, f)}");
+            return;
+        }
+    }
+    for x in [1, 2, 7, 0, -3] {
+        if !h.sameBehaviour(ref t, before, m, "f", [x]) { return; }
+    }
+}
+
+// A transition to a state read at run time keeps the switch; the ones
+// to constant states beside it are still threaded.
+fn TestStateThreadingKeepsComputedState(ref t.T t) {
+    let before = parse.parseModule(STATE_MACHINE_COMPUTED);
+    let m = h.runPasses(ref t, STATE_MACHINE_COMPUTED, ["statethread", "mem2reg", "simplifycfg", "dce"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f");
+    var switches = 0;
+    for b in f.blocks {
+        if f.bKind[b] == ir.BLOCK_SWITCH { switches += 1; }
+    }
+    if switches != 1 {
+        ref t.errorf("want 1 switch, got {switches}:\n{h.funcText(m, f)}");
+        return;
+    }
+    for xs in [[2, 3], [2, 5], [7, 2], [2, 0], [3, 1]] {
+        if !h.sameBehaviour(ref t, before, m, "f", [xs[0], xs[1]]) { return; }
+    }
+}
+
 fn register(ref t.Suite s) {
     for n in ["TestMem2RegDiamond", "TestMem2RegLoop", "TestSROAStructCopies", "TestSROAEscapingStructKept",
         "TestSCCPFoldsThroughBranches", "TestSCCPLoopInvariantPhi", "TestInstCombineRules", "TestInstCombineICmpCanonical", "TestUMulHFolds",
@@ -833,7 +871,8 @@ fn register(ref t.Suite s) {
         "TestBCEReverseAndMaskedIndex", "TestLikelyHints", "TestPureCalls", "TestJumpThreadingShortCircuit",
         "TestAccumulatorTailRecursion", "TestSROAMixedWidth", "TestTypeBasedAlias", "TestCallSlot", "TestPromote",
         "TestCopyForward", "TestVectorLoadFromLanes", "TestIntVectorLoadFromLanes", "TestFloatBitsPhiAndLoad",
-        "TestFloatShortCircuitBranches", "TestSinkFloatCompares"] {
+        "TestFloatShortCircuitBranches", "TestSinkFloatCompares", "TestStateThreading",
+        "TestStateThreadingKeepsComputedState"] {
         ref s.add(n);
     }
 }
@@ -871,6 +910,8 @@ fn run(str name, ref t.T tt) : bool {
         "TestLikelyHints" => TestLikelyHints(ref tt),
         "TestPureCalls" => TestPureCalls(ref tt),
         "TestJumpThreadingShortCircuit" => TestJumpThreadingShortCircuit(ref tt),
+        "TestStateThreading" => TestStateThreading(ref tt),
+        "TestStateThreadingKeepsComputedState" => TestStateThreadingKeepsComputedState(ref tt),
         "TestAccumulatorTailRecursion" => TestAccumulatorTailRecursion(ref tt),
         "TestSROAMixedWidth" => TestSROAMixedWidth(ref tt),
         "TestTypeBasedAlias" => TestTypeBasedAlias(ref tt),
@@ -2008,4 +2049,107 @@ b2: <- b0 b1
   v17:f32 = FMul v15 v16
   v18:i64 = FPToSI v17
   Ret v18
+\}";
+
+// st = 0; acc = 0; loop { match st { 0 => { acc += 1; st = 1 }, 1 => { n -= 1;
+// st = n > 0 ? 0 : 2 }, 2 => { st = 9 }, _ => return acc } }
+const STATE_MACHINE = "func @f(i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:ptr = Alloca [4, 4]
+  v2:ptr = Alloca [8, 8]
+  v3:ptr = Alloca [8, 8]
+  v4:i32 = Const [0]
+  v5:void = Store v1 v4
+  v6:i64 = Const [0]
+  v7:void = Store v2 v6
+  v8:void = Store v3 v0
+  Plain -> b1
+b1: <- b0 b2 b6 b7 b4
+  v9:i32 = Load v1
+  Switch v9 [0] [1] [2] -> b2 b3 b4 b5
+b2: <- b1
+  v10:i64 = Load v2
+  v11:i64 = Const [1]
+  v12:i64 = Add v10 v11
+  v13:void = Store v2 v12
+  v14:i32 = Const [1]
+  v15:void = Store v1 v14
+  Plain -> b1
+b3: <- b1
+  v16:i64 = Load v3
+  v17:i64 = Const [1]
+  v18:i64 = Sub v16 v17
+  v19:void = Store v3 v18
+  v20:i64 = Const [0]
+  v21:i1 = ICmp [sgt] v18 v20
+  If v21 -> b6 b7
+b4: <- b1
+  v26:i32 = Const [9]
+  v27:void = Store v1 v26
+  Plain -> b1
+b5: <- b1
+  v28:i64 = Load v2
+  Ret v28
+b6: <- b3
+  v22:i32 = Const [0]
+  v23:void = Store v1 v22
+  Plain -> b1
+b7: <- b3
+  v24:i32 = Const [2]
+  v25:void = Store v1 v24
+  Plain -> b1
+\}";
+
+// the same shape, but state 1 moves to a state the caller chose
+const STATE_MACHINE_COMPUTED = "func @f(i32, i64) i64 \{
+b0:
+  v0:i32 = Param [0]
+  v1:i64 = Param [1]
+  v2:ptr = Alloca [4, 4]
+  v3:ptr = Alloca [8, 8]
+  v4:ptr = Alloca [8, 8]
+  v5:i32 = Const [0]
+  v6:void = Store v2 v5
+  v7:i64 = Const [0]
+  v8:void = Store v3 v7
+  v9:void = Store v4 v1
+  Plain -> b1
+b1: <- b0 b2 b3 b6 b7
+  v10:i32 = Load v2
+  Switch v10 [0] [1] [2] -> b2 b3 b4 b5
+b2: <- b1
+  v11:i64 = Load v3
+  v12:i64 = Const [1]
+  v13:i64 = Add v11 v12
+  v14:void = Store v3 v13
+  v15:i32 = Const [1]
+  v16:void = Store v2 v15
+  Plain -> b1
+b3: <- b1
+  v17:i64 = Load v3
+  v18:i64 = Const [10]
+  v19:i64 = Add v17 v18
+  v20:void = Store v3 v19
+  v21:void = Store v2 v0
+  Plain -> b1
+b4: <- b1
+  v22:i64 = Load v4
+  v23:i64 = Const [1]
+  v24:i64 = Sub v22 v23
+  v25:void = Store v4 v24
+  v26:i64 = Const [0]
+  v27:i1 = ICmp [sgt] v24 v26
+  If v27 -> b6 b7
+b5: <- b1
+  v28:i64 = Load v3
+  Ret v28
+b6: <- b4
+  v29:i32 = Const [0]
+  v30:void = Store v2 v29
+  Plain -> b1
+b7: <- b4
+  v31:i32 = Const [3]
+  v32:void = Store v2 v31
+  Plain -> b1
 \}";
