@@ -30,6 +30,9 @@ const OSM_WV_PROC_LOOKUP = 14;
 const OSM_WV_PROC_SLEEP = 16;
 const OSM_WV_PROC_SHM_CREATE = 19;
 const OSM_WV_PROC_SHM_FREE = 21;
+const OSM_WV_SLOT_PAGER = 6;
+const OSM_WV_PROC_SHM_GRANT = 44;
+const OSM_WV_E_NOSYS = 38;
 const OSM_WV_IPCBUF_FALLBACK = 549756862464;
 const OSM_WV_BYTES_AT = 64;
 const OSM_WV_RECV_SLOT_OFF = 3992;
@@ -267,6 +270,14 @@ fn osmWvEngineOpen(*WinState w, Options o, int ww, int hh, str title) : bool uns
             return false;
         },
     };
+    // the engine maps the channel first thing, and retries while it is
+    // refused, so the grant may follow the start
+    if !osmWvShmGrant(id, child.pid()) {
+        let _ = child.kill();
+        let _ = child.tryWait();
+        osmWvShmFree(id);
+        return false;
+    }
     // until it has its window (5 s at most)
     var waited = 0;
     while wvEngineState(chan) == 0 && waited < 500 {
@@ -287,6 +298,30 @@ fn osmWvEngineOpen(*WinState w, Options o, int ww, int hh, str title) : bool uns
         chanId: id, chan: chan, engine: child,
     };
     true
+}
+
+// OSMX lets only a shared memory's creator, and the processes it granted,
+// map it. osmWvShmGrant grants id to pid (on the pager, which answers even
+// while init waits on a file server); osmWvShmGrantDesktop grants it to the
+// process that registered the desktop service. An OSMX from before grants
+// answers E_NOSYS, and maps there need none: that counts as granted.
+fn osmWvShmGrant(int id, int pid) : bool unsafe {
+    var [8]int w = [0; 8];
+    w[0] = id;
+    w[1] = pid;
+    var [8]int mr = [0; 8];
+    let rc = osmWvCall(OSM_WV_SLOT_PAGER, OSM_WV_PROC_SHM_GRANT, w, 2, ref mr);
+    rc >= 0 || rc == -OSM_WV_E_NOSYS
+}
+
+fn osmWvShmGrantDesktop(int id) : bool unsafe {
+    let name = "desktop";
+    let len = osmWvPutBytes(name.cstr(), name.len());
+    var [8]int w = [0; 8];
+    w[0] = id;
+    var [8]int mr = [0; 8];
+    let rc = osmWvCall(OSM_WV_SLOT_PROC, OSM_WV_PROC_SHM_GRANT, w, len, ref mr);
+    rc >= 0 || rc == -OSM_WV_E_NOSYS
 }
 
 // osmWvEngineGone frees what the engine left; it has exited or is stopped.
@@ -373,6 +408,10 @@ fn sysOpen(*AppState a, *WinState w, Options o) : void ! WebviewError unsafe {
     if src < 0 { return WebviewError.Failed("shmCreate failed"); }
     let shmId = smr[1];
     let shmVa = smr[2];
+    if !osmWvShmGrantDesktop(shmId) {
+        osmWvShmFree(shmId);
+        return WebviewError.Failed("can't grant the window's memory to the desktop");
+    }
 
     let title = o.title.len() > 0 ? o.title : "Bismuth";
     let len = osmWvPutBytes(title.cstr(), title.len());
