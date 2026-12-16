@@ -144,8 +144,22 @@ fn read(str path) : List<u8> ! IoError unsafe {
     var n = 0;
     loop {
         if n == cap {
-            cap *= 2;
+            // full at the size the file gave: a short read finds its end,
+            // where doubling first would copy the whole file to read nothing
+            let probe = List<u8>.withCapacity(4096);
+            let pp = probe.asSlice().data();
+            let k = sysRead(fd, pp, 4096);
+            if k < 0 {
+                c_close(fd);
+                mem.free(data);
+                return ioError(path);
+            }
+            if k == 0 { break; }
+            cap = max(cap * 2, n + 4096);
             data = mem.realloc(data, cap);
+            core.memcpy(mem.offset(data, n), pp, k);
+            n += k;
+            continue;
         }
         let r = sysRead(fd, mem.offset(data, n), cap - n);
         if r < 0 {
