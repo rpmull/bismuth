@@ -25,6 +25,9 @@ fn register(ref t.Suite s) {
     ref s.add("TestCErrorRecovery");
     ref s.add("TestCErrorRecoveryStatics");
     ref s.add("TestCWideStringJoin");
+    ref s.add("TestCAnonRecordsPointerTypes");
+    ref s.add("TestCEnumLargeConstants");
+    ref s.add("TestCTempNamesHygiene");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -39,6 +42,9 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCErrorRecovery" { TestCErrorRecovery(ref tt); return true; }
     if name == "TestCErrorRecoveryStatics" { TestCErrorRecoveryStatics(ref tt); return true; }
     if name == "TestCWideStringJoin" { TestCWideStringJoin(ref tt); return true; }
+    if name == "TestCAnonRecordsPointerTypes" { TestCAnonRecordsPointerTypes(ref tt); return true; }
+    if name == "TestCEnumLargeConstants" { TestCEnumLargeConstants(ref tt); return true; }
+    if name == "TestCTempNamesHygiene" { TestCTempNamesHygiene(ref tt); return true; }
     false
 }
 
@@ -450,4 +456,53 @@ int main(void) \{
 
 fn TestCWideStringJoin(ref t.T tt) {
     runCWith(ref tt, C_WIDE_JOIN, "18 98 0 49\n8 120 233 233\n", 0, transpile.Options { shortWchar: true });
+}
+
+// Two anonymous structs alike but for their pointer targets stay two
+// structs (msvcrt's __lc_time_data has one of char pointers and one of
+// WCHAR pointers).
+fn TestCAnonRecordsPointerTypes(ref t.T tt) {
+    runC(ref tt, "int printf(const char *fmt, ...);
+struct T \{
+    union \{ const char *s[2]; struct \{ const char *a; const char *b; \} names; \} str;
+    union \{ const unsigned short *s[2]; struct \{ const unsigned short *a; const unsigned short *b; \} names; \} wstr;
+\};
+static const unsigned short w[] = \{ 104, 105, 0 \};
+int main(void) \{
+    struct T t;
+    t.str.names.a = \"x\";
+    t.wstr.names.a = w;
+    printf(\"%d %d %c\\n\", (int)sizeof(t), t.wstr.names.a[1], t.str.names.a[0]);
+    return 0;
+\}", "32 105 x\n", 0);
+}
+
+// An enumerator that does not fit int takes the enum's type, as in GCC:
+// unsigned int for 0x80000200 (msvcrt's FENV_Y_UP), long past that.
+fn TestCEnumLargeConstants(ref t.T tt) {
+    runC(ref tt, "int printf(const char *fmt, ...);
+enum E \{ A = 1, B = 0x80000200 \};
+enum F \{ C = -1, D = 0x100000000 \};
+int main(void) \{
+    unsigned r = 0;
+    r |= B;
+    printf(\"%u %d %d %ld\\n\", r, (int)sizeof(B), B > 0, (long)D);
+    return 0;
+\}", "2147484160 4 1 4294967296\n", 0);
+}
+
+// C locals with the names of the emitter's temporaries (lp, sp, old, st,
+// a1, sw1) keep their own values (kernelbase/file.c has
+// tmpshortpath[sp++] = longpath[lp++]).
+fn TestCTempNamesHygiene(ref t.T tt) {
+    runC(ref tt, "int printf(const char *fmt, ...);
+int main(void) \{
+    unsigned short src[4] = \{ 7, 8, 9, 0 \}, dst[4] = \{ 0 \};
+    unsigned lp = 1, sp = 0, old = 5, st = 2, a1 = 3, sw1 = 1;
+    dst[sp++] = src[lp++];
+    dst[sp++] = src[lp++];
+    switch (sw1) \{ case 1: old += a1; break; default: break; \}
+    printf(\"%d %d %u %u %u %u\\n\", dst[0], dst[1], lp, sp, old, st);
+    return 0;
+\}", "8 9 3 2 8 2\n", 0);
 }

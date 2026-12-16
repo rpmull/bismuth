@@ -2366,7 +2366,13 @@ impl Parser {
             ref self.next();
             let v = self.findVar(name);
             if v != null {
-                if v.isEnumConst { return ref self.numNode(v.enumVal, ast.T_INT); }
+                if v.isEnumConst {
+                    // int when it fits, else the type GCC gives the enum (C23 6.7.2.2)
+                    let ev = v.enumVal;
+                    var et = ast.T_INT;
+                    if ev > 2147483647 || ev < -2147483648 { et = ev >= 0 && ev <= 4294967295 ? ast.T_UINT : ast.T_LONG; }
+                    return ref self.numNode(ev, et);
+                }
                 if v.obj >= 0 { return ref self.varNode(v.obj); }
             }
             if self.is("(") {
