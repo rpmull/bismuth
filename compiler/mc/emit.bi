@@ -248,6 +248,13 @@ impl Emitter {
             return;
         }
         let t = self.prog.types[ty];
+        // a struct with a tag is its tag: its size is 0 in a file where it
+        // is incomplete (struct table *t) and known in another, and those
+        // must stay one record
+        if (t.kind == ast.TY_STRUCT || t.kind == ast.TY_UNION) && self.prog.recs[t.rec].tag != "" {
+            ref b.write("{t.kind}:{self.prog.recs[t.rec].tag}");
+            return;
+        }
         ref b.write("{t.kind}.{t.size}.{t.isUnsigned}");
         if depth > 8 { return; }
         if t.kind == ast.TY_PTR || t.kind == ast.TY_ARRAY {

@@ -34,6 +34,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCLibcExtras");
     ref s.add("TestCZlib");
     ref s.add("TestCAlignasMember");
+    ref s.add("TestCTwoFilesIncompletePointer");
     ref s.add("TestCMsVaListAndFloatN");
     ref s.add("TestCErrorRecovery");
     ref s.add("TestCErrorRecoveryStatics");
@@ -64,6 +65,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCLibcExtras" { TestCLibcExtras(ref tt); return true; }
     if name == "TestCZlib" { TestCZlib(ref tt); return true; }
     if name == "TestCAlignasMember" { TestCAlignasMember(ref tt); return true; }
+    if name == "TestCTwoFilesIncompletePointer" { TestCTwoFilesIncompletePointer(ref tt); return true; }
     if name == "TestCMsVaListAndFloatN" { TestCMsVaListAndFloatN(ref tt); return true; }
     if name == "TestCErrorRecovery" { TestCErrorRecovery(ref tt); return true; }
     if name == "TestCErrorRecoveryStatics" { TestCErrorRecoveryStatics(ref tt); return true; }
@@ -1618,6 +1620,36 @@ w 64 32 32
 w2 24 8 8
 one 8 8 unsigned 4 int 4 15
 ", 0);
+}
+
+// TestCTwoFilesIncompletePointer: struct db is the same in both files, but
+// its member points to struct table, incomplete in one file and complete
+// in the other. The two must stay one Bismuth struct, or main's &d is not
+// count's parameter type (Mesa's foz_db and mesa_cache_db).
+fn TestCTwoFilesIncompletePointer(ref t.T tt) {
+    let List<(str, str)> sources = [("a.c", "struct table;
+struct db \{ struct table *t; int n; \};
+int printf(const char *, ...);
+int count(struct db *d);
+int main(void) \{
+    struct db d = \{ 0, 41 \};
+    printf(\"%d\\n\", count(&d));
+    return 0;
+\}
+"), ("b.c", "struct table \{ long rows; \};
+struct db \{ struct table *t; int n; \};
+static struct table tb = \{ 1 \};
+int count(struct db *d) \{
+    d->t = &tb;
+    return d->n + (int)d->t->rows;
+\}
+")];
+    let dir = toolutil.tempDir();
+    defer toolutil.removeAll(dir);
+    let r = transpile.translate(sources, transpile.Options {});
+    for e in r.errors { ref tt.errorf("translate: {e}"); }
+    if r.errors.len() > 0 { return; }
+    buildRun(ref tt, dir, r.code, "42\n", 0);
 }
 
 // Wine's PE code (include/msvcrt/vadefs.h) and MinGW code use the Microsoft
