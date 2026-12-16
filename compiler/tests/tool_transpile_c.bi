@@ -21,6 +21,8 @@ fn register(ref t.Suite s) {
     ref s.add("TestCAllocaAndInlineHints");
     ref s.add("TestCBitfieldSharedUnit");
     ref s.add("TestCPackedEnum");
+    ref s.add("TestCMsVaListAndFloatN");
+    ref s.add("TestCErrorRecovery");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -31,6 +33,8 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCAllocaAndInlineHints" { TestCAllocaAndInlineHints(ref tt); return true; }
     if name == "TestCBitfieldSharedUnit" { TestCBitfieldSharedUnit(ref tt); return true; }
     if name == "TestCPackedEnum" { TestCPackedEnum(ref tt); return true; }
+    if name == "TestCMsVaListAndFloatN" { TestCMsVaListAndFloatN(ref tt); return true; }
+    if name == "TestCErrorRecovery" { TestCErrorRecovery(ref tt); return true; }
     false
 }
 
@@ -334,4 +338,76 @@ fn TestCPackedEnum(ref t.T tt) {
 -1 200 -5 70000
 2 -1 300 1
 ", 0);
+}
+
+// Wine's PE code (include/msvcrt/vadefs.h) and MinGW code use the Microsoft
+// x64 va_list; glibc's headers declare functions on the TS 18661-3 types.
+// Wine also declares typedefs again, names members after typedefs and
+// takes offsetof with a subscript computed at run time.
+const C_MS_VA_FLOATN = "int printf(const char *fmt, ...);
+typedef __builtin_ms_va_list ms_va_list;
+static int __attribute__((ms_abi)) sum(int n, ...) \{
+    ms_va_list ap, ap2;
+    __builtin_ms_va_start(ap, n);
+    __builtin_ms_va_copy(ap2, ap);
+    int s = 0;
+    for (int i = 0; i < n; i++) s += __builtin_va_arg(ap, int);
+    s += __builtin_va_arg(ap2, int) * 100;
+    __builtin_ms_va_end(ap2);
+    __builtin_ms_va_end(ap);
+    return s;
+\}
+_Float32 half(_Float32 x) \{ return x / 2; \}
+typedef void *HANDLE;
+typedef HANDLE HMODULE;
+typedef HANDLE HMODULE;
+typedef struct \{ int a; \} frame_info;
+typedef struct \{ unsigned char Revision; unsigned char Count; unsigned int Sub[1]; \} SID;
+typedef struct \{ frame_info frame_info; HANDLE HMODULE; \} ctx;
+static unsigned long sidlen(const SID *s) \{ return __builtin_offsetof(SID, Sub[s->Count]); \}
+static const char *me(void) \{ return __PRETTY_FUNCTION__; \}
+int main(void) \{
+    SID sid = \{ 1, 3, \{ 0 \} \};
+    ctx c;
+    c.frame_info.a = 7;
+    c.HMODULE = 0;
+    printf(\"%lu %d %s %d\\n\", sidlen(&sid), c.frame_info.a, me(), c.HMODULE == 0);
+    _Float64 d = 2.25;
+    _Float32x e = 0.25;
+    __float128 q = 1.5;
+    printf(\"%d %.2f %.2f %.2f %d %d\\n\", sum(3, 1, 2, 3), (double)half(3.0f), d + e, (double)q,
+        (int)sizeof(_Float32), (int)sizeof(_Float64));
+    return 0;
+\}
+";
+
+fn TestCMsVaListAndFloatN(ref t.T tt) {
+    runC(ref tt, C_MS_VA_FLOATN, "16 7 me 1\n106 1.50 2.50 1.50 4 8\n", 0);
+}
+
+// An error stops only the declaration it is in: the functions after it are
+// translated, and a function whose body failed stays declared.
+fn TestCErrorRecovery(ref t.T tt) {
+    let src = "int before(void) \{ return 1; \}
+struct S \{ int a; \} s1 = \{ 1 \};
+int bad(void) \{ __auto_type x = 1; return x; \}
+int after(int x) \{ if (x) \{ return x + 1; \} return 0; \}
+typedef struct \{ int b; \} T;
+T t1;";
+    let lx = lex.tokenize(src);
+    var p = parse.newParser(lx);
+    parse.parseProgram(ref p);
+    if p.prog.errors.len() != 1 { ref tt.errorf("errors: {p.prog.errors}"); }
+    var List<str> defined = List<str>();
+    var List<str> declared = List<str>();
+    for o in p.prog.objs {
+        if o.isFunction && o.isDefinition { ref defined.push(o.name); }
+        if o.isFunction && !o.isDefinition { ref declared.push(o.name); }
+    }
+    if defined.len() != 2 || !defined.contains("before") || !defined.contains("after") { ref tt.errorf("defined: {defined}"); }
+    if !declared.contains("bad") { ref tt.errorf("declared: {declared}"); }
+    var hasT1 = false;
+    for o in p.prog.objs { if o.name == "t1" { hasT1 = true; } }
+    if !hasT1 { ref tt.errorf("t1 after the error was not parsed"); }
+    if p.prog.notes.len() == 0 { ref tt.errorf("no note for bad"); }
 }

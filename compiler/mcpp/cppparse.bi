@@ -910,6 +910,7 @@ fn parseDecl(ref Parser p, view str className, bool defaultPriv) : int {
     } else if p.atKind(tokens.TK_IDENT) {
         var qparts = List<str>();
         ref qparts.push(ref p.nextText());
+        ref skipOwnerTemplateArgs(ref p);
         while ref p.eat("::") {
             if ref p.eat("operator") {
                 isOp = true;
@@ -925,6 +926,7 @@ fn parseDecl(ref Parser p, view str className, bool defaultPriv) : int {
             }
             if p.atKind(tokens.TK_IDENT) {
                 ref qparts.push(ref p.nextText());
+                ref skipOwnerTemplateArgs(ref p);
             } else {
                 break;
             }
@@ -1915,4 +1917,25 @@ fn parseCpp(view str src, view str file) : ParseUnit {
         macros: lexed.macros,
         notes: p.notes,
     }
+}
+
+// skipOwnerTemplateArgs skips the template arguments of a class that owns an
+// out-of-line member (`Cls<T>::Method`, `Outer<A, B>::Inner<C>::f`): they
+// repeat the template's own parameters, which the declaration already has.
+// Only arguments followed by `::` are skipped.
+fn skipOwnerTemplateArgs(ref Parser p) {
+    if !p.at("<") { return; }
+    var depth = 0;
+    var i = p.pos;
+    while i < p.toks.len() {
+        let t = p.toks[i].text;
+        if t == "<" { depth += 1; }
+        else if t == ">" { depth -= 1; }
+        else if t == ">>" { depth -= 2; }
+        else if t == ";" || t == "\{" || t == "\}" { return; }
+        i += 1;
+        if depth <= 0 { break; }
+    }
+    if depth != 0 || i >= p.toks.len() || p.toks[i].text != "::" { return; }
+    p.pos = i;
 }
