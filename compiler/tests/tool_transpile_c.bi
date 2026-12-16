@@ -68,6 +68,12 @@ fn TestCParse(ref t.T tt) {
     parse.parseProgram(ref p);
     if p.prog.errors.len() != 0 { ref tt.errorf("errors: {p.prog.errors}"); }
     if p.prog.recs.len() != 1 || p.prog.recs[0].size != 8 { ref tt.errorf("struct P: {p.prog.recs.len()} records"); }
+    // a call to an undeclared function is an error, as in C99 and GCC 14
+    var q = parse.newParser(lex.tokenize("int f(void) \{ return undeclared(1); \}"));
+    parse.parseProgram(ref q);
+    if q.prog.errors.len() != 1 || !q.prog.errors[0].contains("implicit declaration of function undeclared") {
+        ref tt.errorf("implicit declaration: {q.prog.errors}");
+    }
 }
 
 // runC translates src, builds the Bismuth, runs it and compares its output and exit code.

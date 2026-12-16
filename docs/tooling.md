@@ -944,6 +944,8 @@ then rewritten into idiomatic Bismuth step by step.
   (`int n, T a[n]`); a run-time size in a later dimension (`int a[n][m]`)
   is an error, as its stride is not known until run time. `__auto_type`
   works on a local with an initializer.
+- A call to a function with no declaration is an error, as in C99 and
+  GCC 14 (C89's implicit `int f()` is not taken).
 - `__builtin_add_overflow`, `_sub_` and `_mul_` work on integers of up
   to 64 bits, of any signedness.
 - The GCC `__atomic` and `__sync` builtins and `stdatomic.h` work on

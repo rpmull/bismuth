@@ -2578,13 +2578,14 @@ impl Parser {
                 if v.obj >= 0 { return ref self.varNode(v.obj); }
             }
             if self.is("(") {
-                // an implicitly declared function: int f()
+                // C99 has no implicit declarations (GCC 14 refuses them too):
+                // the call is an error, and f is taken as int f() so the rest parses
                 let ft = ref self.prog.funcType(ast.T_INT);
                 self.prog.types[ft].oldStyle = true;
                 let o = ref self.prog.addObj(ast.Obj { name: name, ty: ft, isFunction: true, isExtern: true });
                 ref self.scopes[0].vars.set(name, VarScope { obj: o });
                 ref self.prog.globals.push(o);
-                ref self.note("implicit declaration of {name}");
+                ref self.error("implicit declaration of function {name}");
                 return ref self.varNode(o);
             }
             ref self.error("undefined: {name}");
