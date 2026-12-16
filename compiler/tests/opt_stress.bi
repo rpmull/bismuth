@@ -156,13 +156,60 @@ fn TestManyLoops(ref t.T t) {
     }
 }
 
+// deepChain is the IR of f(x): a run of n ifs, "if (x == k) y += k;",
+// on a local y in memory, as C code gives. Each if's join block holds the
+// next compare, so the dominator tree is a chain about n blocks deep.
+fn deepChain(int n) : str {
+    var b = StrBuf.new();
+    ref b.write("func @f(i64) i64 \{\nb0:\n  v0:i64 = Param [0]\n  v1:ptr = Alloca [8, 8]\n");
+    ref b.write("  v2:i64 = Const [0]\n  v3:void = Store v1 v2\n  Plain -> b1\nb1: <- b0\n");
+    var v = 4;
+    var k = 0;
+    while k < n {
+        let c = 1 + 2 * k;
+        let th = c + 1;
+        let j = c + 2;
+        ref b.write("  v{v}:i64 = Const [{k}]\n  v{v + 1}:i1 = ICmp [eq] v0 v{v}\n  If v{v + 1} -> b{th} b{j}\n");
+        ref b.write("b{th}: <- b{c}\n  v{v + 2}:i64 = Load v1\n  v{v + 3}:i64 = Const [{k}]\n");
+        ref b.write("  v{v + 4}:i64 = Add v{v + 2} v{v + 3}\n  v{v + 5}:void = Store v1 v{v + 4}\n  Plain -> b{j}\n");
+        ref b.write("b{j}: <- b{c} b{th}\n");
+        v += 6;
+        k += 1;
+    }
+    ref b.write("  v{v}:i64 = Load v1\n  Ret v{v}\n\}\n");
+    b.str()
+}
+
+// TestDeepDomTree: mem2reg and gvn walk the dominator tree. They did it
+// by recursion, which overflowed the stack on a tree 20000 blocks deep
+// (a long if-else chain in Mesa's C). The result must still be right.
+fn TestDeepDomTree(ref t.T t) {
+    let n = 20000;
+    let m = h.runPasses(ref t, deepChain(n), ["mem2reg", "gvn"]);
+    if t.failed() { return; }
+    if opt.countOps(m.funcs[0], [ir.OP_ALLOCA, ir.OP_LOAD, ir.OP_STORE]) != 0 {
+        ref t.errorf("not promoted");
+        return;
+    }
+    var it = interp.newInterpreter(m);
+    for x in [77, n - 1, -1, n] {
+        let want = x >= 0 && x < n ? x : 0;
+        let got = h.icall(ref it, m, "f", [x]);
+        if got.err != "" || got.r != want {
+            ref t.errorf("f({x}) = {got.r}, want {want} ({got.err})");
+        }
+    }
+}
+
 fn register(ref t.Suite s) {
     ref s.add("TestCompileTimeStress");
     ref s.add("TestManyLoops");
+    ref s.add("TestDeepDomTree");
 }
 
 fn run(str name, ref t.T tt) : bool {
     if name == "TestCompileTimeStress" { TestCompileTimeStress(ref tt); return true; }
     if name == "TestManyLoops" { TestManyLoops(ref tt); return true; }
+    if name == "TestDeepDomTree" { TestDeepDomTree(ref tt); return true; }
     false
 }

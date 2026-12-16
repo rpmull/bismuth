@@ -160,8 +160,39 @@ fn mem2Reg(ref ir.Func f) : bool {
     true
 }
 
-fn rename(ref ir.Func f, ref M2R s, int b) {
-    let saved = s.cur;
+// RenameFrame is a block of the walk: the values before it and its next child.
+struct RenameFrame {
+    int b;
+    List<int> saved;
+    int next;
+}
+
+// rename walks the dominator tree with a stack of its own, not recursion:
+// the tree of a long chain of blocks is as deep as the chain, which
+// overflows the thread's stack.
+fn rename(ref ir.Func f, ref M2R s, int root) {
+    var st = List<RenameFrame>();
+    ref st.push(RenameFrame { b: root, saved: s.cur, next: 0 });
+    renameBlock(ref f, ref s, root);
+    while st.len() > 0 {
+        let top = st.len() - 1;
+        let b = st[top].b;
+        let next = st[top].next;
+        if next < s.dom.childrenOf(b).len() {
+            let c = s.dom.childrenOf(b)[next];
+            st[top].next = next + 1;
+            ref st.push(RenameFrame { b: c, saved: s.cur, next: 0 });
+            renameBlock(ref f, ref s, c);
+        } else {
+            s.cur = st[top].saved;
+            let _ = ref st.pop();
+        }
+    }
+}
+
+// renameBlock gives the loads of block b their values and the phis of its
+// successors their arguments.
+fn renameBlock(ref ir.Func f, ref M2R s, int b) {
     let vs = f.bValues[b];
     for v in vs {
         let op = f.vOp[v];
@@ -202,7 +233,4 @@ fn rename(ref ir.Func f, ref M2R s, int b) {
         }
         i += 1;
     }
-    let cs = s.dom.childrenOf(b);
-    for c in cs { rename(ref f, ref s, c); }
-    s.cur = saved;
 }
