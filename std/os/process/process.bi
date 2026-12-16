@@ -66,6 +66,11 @@ struct Options {
     // (CREATE_NEW_PROCESS_GROUP).
     bool         newSession      = false;
     bool         newProcessGroup = false;
+    // passFds are descriptors of this process (a socket's rawFd, a pipe's)
+    // that the child gets at the same numbers, to take over (std.net's
+    // streamFromFd and listenerFromFd); no other descriptor past 2 reaches
+    // it. Linux, macOS and OSMX; ignored on Windows.
+    List<int>    passFds         = [];
 
     fn setEnv(ref self, str name, str value) { ref self.env.push(EnvVar { name: name, value: value }); }
     fn removeEnv(ref self, str name) { ref self.env.push(EnvVar { name: name, value: null }); }

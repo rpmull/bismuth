@@ -28,6 +28,12 @@ fn addChdir(*u8 fa, str dir) : bool unsafe {
     true
 }
 
-fn closeOthers(*u8 fa) {}
+// closeOthers: CLOEXEC_DEFAULT closes every fd the actions don't name, so
+// the kept ones are named
+fn closeOthers(*u8 fa, view List<int> keep) unsafe {
+    for fd in keep {
+        if fd > 2 { c_actionsInherit(fa, i32.wrap(fd)); }
+    }
+}
 
 fn environ() : **u8 unsafe { c_nsGetEnviron()[0] }
