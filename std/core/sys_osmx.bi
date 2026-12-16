@@ -957,6 +957,7 @@ export c fn osmRtThreadEntry(int blockAddr, int tid) {
         if which == 2 { let _ = workerMain(arg); }
         else if which == 3 { let _ = monitorMain(arg); }
         else if which == 4 { let _ = threadFnMain(arg); }
+        else if which == 5 { let _ = osmInitPollMain(arg); }
         else { let _ = poolWorker(arg); }
         let _ = osmRawSys(OSM_SYS_TLS, 1, 0, 0, 0, 0, 0);
         efiFree(core.bitcast<*u8>(tls));
