@@ -24,6 +24,11 @@ const ENOSYS = -38;
 // own copy uses 14410)
 const DESKTOP_SLOT = 14411;
 
+// forgetFd: descriptor fd was closed, or made another, outside std (a
+// VFS_CLOSE or VFS_DUP of the program's own): std forgets what it kept
+// of the number (a socket's mapped rings), and asks afresh at its next use
+fn forgetFd(int fd) { unsafe { core.osmFdTurned(fd); } }
+
 // ipcBuf is this thread's IPC buffer
 fn ipcBuf() : int unsafe {
     var [11]u64 r = [u64(0); 11];

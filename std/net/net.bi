@@ -1441,6 +1441,36 @@ fn waitConnected(i32 fd, int deadline) : int ! NetError unsafe {
 
 fn streamOf(i32 fd, i32 family) : Stream unsafe { Stream { b: boxNew(fd, family, false) } }
 
+// adoptFd readies a socket this process was handed for std's calls, and
+// returns its family; an error when fd is no socket (or not open)
+fn adoptFd(int fd) : i32 ! NetError unsafe {
+    if fd < 0 || fd > int(i32.max) { return NetError.Io("descriptor {fd} is not a socket"); }
+    let s = i32.wrap(fd);
+    var raw = emptyAddr();
+    raw.len = 128;
+    if c_getsockname(s, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len)) != 0 {
+        return NetError.Io("descriptor {fd} is not a socket (error {sockErr()})");
+    }
+    sockInit(s);
+    setNonBlocking(s);
+    saFamily(mem.cast<u8>(mem.addr(raw.bytes)))
+}
+
+// streamFromFd takes over a connected stream socket (TCP or Unix domain)
+// by its descriptor, such as one a parent handed this program with
+// std.os.process's Options.passFds: the Stream closes it.
+fn streamFromFd(int fd) : Stream ! NetError unsafe {
+    let fam = adoptFd(fd)?;
+    streamOf(i32.wrap(fd), fam)
+}
+
+// listenerFromFd takes over a listening stream socket by its descriptor,
+// as streamFromFd does a connected one.
+fn listenerFromFd(int fd) : Listener ! NetError unsafe {
+    let fam = adoptFd(fd)?;
+    Listener { b: boxNew(i32.wrap(fd), fam, false) }
+}
+
 // tcpConnect opens a TCP stream to "host:port", trying each address the
 // host has until one answers within timeout (0.s: the system's limit).
 // opts are applied to the socket before it connects (see SockOptions).
@@ -1635,6 +1665,11 @@ impl Listener {
     fn localAddr(view self) : Addr ! NetError unsafe { boxName(self.b, false) }
 
     fn close(view self) unsafe { boxClose(self.b); }
+
+    // rawFd is the socket's descriptor (-1 once closed), to hand to a child
+    // (std.os.process's Options.passFds), which takes it over with
+    // listenerFromFd.
+    fn rawFd(view self) : i32 unsafe { boxFd(self.b) }
 
     fn clone(view self) : Listener unsafe {
         boxRetain(self.b);

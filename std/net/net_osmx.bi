@@ -1,10 +1,14 @@
-// Socket layer on OSMX. AF_INET speaks directly to OSMX's "net" service
-// (netd) over microkernel IPC (NIC/WireGuard TCP and 127.0.0.1 loopback,
-// UDP), with sockets numbered from OSM_SOCK_BASE in a table of this
-// process's own. AF_UNIX sockets are init's descriptors (VFS_SOCKET): small
-// numbers, read and written like a pipe, inherited, dup'd and waited on
-// (VFS_POLL) as any of init's descriptors are.
-
+// Socket layer on OSMX. Every socket is one of init's descriptors
+// (VFS_SOCKET): a small number, inherited, dup'd, closed and waited on
+// (VFS_POLL) as any of init's descriptors is. An AF_UNIX socket is read and
+// written through init, like a pipe. An AF_INET one is moved by netd, the
+// socket provider init hands it to: its data lies in a segment of memory
+// shared with netd (OSMX's lib/sockring.bi), a page of control words then
+// two rings, rx from netd and tx to it, which send and recv here copy in
+// and out of themselves. They go through init (VFS_READ, VFS_WRITE) only
+// when a ring is empty or full, and init then waits for netd, or says
+// EAGAIN to a non-blocking socket. Programs built before this called
+// netd's own sockets (NET_SOCK_*), which netd still serves.
 @cname("__bi_cpu_syscall") unsafe extern c fn osmNetSyscall(*u64 regs);
 
 const POLLFD_SIZE = 8;
@@ -64,127 +68,59 @@ const OSM_NET_RECV_SLOT_OFF = 3992;
 const OSM_NET_USER_SLOT_EP = 14400; // dedicated slot for "net" service cap
 
 const OSM_NET_RESOLVE = 4;
-const OSM_NET_SOCK_CONNECT = 15;
-const OSM_NET_SOCK_SEND = 16;
-const OSM_NET_SOCK_RECV = 17;
-const OSM_NET_SOCK_CLOSE = 18;
-const OSM_NET_SOCK_LISTEN = 19;
-const OSM_NET_SOCK_ACCEPT = 20;
-const OSM_NET_SOCK_UNLISTEN = 21;
-const OSM_NET_SOCK_POLL = 23;
-// UDP (netd's NET_UDP_*): bind -> socket id, port; send: socket, address
-// (big-endian), port, length, the bytes -> sent or -errno; recv: socket,
-// maxLen, timeout ms -> length, address, port, whole length, the bytes
-const OSM_NET_UDP_BIND = 27;
-const OSM_NET_UDP_SEND = 28;
-const OSM_NET_UDP_RECV = 29;
-const OSM_NET_SOCK_NOTIFY = 30;
-const OSM_PROC_SHM_CREATE = 19;
-const OSM_PROC_SHM_GRANT = 44;
 const ERR_MSGSIZE = 90;
 const ERR_NOSYS = 38;
 
-const OSM_SOCK_BASE = 10000;
-const OSM_SOCK_MAX = 512;
+// AF_INET sockets, in the segment SOCK_RING lends (lib/sockring.bi there)
+const OSM_FD_MAX = 256;           // init's descriptors a process may have
+const OSM_SOCK_RING = 14;         // fd -> 0, the segment's shm id, the slot that wakes netd
+const OSM_SLOT_PAGER = 6;
+const OSM_PROC_SHM_MAP = 20;      // shm id -> 0, address
+const OSM_PROC_GETPID = 5;
+const OSM_NET_SYS_SEND = 0;
+const OSM_RING_HDR = 64;          // lib/ring.bi: +8 cap, +16 head, +24 tail, +32 closed
+const OSM_RING_SKIP = 0xffffffff; // a frame's length: the rest of the ring is skipped
+const OSM_SR_MAGIC = 0x474e49524b434f53;
+const OSM_SR_RX = 4096;           // rx's ring, netd to us
+const OSM_SR_TX = 65536;          // tx's ring, us to netd
+const OSM_SR_DGRAM_MAX = 8192;
+const OSM_C_TYPE = 16;
+const OSM_C_FLAGS = 24;
+const OSM_C_KICK = 48;            // 1: netd waits for tx
+const OSM_C_ROOM = 56;            // 1: netd waits for room in rx
+const OSM_C_PADDR = 88;           // a datagram socket's peer (big-endian), and port
+const OSM_C_PPORT = 96;
+const OSM_C_RXLOCK = 104;         // the readers' lock: the taker's pid
+const OSM_C_TXLOCK = 112;         // the writers'
+const OSM_F_CONNECTED = 1;
+const OSM_F_EOF = 2;
+const OSM_F_ERR = 4;
+const OSM_F_NOTX = 16;
+const OSM_SOCK_DGRAM = 2;
+// how many times a send or recv looks at its ring again (yielding) before
+// it asks init, which waits or says EAGAIN: what netd moves next usually
+// comes that soon
+const OSM_SPIN = 32;
+const ERR_OPNOTSUPP = 95;
+const ERR_DESTADDRREQ = 89;
 
-struct OsmSock {
-    int inUse;       // 0 free, 1 open
-    int kind;        // 0 unbound, 1 listener, 2 connected stream
-    int netId;       // netd listener id or TCB conn id
-    int nonBlock;    // 1 non-blocking
-    int localIp;     // packed 4 bytes (b0 | b1<<8 | b2<<16 | b3<<24)
-    int localPort;   // host byte order
-    int peerIp;
-    int peerPort;
-    int dgram;       // 1: a UDP socket (netId its netd socket, once bound)
-}
-
+// What this process knows of its descriptors as sockets: fam 0 not yet
+// asked, 1 not AF_INET, 2 AF_INET, then where its segment is mapped (0:
+// not yet) and the segment's id, as of the descriptor number's turn
+// (core.osmFdTurns): a close anywhere in std, or std.os.osmx's forgetFd
+// after one outside it, turns it and the entry goes (osmFresh).
 struct OsmNetState {
     int lock;
-    int ep;
-    [512]OsmSock socks;
+    int ep;                // the "net" service, for names (OSM_NET_RESOLVE)
+    int pid;
+    int kick;              // the slot whose signal wakes netd
+    [256]int fam;
+    [256]int base;
+    [256]int shm;
+    [256]int turn;
 }
 
 fn osmNetSt() : *OsmNetState unsafe { core.static<OsmNetState>("net.osmx.state") }
-
-// The word the runtime's poller waits on, in a page this process shares
-// with netd: netd bumps it when a socket told of it (osmNotify) becomes
-// ready. state 0: not made yet, 1: made, -1: none (an older netd, or no
-// shared memory): the poller then looks on its own as before. active: the
-// poller waits on it (from netd's first yes)
-struct OsmNotifyState {
-    int state;
-    int active;
-    int shm;
-    int va;
-}
-
-fn osmNotifySt() : *OsmNotifyState unsafe { core.static<OsmNotifyState>("net.osmx.notify") }
-
-// osmNotifyGrant lets the netd running now map the page (a grant names the
-// pid that had the name when it was made)
-fn osmNotifyGrant(int id) : int unsafe {
-    let nm = "net";
-    let len = osmNetPutBytes(nm.cstr(), nm.len());
-    var [8]int gw = [0; 8];
-    gw[0] = id;
-    var [8]int gmr = [0; 8];
-    osmNetCall(OSM_NET_SLOT_PROC, OSM_PROC_SHM_GRANT, gw, len, ref gmr)
-}
-
-fn osmNotifyCall(int ep, int nid, int shm) : int unsafe {
-    var [8]int w = [0; 8];
-    w[0] = nid;
-    w[1] = shm;
-    w[2] = 0;
-    var [8]int mr = [0; 8];
-    osmNetCall(ep, OSM_NET_SOCK_NOTIFY, w, 3, ref mr)
-}
-
-// osmNotify: netd tells the poller when socket nid becomes ready
-fn osmNotify(int nid) unsafe {
-    let ns = osmNotifySt();
-    if core.atomicLoad(mem.addr(ns[0].state)) < 0 || nid <= 0 { return; }
-    let ep = osmNetEp();
-    if ep < 0 { return; }
-    osmNetLock();
-    if ns[0].state == 0 {
-        var [8]int w = [0; 8];
-        var [8]int mr = [0; 8];
-        w[0] = 4096;
-        let rc = osmNetCall(OSM_NET_SLOT_PROC, OSM_PROC_SHM_CREATE, w, 1, ref mr);
-        if rc != 0 || osmNotifyGrant(mr[1]) != 0 {
-            ns[0].state = -1;
-        } else {
-            ns[0].shm = mr[1];
-            ns[0].va = mr[2];
-            ns[0].state = 1;
-        }
-    }
-    let state = ns[0].state;
-    let shm = ns[0].shm;
-    osmNetUnlock();
-    if state != 1 { return; }
-    var rc = osmNotifyCall(ep, nid, shm);
-    if rc == -22 {
-        // netd restarted since the grant, or the socket is gone already
-        let _ = osmNotifyGrant(shm);
-        rc = osmNotifyCall(ep, nid, shm);
-    }
-    osmNetLock();
-    if rc == 0 && ns[0].active == 0 && ns[0].state == 1 {
-        ns[0].active = 1;
-        core.osmPollUseWord(ns[0].va);
-    } else if rc == -ERR_NOSYS {
-        // a netd that doesn't tell: regular looks, as before
-        ns[0].state = -1;
-        if ns[0].active != 0 {
-            ns[0].active = 0;
-            core.osmPollUseWord(0);
-        }
-    }
-    osmNetUnlock();
-}
 
 fn osmNetLock() unsafe {
     let w = mem.addr(osmNetSt()[0].lock);
@@ -289,9 +225,8 @@ const OSM_DGRAM_MAX = 3072;       // init's SOCK_DGRAM_MAX
 const OSM_TIOC_SET_NONBLOCK = 5;
 const ERR_AGAIN = 11;
 
-// osmIsInit: fd is one of init's descriptors (an AF_UNIX socket here),
-// not one of netd's sockets in this process's table
-fn osmIsInit(i32 fd) : bool { int(fd) >= 0 && int(fd) < OSM_SOCK_BASE }
+// osmIsInit: fd may be one of init's descriptors (every socket is)
+fn osmIsInit(i32 fd) : bool { int(fd) >= 0 }
 
 // osmInitRc: init's answer as C's: the value, or -1 with errno
 fn osmInitRc(int rc) : int unsafe {
@@ -488,12 +423,6 @@ fn osmInitReadyMask(i32 fd, bool wantWrite) : int unsafe {
     int(rev[0])
 }
 
-fn osmSockIdx(i32 fd) : int {
-    let i = int(fd) - OSM_SOCK_BASE;
-    if i < 0 || i >= OSM_SOCK_MAX { return -1; }
-    i
-}
-
 fn osmPackIp(u8 a, u8 b, u8 c, u8 d) : int {
     int(a) | (int(b) << 8) | (int(c) << 16) | (int(d) << 24)
 }
@@ -517,308 +446,445 @@ fn osmWriteSaIpv4(*u8 sa, int ip, int port) unsafe {
     sa[7] = u8.wrap((ip >> 24) & 255);
 }
 
-fn c_socket(i32 domain, i32 kind, i32 proto) : i32 unsafe {
-    if int(domain) == 1 { return i32.wrap(osmInitRc(osmSockOp(OSM_SOCK_OPEN, 1, int(kind), 0, 0))); }
-    if int(domain) != 2 && int(domain) != 0 { return osmSetErr(ERR_AFNOSUPPORT); }
-    let st = osmNetSt();
-    osmNetLock();
-    for i in 0..OSM_SOCK_MAX {
-        if st[0].socks[i].inUse == 0 {
-            st[0].socks[i] = OsmSock { inUse: 1, kind: 0, netId: 0, nonBlock: 0, localIp: 0, localPort: 0, peerIp: 0, peerPort: 0, dgram: (int(kind) & 15) == 2 ? 1 : 0 };
-            osmNetUnlock();
-            return i32.wrap(OSM_SOCK_BASE + i);
-        }
-    }
-    osmNetUnlock();
-    osmSetErr(24) // EMFILE
+// ---------------------------------------------------------------- AF_INET's rings
+
+fn osmRd(int a) : int unsafe { core.atomicLoad(core.bitcast<*int>(core.bitcast<*u8>(a))) }
+fn osmWr(int a, int v) unsafe { core.atomicStore(core.bitcast<*int>(core.bitcast<*u8>(a)), v); }
+fn osmCas(int a, int old, int v) : bool unsafe { core.atomicCas(core.bitcast<*int>(core.bitcast<*u8>(a)), old, v) }
+
+fn osmYield() unsafe {
+    var [11]u64 r = [u64(0); 11];
+    r[0] = u64(OSM_NET_SYS_YIELD);
+    osmNetSyscall(mem.addr(r[0]));
 }
 
-fn c_bind(i32 fd, *u8 addr, u32 len) : i32 unsafe {
-    if osmIsInit(fd) { return osmInitNamed(OSM_SOCK_BIND, fd, addr, len); }
-    let idx = osmSockIdx(fd);
-    if idx < 0 { return osmSetErr(9); }
-    var ip = 0;
-    var port = 0;
-    if !osmReadSaIpv4(addr, ref ip, ref port) { return osmSetErr(ERR_AFNOSUPPORT); }
-    let st = osmNetSt();
-    osmNetLock();
-    if st[0].socks[idx].inUse == 0 { osmNetUnlock(); return osmSetErr(9); }
-    st[0].socks[idx].localIp = ip;
-    st[0].socks[idx].localPort = port;
-    let dgram = st[0].socks[idx].dgram;
-    osmNetUnlock();
-    if dgram != 0 {
-        let e = osmUdpBound(idx);
-        if e != 0 { return osmSetErr(e); }
-    }
-    i32(0)
-}
-
-// osmBe: a packed address (osmPackIp) as netd's big-endian int
-fn osmBe(int ip) : int { ((ip & 255) << 24) | (((ip >> 8) & 255) << 16) | (((ip >> 16) & 255) << 8) | ((ip >> 24) & 255) }
-
-// osmUdpBound: UDP socket idx has its netd socket (bound to its local
-// address and port, 0 for any); 0, or the errno
-fn osmUdpBound(int idx) : int unsafe {
-    let st = osmNetSt();
-    osmNetLock();
-    let nid = st[0].socks[idx].netId;
-    let ip = st[0].socks[idx].localIp;
-    let port = st[0].socks[idx].localPort;
-    osmNetUnlock();
-    if nid > 0 { return 0; }
-    let ep = osmNetEp();
-    if ep < 0 { return ERR_NETDOWN; }
+fn osmSleepMs(int ms) unsafe {
     var [8]int w = [0; 8];
-    w[0] = port;
-    w[1] = osmBe(ip);
+    w[0] = ms * 1000000;
     var [8]int mr = [0; 8];
-    let id = osmNetCall(ep, OSM_NET_UDP_BIND, w, 2, ref mr);
-    if id <= 0 {
-        if id == -ERR_NOSYS { return ERR_AFNOSUPPORT; }
-        return id == -ERR_ADDRINUSE ? ERR_ADDRINUSE : ERR_NETDOWN;
-    }
-    osmNetLock();
-    st[0].socks[idx].netId = id;
-    st[0].socks[idx].localPort = mr[1];
-    osmNetUnlock();
-    osmNotify(id);
-    0
+    let _ = osmNetCall(OSM_NET_SLOT_PROC, OSM_NET_PROC_SLEEP, w, 1, ref mr);
 }
 
-fn osmUdpSend(int idx, *u8 buf, int n, int ip, int port) : int unsafe {
-    let e = osmUdpBound(idx);
-    if e != 0 { return int(osmSetErr(e)); }
-    if n > OSM_NET_BYTES_MAX { return int(osmSetErr(ERR_MSGSIZE)); }
-    let ep = osmNetEp();
-    if ep < 0 { return int(osmSetErr(ERR_NETDOWN)); }
+// osmMe: this process's pid, what a ring's lock holds while taken (init
+// frees the locks of a process that ended)
+fn osmMe() : int unsafe {
     let st = osmNetSt();
-    osmNetLock();
-    let nid = st[0].socks[idx].netId;
-    osmNetUnlock();
-    let len = osmNetPutBytes(buf, n);
+    let p = core.atomicLoad(mem.addr(st[0].pid));
+    if p > 0 { return p; }
     var [8]int w = [0; 8];
-    w[0] = nid;
-    w[1] = osmBe(ip);
-    w[2] = port;
-    w[3] = n;
     var [8]int mr = [0; 8];
-    let rc = osmNetCall(ep, OSM_NET_UDP_SEND, w, len, ref mr);
-    if rc < 0 { return int(osmSetErr(-rc)); }
+    let rc = osmNetCall(OSM_NET_SLOT_PROC, OSM_PROC_GETPID, w, 0, ref mr);
+    if rc <= 0 { return -1; }
+    core.atomicStore(mem.addr(st[0].pid), rc);
     rc
 }
 
-// osmUdpRecv: the next datagram into buf (cut to n), its sender into addr
-// when there is one; a blocking socket waits for it
-fn osmUdpRecv(int idx, *u8 buf, int n, *u8 addr, *u32 alen) : int unsafe {
-    let e = osmUdpBound(idx);
-    if e != 0 { return int(osmSetErr(e)); }
-    let ep = osmNetEp();
-    if ep < 0 { return int(osmSetErr(ERR_NETDOWN)); }
-    let st = osmNetSt();
-    osmNetLock();
-    let nid = st[0].socks[idx].netId;
-    let nb = st[0].socks[idx].nonBlock;
-    osmNetUnlock();
+fn osmLock(int a) unsafe {
+    let me = osmMe();
     loop {
-        var [8]int w = [0; 8];
-        w[0] = nid;
-        w[1] = n < OSM_NET_BYTES_MAX ? (n < 1 ? 1 : n) : OSM_NET_BYTES_MAX;
-        w[2] = nb != 0 ? 0 : 1000;
-        var [8]int mr = [0; 8];
-        let rc = osmNetCall(ep, OSM_NET_UDP_RECV, w, 3, ref mr);
-        if rc == -11 && nb == 0 { continue; }
-        if rc < 0 { return int(osmSetErr(-rc)); }
-        if rc > 0 && n > 0 {
-            let src = core.bitcast<*u8>(osmNetIpcBuf() + OSM_NET_BYTES_AT);
-            core.memcpy(buf, src, rc < n ? rc : n);
-        }
-        if !mem.isNull(addr) && !mem.isNull(mem.cast<u8>(alen)) && int(alen[0]) >= 16 {
-            let a = mr[1];
-            osmWriteSaIpv4(addr, osmPackIp(u8.wrap(a >> 24), u8.wrap(a >> 16), u8.wrap(a >> 8), u8.wrap(a)), mr[2]);
-            alen[0] = u32(16);
-        }
-        return rc;
+        if osmCas(a, 0, me) { return; }
+        osmYield();
     }
-    0
 }
 
-fn c_listen(i32 fd, i32 backlog) : i32 unsafe {
-    if osmIsInit(fd) { return i32.wrap(osmInitRc(osmSockOp(OSM_SOCK_LISTEN, int(fd), int(backlog), 0, 0))); }
-    let idx = osmSockIdx(fd);
-    if idx < 0 { return osmSetErr(9); }
-    let ep = osmNetEp();
-    if ep < 0 { return osmSetErr(ERR_NETDOWN); }
-    let st = osmNetSt();
-    osmNetLock();
-    let port = st[0].socks[idx].localPort;
-    osmNetUnlock();
-    var [8]int w = [0; 8];
-    w[0] = port;
-    var [8]int mr = [0; 8];
-    let lid = osmNetCall(ep, OSM_NET_SOCK_LISTEN, w, 1, ref mr);
-    if lid <= 0 {
-        if lid == -38 { osmNetForget(ep); }
-        return osmSetErr(lid == -16 ? ERR_ADDRINUSE : ERR_ACCES);
-    }
-    let actualPort = mr[1] > 0 ? mr[1] : port;
-    osmNetLock();
-    st[0].socks[idx].kind = 1;
-    st[0].socks[idx].netId = lid;
-    st[0].socks[idx].localPort = actualPort;
-    osmNetUnlock();
-    osmNotify(lid);
-    i32(0)
+// osmKick wakes netd: after adding to tx when it waits for that (C_KICK),
+// or after taking from rx when it waits for room (C_ROOM)
+fn osmKick(int b, int word) unsafe {
+    if osmRd(b + word) == 0 || !osmCas(b + word, 1, 0) { return; }
+    let k = core.atomicLoad(mem.addr(osmNetSt()[0].kick));
+    if k == 0 { return; }
+    var [11]u64 r = [u64(0); 11];
+    r[0] = u64(OSM_NET_SYS_SEND);
+    r[1] = u64.wrap(k);
+    osmNetSyscall(mem.addr(r[0]));
 }
 
-fn c_accept(i32 fd, *u8 addr, *u32 len) : i32 unsafe {
-    if osmIsInit(fd) { return osmInitAccept(fd, addr, len); }
-    let idx = osmSockIdx(fd);
-    if idx < 0 { return osmSetErr(9); }
-    let ep = osmNetEp();
-    if ep < 0 { return osmSetErr(ERR_NETDOWN); }
+// osmKnow: what fd is from now on (1 not AF_INET, 2 AF_INET), its segment
+// not mapped yet: a socket just made or accepted
+fn osmKnow(int fd, int fam) unsafe {
+    if fd < 0 || fd >= OSM_FD_MAX { return; }
     let st = osmNetSt();
+    // a new descriptor: whatever std kept for the number is stale
+    core.osmFdTurned(fd);
     osmNetLock();
-    let kind = st[0].socks[idx].kind;
-    let lid = st[0].socks[idx].netId;
-    let nb = st[0].socks[idx].nonBlock;
-    let lIp = st[0].socks[idx].localIp;
-    let lPort = st[0].socks[idx].localPort;
+    st[0].fam[fd] = fam;
+    st[0].base[fd] = 0;
+    st[0].shm[fd] = 0;
+    st[0].turn[fd] = core.osmFdTurns(fd);
     osmNetUnlock();
-    if kind != 1 || lid <= 0 { return osmSetErr(22); }
-    var [8]int w = [0; 8];
-    w[0] = lid;
-    w[1] = nb != 0 ? 0 : 200;
-    var [8]int mr = [0; 8];
-    let cid = osmNetCall(ep, OSM_NET_SOCK_ACCEPT, w, 2, ref mr);
-    if cid <= 0 {
-        if cid == -11 { return osmSetErr(EAGAIN); }
-        if cid == -38 { osmNetForget(ep); }
-        return osmSetErr(5);
-    }
-    let pIp = osmPackIp(u8.wrap(mr[1]), u8.wrap(mr[2]), u8.wrap(mr[3]), u8.wrap(mr[4]));
-    let pPort = mr[5];
+}
+
+fn osmForget(int fd) unsafe { osmKnow(fd, 0); }
+
+// osmFresh: what this process knew of fd goes if the number has turned
+// since (closed elsewhere in std, or forgetFd): its segment may be another
+// socket's now, or mapped no more
+fn osmFresh(int i) unsafe {
+    let st = osmNetSt();
+    let t = core.osmFdTurns(i);
+    if core.atomicLoad(mem.addr(st[0].turn[i])) == t { return; }
     osmNetLock();
-    var newIdx = -1;
-    for i in 0..OSM_SOCK_MAX {
-        if st[0].socks[i].inUse == 0 {
-            st[0].socks[i] = OsmSock {
-                inUse: 1,
-                kind: 2,
-                netId: cid,
-                nonBlock: 0,
-                localIp: lIp,
-                localPort: lPort,
-                peerIp: pIp,
-                peerPort: pPort,
-                dgram: 0,
-            };
-            newIdx = i;
+    st[0].fam[i] = 0;
+    st[0].base[i] = 0;
+    st[0].shm[i] = 0;
+    st[0].turn[i] = t;
+    osmNetUnlock();
+}
+
+// osmInetBase: where this process maps AF_INET socket fd's segment, asking
+// init for it the first time; 0 when fd isn't one, or the segment couldn't
+// be mapped (its calls then go through init)
+fn osmInetBase(i32 fd) : int unsafe {
+    let i = int(fd);
+    if i < 0 || i >= OSM_FD_MAX { return 0; }
+    osmFresh(i);
+    let st = osmNetSt();
+    let fam = core.atomicLoad(mem.addr(st[0].fam[i]));
+    if fam == 1 { return 0; }
+    let known = core.atomicLoad(mem.addr(st[0].base[i]));
+    if known != 0 { return known; }
+    var [8]int w = [0; 8];
+    w[0] = OSM_SOCK_RING;
+    w[1] = i;
+    var [8]int mr = [0; 8];
+    let rc = osmNetCall(OSM_SLOT_VFS, OSM_VFS_SOCKET, w, 2, ref mr);
+    if rc < 0 {
+        // another family's socket; anything else (not a socket, netd gone)
+        // is asked again next time
+        if rc == -ERR_OPNOTSUPP { osmKnow(i, 1); }
+        return 0;
+    }
+    let shm = mr[1];
+    let kick = mr[2];
+    // a dup of a socket already mapped shares its mapping
+    var b = 0;
+    osmNetLock();
+    if kick != 0 { st[0].kick = kick; }
+    st[0].fam[i] = 2;
+    for j in 0..OSM_FD_MAX {
+        if st[0].shm[j] == shm && st[0].base[j] != 0 {
+            b = st[0].base[j];
             break;
         }
     }
     osmNetUnlock();
-    if newIdx < 0 {
-        var [8]int cw = [0; 8];
-        cw[0] = cid;
-        var [8]int cmr = [0; 8];
-        let _ = osmNetCall(ep, OSM_NET_SOCK_CLOSE, cw, 1, ref cmr);
-        return osmSetErr(24);
+    if b == 0 {
+        var [8]int sw = [0; 8];
+        sw[0] = shm;
+        var [8]int smr = [0; 8];
+        let src = osmNetCall(OSM_SLOT_PAGER, OSM_PROC_SHM_MAP, sw, 1, ref smr);
+        if src != 0 || smr[1] == 0 { return 0; }
+        b = smr[1];
     }
-    osmNotify(cid);
-    if !mem.isNull(addr) && !mem.isNull(mem.cast<u8>(len)) && int(len[0]) >= 16 {
-        osmWriteSaIpv4(addr, pIp, pPort);
-        len[0] = u32(16);
+    if osmRd(b) != OSM_SR_MAGIC { return 0; }
+    osmNetLock();
+    st[0].base[i] = b;
+    st[0].shm[i] = shm;
+    osmNetUnlock();
+    b
+}
+
+// osmIsInet: fd is an AF_INET socket
+fn osmIsInet(i32 fd) : bool unsafe {
+    let i = int(fd);
+    if i < 0 || i >= OSM_FD_MAX { return false; }
+    osmFresh(i);
+    let fam = core.atomicLoad(mem.addr(osmNetSt()[0].fam[i]));
+    if fam != 0 { return fam == 2; }
+    let _ = osmInetBase(fd);
+    core.atomicLoad(mem.addr(osmNetSt()[0].fam[i])) == 2
+}
+
+// osmStreamPut: up to n bytes from src into a stream's tx: how many went
+// (0: none fit, or it can't take any now)
+fn osmStreamPut(int b, *u8 src, int n) : int unsafe {
+    let fl = osmRd(b + OSM_C_FLAGS);
+    if (fl & (OSM_F_ERR | OSM_F_NOTX)) != 0 || (fl & OSM_F_CONNECTED) == 0 || n <= 0 { return 0; }
+    osmLock(b + OSM_C_TXLOCK);
+    let r = b + OSM_SR_TX;
+    let cap = osmRd(r + 8);
+    let tail = osmRd(r + 24);
+    var k = cap - (tail - osmRd(r + 16));
+    if k > n { k = n; }
+    if k > 0 {
+        let off = tail % cap;
+        let first = k < cap - off ? k : cap - off;
+        core.memcpy(core.bitcast<*u8>(r + OSM_RING_HDR + off), src, first);
+        if k > first { core.memcpy(core.bitcast<*u8>(r + OSM_RING_HDR), mem.offset(src, first), k - first); }
+        osmWr(r + 24, tail + k);
     }
-    i32.wrap(OSM_SOCK_BASE + newIdx)
+    osmWr(b + OSM_C_TXLOCK, 0);
+    if k <= 0 { return 0; }
+    osmKick(b, OSM_C_KICK);
+    k
+}
+
+// osmStreamGet: up to n bytes of a stream's rx to dst: how many came
+fn osmStreamGet(int b, *u8 dst, int n) : int unsafe {
+    if n <= 0 { return 0; }
+    osmLock(b + OSM_C_RXLOCK);
+    let r = b + OSM_SR_RX;
+    let cap = osmRd(r + 8);
+    let head = osmRd(r + 16);
+    var k = osmRd(r + 24) - head;
+    if k > n { k = n; }
+    if k > 0 {
+        let off = head % cap;
+        let first = k < cap - off ? k : cap - off;
+        core.memcpy(dst, core.bitcast<*u8>(r + OSM_RING_HDR + off), first);
+        if k > first { core.memcpy(mem.offset(dst, first), core.bitcast<*u8>(r + OSM_RING_HDR), k - first); }
+        osmWr(r + 16, head + k);
+    }
+    osmWr(b + OSM_C_RXLOCK, 0);
+    if k <= 0 { return 0; }
+    osmKick(b, OSM_C_ROOM);
+    k
+}
+
+// osmInetSend: a stream's bytes, as many as fit in tx; when none do, or
+// it can't take them (not connected, shut, broken), through init, which
+// waits for room or says why
+fn osmInetSend(i32 fd, int b, *u8 buf, int n) : int unsafe {
+    if n <= 0 { return 0; }
+    for i in 0..OSM_SPIN {
+        let k = osmStreamPut(b, buf, n);
+        if k > 0 { return k; }
+        if (osmRd(b + OSM_C_FLAGS) & OSM_F_CONNECTED) == 0 { break; }
+        osmYield();
+    }
+    osmInitSend(fd, buf, n)
+}
+
+// osmInetRecv: what rx holds (0 at the end); when it is empty, through
+// init, which waits for some or says EAGAIN
+fn osmInetRecv(i32 fd, int b, *u8 buf, int n) : int unsafe {
+    if n <= 0 { return 0; }
+    for i in 0..OSM_SPIN {
+        let k = osmStreamGet(b, buf, n);
+        if k > 0 { return k; }
+        let fl = osmRd(b + OSM_C_FLAGS);
+        if (fl & (OSM_F_EOF | OSM_F_ERR)) == OSM_F_EOF { return osmStreamGet(b, buf, n); }
+        if (fl & OSM_F_ERR) != 0 { break; }
+        osmYield();
+    }
+    osmInitRecv(fd, buf, n)
+}
+
+// osmFramePut: one datagram (n bytes at buf, to be big-endian address be,
+// port) into ring r as a frame: whether it fitted
+fn osmFramePut(int r, int be, int port, *u8 buf, int n) : bool unsafe {
+    if osmRd(r + 32) != 0 { return false; }
+    let cap = osmRd(r + 8);
+    let len = n + 4;
+    let aligned = 8 + ((len + 7) & ~7);
+    if aligned > cap { return false; }
+    var tail = osmRd(r + 24);
+    let used = tail - osmRd(r + 16);
+    if cap - used < aligned { return false; }
+    let off = tail % cap;
+    let rem = cap - off;
+    if rem < aligned {
+        if cap - used < aligned + rem { return false; }
+        let skip = mem.cast<u32>(core.bitcast<*u8>(r + OSM_RING_HDR + off));
+        skip[0] = u32.wrap(OSM_RING_SKIP);
+        skip[1] = u32(0);
+        tail += rem;
+        osmWr(r + 24, tail);
+    }
+    let dst = core.bitcast<*u8>(r + OSM_RING_HDR + tail % cap);
+    let hdr = mem.cast<u32>(dst);
+    hdr[0] = u32.wrap(len);
+    hdr[1] = u32.wrap(port);
+    dst[8] = u8.wrap((be >> 24) & 255);
+    dst[9] = u8.wrap((be >> 16) & 255);
+    dst[10] = u8.wrap((be >> 8) & 255);
+    dst[11] = u8.wrap(be & 255);
+    if n > 0 { core.memcpy(mem.offset(dst, 12), buf, n); }
+    osmWr(r + 24, tail + aligned);
+    true
+}
+
+// osmFrameGet: the next frame of ring r into buf (cut to n), its sender
+// into be and port: the datagram's whole length, -1 when there is none
+fn osmFrameGet(int r, *u8 buf, int n, ref int be, ref int port) : int unsafe {
+    let cap = osmRd(r + 8);
+    var head = osmRd(r + 16);
+    let tail = osmRd(r + 24);
+    while head < tail {
+        let off = head % cap;
+        let src = core.bitcast<*u8>(r + OSM_RING_HDR + off);
+        let hdr = mem.cast<u32>(src);
+        let len = int(hdr[0]);
+        if len == OSM_RING_SKIP {
+            head += cap - off;
+            osmWr(r + 16, head);
+            continue;
+        }
+        port = int(hdr[1]);
+        var got = 0;
+        if len >= 4 && len <= cap {
+            be = (int(src[8]) << 24) | (int(src[9]) << 16) | (int(src[10]) << 8) | int(src[11]);
+            got = len - 4;
+            let k = got < n ? got : n;
+            if k > 0 { core.memcpy(buf, mem.offset(src, 12), k); }
+        }
+        osmWr(r + 16, head + 8 + ((len + 7) & ~7));
+        return got;
+    }
+    -1
+}
+
+// osmPutInet: big-endian address be and port as sockaddr_in into addr,
+// when there is room for one
+fn osmPutInet(*u8 addr, *u32 len, int be, int port) unsafe {
+    if mem.isNull(addr) || mem.isNull(mem.cast<u8>(len)) || int(len[0]) < 16 { return; }
+    osmWriteSaIpv4(addr, osmBe(be), port);
+    len[0] = u32(16);
+}
+
+// osmInetSendTo: one datagram into tx; when tx is full, through init
+// (which waits for room, or says EAGAIN) if it fits in one message
+fn osmInetSendTo(i32 fd, int b, *u8 buf, int n, int be, int port) : int unsafe {
+    if n > OSM_SR_DGRAM_MAX { return int(osmSetErr(ERR_MSGSIZE)); }
+    osmLock(b + OSM_C_TXLOCK);
+    let ok = osmFramePut(b + OSM_SR_TX, be, port, buf, n);
+    osmWr(b + OSM_C_TXLOCK, 0);
+    if ok {
+        osmKick(b, OSM_C_KICK);
+        return n;
+    }
+    if n <= OSM_NET_BYTES_MAX { return osmInitSendToInet(fd, buf, n, be, port); }
+    int(osmSetErr(ERR_AGAIN))
+}
+
+// osmInetRecvFrom: the next datagram (cut to n) and its sender; when rx
+// is empty, through init, which waits for one or says EAGAIN
+fn osmInetRecvFrom(i32 fd, int b, *u8 buf, int n, *u8 addr, *u32 alen) : int unsafe {
+    let room = n < 0 ? 0 : n;
+    var be = 0;
+    var port = 0;
+    osmLock(b + OSM_C_RXLOCK);
+    let got = osmFrameGet(b + OSM_SR_RX, buf, room, ref be, ref port);
+    osmWr(b + OSM_C_RXLOCK, 0);
+    if got < 0 { return osmInitRecvFromInet(fd, buf, n, addr, alen); }
+    osmKick(b, OSM_C_ROOM);
+    osmPutInet(addr, alen, be, port);
+    got < room ? got : room
+}
+
+// osmInitSendToInet: a datagram to be:port through init (VFS_SOCKET
+// SOCK_SENDTO)
+fn osmInitSendToInet(i32 fd, *u8 buf, int n, int be, int port) : int unsafe {
+    if n > OSM_NET_BYTES_MAX { return int(osmSetErr(ERR_MSGSIZE)); }
+    let words = osmNetPutBytes(buf, n);
+    var [8]int w = [0; 8];
+    w[0] = OSM_SOCK_SENDTO;
+    w[1] = int(fd);
+    w[2] = n;
+    w[5] = be;
+    w[6] = port;
+    osmInitRc(osmVfs(OSM_VFS_SOCKET, w, words))
+}
+
+// osmInitRecvFromInet: the next datagram and its sender through init
+fn osmInitRecvFromInet(i32 fd, *u8 buf, int n, *u8 addr, *u32 alen) : int unsafe {
+    var [8]int w = [0; 8];
+    w[0] = OSM_SOCK_RECVFROM;
+    w[1] = int(fd);
+    w[2] = n < OSM_NET_BYTES_MAX ? (n < 0 ? 0 : n) : OSM_NET_BYTES_MAX;
+    var [8]int mr = [0; 8];
+    let rc = osmNetCall(OSM_SLOT_VFS, OSM_VFS_SOCKET, w, 4, ref mr);
+    if rc < 0 { return osmInitRc(rc); }
+    if rc > 0 { core.memcpy(buf, core.bitcast<*u8>(osmNetIpcBuf() + OSM_NET_BYTES_AT), rc); }
+    osmPutInet(addr, alen, mr[2], mr[3]);
+    rc
+}
+
+// osmBe: a packed address (osmPackIp) as a big-endian int, and back
+fn osmBe(int ip) : int { ((ip & 255) << 24) | (((ip >> 8) & 255) << 16) | (((ip >> 16) & 255) << 8) | ((ip >> 24) & 255) }
+
+// ---------------------------------------------------------------- the calls
+
+fn c_socket(i32 domain, i32 kind, i32 proto) : i32 unsafe {
+    let d = int(domain) == 0 ? 2 : int(domain);
+    if d != 1 && d != 2 { return osmSetErr(ERR_AFNOSUPPORT); }
+    var rc = osmSockOp(OSM_SOCK_OPEN, d, int(kind), 0, 0);
+    // netd offers itself to init as it starts: a program started beside it
+    // may ask first
+    var tries = 0;
+    while d == 2 && rc == -ERR_AFNOSUPPORT && tries < 100 && osmNetEp() >= 0 {
+        osmSleepMs(20);
+        tries += 1;
+        rc = osmSockOp(OSM_SOCK_OPEN, d, int(kind), 0, 0);
+    }
+    if rc >= 0 { osmKnow(rc, d); }
+    i32.wrap(osmInitRc(rc))
+}
+
+fn c_bind(i32 fd, *u8 addr, u32 len) : i32 unsafe {
+    var ip = 0;
+    var port = 0;
+    if !mem.isNull(addr) && osmReadSaIpv4(addr, ref ip, ref port) {
+        return i32.wrap(osmInitRc(osmSockOp(OSM_SOCK_BIND, int(fd), osmBe(ip), port, 0)));
+    }
+    osmInitNamed(OSM_SOCK_BIND, fd, addr, len)
+}
+
+fn c_listen(i32 fd, i32 backlog) : i32 unsafe { i32.wrap(osmInitRc(osmSockOp(OSM_SOCK_LISTEN, int(fd), int(backlog), 0, 0))) }
+
+fn c_accept(i32 fd, *u8 addr, *u32 len) : i32 unsafe {
+    if !osmIsInet(fd) {
+        let u = osmInitAccept(fd, addr, len);
+        if int(u) >= 0 { osmKnow(int(u), 1); }
+        return u;
+    }
+    var [8]int w = [0; 8];
+    w[0] = OSM_SOCK_ACCEPT;
+    w[1] = int(fd);
+    var [8]int mr = [0; 8];
+    let rc = osmNetCall(OSM_SLOT_VFS, OSM_VFS_SOCKET, w, 3, ref mr);
+    if rc < 0 { return i32.wrap(osmInitRc(rc)); }
+    osmKnow(rc, 2);
+    osmPutInet(addr, len, mr[2], mr[3]);
+    i32.wrap(rc)
 }
 
 fn c_connect(i32 fd, *u8 addr, u32 len) : i32 unsafe {
-    if osmIsInit(fd) { return osmInitConnect(fd, addr, len); }
-    let idx = osmSockIdx(fd);
-    if idx < 0 { return osmSetErr(9); }
     var ip = 0;
     var port = 0;
-    if !osmReadSaIpv4(addr, ref ip, ref port) { return osmSetErr(ERR_AFNOSUPPORT); }
-    if osmIsDgram(idx) {
-        let e = osmUdpBound(idx);
-        if e != 0 { return osmSetErr(e); }
-        let st = osmNetSt();
-        osmNetLock();
-        st[0].socks[idx].kind = 2;
-        st[0].socks[idx].peerIp = ip;
-        st[0].socks[idx].peerPort = port;
-        osmNetUnlock();
-        return i32(0);
+    if mem.isNull(addr) || !osmReadSaIpv4(addr, ref ip, ref port) { return osmInitConnect(fd, addr, len); }
+    var rc = osmSockOp(OSM_SOCK_CONNECT, int(fd), osmBe(ip), port, 0);
+    // init's requests to netd are full for a moment
+    var tries = 0;
+    while rc == -ERR_AGAIN && tries < 1000 {
+        osmYield();
+        tries += 1;
+        rc = osmSockOp(OSM_SOCK_CONNECT, int(fd), osmBe(ip), port, 0);
     }
-    let ep = osmNetEp();
-    if ep < 0 { return osmSetErr(ERR_NETDOWN); }
-    var [8]int w = [0; 8];
-    w[0] = ip & 255;
-    w[1] = (ip >> 8) & 255;
-    w[2] = (ip >> 16) & 255;
-    w[3] = (ip >> 24) & 255;
-    w[4] = port;
-    var [8]int mr = [0; 8];
-    let cid = osmNetCall(ep, OSM_NET_SOCK_CONNECT, w, 5, ref mr);
-    if cid <= 0 {
-        if cid == -38 { osmNetForget(ep); }
-        return osmSetErr(ERR_CONNREFUSED);
-    }
-    let st = osmNetSt();
-    osmNetLock();
-    st[0].socks[idx].kind = 2;
-    st[0].socks[idx].netId = cid;
-    st[0].socks[idx].peerIp = ip;
-    st[0].socks[idx].peerPort = port;
-    if st[0].socks[idx].localIp == 0 {
-        st[0].socks[idx].localIp = (ip & 255) == 127 ? osmPackIp(u8(127), u8(0), u8(0), u8(1)) : 0;
-    }
-    osmNetUnlock();
-    osmNotify(cid);
-    i32(0)
+    i32.wrap(osmInitRc(rc))
 }
 
+// c_close closes a socket, first waking any task waiting on it (and taking
+// it out of the poller's set)
 fn c_close(i32 fd) : i32 unsafe {
-    if osmIsInit(fd) {
-        var [8]int w = [0; 8];
-        w[0] = int(fd);
-        return i32.wrap(osmInitRc(osmVfs(OSM_VFS_CLOSE, w, 1)));
-    }
-    let idx = osmSockIdx(fd);
-    if idx < 0 { return i32(0); }
-    let st = osmNetSt();
-    osmNetLock();
-    let used = st[0].socks[idx].inUse;
-    let kind = st[0].socks[idx].kind;
-    let nid = st[0].socks[idx].netId;
-    st[0].socks[idx].inUse = 0;
-    st[0].socks[idx].kind = 0;
-    st[0].socks[idx].netId = 0;
-    osmNetUnlock();
-    if used != 0 && nid > 0 {
-        let ep = osmNetEp();
-        if ep >= 0 {
-            var [8]int w = [0; 8];
-            w[0] = nid;
-            var [8]int mr = [0; 8];
-            let lbl = kind == 1 ? OSM_NET_SOCK_UNLISTEN : OSM_NET_SOCK_CLOSE;
-            let _ = osmNetCall(ep, lbl, w, 1, ref mr);
-        }
-    }
-    i32(0)
+    core.pollClose(int(fd));
+    osmForget(int(fd));
+    var [8]int w = [0; 8];
+    w[0] = int(fd);
+    i32.wrap(osmInitRc(osmVfs(OSM_VFS_CLOSE, w, 1)))
 }
 
-// options init doesn't keep (TCP's, on a Unix socket) are taken and ignored
 fn c_setsockopt(i32 fd, i32 level, i32 name, *u8 val, u32 len) : i32 unsafe {
-    if osmIsInit(fd) && int(level) == SOL_SOCKET && !mem.isNull(val) && int(len) >= 4 {
+    if int(level) == SOL_SOCKET && !mem.isNull(val) && int(len) >= 4 {
         let _ = osmSockOp(OSM_SOCK_SETOPT, int(fd), SOL_SOCKET, int(name), int(mem.cast<i32>(val)[0]));
     }
     i32(0)
 }
 
 fn c_getsockopt(i32 fd, i32 level, i32 name, *u8 val, *u32 len) : i32 unsafe {
-    if osmIsInit(fd) && int(level) == SOL_SOCKET && int(name) != SO_ERROR && !mem.isNull(val) {
+    if mem.isNull(val) { return i32(0); }
+    // init knows an AF_INET socket's error (netd's), an AF_UNIX one has none
+    if int(level) == SOL_SOCKET && (int(name) != SO_ERROR || osmIsInet(fd)) {
         var [8]int w = [0; 8];
         w[0] = OSM_SOCK_GETOPT;
         w[1] = int(fd);
@@ -831,10 +897,9 @@ fn c_getsockopt(i32 fd, i32 level, i32 name, *u8 val, *u32 len) : i32 unsafe {
         if !mem.isNull(mem.cast<u8>(len)) { len[0] = u32(4); }
         return i32(0);
     }
-    if int(level) == SOL_SOCKET && int(name) == SO_ERROR && !mem.isNull(val) {
+    if int(level) == SOL_SOCKET && int(name) == SO_ERROR {
         mem.cast<i32>(val)[0] = i32(0);
         if !mem.isNull(mem.cast<u8>(len)) { len[0] = u32(4); }
-        return i32(0);
     }
     i32(0)
 }
@@ -917,31 +982,6 @@ fn c_freeaddrinfo(*u8 res) unsafe {
     if !mem.isNull(res) { mem.free(res); }
 }
 
-fn osmPollOne(i32 fd, bool wantWrite) : int unsafe {
-    if osmIsInit(fd) { return osmInitReadyMask(fd, wantWrite); }
-    let idx = osmSockIdx(fd);
-    if idx < 0 { return POLLIN; }
-    let st = osmNetSt();
-    osmNetLock();
-    let used = st[0].socks[idx].inUse;
-    let nid = st[0].socks[idx].netId;
-    let dgram = st[0].socks[idx].dgram;
-    osmNetUnlock();
-    if used != 0 && dgram != 0 && nid <= 0 { return POLLOUT; }
-    if used == 0 || nid <= 0 { return 0; }
-    let ep = osmNetEp();
-    if ep < 0 { return 0; }
-    var [8]int w = [0; 8];
-    w[0] = nid;
-    w[1] = wantWrite ? 1 : 0;
-    var [8]int mr = [0; 8];
-    let mask = osmNetCall(ep, OSM_NET_SOCK_POLL, w, 2, ref mr);
-    mask < 0 ? 16 : mask
-}
-
-// osmPollInits: one VFS_POLL for the entries of fds (count pollfds) that
-// are init's descriptors, waiting up to timeoutNs (-1: no limit); their
-// revents filled in -> how many are ready
 fn osmPollInits(*u8 fds, int count, int timeoutNs) : int unsafe {
     let req = mem.cast<i32>(core.calloc(count * 2, 4));
     defer core.free(mem.cast<u8>(req));
@@ -951,13 +991,17 @@ fn osmPollInits(*u8 fds, int count, int timeoutNs) : int unsafe {
     for i in 0..count {
         let p = mem.offset(fds, i * POLLFD_SIZE);
         let fd = mem.cast<i32>(p)[0];
+        mem.cast<i16>(mem.offset(p, 6))[0] = i16(0);
         if osmIsInit(fd) && k < 472 {
             req[k * 2] = fd;
             req[k * 2 + 1] = i32(mem.cast<i16>(mem.offset(p, 4))[0]);
             k += 1;
         }
     }
-    if k == 0 { return 0; }
+    if k == 0 {
+        if timeoutNs > 0 { osmSleepMs(timeoutNs / 1000000); }
+        return 0;
+    }
     let rc = core.osmInitPoll(req, k, timeoutNs, rev);
     var ready = 0;
     var j = 0;
@@ -974,207 +1018,79 @@ fn osmPollInits(*u8 fds, int count, int timeoutNs) : int unsafe {
     ready
 }
 
+// c_poll: every socket is init's, so one VFS_POLL waits for them all (a
+// negative descriptor is left out, as poll(2) does)
 fn c_poll(*u8 fds, u64 n, i32 timeout) : i32 unsafe {
-    let count = int(n);
-    var waited = 0;
     let limit = int(timeout);
-    var nInit = 0;
-    var nNet = 0;
-    for i in 0..count {
-        let fd = mem.cast<i32>(mem.offset(fds, i * POLLFD_SIZE))[0];
-        if osmIsInit(fd) { nInit += 1; } else if int(fd) >= OSM_SOCK_BASE { nNet += 1; }
-    }
-    loop {
-        // netd's word for this process, read before the look: a socket
-        // that becomes ready after it changes the word, so the wait below
-        // ends at once rather than at its next look
-        let word = core.osmPollNotified() ? core.osmPollWord() : mem.null<int>();
-        let seen = mem.isNull(word) ? 0 : core.atomicLoad(word);
-        var ready = 0;
-        if nInit > 0 {
-            // only init's descriptors: init waits for them, the whole time
-            let ns = nNet == 0 && limit != 0 ? (limit < 0 ? -1 : (limit - waited) * 1000000) : 0;
-            ready += osmPollInits(fds, count, ns);
-        }
-        for i in 0..count {
-            let p = mem.offset(fds, i * POLLFD_SIZE);
-            let fd = mem.cast<i32>(p)[0];
-            if osmIsInit(fd) { continue; }
-            let ev = int(mem.cast<i16>(mem.offset(p, 4))[0]);
-            let wantW = (ev & POLLOUT) != 0;
-            let mask = int(fd) < 0 ? 0 : osmPollOne(fd, wantW);
-            let rev = (mask & ev) | (mask & 16);
-            mem.cast<i16>(mem.offset(p, 6))[0] = i16.wrap(rev);
-            if rev != 0 { ready += 1; }
-        }
-        if ready > 0 || limit == 0 { return i32.wrap(ready); }
-        if nNet == 0 {
-            if nInit > 0 && limit > 0 { return i32(0); }
-            if nInit > 0 { continue; }
-        }
-        if limit > 0 && waited >= limit { return i32(0); }
-        if !mem.isNull(word) {
-            // woken by netd (or the runtime's own poller wake): look again;
-            // a look now and then in case, as the poller does
-            let step = (limit > 0 && limit - waited < 250) ? (limit - waited) : 250;
-            let t0 = core.nowNanos();
-            let _ = core.osmFutexWait(word, seen, step * 1000000);
-            waited += (core.nowNanos() - t0) / 1000000;
-            continue;
-        }
-        let step = (limit > 0 && limit - waited < 5) ? (limit - waited) : 5;
-        var [8]int sw = [0; 8];
-        sw[0] = step * 1000000;
-        var [8]int smr = [0; 8];
-        let _ = osmNetCall(OSM_NET_SLOT_PROC, OSM_NET_PROC_SLEEP, sw, 1, ref smr);
-        waited += step;
-    }
+    i32.wrap(osmPollInits(fds, int(n), limit < 0 ? -1 : limit * 1000000))
+}
+
+// osmInetName: an AF_INET socket's own address and port, or its peer's
+fn osmInetName(i32 fd, bool peer, *u8 addr, *u32 len) : i32 unsafe {
+    var [8]int w = [0; 8];
+    w[0] = OSM_SOCK_NAME;
+    w[1] = int(fd);
+    w[2] = peer ? 1 : 0;
+    var [8]int mr = [0; 8];
+    let rc = osmNetCall(OSM_SLOT_VFS, OSM_VFS_SOCKET, w, 3, ref mr);
+    if rc < 0 { return i32.wrap(osmInitRc(rc)); }
+    osmPutInet(addr, len, mr[1], mr[2]);
+    i32(0)
 }
 
 fn c_getsockname(i32 fd, *u8 addr, *u32 len) : i32 unsafe {
-    if osmIsInit(fd) { return osmInitName(fd, false, addr, len); }
-    let idx = osmSockIdx(fd);
-    if idx < 0 { return osmSetErr(9); }
-    let st = osmNetSt();
-    osmNetLock();
-    let ip = st[0].socks[idx].localIp;
-    let port = st[0].socks[idx].localPort;
-    osmNetUnlock();
-    if !mem.isNull(addr) && !mem.isNull(mem.cast<u8>(len)) && int(len[0]) >= 16 {
-        osmWriteSaIpv4(addr, ip, port);
-        len[0] = u32(16);
-    }
-    i32(0)
+    if osmIsInet(fd) { return osmInetName(fd, false, addr, len); }
+    osmInitName(fd, false, addr, len)
 }
 
 fn c_getpeername(i32 fd, *u8 addr, *u32 len) : i32 unsafe {
-    if osmIsInit(fd) { return osmInitName(fd, true, addr, len); }
-    let idx = osmSockIdx(fd);
-    if idx < 0 { return osmSetErr(9); }
-    let st = osmNetSt();
-    osmNetLock();
-    let ip = st[0].socks[idx].peerIp;
-    let port = st[0].socks[idx].peerPort;
-    osmNetUnlock();
-    if !mem.isNull(addr) && !mem.isNull(mem.cast<u8>(len)) && int(len[0]) >= 16 {
-        osmWriteSaIpv4(addr, ip, port);
-        len[0] = u32(16);
-    }
-    i32(0)
+    if osmIsInet(fd) { return osmInetName(fd, true, addr, len); }
+    osmInitName(fd, true, addr, len)
 }
 
-fn c_shutdown(i32 fd, i32 how) : i32 unsafe {
-    if osmIsInit(fd) { return i32.wrap(osmInitRc(osmSockOp(OSM_SOCK_SHUTDOWN, int(fd), int(how), 0, 0))); }
-    i32(0)
-}
-
-fn osmIsDgram(int idx) : bool unsafe {
-    let st = osmNetSt();
-    osmNetLock();
-    let d = st[0].socks[idx].inUse != 0 && st[0].socks[idx].dgram != 0;
-    osmNetUnlock();
-    d
-}
+fn c_shutdown(i32 fd, i32 how) : i32 unsafe { i32.wrap(osmInitRc(osmSockOp(OSM_SOCK_SHUTDOWN, int(fd), int(how), 0, 0))) }
 
 fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int unsafe {
-    if osmIsInit(fd) { return mem.isNull(addr) ? osmInitSend(fd, buf, n) : osmInitSendTo(fd, buf, n, addr, len); }
-    let idx = osmSockIdx(fd);
-    if idx < 0 || !osmIsDgram(idx) { return c_send(fd, buf, n, flags); }
     var ip = 0;
     var port = 0;
-    if mem.isNull(addr) {
-        let st = osmNetSt();
-        osmNetLock();
-        ip = st[0].socks[idx].peerIp;
-        port = st[0].socks[idx].peerPort;
-        osmNetUnlock();
-        if port == 0 { return int(osmSetErr(89)); } // EDESTADDRREQ
-    } else if !osmReadSaIpv4(addr, ref ip, ref port) {
-        return int(osmSetErr(ERR_AFNOSUPPORT));
+    let b = osmInetBase(fd);
+    if b == 0 {
+        if mem.isNull(addr) { return osmInitSend(fd, buf, n); }
+        if osmReadSaIpv4(addr, ref ip, ref port) { return osmInitSendToInet(fd, buf, n, osmBe(ip), port); }
+        return osmInitSendTo(fd, buf, n, addr, len);
     }
-    osmUdpSend(idx, buf, n, ip, port)
+    if osmRd(b + OSM_C_TYPE) != OSM_SOCK_DGRAM { return osmInetSend(fd, b, buf, n); }
+    var be = 0;
+    if mem.isNull(addr) {
+        be = osmRd(b + OSM_C_PADDR);
+        port = osmRd(b + OSM_C_PPORT);
+        if port == 0 { return int(osmSetErr(ERR_DESTADDRREQ)); }
+    } else {
+        if !osmReadSaIpv4(addr, ref ip, ref port) { return int(osmSetErr(ERR_AFNOSUPPORT)); }
+        be = osmBe(ip);
+    }
+    osmInetSendTo(fd, b, buf, n, be, port)
 }
 
 fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int unsafe {
-    if osmIsInit(fd) { return mem.isNull(addr) ? osmInitRecv(fd, buf, n) : osmInitRecvFrom(fd, buf, n, addr, len); }
-    let idx = osmSockIdx(fd);
-    if idx < 0 || !osmIsDgram(idx) { return c_recv(fd, buf, n, flags); }
-    osmUdpRecv(idx, buf, n, addr, len)
+    let b = osmInetBase(fd);
+    if b == 0 {
+        if mem.isNull(addr) { return osmInitRecv(fd, buf, n); }
+        if osmIsInet(fd) { return osmInitRecvFromInet(fd, buf, n, addr, len); }
+        return osmInitRecvFrom(fd, buf, n, addr, len);
+    }
+    if osmRd(b + OSM_C_TYPE) == OSM_SOCK_DGRAM { return osmInetRecvFrom(fd, b, buf, n, addr, len); }
+    osmInetRecv(fd, b, buf, n)
 }
 
-fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int unsafe {
-    if osmIsInit(fd) { return osmInitSend(fd, buf, n); }
-    let idx = osmSockIdx(fd);
-    if idx < 0 { return int(osmSetErr(9)); }
-    if osmIsDgram(idx) { return c_sendto(fd, buf, n, flags, mem.null<u8>(), u32(0)); }
-    let ep = osmNetEp();
-    if ep < 0 { return int(osmSetErr(ERR_NETDOWN)); }
-    let st = osmNetSt();
-    osmNetLock();
-    let nid = st[0].socks[idx].netId;
-    osmNetUnlock();
-    if nid <= 0 { return int(osmSetErr(9)); }
-    if n <= 0 { return 0; }
-    let chunk = n < OSM_NET_BYTES_MAX ? n : OSM_NET_BYTES_MAX;
-    let len = osmNetPutBytes(buf, chunk);
-    var [8]int w = [0; 8];
-    w[0] = nid;
-    w[1] = chunk;
-    var [8]int mr = [0; 8];
-    let rc = osmNetCall(ep, OSM_NET_SOCK_SEND, w, len, ref mr);
-    if rc < 0 {
-        if rc == -11 { return int(osmSetErr(EAGAIN)); }
-        return int(osmSetErr(ERR_CONNRESET));
-    }
-    rc
-}
+fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int unsafe { c_sendto(fd, buf, n, flags, mem.null<u8>(), u32(0)) }
 
-fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int unsafe {
-    if osmIsInit(fd) { return osmInitRecv(fd, buf, n); }
-    let idx = osmSockIdx(fd);
-    if idx < 0 { return int(osmSetErr(9)); }
-    if osmIsDgram(idx) { return osmUdpRecv(idx, buf, n, mem.null<u8>(), mem.null<u32>()); }
-    let ep = osmNetEp();
-    if ep < 0 { return int(osmSetErr(ERR_NETDOWN)); }
-    let st = osmNetSt();
-    osmNetLock();
-    let nid = st[0].socks[idx].netId;
-    let nb = st[0].socks[idx].nonBlock;
-    osmNetUnlock();
-    if nid <= 0 { return int(osmSetErr(9)); }
-    let maxLen = n < OSM_NET_BYTES_MAX ? n : OSM_NET_BYTES_MAX;
-    var [8]int w = [0; 8];
-    w[0] = nid;
-    w[1] = maxLen;
-    w[2] = nb != 0 ? 0 : 100;
-    var [8]int mr = [0; 8];
-    let rc = osmNetCall(ep, OSM_NET_SOCK_RECV, w, 3, ref mr);
-    if rc < 0 {
-        if rc == -11 { return int(osmSetErr(EAGAIN)); }
-        return int(osmSetErr(ERR_CONNRESET));
-    }
-    if rc > 0 {
-        let src = core.bitcast<*u8>(osmNetIpcBuf() + OSM_NET_BYTES_AT);
-        core.memcpy(buf, src, rc);
-    }
-    rc
-}
+fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int unsafe { c_recvfrom(fd, buf, n, flags, mem.null<u8>(), mem.null<u32>()) }
 
 fn refuseFast(i32 fd) {}
 fn sockInit(i32 fd) {}
 
-fn setNonBlocking(i32 fd) unsafe {
-    if osmIsInit(fd) {
-        osmInitNonBlock(fd, true);
-        return;
-    }
-    let idx = osmSockIdx(fd);
-    if idx < 0 { return; }
-    let st = osmNetSt();
-    osmNetLock();
-    st[0].socks[idx].nonBlock = 1;
-    osmNetUnlock();
-}
+fn setNonBlocking(i32 fd) unsafe { osmInitNonBlock(fd, true); }
 
 fn sockErr() : int unsafe { int(core.errnoPtr()[0]) }
 fn errWouldBlock(int e) : bool { e == EAGAIN || e == EINTR }

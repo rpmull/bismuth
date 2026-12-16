@@ -20,6 +20,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCEndToEndLowLevel");
     ref s.add("TestCAllocaAndInlineHints");
     ref s.add("TestCBitfieldSharedUnit");
+    ref s.add("TestCPackedEnum");
     ref s.add("TestCAtomics");
     ref s.add("TestCThreads");
     ref s.add("TestCPosixFiles");
@@ -35,6 +36,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCEndToEndLowLevel" { TestCEndToEndLowLevel(ref tt); return true; }
     if name == "TestCAllocaAndInlineHints" { TestCAllocaAndInlineHints(ref tt); return true; }
     if name == "TestCBitfieldSharedUnit" { TestCBitfieldSharedUnit(ref tt); return true; }
+    if name == "TestCPackedEnum" { TestCPackedEnum(ref tt); return true; }
     if name == "TestCAtomics" { TestCAtomics(ref tt); return true; }
     if name == "TestCThreads" { TestCThreads(ref tt); return true; }
     if name == "TestCPosixFiles" { TestCPosixFiles(ref tt); return true; }
@@ -867,3 +869,47 @@ int main(void) \{
     return 0;
 \}
 ";
+
+const C_PACKED_ENUM = "int printf(const char *fmt, ...);
+enum __attribute__((packed)) small \{ A = 0, B = 1, C = 2 \};
+enum __attribute__((packed)) clip \{ CLIP_FALSE, CLIP_TRUE, CLIP_NOT_SET \};
+enum __attribute__((packed)) tagged \{ T0, T1 = 200 \};
+enum trailing \{ R0, R1 = 300 \} __attribute__((packed));
+enum __attribute__((packed)) neg \{ N0 = -1, N1 = 100 \};
+enum __attribute__((packed)) wide \{ W0 = 0, W1 = 70000 \};
+enum __attribute__((packed)) wideneg \{ V0 = -40000, V1 = 1 \};
+enum plain \{ P0, P1 \};
+enum big \{ G0, G1 = 0x80000000u \};
+enum withattr \{ X0 __attribute__((deprecated)), X1 \};
+enum fixed8 : unsigned char \{ F0, F1 = 250 \};
+enum fixedneg : short \{ H0 = -5, H1 \};
+struct s \{ enum small e; unsigned char x; \};
+struct t \{ enum clip c; enum neg n; enum trailing r; \};
+int main(void) \{
+    printf(\"%d %d\\n\", (int)sizeof(enum small), (int)sizeof(struct s));
+    printf(\"%d %d %d %d %d %d\\n\", (int)sizeof(enum clip), (int)sizeof(enum tagged), (int)sizeof(enum trailing),
+           (int)sizeof(enum neg), (int)sizeof(enum wide), (int)sizeof(enum wideneg));
+    printf(\"%d %d %d %d %d %d\\n\", (int)sizeof(enum plain), (int)sizeof(enum big), (int)sizeof(enum withattr),
+           (int)sizeof(enum fixed8), (int)sizeof(enum fixedneg), (int)sizeof(struct t));
+    enum neg n = N0;
+    enum tagged tg = T1;
+    enum fixedneg fn = H0;
+    enum wide w = W1;
+    printf(\"%d %d %d %d\\n\", (int)n, (int)tg, (int)fn, (int)w);
+    struct t v = \{CLIP_NOT_SET, N0, R1\};
+    printf(\"%d %d %d %d\\n\", v.c, v.n, v.r, n < 0);
+    return 0;
+\}
+";
+
+// TestCPackedEnum: attributes after enum, after an enumerator and after
+// the body; a packed enum takes the smallest type that holds its values,
+// and C23's enum E : T fixes the type. The sizes are gcc's.
+fn TestCPackedEnum(ref t.T tt) {
+    runC(ref tt, C_PACKED_ENUM, "1 2
+1 1 2 1 4 4
+4 4 4 1 2 4
+-1 200 -5 70000
+2 -1 300 1
+", 0);
+}

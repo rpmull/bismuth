@@ -673,12 +673,25 @@ impl Parser {
     }
 
     fn enumDecl(ref self) : int {
+        // attributes may come after enum, after each enumerator and after the body
+        var attr = VarAttr {};
+        var packed = false;
+        ref self.skipEnumAttrs(ref attr, ref packed);
         var tag = "";
         if self.tok().kind == lex.TK_IDENT {
             tag = self.tok().text;
             ref self.next();
         }
+        // C23: enum tag : type { ... } fixes the underlying type
+        var fixed = -1;
+        if ref self.consume(":") { fixed = ref self.typename(); }
         var ty = ref self.prog.addType(ast.CType { kind: ast.TY_INT, size: 4, align: 4, isEnum: true });
+        if fixed >= 0 {
+            self.prog.types[ty].kind = self.prog.types[fixed].kind;
+            self.prog.types[ty].size = self.prog.types[fixed].size;
+            self.prog.types[ty].align = self.prog.types[fixed].align;
+            self.prog.types[ty].isUnsigned = self.prog.types[fixed].isUnsigned;
+        }
         if tag != "" && !self.is("\{") {
             let t = self.findTag(tag);
             if t >= 0 { return t; }
@@ -687,12 +700,13 @@ impl Parser {
         }
         ref self.expect("\{");
         var i64 val = 0;
-        var anyNeg = false;
+        var i64 minv = 0;
         var i64 maxv = 0;
         while !ref self.consume("}") {
             let name = ref self.ident();
+            ref self.skipEnumAttrs(ref attr, ref packed);
             if ref self.consume("=") { val = ref self.constExpr(); }
-            if val < 0 { anyNeg = true; }
+            if val < minv { minv = val; }
             if val > maxv { maxv = val; }
             ref self.pushVar(name, VarScope { isEnumConst: true, enumVal: val });
             val += 1;
@@ -700,17 +714,46 @@ impl Parser {
             ref self.expect(",");
             if self.failed { break; }
         }
-        // an enum whose values don't fit int is unsigned int or long (GCC)
-        if maxv > 0x7fffffff {
-            self.prog.types[ty].isUnsigned = !anyNeg && maxv <= 0xffffffff;
-            if maxv > 0xffffffff || anyNeg {
-                self.prog.types[ty].kind = ast.TY_LONG;
-                self.prog.types[ty].size = 8;
-                self.prog.types[ty].align = 8;
-            }
+        ref self.skipEnumAttrs(ref attr, ref packed);
+        if fixed < 0 {
+            ref self.sizeEnum(ty, minv, maxv, packed);
         }
         if tag != "" { ref self.pushTag(tag, ty); }
         ty
+    }
+
+    fn skipEnumAttrs(ref self, ref VarAttr attr, ref bool packed) {
+        while self.isWord("__attribute__") || self.isWord("__attribute") { ref self.skipAttribute(ref attr, ref packed); }
+    }
+
+    // sizeEnum gives an enum its integer type as GCC does: int, or unsigned
+    // int or long when the values do not fit; a packed enum takes the
+    // smallest type that holds its values (unsigned when none is negative).
+    fn sizeEnum(ref self, int ty, i64 minv, i64 maxv, bool packed) {
+        let anyNeg = minv < 0;
+        var kind = ast.TY_INT;
+        var size = 4;
+        var unsigned_ = false;
+        if packed && (anyNeg ? minv >= -128 && maxv <= 127 : maxv <= 0xff) {
+            kind = ast.TY_CHAR;
+            size = 1;
+            unsigned_ = !anyNeg;
+        } else if packed && (anyNeg ? minv >= -32768 && maxv <= 32767 : maxv <= 0xffff) {
+            kind = ast.TY_SHORT;
+            size = 2;
+            unsigned_ = !anyNeg;
+        } else if anyNeg ? minv < -0x80000000 || maxv > 0x7fffffff : maxv > 0xffffffff {
+            kind = ast.TY_LONG;
+            size = 8;
+            unsigned_ = false;
+        } else {
+            // a packed enum that needs 4 bytes is unsigned when it can be
+            unsigned_ = !anyNeg && (maxv > 0x7fffffff || packed);
+        }
+        self.prog.types[ty].kind = kind;
+        self.prog.types[ty].size = size;
+        self.prog.types[ty].align = size;
+        self.prog.types[ty].isUnsigned = unsigned_;
     }
 
     // ------------------------------------------------------------ typedefs, globals, functions

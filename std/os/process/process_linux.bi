@@ -41,11 +41,25 @@ fn addChdir(*u8 fa, str dir) : bool unsafe {
     true
 }
 
-// closeOthers closes every fd above 2 in the child: std's files and
-// sockets are not opened close-on-exec, and must not leak into it.
-fn closeOthers(*u8 fa) unsafe {
+// closeOthers closes every fd above 2 in the child but those in keep:
+// std's files and sockets are not opened close-on-exec, and must not leak
+// into it. Below the highest kept one each other number is closed on its
+// own (a number not open is passed over), past it closefrom; a kept one is
+// dup2'd onto itself, which clears its close-on-exec.
+fn closeOthers(*u8 fa, view List<int> keep) unsafe {
+    var top = 2;
+    for fd in keep {
+        if fd > top { top = fd; }
+    }
+    for fd in 3..top + 1 {
+        if keep.contains(fd) {
+            c_actionsDup2(fa, i32.wrap(fd), i32.wrap(fd));
+        } else {
+            c_actionsClose(fa, i32.wrap(fd));
+        }
+    }
     let f = spawnFns()[1];
-    if f != 0 { core.bitcast<AddClosefrom>(f)(fa, 3); }
+    if f != 0 { core.bitcast<AddClosefrom>(f)(fa, i32.wrap(top + 1)); }
 }
 
 // environ is this process's environment. A data symbol: dlsym finds it

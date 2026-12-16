@@ -943,6 +943,10 @@ then rewritten into idiomatic Bismuth step by step.
   it is heap memory that is never freed). `inline` and
   `__attribute__((always_inline))` functions are `@inline`, and
   `__attribute__((noinline))` ones `@noinline`.
+- An enum has GCC's size: `int`, or `unsigned int` or `long` when its
+  values do not fit. A packed enum (`enum __attribute__((packed)) E` or
+  the attribute after the body) takes the smallest integer type that holds
+  its values, and C23's `enum E : T` takes `T`.
 
 It writes `MIGRATION_REPORT.md` (`--report PATH`) with what could not be
 translated. Flags: `-o/--out FILE`, `--pkg NAME`, `-I`, `-D`, `-U`, `--cc
