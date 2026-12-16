@@ -1181,9 +1181,22 @@ struct ChanBox<T> {
     int senders;     // Sender handles (mpsc); closing when the last goes
     WaitQ recvq;
     WaitQ sendq;
+    // A rendezvous channel (Chan.unbuffered) holds one value in flight. A
+    // blocking send waits until a receiver takes its value: puts and takes
+    // count the values, and a send's value is taken once takes reaches its
+    // ticket (puts after its put).
+    bool rendezvous;
+    int puts;
+    int takes;
+    WaitQ takenq;    // blocking senders waiting for their value to be taken
 }
 
 fn chanNew<T>(int limit) : *ChanBox<T> unsafe {
+    if limit < 0 {
+        let p = chanNew<T>(1);
+        p[0].rendezvous = true;
+        return p;
+    }
     let cap = limit > 0 ? limit : 16;
     let p = mem.alloc<ChanBox<T>>(1);
     mem.write(p, 0, ChanBox<T> {
@@ -1191,6 +1204,8 @@ fn chanNew<T>(int limit) : *ChanBox<T> unsafe {
         closed: false, senders: 0,
         recvq: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() },
         sendq: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() },
+        rendezvous: false, puts: 0, takes: 0,
+        takenq: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() },
     });
     p
 }
@@ -1244,6 +1259,10 @@ fn chanSend<T>(*ChanBox<T> c, T v, int deadline, bool wait) : int unsafe {
             mem.write(c[0].buf, (c[0].head + c[0].count) % c[0].cap, mem.take(v));
             c[0].count += 1;
             waitqWakeOne(mem.addr(c[0].recvq), WAKE_OK);
+            if c[0].rendezvous {
+                c[0].puts += 1;
+                if wait { return chanAwaitTake(c, c[0].puts, deadline); }
+            }
             spinUnlock(lock);
             return 0;
         }
@@ -1259,6 +1278,33 @@ fn chanSend<T>(*ChanBox<T> c, T v, int deadline, bool wait) : int unsafe {
     }
 }
 
+// chanAwaitTake waits (lock held; not held on return) until a receiver
+// takes the value of a rendezvous send with this ticket. When the channel
+// is closed, or the wait times out or is cancelled, before that, the send
+// takes its value back (it is the one in flight) and fails as chanSend
+// does.
+fn chanAwaitTake<T>(*ChanBox<T> c, int ticket, int deadline) : int unsafe {
+    let lock = mem.addr(c[0].lock);
+    var r = WAKE_OK;
+    loop {
+        if c[0].takes >= ticket {
+            spinUnlock(lock);
+            return 0;
+        }
+        if c[0].closed || r == WAKE_TIMEOUT || r == WAKE_CANCEL || taskCancelled() { break; }
+        r = chanWait(lock, mem.addr(c[0].takenq), deadline);
+        spinLock(lock);
+    }
+    mem.drop(c[0].buf, c[0].head);
+    c[0].count = 0;
+    c[0].puts -= 1;
+    waitqWakeOne(mem.addr(c[0].sendq), WAKE_OK);
+    let closed = c[0].closed;
+    spinUnlock(lock);
+    if !closed && r != WAKE_TIMEOUT { taskUnwind(); }
+    closed ? 1 : 2
+}
+
 // chanRecv takes the next value, waiting until deadline (0: no limit);
 // null when closed and empty, timed out or cancelled (a cancelled task
 // unwinds).
@@ -1271,6 +1317,10 @@ fn chanRecv<T>(*ChanBox<T> c, int deadline, bool wait) : T? unsafe {
             c[0].head = (c[0].head + 1) % c[0].cap;
             c[0].count -= 1;
             waitqWakeOne(mem.addr(c[0].sendq), WAKE_OK);
+            if c[0].rendezvous {
+                c[0].takes += 1;
+                waitqWakeAll(mem.addr(c[0].takenq), WAKE_OK);
+            }
             // another receiver may take the next value
             if c[0].count > 0 { waitqWakeOne(mem.addr(c[0].recvq), WAKE_OK); }
             spinUnlock(lock);
@@ -1294,6 +1344,7 @@ fn chanClose<T>(*ChanBox<T> c) unsafe {
     c[0].closed = true;
     waitqWakeAll(mem.addr(c[0].recvq), WAKE_OK);
     waitqWakeAll(mem.addr(c[0].sendq), WAKE_OK);
+    waitqWakeAll(mem.addr(c[0].takenq), WAKE_OK);
     spinUnlock(mem.addr(c[0].lock));
 }
 
@@ -1325,6 +1376,12 @@ impl<T> Chan<T> {
     // unbounded makes a channel whose sends never wait.
     fn unbounded() : Chan<T> unsafe { Chan<T> { p: chanNew<T>(0) } }
 
+    // unbuffered makes a rendezvous channel, as Go's make(chan T): send
+    // waits until a receiver has taken the value (sendTimeout gives up,
+    // and takes it back, after d). trySend does not wait for a receiver:
+    // it puts the value in the one slot if the slot is free.
+    fn unbuffered() : Chan<T> unsafe { Chan<T> { p: chanNew<T>(-1) } }
+
     // send waits while the channel is full; false if it is closed. A
     // cancelled task that would wait unwinds instead.
     fn send(view self, T v) : bool unsafe { chanSend(self.p, mem.take(v), 0, true) == 0 }
@@ -1353,7 +1410,8 @@ impl<T> Chan<T> {
         c
     }
 
-    fn len(view self) : int unsafe { self.p[0].count }
+    // len is the values waiting (0 always for an unbuffered channel).
+    fn len(view self) : int unsafe { self.p[0].rendezvous ? 0 : self.p[0].count }
 
     fn next(ref self) : T? { self.recv() }
 

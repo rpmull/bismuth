@@ -964,7 +964,9 @@ bic transpile --lang go ...             # the same, through bic transpile
   values; generics, embedding, `iota`, closures and `defer` carry over.
 - Goroutines become tasks, channels `Chan<T>`, `select` a
   `tryRecv`/`trySend` loop; `recover()` in a deferred function becomes
-  `core.panicTrap`.
+  `core.panicTrap`. An unbuffered channel (`make(chan T)`) is
+  `Chan<T>.unbuffered()`: a send waits until a receiver takes the value,
+  as in Go. A send in a `select` case does not wait for its receiver.
 - `fmt` verbs become interpolation printing as Go does.
 - Unless `--no-check`, an in-process `bic check` repair loop fixes what
   the translation can't see (`let` that must be `var`, needless `!`).
