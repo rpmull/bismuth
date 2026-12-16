@@ -60,4 +60,9 @@ int *__mc_errno(void);
 #define EALREADY 114
 #define EINPROGRESS 115
 #define ECANCELED 125
+#ifdef _GNU_SOURCE
+char **__mc_progname(void);
+#define program_invocation_name (*__mc_progname())
+#define program_invocation_short_name (*__mc_progname())
+#endif
 #endif

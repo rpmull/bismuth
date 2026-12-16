@@ -2596,6 +2596,108 @@ fn fstatat(i32 dirfd, *i8 path, *Stat st, i32 flags) : i32 unsafe {
     (flags & 256) != 0 ? lstat(path, st) : stat(path, st)
 }
 
+// ---------------------------------------------------------------- directories
+
+// Dirent and Dir mirror dirent.h. opendir reads all the names at once
+// into one buffer of NUL-terminated names; d_type is DT_UNKNOWN.
+struct Dirent {
+    u64 d_ino;
+    i64 d_off;
+    u16 d_reclen;
+    u8 d_type;
+    [256]i8 d_name;
+}
+
+struct Dir {
+    *u8 mc_buf;
+    i64 mc_n;
+    i64 mc_i;
+    i64 mc_at;
+    Dirent mc_ent;
+}
+
+fn opendir(*i8 path) : *Dir unsafe {
+    let names = match fs.listDir(cstr(path)) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = failOs();
+            return mem.null<Dir>();
+        },
+    };
+    var u64 total = 0;
+    for n in names { total += u64(n.len()) + 1; }
+    let buf = malloc(total + 1);
+    var at = 0;
+    for n in names {
+        let k = n.len();
+        let b = n.bytes();
+        for i in 0..k { buf[at + i] = b[i]; }
+        buf[at + k] = 0;
+        at += k + 1;
+    }
+    let d = mem.cast<Dir>(calloc(1, u64(sizeof(Dir))));
+    d[0].mc_buf = buf;
+    d[0].mc_n = names.len();
+    d
+}
+
+fn fdopendir(i32 fd) : *Dir unsafe {
+    let _ = fail(38);
+    mem.null<Dir>()
+}
+
+fn readdir(*Dir d) : *Dirent unsafe {
+    if d[0].mc_i >= d[0].mc_n { return mem.null<Dirent>(); }
+    let ent = mem.cast<Dirent>(mem.addr(d[0].mc_ent));
+    let name = mem.cast<u8>(mem.addr(ent[0].d_name));
+    var k = 0;
+    loop {
+        let c = d[0].mc_buf[d[0].mc_at + k];
+        if k < 255 { name[k] = c; }
+        if c == 0 { break; }
+        k += 1;
+    }
+    name[min(k, 255)] = 0;
+    d[0].mc_i += 1;
+    d[0].mc_at += k + 1;
+    ent[0].d_ino = u64.wrap(d[0].mc_i);
+    ent[0].d_off = d[0].mc_i;
+    ent[0].d_reclen = u16(sizeof(Dirent));
+    ent[0].d_type = 0;
+    ent
+}
+
+fn rewinddir(*Dir d) unsafe {
+    d[0].mc_i = 0;
+    d[0].mc_at = 0;
+}
+
+fn closedir(*Dir d) : i32 unsafe {
+    if mem.isNull(d) { return fail(9); }
+    free(d[0].mc_buf);
+    free(mem.cast<u8>(d));
+    0
+}
+
+fn dirfd(*Dir d) : i32 unsafe { fail(38) }
+
+// __mc_progname backs program_invocation_name: the program's path (argv[0]),
+// made on first use and kept.
+fn __mc_progname() : **i8 unsafe {
+    let p = core.static<*i8>("crt.progname");
+    if mem.isNull(p[0]) {
+        let args = os.args();
+        let a = args.len() > 0 ? args[0] : "";
+        let k = a.len();
+        let buf = malloc(u64(k + 1));
+        let b = a.bytes();
+        for i in 0..k { buf[i] = b[i]; }
+        buf[k] = 0;
+        p[0] = mem.cast<i8>(buf);
+    }
+    p
+}
+
 // ---------------------------------------------------------------- memory maps
 
 // mmap gives page-aligned heap memory: zeroed for an anonymous mapping,

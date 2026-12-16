@@ -424,7 +424,9 @@ impl Parser {
             self.pos = after;
             return inner;
         }
-        if self.tok().kind == lex.TK_IDENT && !self.isTypename() {
+        // a typedef name here is the declarator's own name (it may shadow
+        // the typedef, as in "once_flag once_flag;" or a typedef repeated)
+        if self.tok().kind == lex.TK_IDENT && (!self.isTypename() || self.isTypedefName(self.tok().text)) {
             name = self.tok().text;
             ref self.next();
         }
@@ -1178,6 +1180,11 @@ impl Parser {
         while !ref self.consume("}") {
             if self.failed { break; }
             if self.isWord("_Static_assert") { ref self.skipStaticAssert(); continue; }
+            if self.isAttrStmt() {
+                ref self.skipAttrsOnly();
+                ref self.expect(";");
+                continue;
+            }
             if self.isTypename() && !(self.peekText(1) == ":") {
                 var attr = VarAttr {};
                 let base = ref self.declspec(ref attr);
@@ -1432,9 +1439,33 @@ impl Parser {
         n
     }
 
+    // isAttrStmt: an attribute alone as a statement, such as
+    // __attribute__((fallthrough));
+    fn isAttrStmt(view self) : bool {
+        if !(self.isWord("__attribute__") || self.isWord("__attribute")) { return false; }
+        var i = self.pos + 1;
+        var depth = 0;
+        while i < self.toks.len() {
+            let t = self.toks[i];
+            if t.kind == lex.TK_PUNCT && t.text == "(" { depth += 1; }
+            if t.kind == lex.TK_PUNCT && t.text == ")" {
+                depth -= 1;
+                if depth == 0 { return i + 1 < self.toks.len() && self.toks[i + 1].text == ";"; }
+            }
+            if depth == 0 { return false; }
+            i += 1;
+        }
+        false
+    }
+
     // caseBody: the statement after a label; a declaration there (C23) is allowed too.
     fn caseBody(ref self) : int {
         if self.is("}") { return ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY }); }
+        if self.isAttrStmt() {
+            ref self.skipAttrsOnly();
+            ref self.expect(";");
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY });
+        }
         if self.isTypename() && !(self.peekText(1) == ":") {
             var attr = VarAttr {};
             let base = ref self.declspec(ref attr);

@@ -24,6 +24,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCThreads");
     ref s.add("TestCPosixFiles");
     ref s.add("TestCOverflowSignals");
+    ref s.add("TestCDirsParser");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -37,6 +38,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCThreads" { TestCThreads(ref tt); return true; }
     if name == "TestCPosixFiles" { TestCPosixFiles(ref tt); return true; }
     if name == "TestCOverflowSignals" { TestCOverflowSignals(ref tt); return true; }
+    if name == "TestCDirsParser" { TestCDirsParser(ref tt); return true; }
     false
 }
 
@@ -668,5 +670,89 @@ fn TestCOverflowSignals(ref t.T tt) {
 1 1
 1
 barrier 3
+", 0);
+}
+
+const C_DIRS_PARSER = "#define _GNU_SOURCE
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <syslog.h>
+#include <sys/auxv.h>
+
+typedef int once_flag;
+typedef void *handle_t;
+typedef void *handle_t;
+struct holder \{ once_flag once_flag; handle_t h; \};
+
+static int kind(int v) \{
+    int r = 0;
+    switch (v) \{
+    case 0:
+        r += 1;
+        __attribute__((fallthrough));
+    case 1:
+        r += 10;
+        break;
+    default:
+        __attribute__((unused));
+        r = -1;
+    \}
+    return r;
+\}
+
+int main(void) \{
+    struct holder hd = \{7, 0\};
+    printf(\"%d %d %d %d\\n\", hd.once_flag, kind(0), kind(1), kind(5));
+    char dir[512];
+    snprintf(dir, sizeof dir, \"%s.d\", \"@PATH@\");
+    if (mkdir(dir, 0755) != 0) \{ printf(\"mkdir failed\\n\"); return 1; \}
+    const char *names[] = \{\"b.txt\", \"a.txt\", \"c.txt\"\};
+    for (int i = 0; i < 3; i++) \{
+        char p[600];
+        snprintf(p, sizeof p, \"%s/%s\", dir, names[i]);
+        FILE *f = fopen(p, \"w\");
+        fputs(\"x\", f);
+        fclose(f);
+    \}
+    DIR *d = opendir(dir);
+    if (!d) \{ printf(\"opendir failed\\n\"); return 1; \}
+    char seen[3][16];
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) \{
+        if (e->d_name[0] == '.') continue;
+        if (n < 3) strcpy(seen[n], e->d_name);
+        n++;
+    \}
+    closedir(d);
+    /* readdir order is not fixed: sort before printing */
+    for (int i = 0; i < n; i++)
+        for (int j = i + 1; j < n; j++)
+            if (strcmp(seen[j], seen[i]) < 0) \{ char t[16]; strcpy(t, seen[i]); strcpy(seen[i], seen[j]); strcpy(seen[j], t); \}
+    printf(\"%d\", n);
+    for (int i = 0; i < n; i++) printf(\" %s\", seen[i]);
+    printf(\"\\n\");
+    printf(\"%d\\n\", opendir(\"/no/such/dir\") == NULL && errno == ENOENT);
+    syslog(LOG_INFO, \"dropped %d\", 1);
+    printf(\"%d\\n\", getauxval(AT_PAGESZ) == 4096);
+    printf(\"%d\\n\", program_invocation_name[0] != 0);
+    return 0;
+\}
+";
+
+// TestCDirsParser: dirent.h on std.io.fs, the socket, syslog and auxv
+// stubs, a typedef name reused as a member, a repeated typedef and
+// attribute statements.
+fn TestCDirsParser(ref t.T tt) {
+    runCHeaders(ref tt, C_DIRS_PARSER, "7 11 10 -1
+3 a.txt b.txt c.txt
+1
+1
+1
 ", 0);
 }

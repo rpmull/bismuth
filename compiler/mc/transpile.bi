@@ -29,6 +29,7 @@ fn headers() : List<(str, str)> {
     ref h.push(("asm/ioctl.h", core.includeStr("include/asm/ioctl.h")));
     ref h.push(("assert.h", core.includeStr("include/assert.h")));
     ref h.push(("ctype.h", core.includeStr("include/ctype.h")));
+    ref h.push(("dirent.h", core.includeStr("include/dirent.h")));
     ref h.push(("dlfcn.h", core.includeStr("include/dlfcn.h")));
     ref h.push(("endian.h", core.includeStr("include/endian.h")));
     ref h.push(("errno.h", core.includeStr("include/errno.h")));
@@ -59,6 +60,7 @@ fn headers() : List<(str, str)> {
     ref h.push(("stdnoreturn.h", core.includeStr("include/stdnoreturn.h")));
     ref h.push(("string.h", core.includeStr("include/string.h")));
     ref h.push(("strings.h", core.includeStr("include/strings.h")));
+    ref h.push(("sys/auxv.h", core.includeStr("include/sys/auxv.h")));
     ref h.push(("sys/eventfd.h", core.includeStr("include/sys/eventfd.h")));
     ref h.push(("sys/file.h", core.includeStr("include/sys/file.h")));
     ref h.push(("sys/ioctl.h", core.includeStr("include/sys/ioctl.h")));
@@ -66,11 +68,15 @@ fn headers() : List<(str, str)> {
     ref h.push(("sys/poll.h", core.includeStr("include/sys/poll.h")));
     ref h.push(("sys/random.h", core.includeStr("include/sys/random.h")));
     ref h.push(("sys/resource.h", core.includeStr("include/sys/resource.h")));
+    ref h.push(("sys/socket.h", core.includeStr("include/sys/socket.h")));
     ref h.push(("sys/stat.h", core.includeStr("include/sys/stat.h")));
     ref h.push(("sys/syscall.h", core.includeStr("include/sys/syscall.h")));
     ref h.push(("sys/sysmacros.h", core.includeStr("include/sys/sysmacros.h")));
     ref h.push(("sys/time.h", core.includeStr("include/sys/time.h")));
     ref h.push(("sys/types.h", core.includeStr("include/sys/types.h")));
+    ref h.push(("sys/uio.h", core.includeStr("include/sys/uio.h")));
+    ref h.push(("sys/un.h", core.includeStr("include/sys/un.h")));
+    ref h.push(("syslog.h", core.includeStr("include/syslog.h")));
     ref h.push(("threads.h", core.includeStr("include/threads.h")));
     ref h.push(("time.h", core.includeStr("include/time.h")));
     ref h.push(("unistd.h", core.includeStr("include/unistd.h")));

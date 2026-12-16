@@ -78,6 +78,7 @@ const CRT_FUNCS = [
     "sysconf", "getpagesize", "sleep", "usleep", "syscall", "gethostname", "open", "openat", "creat", "fcntl",
     "stat", "lstat", "fstat", "fstatat", "mkdir", "chmod", "fchmod", "umask", "mmap", "munmap", "mprotect",
     "madvise", "msync", "memfd_create", "ioctl", "getrandom", "getentropy", "sched_yield", "sched_getcpu",
+    "__mc_progname", "opendir", "fdopendir", "readdir", "rewinddir", "closedir", "dirfd",
     // pthread.h
     "pthread_create", "pthread_join", "pthread_detach", "pthread_exit", "pthread_self", "pthread_equal",
     "pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize", "pthread_attr_getstacksize",
@@ -104,6 +105,8 @@ fn newEmitter(ast.Prog prog, str pkg) : Emitter {
     ref e.crtTypes.set("timespec", "crt.Timespec");
     ref e.crtTypes.set("tm", "crt.Tm");
     ref e.crtTypes.set("stat", "crt.Stat");
+    ref e.crtTypes.set("dirent", "crt.Dirent");
+    ref e.crtTypes.set("__mc_dir", "crt.Dir");
     ref e.crtTypes.set("__mc_pthread_attr", "crt.PthreadAttr");
     ref e.crtTypes.set("__mc_pthread_mutex", "crt.PthreadMutex");
     ref e.crtTypes.set("__mc_pthread_mutexattr", "crt.PthreadMutexattr");
