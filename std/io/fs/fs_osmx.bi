@@ -28,6 +28,13 @@ const OSM_VFS_UNLINK = 10;
 const OSM_VFS_RENAME = 11;
 const OSM_VFS_GETCWD = 13;
 const OSM_VFS_CHMOD = 19;
+// symbolic links (OSMX's abi/sys.bi): VFS_SYMLINK takes the target's length
+// in word 0, then the target and the link's path; VFS_READLINK answers the
+// target's length and its bytes; VFS_LSTAT is VFS_STAT of a link itself
+const OSM_VFS_SYMLINK = 39;
+const OSM_VFS_READLINK = 40;
+const OSM_VFS_LSTAT = 41;
+const OSM_KIND_LINK = 6;
 
 const O_RDONLY = 0;
 const O_WRONLY = 1;
@@ -288,13 +295,17 @@ fn sysRename(view str from, view str to) : i32 unsafe {
 }
 
 fn sysSymlink(view str target, view str link) : i32 unsafe {
-    osmSetErrno(38);
-    i32(-1)
+    var [8]int mr = [0; 8];
+    let r = osmVfsPath(OSM_VFS_SYMLINK, target.len(), 0, "{target}{link}", ref mr);
+    i32.wrap(r < 0 ? -1 : 0)
 }
 
 fn sysReadLink(view str path) : str? unsafe {
-    osmSetErrno(22);
-    null
+    var [8]int mr = [0; 8];
+    let n = osmVfsPath(OSM_VFS_READLINK, 0, 0, path, ref mr);
+    if n < 0 { return null; }
+    let k = n > OSM_BYTES_MAX ? OSM_BYTES_MAX : n;
+    core.strFromBytes(core.bitcast<*u8>(osmDynIpcBuf_OSM_IPCBUF_ADDR() + OSM_BYTES_AT), k)
 }
 
 fn sysFsync(i32 fd) : i32 { i32(0) }
@@ -343,9 +354,9 @@ fn sysRealPath(view str path) : str? unsafe {
 
 fn sysStat(view str path, bool follow, ref FileInfo fi) : bool unsafe {
     var [8]int mr = [0; 8];
-    if osmVfsPath(OSM_VFS_STAT, 0, 0, path, ref mr) < 0 { return false; }
+    if osmVfsPath(follow ? OSM_VFS_STAT : OSM_VFS_LSTAT, 0, 0, path, ref mr) < 0 { return false; }
     let k = mr[1];
-    fi.kind = if k == 1 { FileKind.file } else if k == 2 { FileKind.dir } else { FileKind.other };
+    fi.kind = if k == 1 { FileKind.file } else if k == 2 { FileKind.dir } else if k == OSM_KIND_LINK { FileKind.symlink } else { FileKind.other };
     fi.size = mr[2];
     fi.mode = mr[3];
     fi.mtimeNanos = mr[4];
