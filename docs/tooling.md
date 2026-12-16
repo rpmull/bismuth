@@ -984,6 +984,20 @@ then rewritten into idiomatic Bismuth step by step.
   values do not fit. A packed enum (`enum __attribute__((packed)) E` or
   the attribute after the body) takes the smallest integer type that holds
   its values, and C23's `enum E : T` takes `T`.
+- The Microsoft x64 `va_list` (`__builtin_ms_va_list` and its
+  `__builtin_ms_va_start`, `_end` and `_copy`, as Wine's and MinGW's
+  headers use them) is the same `crt.VaList`: inside one translated
+  program the calling convention (`__attribute__((ms_abi))`) does not
+  change how variadic arguments pass. The TS 18661-3 types of glibc's
+  headers are C's: `_Float32` is `float`, `_Float64` and `_Float32x`
+  `double`, and `_Float64x`, `_Float128` and `__float128` `double`, as
+  `long double` is.
+- A typedef may be declared again, and a variable or member may take a
+  typedef's name (`typedef HANDLE HMODULE;` twice, `HANDLE HDC;`).
+- An error stops only the top-level declaration it is in: c2bi records
+  it, skips to the end of that declaration and goes on. A function whose
+  body failed stays declared and panics when called (a note says so).
+  The exit status is 1 when there was an error.
 
 It writes `MIGRATION_REPORT.md` (`--report PATH`) with what could not be
 translated. Flags: `-o/--out FILE`, `--pkg NAME`, `-I`, `-D`, `-U`, `--cc
@@ -1007,7 +1021,9 @@ bic transpile --lang go ...             # the same, through bic transpile
   values; generics, embedding, `iota`, closures and `defer` carry over.
 - Goroutines become tasks, channels `Chan<T>`, `select` a
   `tryRecv`/`trySend` loop; `recover()` in a deferred function becomes
-  `core.panicTrap`.
+  `core.panicTrap`. An unbuffered channel (`make(chan T)`) is
+  `Chan<T>.unbuffered()`: a send waits until a receiver takes the value,
+  as in Go. A send in a `select` case does not wait for its receiver.
 - `fmt` verbs become interpolation printing as Go does.
 - Unless `--no-check`, an in-process `bic check` repair loop fixes what
   the translation can't see (`let` that must be `var`, needless `!`).

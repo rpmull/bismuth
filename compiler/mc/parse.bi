@@ -68,33 +68,91 @@ fn newParserWith(view lex.Lexer lx, ast.Prog prog, int tu) : Parser {
 }
 
 // parseProgram parses a whole translation unit into p.prog.
+// An error stops only the declaration it is in: the parser records it,
+// skips to the declaration's end and goes on with the next one, so one
+// construct it cannot translate costs one declaration, not the rest of
+// the file.
 fn parseProgram(ref Parser p) {
     let firstObj = p.prog.objs.len();
-    while p.tok().kind != lex.TK_EOF && !p.failed {
-        if ref p.consume(";") { continue; }
-        if p.isWord("_Static_assert") { ref p.skipStaticAssert(); continue; }
-        if p.isWord("asm") || p.isWord("__asm__") || p.isWord("__asm") {
-            ref p.next();
-            ref p.skipParens();
-            ref p.consume(";");
-            continue;
-        }
-        var attr = VarAttr {};
-        let base = ref p.declspec(ref attr);
-        if attr.isTypedef {
-            ref p.parseTypedef(base);
-            continue;
-        }
-        if ref p.isFunctionDecl() {
-            ref p.function(base, attr);
-            continue;
-        }
-        ref p.globalVariable(base, attr);
+    while p.tok().kind != lex.TK_EOF {
+        let start = p.pos;
+        ref p.topLevel();
+        if p.failed { ref p.recover(start); }
     }
     for i in firstObj..p.prog.objs.len() { p.prog.objs[i].tu = p.tu; }
 }
 
 impl Parser {
+    fn topLevel(ref self) {
+        if ref self.consume(";") { return; }
+        if self.isWord("_Static_assert") { ref self.skipStaticAssert(); return; }
+        if self.isWord("asm") || self.isWord("__asm__") || self.isWord("__asm") {
+            ref self.next();
+            ref self.skipParens();
+            ref self.consume(";");
+            return;
+        }
+        var attr = VarAttr {};
+        let base = ref self.declspec(ref attr);
+        if attr.isTypedef {
+            ref self.parseTypedef(base);
+            return;
+        }
+        if ref self.isFunctionDecl() {
+            ref self.function(base, attr);
+            return;
+        }
+        ref self.globalVariable(base, attr);
+    }
+
+    // recover after an error in the top-level declaration that starts at
+    // start: a function whose body failed stays declared (it panics when
+    // called), and parsing goes on after the declaration's end.
+    fn recover(ref self, int start) {
+        if self.curFn >= 0 {
+            let fo = self.curFn;
+            self.prog.objs[fo].isDefinition = false;
+            self.prog.objs[fo].body = -1;
+            self.prog.objs[fo].locals = List<int>();
+            ref self.prog.notes.push("function {self.prog.objs[fo].name} was not translated (see the error above): it panics when called");
+            self.curFn = -1;
+        }
+        while self.scopes.len() > 1 { ref self.scopes.pop(); }
+        self.curSwitch = List<int>();
+        self.failed = false;
+        self.pos = start;
+        ref self.skipDeclaration();
+        if self.pos == start { ref self.next(); }
+    }
+
+    // skipDeclaration moves past one top-level declaration: to the ';'
+    // that ends it, or past the body of a function definition.
+    fn skipDeclaration(ref self) {
+        var depth = 0;
+        var fnBody = false;
+        while self.tok().kind != lex.TK_EOF {
+            let t = self.tok();
+            if t.kind == lex.TK_PUNCT {
+                if t.text == "(" || t.text == "[" { depth += 1; }
+                else if t.text == ")" || t.text == "]" { depth -= 1; }
+                else if t.text == "\{" {
+                    if depth == 0 && self.pos > 0 && self.toks[self.pos - 1].text == ")" { fnBody = true; }
+                    depth += 1;
+                } else if t.text == "\}" {
+                    depth -= 1;
+                    if depth <= 0 && fnBody {
+                        ref self.next();
+                        return;
+                    }
+                } else if t.text == ";" && depth <= 0 {
+                    ref self.next();
+                    return;
+                }
+            }
+            ref self.next();
+        }
+    }
+
     // ------------------------------------------------------------ tokens
 
     fn tok(view self) : lex.Token { self.toks[self.pos] }
@@ -242,14 +300,23 @@ impl Parser {
     fn isTypenameAt(view self, int i) : bool {
         let t = self.toks[i];
         if t.kind != lex.TK_IDENT { return false; }
+        self.isTypeKeywordAt(i) || self.isTypedefName(t.text)
+    }
+
+    // isTypeKeywordAt: a word that starts or continues a declaration's
+    // specifiers (not a typedef name, which may also be declared again).
+    fn isTypeKeywordAt(view self, int i) : bool {
+        let t = self.toks[i];
+        if t.kind != lex.TK_IDENT { return false; }
         match t.text {
             "void" | "_Bool" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" |
                 "__signed__" | "__signed" | "struct" | "union" | "enum" | "typedef" | "static" | "extern" | "inline" |
                 "__inline" | "__inline__" | "const" | "__const" | "volatile" | "__volatile" | "__volatile__" | "restrict" | "__restrict" |
                 "__restrict__" | "register" | "auto" | "_Noreturn" | "_Thread_local" | "__thread" | "_Alignas" |
                 "__attribute__" | "__attribute" | "typeof" | "__typeof__" | "__typeof" | "__int128" | "__int128_t" |
-                "__uint128_t" | "__builtin_va_list" | "__extension__" | "_Atomic" | "__auto_type" => true,
-            _ => self.isTypedefName(t.text),
+                "__uint128_t" | "__builtin_va_list" | "__builtin_ms_va_list" | "__extension__" | "_Atomic" | "__auto_type" |
+                "_Float32" | "_Float32x" | "_Float64" | "_Float64x" | "_Float128" | "_Float128x" | "__float128" => true,
+            _ => false,
         }
     }
 
@@ -352,7 +419,9 @@ impl Parser {
                 ref self.expect(")");
                 continue;
             }
-            if w == "__builtin_va_list" { ty = ast.T_VALIST; ref self.next(); continue; }
+            // the Microsoft x64 va_list (Wine, MinGW): a translated program passes
+            // its variadic arguments one way whatever the C calling convention
+            if w == "__builtin_va_list" || w == "__builtin_ms_va_list" { ty = ast.T_VALIST; ref self.next(); continue; }
             if w == "__auto_type" {
                 // GNU: the type comes from the initializer (declaration)
                 if ty >= 0 { break; }
@@ -371,6 +440,11 @@ impl Parser {
                 "long" => { long_ += 1; },
                 "float" => { float_ += 1; },
                 "double" => { double_ += 1; },
+                // ISO/IEC TS 18661-3 types (glibc's headers): _Float32 is float,
+                // _Float64 and _Float32x double, and the wider ones double, as
+                // long double is
+                "_Float32" => { float_ += 1; },
+                "_Float32x" | "_Float64" | "_Float64x" | "_Float128" | "_Float128x" | "__float128" => { double_ += 1; },
                 "signed" | "__signed__" | "__signed" => { signed_ += 1; },
                 "unsigned" => { unsigned_ += 1; },
                 "__int128" | "__int128_t" => { i128 += 1; },
@@ -495,9 +569,10 @@ impl Parser {
             self.pos = after;
             return inner;
         }
-        // a typedef name here is the declarator's own name (it may shadow
-        // the typedef, as in "once_flag once_flag;" or a typedef repeated)
-        if self.tok().kind == lex.TK_IDENT && (!self.isTypename() || self.isTypedefName(self.tok().text)) {
+        // after the specifiers a typedef name is the name declared: C lets a
+        // typedef be declared again, and a member or variable take its name
+        // (Wine: `typedef HANDLE HMODULE;`, `HANDLE HDC;`)
+        if self.tok().kind == lex.TK_IDENT && !self.isTypeKeywordAt(self.pos) {
             name = self.tok().text;
             ref self.next();
         }
@@ -519,7 +594,9 @@ impl Parser {
         match t.text {
             "void" | "_Bool" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" |
                 "struct" | "union" | "enum" | "const" | "volatile" | "register" | "__int128" | "__builtin_va_list" |
-                "typeof" | "__typeof__" | "restrict" | "__restrict" | "_Bool" | "__extension__" | "__signed__" => true,
+                "__builtin_ms_va_list" | "typeof" | "__typeof__" | "restrict" | "__restrict" | "_Bool" | "__extension__" |
+                "__signed__" | "_Float32" | "_Float32x" | "_Float64" | "_Float64x" | "_Float128" | "_Float128x" |
+                "__float128" => true,
             _ => self.isTypedefName(t.text),
         }
     }
@@ -890,8 +967,11 @@ impl Parser {
         let fname = ref self.stringObj(name);
         ref self.pushVar("__func__", VarScope { obj: fname });
         ref self.pushVar("__FUNCTION__", VarScope { obj: fname });
+        ref self.pushVar("__PRETTY_FUNCTION__", VarScope { obj: fname });
         ref self.expect("\{");
         let body = ref self.compoundStmt();
+        // a failed body is left to recover, which keeps the function declared
+        if self.failed { return; }
         self.prog.objs[fo].body = body;
         ref self.leaveScope();
         self.curFn = -1;
@@ -2427,7 +2507,7 @@ impl Parser {
             let name = t.text;
             // builtins
             match name {
-                "__builtin_va_start" => {
+                "__builtin_va_start" | "__builtin_ms_va_start" => {
                     ref self.next();
                     ref self.expect("(");
                     let ap = ref self.assign();
@@ -2436,14 +2516,14 @@ impl Parser {
                     ref self.expect(")");
                     return ref self.prog.addNode(ast.Node { kind: ast.ND_VA_START, ty: ast.T_VOID, lhs: ap });
                 },
-                "__builtin_va_end" => {
+                "__builtin_va_end" | "__builtin_ms_va_end" => {
                     ref self.next();
                     ref self.expect("(");
                     let ap = ref self.assign();
                     ref self.expect(")");
                     return ref self.prog.addNode(ast.Node { kind: ast.ND_VA_END, ty: ast.T_VOID, lhs: ap });
                 },
-                "__builtin_va_copy" => {
+                "__builtin_va_copy" | "__builtin_ms_va_copy" => {
                     ref self.next();
                     ref self.expect("(");
                     let d = ref self.assign();
@@ -2469,7 +2549,7 @@ impl Parser {
                     // the offset is a constant unless an index is not (GCC
                     // allows offsetof(T, a[n]) with a run-time n)
                     var off = 0;
-                    var dyn = -1;
+                    var dyn = -1;   // the part of the offset known only at run time
                     var cur = ty;
                     loop {
                         let mname = ref self.ident();
@@ -2484,24 +2564,22 @@ impl Parser {
                         }
                         off += self.prog.recs[r].members[mi].offset;
                         cur = self.prog.recs[r].members[mi].ty;
+                        // GCC takes a subscript computed at run time
+                        // (Wine: offsetof(SID, SubAuthority[sid->SubAuthorityCount]))
                         while ref self.consume("[") {
-                            let ixn = ref self.expr();
+                            let ixn = ref self.assign();
                             ref self.expect("]");
                             let et = self.prog.types[cur].base;
-                            let esize = self.prog.types[et].size;
+                            let esz = self.prog.types[et].size;
                             var ok = true;
                             let ix = self.eval(ixn, ref ok);
                             if ok {
-                                off += int(ix) * esize;
+                                off += int(ix) * esz;
                             } else {
+                                let sz = ref self.numNode(i64(esz), ast.T_ULONG);
                                 let cix = ref self.convert(ixn, ast.T_ULONG);
-                                let sz = ref self.numNode(i64(esize), ast.T_ULONG);
                                 let term = ref self.arith(ast.ND_MUL, cix, sz);
-                                if dyn < 0 {
-                                    dyn = term;
-                                } else {
-                                    dyn = ref self.arith(ast.ND_ADD, dyn, term);
-                                }
+                                dyn = dyn < 0 ? term : ref self.arith(ast.ND_ADD, dyn, term);
                             }
                             cur = et;
                         }

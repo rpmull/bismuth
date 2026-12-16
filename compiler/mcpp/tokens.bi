@@ -451,6 +451,13 @@ fn cleanNumber(view str raw, bool isFloat) : str {
 fn isExportMacroName(view str s) : bool {
     if s == "FORCEINLINE" || s == "__forceinline" || s == "__inline" || s == "__restrict" || s == "__restrict__" { return true; }
     if s.endsWith("_API") || s.endsWith("_EXPORT") { return true; }
+    // Windows calling conventions: one convention for Bismuth on each target
+    // (DXVK: HRESULT STDMETHODCALLTYPE Cls::QueryInterface(...))
+    if s == "STDMETHODCALLTYPE" || s == "STDAPICALLTYPE" || s == "STDMETHODVCALLTYPE" || s == "WINAPI" ||
+        s == "WINAPIV" || s == "APIENTRY" || s == "CALLBACK" || s == "__stdcall" || s == "_stdcall" ||
+        s == "__cdecl" || s == "_cdecl" || s == "__fastcall" || s == "__thiscall" || s == "__vectorcall" {
+        return true;
+    }
     false
 }
 

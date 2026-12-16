@@ -42,7 +42,10 @@
 // Backends: Vulkan 1.3 (dynamic rendering) on Linux and Windows
 // (vulkan.bi), Direct3D 12 and Direct3D 11 on Windows (d3d12_windows.bi,
 // d3d11_windows.bi), Metal on macOS (sys_darwin.bi), WebGPU on the web
-// (sys_web.bi, --target web: stages run as their WGSL). Every API is loaded
+// (sys_web.bi, --target web: stages run as their WGSL), and on OSMX
+// (sys_osmx.bi) Vulkan through a driver the program links in and names
+// with gfx.provideVulkan (OSMX has no loader); there commit() copies each
+// frame into the window's surface and presents it. Every API is loaded
 // at run time, so a program starts on any machine and open() says what is
 // missing. Backend.Auto picks the first that works: Vulkan, then D3D12,
 // then D3D11 on Windows; Metal on macOS; WebGPU on the web. BISMUTH_GFX=vulkan|d3d12|d3d11|metal|webgpu
@@ -1135,6 +1138,7 @@ struct DevState {
     bool    parallel;     // Options.parallel
     bool    timing;       // Options.timing
     bool    headless;
+    window.Window? win;   // the window open() draws into: a backend that copies frames into its surface asks it for that (OSMX)
     bool    resized;
     // setVsync changed vsync since the swap chain was made
     bool    vsyncChanged;
@@ -1199,6 +1203,7 @@ fn newState(Options o, int width, int height, bool headless) : *DevState unsafe 
         parallel: o.parallel && (os.env("BISMUTH_GFX_THREADS") ?? "") != "1",
         timing: o.timing,
         headless: headless,
+        win: null,
         resized: false,
         vsyncChanged: false,
         inFrame: false,
@@ -1255,6 +1260,7 @@ fn freeState(*DevState p) unsafe {
 fn open(window.Window w, Options o = Options {}) : Device ! GfxError unsafe {
     if !validSamples(o.samples) { return GfxError.Invalid("Options.samples is {o.samples}; it is 1, 2, 4 or 8"); }
     let p = newState(o, w.width(), w.height(), false);
+    p[0].win = w;
     match sysOpen(p, w.native()) {
         Ok => Device { p: p },
         Err(e) => {
@@ -1269,6 +1275,32 @@ fn open(window.Window w, Options o = Options {}) : Device ! GfxError unsafe {
 fn headless(Options o = Options {}) : Device ! GfxError unsafe {
     let p = newState(o, 0, 0, true);
     match sysOpen(p, window.Native { kind: 0, display: mem.null<u8>(), window: mem.null<u8>() }) {
+        Ok => Device { p: p },
+        Err(e) => {
+            freeState(p);
+            return e;
+        },
+    }
+}
+
+// openPixels makes a device whose frames land in memory: commit() copies
+// each one into pixels, width x height 32-bit pixels with a row stride of
+// width * 4, in the byte order dev.swapchainFormat() names (Bgra8: B, G,
+// R, A bytes; Rgba8 on an OSMX screen that is not BGR). Passes without a
+// target draw the frame, as into a window. For software compositors,
+// remote screens and tests; OSMX's windows are drawn this way (open). The
+// memory must outlive the device. Vulkan only.
+fn openPixels(*u8 pixels, int width, int height, Options o = Options {}) : Device ! GfxError unsafe {
+    if mem.isNull(pixels) || width <= 0 || height <= 0 { return GfxError.Invalid("openPixels needs memory and a size, not {width}x{height}"); }
+    if !validSamples(o.samples) { return GfxError.Invalid("Options.samples is {o.samples}; it is 1, 2, 4 or 8"); }
+    let p = newState(o, width, height, false);
+    if p[0].backend != Backend.Auto && p[0].backend != Backend.Vulkan {
+        let b = p[0].backend;
+        freeState(p);
+        return GfxError.Unavailable("openPixels draws with Vulkan, not {b}");
+    }
+    p[0].backend = Backend.Vulkan;
+    match sysOpen(p, window.Native { kind: window.NATIVE_OSMX, display: pixels, window: mem.null<u8>() }) {
         Ok => Device { p: p },
         Err(e) => {
             freeState(p);

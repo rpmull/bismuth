@@ -12,7 +12,9 @@
 # sampling, sorted passes, parallel translation and GPU timing, and
 # tests/gpu/gfxengine.bi its checks of what an engine renderer ported from
 # bgfx needs (blend state, depth-only passes, ...), and tests/gpu/hostmem.bi
-# its checks of buffers over host memory; headless
+# its checks of buffers over host memory, and tests/gpu/gfxprovider.bi
+# its checks of a Vulkan driver named with gfx.provideVulkan and of
+# frames copied into memory (gfx.openPixels) on Vulkan; headless
 # devices need no desktop, so this runs in a Windows service session too. Windows: the window event test
 # (tests/gui/events_windows.bi against its .out), the text, cursor, scale,
 # display, wait and clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi, wait_windows.bi,
@@ -178,6 +180,9 @@ gfxengine() { gfxchecks gfxengine 97 "$1"; }
 # hostmem <backend>: tests/gpu/hostmem.bi (buffers over host memory: two
 # checks where the backend cannot import, fifteen where it can)
 hostmem() { gfxchecks hostmem 2 "$1"; }
+# gfxprovider: tests/gpu/gfxprovider.bi (Vulkan only: a fake driver named
+# with gfx.provideVulkan in front of the loader, and gfx.openPixels)
+gfxprovider() { gfxchecks gfxprovider 11 vulkan; }
 
 # shadercache <backend>: with the precompiled DXBC ignored, the first run
 # compiles HLSL and fills an empty shader cache; the second compiles none
@@ -202,6 +207,7 @@ shadercache() {
 case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*)
     for be in vulkan d3d12 d3d11; do gfxdraw $be; gfxmore $be; gfxengine $be; hostmem $be; done
+    gfxprovider
     # bic on Windows precompiles HLSL: packages carry DXBC and D3D loads it
     if [ -s "$out/shaders/colorVs.dxbc" ] && grep -q '^source compiles: 0$' "$out/gfxdraw.txt"; then
       ok "precompiled DXBC: bic shader wrote colorVs.dxbc and gfxdraw, d3d11 compiled no HLSL"
@@ -397,7 +403,7 @@ case "$(uname -s)" in
     for d in /usr/share/vulkan/icd.d /etc/vulkan/icd.d; do ls "$d"/*.json >/dev/null 2>&1 && vulkan=1; done
     [ -n "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ] && vulkan=1
     "$bic" build --no-lint -o "$out/window" examples/window/main.bi
-    if [ $vulkan = 1 ] && [ $native = 1 ]; then gfxdraw vulkan; gfxmore vulkan; gfxengine vulkan; hostmem vulkan; fi
+    if [ $vulkan = 1 ] && [ $native = 1 ]; then gfxdraw vulkan; gfxmore vulkan; gfxengine vulkan; hostmem vulkan; gfxprovider; fi
     if command -v xvfb-run >/dev/null && [ $vulkan = 1 ] && [ $native = 1 ]; then
       frames "examples/window, Vulkan under Xvfb (X11)" env BISMUTH_WINDOW=x11 xvfb-run -a "$out/window" --backend vulkan
       for ex in triangle sprites ui; do

@@ -1,0 +1,5 @@
+rendezvous: before 0, got 5, after 1
+select rounds with a value lost: 0
+sendTimeout: false, then -1, len 0
+trySend: true false, got 1
+closed: send false, recv -1

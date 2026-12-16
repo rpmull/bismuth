@@ -18,7 +18,14 @@
 // into it, so a set depends only on the pipeline's layout and the
 // bindings' images and samplers, and is made once and cached.
 //
-// The window surface comes from vkSurface (sys_<os>.bi).
+// The window surface comes from vkSurface (sys_<os>.bi). Where there is
+// none to present to (OSMX's windows, openPixels), each frame draws into
+// an image of the device's own and commit() copies it into memory: the
+// window's shared pixels, which it then presents (vkCopyTargets).
+//
+// The driver: the system's Vulkan loader (VK_LIB), or one linked into the
+// program and named with provideVulkan, which OSMX needs (it has no
+// loader).
 
 import std.interop.dl;
 import std.io.fs;
@@ -1075,7 +1082,43 @@ struct Vk {
     u64  storageAlign;      // limits.minStorageBufferOffsetAlignment
     u32  maxStorageRange;   // limits.maxStorageBufferRange
     u32  vendor;            // VkPhysicalDeviceProperties.vendorID
+    bool provided;          // getInstanceProcAddr came from provideVulkan
+    // a device that copies its frames into memory (vkCopyTargets)
+    bool copyPresent;
+    *u8  copyPixels;        // where: width x height 32-bit pixels, row stride width * 4
+    int  copyWidth;
+    int  copyHeight;
+    [2]VkImgObj copyImgs;   // a frame's color image, per frame in flight
+    [2]VkMem copyBufs;      // and the host-visible buffer it is copied into
 }
+
+// ---------------------------------------------------------------- driver provider
+
+// VkGetInstanceProcAddr is PFN_vkGetInstanceProcAddr: a loader's
+// vkGetInstanceProcAddr, or an installable client driver's
+// vk_icdGetInstanceProcAddr (each of Mesa's drivers exports one).
+type VkGetInstanceProcAddr = extern c fn(*u8, *u8) : *u8;
+
+fn vkProviderCell() : **u8 unsafe { mem.cast<*u8>(core.static<[1]int>("gfx.vkprovider")) }
+
+// provideVulkan names the Vulkan driver the program links in: open,
+// headless and openPixels then reach Vulkan through gipa, and not through
+// the system's loader. On OSMX (--target osmx), which has no loader, it is
+// the only way to Vulkan; with none, open says so (GfxError.Unavailable).
+// gipa answers vkGetInstanceProcAddr's questions: a null instance for
+// vkCreateInstance, vkEnumerateInstanceVersion and the other global
+// commands, the instance for the rest, vkGetDeviceProcAddr included. A
+// driver that wants vk_icdNegotiateLoaderICDInterfaceVersion called first
+// (as a loader would) is the caller's to negotiate with. Devices opened
+// before keep the driver they have.
+fn provideVulkan(VkGetInstanceProcAddr gipa) unsafe { vkProviderCell()[0] = core.bitcast<*u8>(gipa); }
+
+// withdrawVulkan forgets the driver provideVulkan named: later devices use
+// the system's loader again, where there is one.
+fn withdrawVulkan() unsafe { vkProviderCell()[0] = mem.null<u8>(); }
+
+// vulkanProvided says whether provideVulkan has named a driver.
+fn vulkanProvided() : bool unsafe { !mem.isNull(vkProviderCell()[0]) }
 
 fn vkNull<T>() : T unsafe { core.bitcast<T>(mem.null<u8>()) }
 
@@ -1207,13 +1250,23 @@ fn vkOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
 }
 
 fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
-    let libm = dl.open(VK_LIB);
-    if libm == null { return GfxError.Unavailable("{VK_LIB} is not installed (no Vulkan driver)"); }
-    let lib = libm;
-    let gipa = lib.sym("vkGetInstanceProcAddr");
-    if mem.isNull(gipa) { return GfxError.Unavailable("{VK_LIB} has no vkGetInstanceProcAddr"); }
+    // the driver: one the program linked in (provideVulkan), else the loader
+    var gipa = vkProviderCell()[0];
+    let provided = !mem.isNull(gipa);
+    var handle = mem.null<u8>();
+    if !provided {
+        if VK_LIB == "" { return GfxError.Unavailable("no Vulkan driver: this OS has no Vulkan loader, and the program linked none in (gfx.provideVulkan)"); }
+        let libm = dl.open(VK_LIB);
+        if libm == null { return GfxError.Unavailable("{VK_LIB} is not installed (no Vulkan driver)"); }
+        let lib = libm;
+        gipa = lib.sym("vkGetInstanceProcAddr");
+        if mem.isNull(gipa) { return GfxError.Unavailable("{VK_LIB} has no vkGetInstanceProcAddr"); }
+        handle = lib.handle;
+    }
+    let loader = provided ? "the Vulkan driver (gfx.provideVulkan)" : "Vulkan loader";
     let v = mem.cast<Vk>(calloc(1, sizeof(Vk)));
-    v[0].lib = lib.handle;
+    v[0].lib = handle;
+    v[0].provided = provided;
     v[0].getInstanceProcAddr = core.bitcast<extern c fn(*u8, *u8) : *u8>(gipa);
     mem.write(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 0, List<VkDoomed>());
     mem.write(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 1, List<VkDoomed>());
@@ -1229,16 +1282,21 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     v[0].ds = s;
     var missing = "";
     let none = mem.null<u8>();
-    let headless = s[0].headless;
+    // a memory surface (OSMX's window, openPixels): no surface, swapchain
+    // or WSI extension, as headless; frames are copied out at commit
+    let copy = n.kind == window.NATIVE_OSMX;
+    v[0].copyPresent = copy;
+    v[0].copyPixels = n.display;
+    let headless = s[0].headless || copy;
 
     // the instance, with the surface extensions this OS needs
     v[0].createInstance = vkInst(v, none, "vkCreateInstance", ref missing);
-    if missing != "" { return GfxError.Unavailable("Vulkan loader lacks {missing}"); }
+    if missing != "" { return GfxError.Unavailable("{loader} lacks {missing}"); }
     var u32 loaderVersion = 4198400;           // 1.1 when the loader cannot say
     var miss2 = "";
     v[0].enumerateInstanceVersion = vkInst(v, none, "vkEnumerateInstanceVersion", ref miss2);
     if fnOk(v[0].enumerateInstanceVersion) { v[0].enumerateInstanceVersion(mem.addr(loaderVersion)); }
-    if loaderVersion < VK_API_1_2 { return GfxError.Unavailable("the Vulkan loader is older than 1.2"); }
+    if loaderVersion < VK_API_1_2 { return GfxError.Unavailable("{loader} is older than Vulkan 1.2"); }
     var app = VkApplicationInfo {
         sType: 0, next: none, appName: "bismuth".cstr(), appVersion: 1,
         engineName: "bismuth gfx".cstr(), engineVersion: 2, apiVersion: loaderVersion >= VK_API_1_3 ? VK_API_1_3 : VK_API_1_2,
@@ -1395,7 +1453,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     vkOpenPipelineCache(v, props);
 
     if headless {
-        s[0].swapFormat = PixelFormat.Rgba8;
+        s[0].swapFormat = copy ? vkCopyFormat() : PixelFormat.Rgba8;
     } else {
         vkPickSurfaceFormat(s, v)?;
     }
@@ -1424,7 +1482,11 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
         var qi = VkQueryPoolCreateInfo { sType: 11, next: none, flags: 0, queryType: 2, queryCount: u32(VK_STAMPS * VK_FRAMES), statistics: 0 };   // TIMESTAMP
         vkCheck(v[0].createQueryPool(dev, mem.addr(qi), none, mem.addr(v[0].queryPool)), "vkCreateQueryPool")?;
     }
-    if !headless { vkSwapchain(s, v)?; }
+    if copy {
+        vkCopyTargets(s, v)?;
+    } else if !headless {
+        vkSwapchain(s, v)?;
+    }
 }
 
 // vkTimestampBits is the valid bits of a queue family's timestamps.
@@ -2218,6 +2280,103 @@ fn vkSwapchain(*DevState s, *Vk v) : void ! GfxError unsafe {
     }
 }
 
+// ---------------------------------------------------------------- frames copied into memory
+
+// vkCopyTargets (re)makes a device's frame images when it has no surface
+// to present to, only memory to copy its frames into: OSMX's windows,
+// whose drawable area is shared pixels the desktop composites, and
+// openPixels. Each frame in flight has a color image at the device's size
+// in the memory's byte order (swapFormat) and a host-visible buffer;
+// commit copies the frame's image into its buffer (vkCopyRecord), waits
+// for it and copies the buffer into the memory (vkCopyShow). A window's
+// surface is asked for again here, as a Resize gives it a new one.
+fn vkCopyTargets(*DevState s, *Vk v) : void ! GfxError unsafe {
+    v[0].deviceWaitIdle(v[0].device);
+    vkDropImages(v);
+    let wo = s[0].win;
+    if wo != null {
+        let n = wo.native();
+        v[0].copyPixels = n.display;
+        s[0].width = wo.width();
+        s[0].height = wo.height();
+    }
+    s[0].resized = false;
+    s[0].vsyncChanged = false;
+    let w = s[0].width;
+    let h = s[0].height;
+    if w <= 0 || h <= 0 || mem.isNull(v[0].copyPixels) { return; }     // minimized: nothing to draw into
+    var i = 0;
+    while i < VK_FRAMES {
+        var o = ImageObj { width: w, height: h, format: s[0].swapFormat, renderTarget: true, mipLevels: 1, samples: 1, be: mem.null<u8>() };
+        v[0].copyImgs[i] = vkMakeImage(v, ref o)?;
+        v[0].images[i] = v[0].copyImgs[i].image;
+        v[0].views[i] = v[0].copyImgs[i].aview;
+        v[0].imageCount = u32.wrap(i + 1);
+        v[0].copyBufs[i] = vkMakeReadback(v, w * h * 4)?;
+        i += 1;
+    }
+    v[0].copyWidth = w;
+    v[0].copyHeight = h;
+    if s[0].depth {
+        var o = ImageObj { width: w, height: h, format: PixelFormat.Depth32F, renderTarget: true, mipLevels: 1, samples: s[0].samples, be: mem.null<u8>() };
+        v[0].depth = vkMakeImage(v, ref o)?;
+        vkFrame(v);
+        vkImageBarrier(v, v[0].cmd[v[0].slot], v[0].depth.image, 2, LAYOUT_UNDEFINED, LAYOUT_DEPTH, 0, ACCESS_DEPTH_WRITE, STAGE_TOP, STAGE_EARLY_TESTS);
+    }
+    if s[0].samples > 1 {
+        var o = ImageObj { width: w, height: h, format: s[0].swapFormat, renderTarget: true, mipLevels: 1, samples: s[0].samples, be: mem.null<u8>() };
+        v[0].msaa = vkMakeImage(v, ref o)?;
+        vkFrame(v);
+        vkImageBarrier(v, v[0].cmd[v[0].slot], v[0].msaa.image, 1, LAYOUT_UNDEFINED, LAYOUT_COLOR, 0, ACCESS_COLOR_WRITE, STAGE_TOP, STAGE_COLOR_OUTPUT);
+    }
+}
+
+// vkCopyAcquire is vkBegin's acquire for a device that copies its frames
+// out: the frame in flight's own image.
+fn vkCopyAcquire(*DevState s, *Vk v, ref PassRec rec) : bool unsafe {
+    if s[0].resized || s[0].vsyncChanged || v[0].imageCount == 0 {
+        match vkCopyTargets(s, v) { Ok => {}, Err(e) => { return false; } }
+        if v[0].imageCount == 0 { return false; }
+        rec.width = s[0].width;
+        rec.height = s[0].height;
+    }
+    v[0].imageIndex = u32.wrap(v[0].slot);
+    v[0].acquired = true;
+    v[0].swapUsed = false;
+    true
+}
+
+// vkCopyRecord records the copy of frame image idx into its buffer.
+fn vkCopyRecord(*Vk v, *u8 cb, int idx) unsafe {
+    vkImageBarrier(v, cb, v[0].images[idx], 1, LAYOUT_COLOR, LAYOUT_TRANSFER_SRC, ACCESS_COLOR_WRITE, ACCESS_TRANSFER_READ, STAGE_COLOR_OUTPUT, STAGE_TRANSFER);
+    var region = VkBufferImageCopy {
+        bufferOffset: 0, rowLength: 0, imageHeight: 0,
+        layers: VkImageSubresourceLayers { aspectMask: 1, mipLevel: 0, baseArrayLayer: 0, layerCount: 1 },
+        offset: [0, 0, 0], extent: VkExtent3D { width: u32.wrap(v[0].copyWidth), height: u32.wrap(v[0].copyHeight), depth: 1 },
+    };
+    v[0].cmdCopyImageToBuffer(cb, v[0].images[idx], LAYOUT_TRANSFER_SRC, v[0].copyBufs[idx].buf, 1, mem.addr(region));
+    vkMemoryBarrier(v, cb, ACCESS_TRANSFER_WRITE, ACCESS_HOST_READ, STAGE_TRANSFER, STAGE_HOST);
+}
+
+// vkCopyShow waits for the frame just submitted and copies its buffer into
+// the memory, then presents a window's. A window that has changed size or
+// surface since the images were made gets nothing this frame (its old
+// surface may be gone): the next beginPass makes images for the new one.
+fn vkCopyShow(*DevState s, *Vk v, int idx) unsafe {
+    let f = v[0].slot;
+    v[0].waitForFences(v[0].device, 1, mem.addr(v[0].fences[f]), 1, VK_WHOLE);
+    let wo = s[0].win;
+    if wo != null {
+        let n = wo.native();
+        if wo.width() != v[0].copyWidth || wo.height() != v[0].copyHeight || n.display != v[0].copyPixels {
+            s[0].resized = true;
+            return;
+        }
+    }
+    mem.copy(v[0].copyPixels, v[0].copyBufs[idx].map, v[0].copyWidth * v[0].copyHeight * 4);
+    if wo != null { wo.present(); }
+}
+
 // vkFreeImg destroys an image's objects now (the GPU is done with it).
 fn vkFreeImg(*Vk v, ref VkImgObj i) unsafe {
     if i.image == 0 { return; }
@@ -2238,9 +2397,19 @@ fn vkDropImages(*Vk v) unsafe {
     let none = mem.null<u8>();
     var i = 0;
     while i < int(v[0].imageCount) {
-        v[0].destroySemaphore(v[0].device, v[0].renderDone[i], none);
-        v[0].destroyImageView(v[0].device, v[0].views[i], none);
-        v[0].renderDone[i] = 0;
+        if v[0].copyPresent {
+            vkFreeImg(v, ref v[0].copyImgs[i]);
+            if v[0].copyBufs[i].buf != 0 {
+                v[0].destroyBuffer(v[0].device, v[0].copyBufs[i].buf, none);
+                v[0].freeMemory(v[0].device, v[0].copyBufs[i].mem, none);
+                v[0].copyBufs[i].buf = 0;
+            }
+            v[0].images[i] = 0;
+        } else {
+            v[0].destroySemaphore(v[0].device, v[0].renderDone[i], none);
+            v[0].destroyImageView(v[0].device, v[0].views[i], none);
+            v[0].renderDone[i] = 0;
+        }
         v[0].views[i] = 0;
         i += 1;
     }
@@ -3364,6 +3533,7 @@ fn vkBegin(*DevState s, ref PassRec rec) : bool unsafe {
     let v = vkState(s);
     vkFrame(v);
     if rec.compute || rec.colors[0].id != 0 || rec.desc.depth.id != 0 || v[0].acquired { return true; }
+    if v[0].copyPresent { return vkCopyAcquire(s, v, ref rec); }
     let dev = v[0].device;
     if s[0].resized || s[0].vsyncChanged || v[0].swapchain == 0 {
         if s[0].vsyncChanged { vkPickPresentMode(s, v); }
@@ -3873,7 +4043,10 @@ fn vkCommit(*DevState s) unsafe {
     let cb = v[0].cmd[f];
     let present = v[0].acquired && v[0].swapUsed;
     let idx = int(v[0].imageIndex);
-    if v[0].acquired && !v[0].swapUsed {
+    let copy = v[0].copyPresent;
+    if copy {
+        if present { vkCopyRecord(v, cb, idx); }
+    } else if v[0].acquired && !v[0].swapUsed {
         // acquired but never drawn: present it cleared
         vkImageBarrier(v, cb, v[0].images[idx], 1, LAYOUT_UNDEFINED, LAYOUT_PRESENT, 0, 0, STAGE_COLOR_OUTPUT, STAGE_COLOR_OUTPUT);
     } else if present {
@@ -3887,7 +4060,7 @@ fn vkCommit(*DevState s) unsafe {
     v[0].endCommandBuffer(cb);
     var u32 stage = STAGE_COLOR_OUTPUT;
     var cbs = cb;
-    let acquired = v[0].acquired;
+    let acquired = v[0].acquired && !copy;    // a copied frame waits on no swapchain image
     var si = VkSubmitInfo {
         sType: 4, next: mem.null<u8>(), waitCount: acquired ? 1 : 0, waitSemaphores: mem.addr(v[0].acquiredSem[f]), waitStages: mem.addr(stage),
         commandBufferCount: 1, commandBuffers: mem.addr(cbs), signalCount: acquired ? 1 : 0, signalSemaphores: mem.addr(v[0].renderDone[idx]),
@@ -3897,6 +4070,11 @@ fn vkCommit(*DevState s) unsafe {
     v[0].open = false;
     v[0].submits += 1;
     v[0].slotSerial[f] = v[0].submits;
+    if copy && v[0].acquired {
+        if present { vkCopyShow(s, v, idx); }
+        v[0].acquired = false;
+        v[0].swapUsed = false;
+    }
     if acquired {
         var sc = v[0].swapchain;
         var u32 ii = v[0].imageIndex;
