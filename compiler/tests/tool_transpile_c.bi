@@ -1040,6 +1040,19 @@ int main(void) \{
 \}
 ";
 
+// C_XMM_ONLY: xmmintrin.h alone gives __m128i, as GCC's does; __asm
+// __volatile is dropped; limits.h has NAME_MAX.
+const C_XMM_ONLY = "#include <xmmintrin.h>
+#include <limits.h>
+#include <stdio.h>
+int main(void) \{
+    __m128i v = _mm_set_epi32(0, 0, 0, 3);
+    __asm __volatile (\"\" ::: \"memory\");
+    printf(\"%d %d\\n\", _mm_cvtsi128_si32(v), NAME_MAX);
+    return 0;
+\}
+";
+
 // TestCSseHeaders: the portable SSE to SSE4.2 headers (xmmintrin.h to
 // nmmintrin.h) in plain C. The output is that of gcc -msse4.2 on real SSE;
 // the MXCSR exception flags are masked, as the portable MXCSR does not set them.
@@ -1099,6 +1112,7 @@ testz 1 0
 csr 1f80 8000
 malloc 1
 ", 0);
+    runCHeaders(ref tt, C_XMM_ONLY, "3 255\n", 0);
 }
 
 const C_REGEX = "#include <regex.h>

@@ -175,4 +175,7 @@ static inline void *_mm_malloc(size_t size, size_t align) {
 }
 static inline void _mm_free(void *p) { if (p) free(((void **)p)[-1]); }
 
+/* As in GCC: xmmintrin.h gives the SSE2 types and functions too. */
+#include <emmintrin.h>
+
 #endif

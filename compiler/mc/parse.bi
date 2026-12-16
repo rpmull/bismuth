@@ -245,7 +245,7 @@ impl Parser {
         match t.text {
             "void" | "_Bool" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" |
                 "__signed__" | "__signed" | "struct" | "union" | "enum" | "typedef" | "static" | "extern" | "inline" |
-                "__inline" | "__inline__" | "const" | "__const" | "volatile" | "__volatile__" | "restrict" | "__restrict" |
+                "__inline" | "__inline__" | "const" | "__const" | "volatile" | "__volatile" | "__volatile__" | "restrict" | "__restrict" |
                 "__restrict__" | "register" | "auto" | "_Noreturn" | "_Thread_local" | "__thread" | "_Alignas" |
                 "__attribute__" | "__attribute" | "typeof" | "__typeof__" | "__typeof" | "__int128" | "__int128_t" |
                 "__uint128_t" | "__builtin_va_list" | "__extension__" | "_Atomic" | "__auto_type" => true,
@@ -302,7 +302,7 @@ impl Parser {
             if w == "extern" { attr.isExtern = true; ref self.next(); continue; }
             if w == "inline" || w == "__inline" || w == "__inline__" { attr.isInline = true; ref self.next(); continue; }
             if w == "const" || w == "__const" { isConst = true; ref self.next(); continue; }
-            if w == "volatile" || w == "__volatile__" || w == "restrict" || w == "__restrict" || w == "__restrict__" ||
+            if w == "volatile" || w == "__volatile" || w == "__volatile__" || w == "restrict" || w == "__restrict" || w == "__restrict__" ||
                 w == "register" || w == "auto" || w == "_Noreturn" || w == "_Thread_local" || w == "__thread" ||
                 w == "__extension__" || w == "_Atomic" {
                 ref self.next();
@@ -438,7 +438,7 @@ impl Parser {
     fn qualifiers(ref self, ref bool isConst) {
         loop {
             if self.isWord("const") || self.isWord("__const") { isConst = true; ref self.next(); continue; }
-            if self.isWord("volatile") || self.isWord("__volatile__") || self.isWord("restrict") || self.isWord("__restrict") ||
+            if self.isWord("volatile") || self.isWord("__volatile") || self.isWord("__volatile__") || self.isWord("restrict") || self.isWord("__restrict") ||
                 self.isWord("__restrict__") || self.isWord("_Atomic") || self.isWord("__extension__") {
                 ref self.next();
                 continue;
@@ -1564,7 +1564,7 @@ impl Parser {
                 },
                 "__asm__" | "asm" | "__asm" => {
                     ref self.next();
-                    while self.isWord("volatile") || self.isWord("__volatile__") || self.isWord("goto") { ref self.next(); }
+                    while self.isWord("volatile") || self.isWord("__volatile") || self.isWord("__volatile__") || self.isWord("goto") { ref self.next(); }
                     ref self.skipParens();
                     ref self.expect(";");
                     ref self.note("inline assembly dropped");
