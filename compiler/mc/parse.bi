@@ -71,8 +71,9 @@ fn parseProgram(ref Parser p) {
     let firstObj = p.prog.objs.len();
     while p.tok().kind != lex.TK_EOF {
         let start = p.pos;
+        let globals0 = p.prog.globals.len();
         ref p.topLevel();
-        if p.failed { ref p.recover(start); }
+        if p.failed { ref p.recover(start, globals0); }
     }
     for i in firstObj..p.prog.objs.len() { p.prog.objs[i].tu = p.tu; }
 }
@@ -102,8 +103,27 @@ impl Parser {
 
     // recover after an error in the top-level declaration that starts at
     // start: a function whose body failed stays declared (it panics when
-    // called), and parsing goes on after the declaration's end.
-    fn recover(ref self, int start) {
+    // called), the variables the declaration added (static locals, string
+    // literals, a global whose initializer failed) are dropped, and parsing
+    // goes on after the declaration's end.
+    fn recover(ref self, int start, int globals0) {
+        var List<int> kept = List<int>();
+        for i in globals0..self.prog.globals.len() {
+            let o = self.prog.globals[i];
+            if self.prog.objs[o].isFunction {
+                ref kept.push(o);
+                continue;
+            }
+            // a file-scope variable later code may name: kept, as zero storage
+            let v = self.scopes[0].vars.get(self.prog.objs[o].name);
+            if v != null && v.obj == o {
+                self.prog.objs[o].init = -1;
+                ref self.prog.notes.push("variable {self.prog.objs[o].name} was not translated (see the error above): it is zero storage here");
+                ref kept.push(o);
+            }
+        }
+        ref self.prog.globals.truncate(globals0);
+        for o in kept { ref self.prog.globals.push(o); }
         if self.curFn >= 0 {
             let fo = self.curFn;
             self.prog.objs[fo].isDefinition = false;
@@ -717,6 +737,7 @@ impl Parser {
         var i64 minv = 0;
         var i64 maxv = 0;
         while !ref self.consume("}") {
+            if self.failed { break; }
             let name = ref self.ident();
             ref self.skipEnumAttrs(ref attr, ref packed);
             if ref self.consume("=") { val = ref self.constExpr(); }
@@ -775,6 +796,7 @@ impl Parser {
     fn parseTypedef(ref self, int base) {
         var first = true;
         while !ref self.consume(";") {
+            if self.failed { break; }
             if !first { ref self.expect(","); }
             first = false;
             var name = "";
@@ -905,6 +927,7 @@ impl Parser {
     fn globalVariable(ref self, int base, VarAttr attr) {
         var first = true;
         while !ref self.consume(";") {
+            if self.failed { break; }
             if !first { ref self.expect(","); }
             first = false;
             var name = "";
@@ -970,6 +993,7 @@ impl Parser {
             var idx = 0;
             var maxIdx = 0;
             while !ref self.consume("}") {
+                if self.failed { break; }
                 if ref self.consume("[") {
                     idx = int(ref self.constExpr());
                     if ref self.consume("...") {
@@ -1031,6 +1055,7 @@ impl Parser {
             var mi = 0;
             let isUnion = k == ast.TY_UNION;
             while !ref self.consume("}") {
+                if self.failed { break; }
                 if self.is(".") {
                     let dpos = self.pos;
                     ref self.next();
@@ -1342,6 +1367,7 @@ impl Parser {
     fn declaration(ref self, int base, VarAttr attr, ref List<int> stmts) {
         var first = true;
         while !ref self.consume(";") {
+            if self.failed { break; }
             if !first { ref self.expect(","); }
             first = false;
             var name = "";
@@ -2121,6 +2147,7 @@ impl Parser {
         var List<int> args = List<int>();
         var i = 0;
         while !ref self.consume(")") {
+            if self.failed { break; }
             if i > 0 { ref self.expect(","); }
             let a0 = ref self.assign();
             let a = ref self.decay(a0);
@@ -2147,6 +2174,7 @@ impl Parser {
         ref self.expect("(");
         var List<int> args = List<int>();
         while !ref self.consume(")") {
+            if self.failed { break; }
             if args.len() > 0 { ref self.expect(","); }
             let a = ref self.assign();
             ref args.push(ref self.decay(a));
