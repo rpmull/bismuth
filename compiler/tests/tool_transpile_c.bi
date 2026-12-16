@@ -33,6 +33,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCElfInotify");
     ref s.add("TestCLibcExtras");
     ref s.add("TestCZlib");
+    ref s.add("TestCAlignasMember");
     ref s.add("TestCMsVaListAndFloatN");
     ref s.add("TestCErrorRecovery");
 }
@@ -57,6 +58,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCElfInotify" { TestCElfInotify(ref tt); return true; }
     if name == "TestCLibcExtras" { TestCLibcExtras(ref tt); return true; }
     if name == "TestCZlib" { TestCZlib(ref tt); return true; }
+    if name == "TestCAlignasMember" { TestCAlignasMember(ref tt); return true; }
     if name == "TestCMsVaListAndFloatN" { TestCMsVaListAndFloatN(ref tt); return true; }
     if name == "TestCErrorRecovery" { TestCErrorRecovery(ref tt); return true; }
     false
@@ -1322,7 +1324,7 @@ int main(void) \{
 
     char tmpl[] = \"@PATH@.XXXXXX\";
     int fd = mkstemp(tmpl);
-    printf(\"mkstemp %d %d\\n\", fd >= 0, strlen(tmpl) == sizeof tmpl - 1 && strchr(tmpl, 'X') == 0);
+    printf(\"mkstemp %d %d\\n\", fd >= 0, strlen(tmpl) == sizeof tmpl - 1 && strcmp(tmpl + strlen(tmpl) - 6, \"XXXXXX\") != 0);
     char *rp = realpath(tmpl, 0);
     printf(\"realpath %d\\n\", rp != 0 && rp[0] == '/');
     free(rp);
@@ -1565,6 +1567,41 @@ got line two
 got line three
 eof 1
 version 1 data error
+", 0);
+}
+
+const C_ALIGNAS_MEMBER = "#include <stdio.h>
+#include <stddef.h>
+struct lh \{ void *prev, *next; \};
+struct hdr \{ _Alignas(16) unsigned canary; unsigned size; struct hdr *parent; \};
+struct after \{ unsigned a; unsigned b; unsigned c; \};
+struct w \{ char c; _Alignas(32) struct lh l; \};
+struct w2 \{ char c; struct lh l; \};
+struct one \{ _Alignas(8) int v; \};
+int main(void)
+\{
+    struct after x = \{ 1, 2, 3 \};
+    struct hdr h = \{ 7, 8, 0 \};
+    printf(\"hdr %zu %zu %zu\\n\", sizeof(struct hdr), _Alignof(struct hdr), offsetof(struct hdr, parent));
+    printf(\"after %zu %zu %zu %u\\n\", sizeof(struct after), _Alignof(struct after), offsetof(struct after, c), x.b);
+    printf(\"w %zu %zu %zu\\n\", sizeof(struct w), _Alignof(struct w), offsetof(struct w, l));
+    printf(\"w2 %zu %zu %zu\\n\", sizeof(struct w2), _Alignof(struct w2), offsetof(struct w2, l));
+    printf(\"one %zu %zu unsigned %zu int %zu %u\\n\", sizeof(struct one), _Alignof(struct one), _Alignof(unsigned), _Alignof(int), h.canary + h.size);
+    return 0;
+\}
+";
+
+// TestCAlignasMember: _Alignas on a member aligns that member only. It
+// used to raise the alignment of the member's type itself (unsigned int
+// here), so each later struct with such a member got the wrong layout, in
+// the same file and in the files transpiled after it (Mesa's ralloc.c).
+// The output is gcc's.
+fn TestCAlignasMember(ref t.T tt) {
+    runCHeaders(ref tt, C_ALIGNAS_MEMBER, "hdr 16 16 8
+after 12 4 8 2
+w 64 32 32
+w2 24 8 8
+one 8 8 unsigned 4 int 4 15
 ", 0);
 }
 

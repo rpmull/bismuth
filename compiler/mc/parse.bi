@@ -761,7 +761,14 @@ impl Parser {
                 }
                 var c = false;
                 ref self.qualifiers(ref c);
-                if mattr.align > 0 { self.prog.types[m.ty].align = max(self.prog.types[m.ty].align, mattr.align); }
+                // _Alignas on a member aligns that member only: it gets its own
+                // copy of the type, as the type (unsigned int, a struct) is
+                // shared with every other use of it
+                if mattr.align > self.prog.types[m.ty].align {
+                    var ct = self.prog.types[m.ty];
+                    ct.align = mattr.align;
+                    m.ty = ref self.prog.addType(ct);
+                }
                 ref members.push(m);
                 if ref self.consume(";") { break; }
                 ref self.expect(",");
