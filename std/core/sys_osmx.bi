@@ -263,7 +263,12 @@ fn read(i32 fd, *u8 buf, int n) : int unsafe {
     0
 }
 
-fn isatty(i32 fd) : i32 { i32(0) }
+// isatty asks init (VFS_IOCTL, TIOC_GET_SIZE): only a terminal, the
+// console or a pty, answers with its size; anything else is E_NOTTY
+fn isatty(i32 fd) : i32 unsafe {
+    var [4]int mr = [0; 4];
+    osmSlotCall(OSM_SLOT_VFS, OSM_VFS_IOCTL, int(fd), OSM_TIOC_GET_SIZE, 0, 0, 3, ref mr) >= 0 ? i32(1) : i32(0)
+}
 
 fn errnoPtr() : *i32 unsafe { mem.cast<i32>(mem.addr(osmTlsBlock()[66])) }
 
@@ -743,6 +748,7 @@ const OSM_PROC_THREAD_EXIT = 24;
 const OSM_PROC_MMAP = 33;
 const OSM_PROC_MUNMAP = 34;
 const OSM_PROC_MPROTECT = 35;
+const OSM_TIOC_GET_SIZE = 1;
 
 fn osmRawSys(int n, int cptr, int info, int w0, int w1, int w2, int w3) : int unsafe {
     var [11]u64 r = [u64(0); 11];
