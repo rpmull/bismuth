@@ -15,7 +15,8 @@ const RT_STACK_WARM = 16384;
 
 fn trapResume(*u8 ctx) unsafe { trapResumeC(ctx, i32(1)); }
 
-// A descriptor's poller state. OSMX can't say when a netd socket becomes
+// A descriptor's poller state. init's descriptors are watched by a helper
+// thread (osmInitPollMain below). OSMX can't say when a netd socket becomes
 // ready, so a task that waits on one parks with its descriptor armed and
 // the poller wakes it to try again: soon at first, then less often as the
 // wait goes on (osmPollInterval), so an idle server costs little.
@@ -25,7 +26,7 @@ struct PollOs {
     int since;   // when this wait began (nowNanos)
     int last;    // when the poller last woke it to retry
     int n0;      // netd's bumps when it last tried (osmPollBumps)
-    int soon;    // 1: netd bumped since it last tried: look at once
+    int soon;    // 1: look at once: netd bumped since it last tried, or init said it is ready
 }
 
 struct OsmStackSlabs {
@@ -169,16 +170,202 @@ fn osmPollUseWord(int va) unsafe {
 }
 
 // netd's sockets (std/net/net_osmx.bi) are numbered from here; below are
-// init's descriptors, whose calls wait by themselves
+// init's descriptors (pipes, ptys, AF_UNIX sockets), whose readiness init
+// answers with VFS_POLL
 const OSM_POLL_SOCK_BASE = 10000;
 
-// pollNow: a socket's readiness is learnt only by trying it again, which
-// the caller has just done; anything else is never waited on here
-fn pollNow(int fd, bool write) : bool { fd < OSM_POLL_SOCK_BASE }
+const OSM_SLOT_VFS = 5;
+const OSM_VFS_READ = 3;
+const OSM_VFS_WRITE = 4;
+const OSM_VFS_PIPE = 15;
+const OSM_VFS_IOCTL = 16;
+const OSM_VFS_POLL = 31;
+const OSM_POLL_MAX = 472;  // descriptors one VFS_POLL asks about
+const OSM_IPC_BYTES_AT = 64;
+
+// osmSlotCall: a call to the capability in slot with up to four words (or
+// a message of nWords whose bytes the caller put in the IPC buffer) ->
+// the reply's first word, -38 when the call itself failed
+fn osmSlotCall(int slot, int label, int w0, int w1, int w2, int w3, int nWords, ref [4]int outMr) : int unsafe {
+    var [11]u64 r = [u64(0); 11];
+    r[0] = u64.wrap(OSM_SYS_CALL);
+    r[1] = u64.wrap(slot);
+    r[2] = u64.wrap((label << 16) | (nWords & 4095));
+    r[3] = u64.wrap(w0);
+    r[4] = u64.wrap(w1);
+    r[5] = u64.wrap(w2);
+    r[6] = u64.wrap(w3);
+    osmRtSyscall(mem.addr(r[0]));
+    for i in 0..4 { outMr[i] = core.bitcast<int>(r[3 + i]); }
+    if core.bitcast<int>(r[0]) != 0 { return -38; }
+    outMr[0]
+}
+
+// osmInitPoll: VFS_POLL on the n (fd, events) pairs at req (i32 each),
+// waiting up to timeoutNs (-1: no limit, 0: a look); each pair's revents
+// into rev (n i32). How many are ready, or -errno.
+fn osmInitPoll(*i32 req, int n, int timeoutNs, *i32 rev) : int unsafe {
+    let k = n < OSM_POLL_MAX ? n : OSM_POLL_MAX;
+    let buf = mem.cast<i32>(core.bitcast<*u8>(osmIpcBufAddr() + OSM_IPC_BYTES_AT));
+    var i = 0;
+    while i < k * 2 {
+        buf[i] = req[i];
+        i += 1;
+    }
+    var [4]int mr = [0; 4];
+    let rc = osmSlotCall(OSM_SLOT_VFS, OSM_VFS_POLL, timeoutNs, k, 0, 0, 8 + k, ref mr);
+    i = 0;
+    while i < k {
+        rev[i] = rc < 0 ? i32(0) : buf[i];
+        i += 1;
+    }
+    rc
+}
+
+// osmInitReady: whether init's descriptor fd can be read (write false) or
+// written now, or has hit its end or an error; a descriptor init doesn't
+// know (POLL_NVAL) counts as ready, so its caller tries it and sees why
+fn osmInitReady(int fd, bool write, int timeoutNs) : bool unsafe {
+    var [2]i32 req = [i32.wrap(fd), i32(write ? 4 : 1)];
+    var [1]i32 rev = [i32(0)];
+    let rc = osmInitPoll(mem.addr(req[0]), 1, timeoutNs, mem.addr(rev[0]));
+    rc != 0 || rev[0] != i32(0)
+}
+
+// pollNow: init's descriptors are asked; a netd socket's readiness is
+// learnt only by trying it again, which the caller has just done
+fn pollNow(int fd, bool write) : bool unsafe {
+    if fd < 0 { return true; }
+    if fd < OSM_POLL_SOCK_BASE { return osmInitReady(fd, write, 0); }
+    false
+}
+
+// A task that waits on one of init's descriptors parks with it armed. A
+// helper thread (osmInitPollMain) waits in VFS_POLL on every armed one and
+// marks those init reports ready (soon) for the poller, which it wakes;
+// the poller wakes their tasks. A descriptor armed while the helper waits
+// already gets a byte in its wake pipe, which ends that wait so it asks
+// again with the new one. No looks on a timer: an idle task costs nothing.
+struct OsmInitPollState {
+    int state;     // 0: no helper yet, 2: starting, 1: running, -1: none (no pipe)
+    int rfd;       // the wake pipe's ends
+    int wfd;
+    int signalled; // 1: a wake byte is in the pipe, not yet drained
+}
+
+fn osmInitPollSt() : *OsmInitPollState unsafe { core.static<OsmInitPollState>("rt.osminitpoll") }
+
+// osmInitHelped: init's armed descriptors are watched by the helper (else
+// the poller looks at them now and then, as at netd's)
+fn osmInitHelped() : bool unsafe { core.atomicLoad(mem.addr(osmInitPollSt()[0].state)) > 0 }
+
+// osmInitKick: a descriptor was armed: the helper asks init about it too
+fn osmInitKick() unsafe {
+    let st = osmInitPollSt();
+    let s = core.atomicLoad(mem.addr(st[0].state));
+    if s == 0 {
+        if core.atomicCas(mem.addr(st[0].state), 0, 2) {
+            var [4]int mr = [0; 4];
+            let rc = osmSlotCall(OSM_SLOT_VFS, OSM_VFS_PIPE, 0, 0, 0, 0, 0, ref mr);
+            if rc != 0 {
+                core.atomicStore(mem.addr(st[0].state), -1);
+                return;
+            }
+            st[0].rfd = mr[1];
+            st[0].wfd = mr[2];
+            // the helper drains the pipe without waiting on it
+            var [4]int imr = [0; 4];
+            let _ = osmSlotCall(OSM_SLOT_VFS, OSM_VFS_IOCTL, mr[1], 5, 1, 0, 3, ref imr);
+            core.atomicStore(mem.addr(st[0].state), 1);
+            // its first look sees every descriptor armed so far
+            threadStart(5, mem.null<u8>());
+        }
+        return;
+    }
+    if s != 1 { return; }
+    if !core.atomicCas(mem.addr(st[0].signalled), 0, 1) { return; }
+    let buf = core.bitcast<*u8>(osmIpcBufAddr() + OSM_IPC_BYTES_AT);
+    buf[0] = u8(1);
+    var [4]int mr = [0; 4];
+    let _ = osmSlotCall(OSM_SLOT_VFS, OSM_VFS_WRITE, st[0].wfd, 1, 0, 0, 9, ref mr);
+}
+
+// osmInitPollMain is the helper thread's body
+fn osmInitPollMain(*u8 arg) : int unsafe {
+    let st = osmInitPollSt();
+    let t = pollTable();
+    let req = mem.cast<i32>(efiCalloc(OSM_POLL_MAX * 2, 4));
+    let rev = mem.cast<i32>(efiCalloc(OSM_POLL_MAX, 4));
+    loop {
+        req[0] = i32.wrap(st[0].rfd);
+        req[1] = i32(1);
+        var n = 1;
+        spinLock(mem.addr(t[0].lock));
+        var i = 0;
+        while i < t[0].cap && n < OSM_POLL_MAX {
+            if t[0].keys[i] != 0 {
+                let pd = mem.cast<PollDesc>(bitsPtr(t[0].vals[i]));
+                spinLock(mem.addr(pd[0].lock));
+                let fd = pd[0].fd;
+                if fd >= 0 && fd < OSM_POLL_SOCK_BASE && pd[0].os.soon == 0 && (pd[0].os.armR != 0 || pd[0].os.armW != 0) {
+                    req[n * 2] = i32.wrap(fd);
+                    req[n * 2 + 1] = i32((pd[0].os.armR != 0 ? 1 : 0) | (pd[0].os.armW != 0 ? 4 : 0));
+                    n += 1;
+                }
+                spinUnlock(mem.addr(pd[0].lock));
+            }
+            i += 1;
+        }
+        spinUnlock(mem.addr(t[0].lock));
+        let rc = osmInitPoll(req, n, -1, rev);
+        if rc < 0 {
+            // init refused the poll: not a loop at full speed
+            sleepRaw(10000000);
+            continue;
+        }
+        if rev[0] != i32(0) {
+            // the one byte there, then the flag: while it is set no other
+            // byte is written, so none is taken here unseen, and a
+            // descriptor armed after the store writes one again (one armed
+            // before it is in the next look)
+            var [4]int mr = [0; 4];
+            let _ = osmSlotCall(OSM_SLOT_VFS, OSM_VFS_READ, st[0].rfd, 64, 0, 0, 2, ref mr);
+            core.atomicStore(mem.addr(st[0].signalled), 0);
+        }
+        var any = false;
+        var k = 1;
+        while k < n {
+            if rev[k] != i32(0) {
+                spinLock(mem.addr(t[0].lock));
+                let at = pdFind(t, int(req[k * 2]));
+                if at >= 0 {
+                    let pd = mem.cast<PollDesc>(bitsPtr(t[0].vals[at]));
+                    spinLock(mem.addr(pd[0].lock));
+                    if pd[0].os.armR != 0 || pd[0].os.armW != 0 {
+                        pd[0].os.soon = 1;
+                        any = true;
+                    }
+                    spinUnlock(mem.addr(pd[0].lock));
+                }
+                spinUnlock(mem.addr(t[0].lock));
+            }
+            k += 1;
+        }
+        if any { pollWake(); }
+    }
+    0
+}
 
 // pollArm runs with pd's lock held, as its waiter parks
 fn pollArm(*PollDesc pd, bool write) unsafe {
     let now = nowNanos();
+    let fd = pd[0].fd;
+    if fd >= 0 && fd < OSM_POLL_SOCK_BASE {
+        if pd[0].os.armR == 0 && pd[0].os.armW == 0 { pd[0].os.since = now; }
+        if write { pd[0].os.armW = 1; } else { pd[0].os.armR = 1; }
+        osmInitKick();
+        return;
+    }
     // a waiter back within 5 ms of the poller's wake still waits for the
     // same thing: its wait goes on, and backs off
     if pd[0].os.armR == 0 && pd[0].os.armW == 0 && now - pd[0].os.last > 5000000 {
@@ -228,7 +415,9 @@ fn osmPollScan(int now, bool fire, bool all) : int unsafe {
             let w = pd[0].os.armW != 0;
             if r || w {
                 let from = pd[0].os.last > pd[0].os.since ? pd[0].os.last : pd[0].os.since;
-                let at = from + osmPollInterval(now - pd[0].os.since);
+                // init's descriptors are due only when the helper saw them ready
+                let helped = pd[0].fd >= 0 && pd[0].fd < OSM_POLL_SOCK_BASE && osmInitHelped();
+                let at = helped ? 9223372036854775807 : from + osmPollInterval(now - pd[0].os.since);
                 let soon = pd[0].os.soon != 0;
                 if fire && (all || soon || at <= now) {
                     pd[0].os.armR = 0;
@@ -241,7 +430,7 @@ fn osmPollScan(int now, bool fire, bool all) : int unsafe {
                 } else {
                     spinUnlock(mem.addr(pd[0].lock));
                     let at2 = soon ? now : at;
-                    if due == 0 || at2 < due { due = at2; }
+                    if (soon || !helped) && (due == 0 || at2 < due) { due = at2; }
                 }
             } else {
                 spinUnlock(mem.addr(pd[0].lock));

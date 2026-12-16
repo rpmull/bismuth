@@ -2477,6 +2477,14 @@ number: `Refused(addr)` for a refused connection (`ECONNREFUSED`),
 unreachable`, `no route to host`, `permission denied` or `address not
 available`, so a missing route is not mistaken for a closed port.
 
+On OSMX (`--target osmx`), Unix domain sockets are init's descriptors, as
+pipes are, and a socket's name is a path in the process's namespace (there
+is no abstract namespace). A task that waits on one of init's descriptors (a
+Unix socket, a pipe, a pty) sleeps until init reports it ready: one helper
+thread a process waits in init's `VFS_POLL` for all of them, so an idle
+server costs nothing. `std.io.poll` answers their real readiness too. TCP
+and UDP sockets are netd's.
+
 `Stream.read(ref buf, max)` appends to `buf`. A stream keeps 16 KiB of
 read-ahead for `readLine` and small reads; a read of 16 KiB or more with
 none of it left goes straight into `buf`, which first grows to hold `max`
