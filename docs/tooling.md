@@ -917,8 +917,9 @@ then rewritten into idiomatic Bismuth step by step.
   `getauxval` names no CPU features, `getpwuid` finds no user,
   `statvfs`, `utime` and `pthread_cancel` fail with `ENOSYS`, `dlopen` and
   `dlsym` find nothing, `mmap` gives heap memory (a file mapping is a
-  private copy), signal handlers are kept and never run, and `flock` is a
-  no-op. `inotify_init` fails with `ENOSYS`. `linux/types.h` and
+  private copy), signal handlers are kept and never run, and `flock` and
+  `fcntl` record locks are taken at once (`F_GETLK` reports `F_UNLCK`).
+  `ftruncate` and `truncate` set a file's size. `inotify_init` fails with `ENOSYS`. `linux/types.h` and
   `asm/ioctl.h` are there for kernel interface headers (DRM), and `elf.h`
   has glibc's ELF types and constants.
 - `posix_memalign` and `aligned_alloc` give blocks that `free` and

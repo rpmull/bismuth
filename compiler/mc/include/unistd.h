@@ -44,6 +44,7 @@ int pipe(int fds[2]);
 int fsync(int fd);
 int fdatasync(int fd);
 int ftruncate(int fd, off_t n);
+int truncate(const char *path, off_t n);
 int isatty(int fd);
 int access(const char *path, int mode);
 int unlink(const char *path);

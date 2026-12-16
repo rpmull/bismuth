@@ -3263,7 +3263,20 @@ fn fsync(i32 fd) : i32 unsafe {
 }
 
 fn fdatasync(i32 fd) : i32 unsafe { fsync(fd) }
-fn ftruncate(i32 fd, i64 n) : i32 unsafe { fail(38) }
+fn ftruncate(i32 fd, i64 n) : i32 unsafe {
+    if n < 0 { return fail(22); }
+    if fs.sysFtruncate(fd, n) != 0 { return failOs(); }
+    0
+}
+
+fn truncate(*i8 path, i64 n) : i32 unsafe {
+    if n < 0 { return fail(22); }
+    let fd = fs.sysOpen(cstr(path), fs.O_WRONLY, 0);
+    if fd < 0 { return failOs(); }
+    let r = ftruncate(fd, n);
+    let _ = fs.c_close(fd);
+    r
+}
 
 fn isatty(i32 fd) : i32 unsafe {
     setErrno(25);
@@ -3759,9 +3772,18 @@ fn memfd_create(*i8 name, u32 flags) : i32 unsafe { fail(38) }
 
 fn ioctl(i32 fd, u64 req, *Va args, i64 n) : i32 unsafe { fail(25) }
 
+// fcntl: record locks are taken at once, as flock's are (one process
+// holds every file); F_GETLK reports the region unlocked (F_UNLCK).
 fn fcntl(i32 fd, i32 cmd, *Va args, i64 n) : i32 unsafe {
     match cmd {
-        1 | 2 | 3 | 4 => 0,
+        1 | 2 | 3 | 4 | 6 | 7 => 0,
+        5 => {
+            if n < 1 { return fail(22); }
+            let p = core.bitcast<*i16>(args[0].bits);
+            if mem.isNull(p) { return fail(14); }
+            p[0] = 2;
+            0
+        },
         _ => fail(22),
     }
 }

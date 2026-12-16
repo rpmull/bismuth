@@ -14,6 +14,7 @@
 @cname("_wchmod") extern c fn c_wchmod(*u16 path, i32 mode) : i32;
 @cname("_lseeki64") extern c fn c_lseek(i32 fd, int off, i32 whence) : int;
 @cname("_commit") extern c fn c_commit(i32 fd) : i32;
+@cname("_chsize_s") extern c fn c_chsize_s(i32 fd, int n) : i32;
 
 @link("kernel32") extern c fn CreateFileW(*u16 name, u32 access, u32 share, *u8 attrs, u32 disposition, u32 flags, int template) : int;
 @link("kernel32") extern c fn CloseHandle(int h) : i32;
@@ -349,6 +350,9 @@ fn sysReadLink(view str path) : str? unsafe {
 }
 
 fn sysFsync(i32 fd) : i32 unsafe { c_commit(fd) }
+
+// sysFtruncate sets the size of an open file (_chsize_s also sets errno).
+fn sysFtruncate(i32 fd, int n) : i32 unsafe { c_chsize_s(fd, n) == 0 ? i32(0) : i32(-1) }
 
 fn sysSyncDir(view str path) : i32 { 0 }
 

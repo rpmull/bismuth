@@ -35,6 +35,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCZlib");
     ref s.add("TestCAlignasMember");
     ref s.add("TestCTwoFilesIncompletePointer");
+    ref s.add("TestCTruncateAndLocks");
     ref s.add("TestCMsVaListAndFloatN");
     ref s.add("TestCErrorRecovery");
     ref s.add("TestCErrorRecoveryStatics");
@@ -66,6 +67,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCZlib" { TestCZlib(ref tt); return true; }
     if name == "TestCAlignasMember" { TestCAlignasMember(ref tt); return true; }
     if name == "TestCTwoFilesIncompletePointer" { TestCTwoFilesIncompletePointer(ref tt); return true; }
+    if name == "TestCTruncateAndLocks" { TestCTruncateAndLocks(ref tt); return true; }
     if name == "TestCMsVaListAndFloatN" { TestCMsVaListAndFloatN(ref tt); return true; }
     if name == "TestCErrorRecovery" { TestCErrorRecovery(ref tt); return true; }
     if name == "TestCErrorRecoveryStatics" { TestCErrorRecoveryStatics(ref tt); return true; }
@@ -1650,6 +1652,74 @@ int count(struct db *d) \{
     for e in r.errors { ref tt.errorf("translate: {e}"); }
     if r.errors.len() > 0 { return; }
     buildRun(ref tt, dir, r.code, "42\n", 0);
+}
+
+const C_TRUNCATE_LOCKS = "#include <stdio.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/file.h>
+
+static long size_of(const char *p)
+\{
+    struct stat st;
+    if (stat(p, &st) != 0) return -1;
+    return (long)st.st_size;
+\}
+
+int main(void)
+\{
+    const char *path = \"@PATH@\";
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    printf(\"open %d\\n\", fd >= 0);
+    printf(\"write %d\\n\", (int)write(fd, \"0123456789\", 10));
+    int r = ftruncate(fd, 4);
+    printf(\"cut %d size %ld\\n\", r, size_of(path));
+    r = ftruncate(fd, 16);
+    printf(\"grow %d size %ld\\n\", r, size_of(path));
+    char buf[16];
+    lseek(fd, 0, SEEK_SET);
+    int n = (int)read(fd, buf, sizeof buf);
+    int zeros = 0;
+    for (int i = 4; i < n; i++) zeros += buf[i] == 0;
+    printf(\"read %d [%.4s] zeros %d\\n\", n, buf, zeros);
+    int bad = ftruncate(fd, -1);
+    printf(\"negative %d EINVAL %d\\n\", bad, errno == EINVAL);
+    struct flock lk = \{ .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 0 \};
+    printf(\"setlk %d\\n\", fcntl(fd, F_SETLK, &lk));
+    struct flock q = \{ .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 0 \};
+    r = fcntl(fd, F_GETLK, &q);
+    printf(\"getlk %d unlocked %d\\n\", r, q.l_type == F_UNLCK);
+    printf(\"flock %d\\n\", flock(fd, LOCK_EX | LOCK_NB));
+    close(fd);
+    r = truncate(path, 2);
+    printf(\"truncate %d size %ld\\n\", r, size_of(path));
+    r = truncate(\"@PATH@.none\", 0);
+    printf(\"missing %d ENOENT %d\\n\", r, errno == ENOENT);
+    printf(\"remove %d\\n\", unlink(path));
+    return 0;
+\}
+";
+
+// TestCTruncateAndLocks: ftruncate cuts and grows a file (with zeros),
+// truncate works on a path, and fcntl record locks are taken at once as
+// flock's are. Mesa's disk cache sizes its index with ftruncate, and
+// stopped when it failed. The output is glibc's.
+fn TestCTruncateAndLocks(ref t.T tt) {
+    runCHeaders(ref tt, C_TRUNCATE_LOCKS, "open 1
+write 10
+cut 0 size 4
+grow 0 size 16
+read 16 [0123] zeros 12
+negative -1 EINVAL 1
+setlk 0
+getlk 0 unlocked 1
+flock 0
+truncate 0 size 2
+missing -1 ENOENT 1
+remove 0
+", 0);
 }
 
 // Wine's PE code (include/msvcrt/vadefs.h) and MinGW code use the Microsoft
