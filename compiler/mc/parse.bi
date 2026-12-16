@@ -2042,6 +2042,28 @@ impl Parser {
             "__builtin_memcmp" => { want = [ast.T_VOIDPTR, ast.T_VOIDPTR, ast.T_ULONG]; },
             "__builtin_strcmp" => { want = [cp, cp]; },
             "__builtin_strlen" => { want = [cp]; },
+            "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => {
+                // the operands as 64 bits of their own signedness; std.crt
+                // works out the exact result and whether *res holds it
+                let ks = self.prog.nodes[n].kids.clone();
+                if ks.len() != 3 || self.kindOf(ks[2]) != ast.TY_PTR {
+                    ref self.error("{name} needs two integers and a pointer");
+                    return;
+                }
+                for i in 0..2 {
+                    let t = self.ty(ks[i]);
+                    if !self.prog.isInteger(t) || self.prog.types[t].size > 8 {
+                        ref self.error("{name}: operands must be integers of up to 64 bits");
+                        return;
+                    }
+                    ref want.push(self.prog.types[t].isUnsigned ? ast.T_ULONG : ast.T_LONG);
+                }
+                let rt = self.prog.types[self.ty(ks[2])].base;
+                if !self.prog.isInteger(rt) || self.prog.types[rt].size > 8 {
+                    ref self.error("{name}: the result must be an integer of up to 64 bits");
+                    return;
+                }
+            },
             _ => { return; },
         }
         let kids = self.prog.nodes[n].kids.clone();

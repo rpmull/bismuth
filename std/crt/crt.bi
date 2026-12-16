@@ -2713,3 +2713,49 @@ fn getentropy(*u8 buf, u64 n) : i32 unsafe {
     if n > 256 { return fail(5); }
     getrandom(buf, n, 0) < 0 ? -1 : 0
 }
+
+// ---------------------------------------------------------------- overflow builtins
+
+// overflowOp is __builtin_add_overflow (op 0), _sub_ (1) and _mul_ (2):
+// it works out a op b exactly (each operand 64 bits of its own
+// signedness), stores the result wrapped to the rsize-byte integer at res,
+// and gives 1 when that integer cannot hold it.
+fn overflowOp(int op, i64 a, bool aU, i64 b, bool bU, int rsize, bool rU, *u8 res) : u8 unsafe {
+    let an = !aU && a < 0;
+    let am = U128.fromU64(an ? u64(0) - core.bitcast<u64>(a) : core.bitcast<u64>(a));
+    var bn = !bU && b < 0;
+    let bm = U128.fromU64(bn ? u64(0) - core.bitcast<u64>(b) : core.bitcast<u64>(b));
+    if op == 1 { bn = !bn; }
+    var neg = false;
+    var mag = U128 {};
+    if op == 2 {
+        mag = U128.mul(am, bm);
+        neg = an != bn;
+    } else if an == bn {
+        mag = U128.add(am, bm);
+        neg = an;
+    } else if U128.cmp(am, bm) >= 0 {
+        mag = U128.sub(am, bm);
+        neg = an;
+    } else {
+        mag = U128.sub(bm, am);
+        neg = bn;
+    }
+    if mag.isZero() { neg = false; }
+    let bits = rsize * 8;
+    // fits: the exact value is within the result type's range
+    var fits = false;
+    if rU {
+        fits = !neg && (bits >= 128 || U128.cmp(mag, U128.shl(U128.fromU64(1), bits)) < 0);
+    } else {
+        let lim = U128.shl(U128.fromU64(1), bits - 1);
+        fits = neg ? U128.cmp(mag, lim) <= 0 : U128.cmp(mag, lim) < 0;
+    }
+    let low = neg ? u64(0) - mag.lo() : mag.lo();
+    var i = 0;
+    while i < rsize {
+        res[i] = u8.wrap(low >> u64(i * 8));
+        i += 1;
+    }
+    fits ? 0 : 1
+}

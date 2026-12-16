@@ -26,6 +26,7 @@ struct Options {
 fn headers() : List<(str, str)> {
     var List<(str, str)> h = List<(str, str)>();
     ref h.push(("alloca.h", core.includeStr("include/alloca.h")));
+    ref h.push(("asm/ioctl.h", core.includeStr("include/asm/ioctl.h")));
     ref h.push(("assert.h", core.includeStr("include/assert.h")));
     ref h.push(("ctype.h", core.includeStr("include/ctype.h")));
     ref h.push(("dlfcn.h", core.includeStr("include/dlfcn.h")));
@@ -37,12 +38,16 @@ fn headers() : List<(str, str)> {
     ref h.push(("ftw.h", core.includeStr("include/ftw.h")));
     ref h.push(("inttypes.h", core.includeStr("include/inttypes.h")));
     ref h.push(("limits.h", core.includeStr("include/limits.h")));
+    ref h.push(("linux/ioctl.h", core.includeStr("include/linux/ioctl.h")));
+    ref h.push(("linux/types.h", core.includeStr("include/linux/types.h")));
     ref h.push(("locale.h", core.includeStr("include/locale.h")));
     ref h.push(("malloc.h", core.includeStr("include/malloc.h")));
     ref h.push(("math.h", core.includeStr("include/math.h")));
     ref h.push(("netinet/in.h", core.includeStr("include/netinet/in.h")));
+    ref h.push(("poll.h", core.includeStr("include/poll.h")));
     ref h.push(("pthread.h", core.includeStr("include/pthread.h")));
     ref h.push(("sched.h", core.includeStr("include/sched.h")));
+    ref h.push(("signal.h", core.includeStr("include/signal.h")));
     ref h.push(("stdalign.h", core.includeStr("include/stdalign.h")));
     ref h.push(("stdarg.h", core.includeStr("include/stdarg.h")));
     ref h.push(("stdatomic.h", core.includeStr("include/stdatomic.h")));
@@ -53,10 +58,16 @@ fn headers() : List<(str, str)> {
     ref h.push(("stdlib.h", core.includeStr("include/stdlib.h")));
     ref h.push(("stdnoreturn.h", core.includeStr("include/stdnoreturn.h")));
     ref h.push(("string.h", core.includeStr("include/string.h")));
+    ref h.push(("strings.h", core.includeStr("include/strings.h")));
+    ref h.push(("sys/eventfd.h", core.includeStr("include/sys/eventfd.h")));
+    ref h.push(("sys/file.h", core.includeStr("include/sys/file.h")));
     ref h.push(("sys/ioctl.h", core.includeStr("include/sys/ioctl.h")));
     ref h.push(("sys/mman.h", core.includeStr("include/sys/mman.h")));
+    ref h.push(("sys/poll.h", core.includeStr("include/sys/poll.h")));
     ref h.push(("sys/random.h", core.includeStr("include/sys/random.h")));
+    ref h.push(("sys/resource.h", core.includeStr("include/sys/resource.h")));
     ref h.push(("sys/stat.h", core.includeStr("include/sys/stat.h")));
+    ref h.push(("sys/syscall.h", core.includeStr("include/sys/syscall.h")));
     ref h.push(("sys/sysmacros.h", core.includeStr("include/sys/sysmacros.h")));
     ref h.push(("sys/time.h", core.includeStr("include/sys/time.h")));
     ref h.push(("sys/types.h", core.includeStr("include/sys/types.h")));
@@ -70,7 +81,7 @@ fn headers() : List<(str, str)> {
 fn writeHeaders() : str ! str {
     let base = os.env("TMPDIR") ?? "/tmp";
     let dir = "{base}/bic-c2bi-{os.pid()}";
-    for sub in ["sys", "netinet"] {
+    for sub in ["sys", "netinet", "linux", "asm"] {
         match fs.makeDirAll("{dir}/{sub}") {
             Ok(v) => {},
             Err(e) => { return .Err("cannot make {dir}/{sub}: {e}"); },

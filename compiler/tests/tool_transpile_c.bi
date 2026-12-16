@@ -23,6 +23,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCAtomics");
     ref s.add("TestCThreads");
     ref s.add("TestCPosixFiles");
+    ref s.add("TestCOverflowSignals");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -35,6 +36,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCAtomics" { TestCAtomics(ref tt); return true; }
     if name == "TestCThreads" { TestCThreads(ref tt); return true; }
     if name == "TestCPosixFiles" { TestCPosixFiles(ref tt); return true; }
+    if name == "TestCOverflowSignals" { TestCOverflowSignals(ref tt); return true; }
     false
 }
 
@@ -599,5 +601,72 @@ affinity 1
 pid 1
 htons 3412
 locale C
+", 0);
+}
+
+const C_OVERFLOW_SIGNALS = "#include <stdio.h>
+#include <stdint.h>
+#include <limits.h>
+#include <signal.h>
+#include <strings.h>
+#include <assert.h>
+#include <pthread.h>
+#include <sys/resource.h>
+
+static_assert(sizeof(int) == 4, \"int\");
+static pthread_barrier_t bar;
+static int arrived = 0;
+static void *w(void *a) \{ __atomic_fetch_add(&arrived, 1, __ATOMIC_SEQ_CST); pthread_barrier_wait(&bar); return a; \}
+
+int main(void) \{
+    int r; unsigned u; long l; unsigned long ul; int8_t c; uint16_t h;
+    int o;
+    o = __builtin_add_overflow(INT_MAX, 1, &r); printf(\"%d %d\\n\", o, r);
+    o = __builtin_add_overflow(1, 2, &r); printf(\"%d %d\\n\", o, r);
+    o = __builtin_sub_overflow(0u, 1u, &u); printf(\"%d %u\\n\", o, u);
+    o = __builtin_sub_overflow(-1, INT_MIN, &r); printf(\"%d %d\\n\", o, r);
+    o = __builtin_mul_overflow(LONG_MAX, 2L, &l); printf(\"%d %ld\\n\", o, l);
+    o = __builtin_mul_overflow(-3, 5, &l); printf(\"%d %ld\\n\", o, l);
+    o = __builtin_mul_overflow(ULONG_MAX, ULONG_MAX, &ul); printf(\"%d %lu\\n\", o, ul);
+    o = __builtin_add_overflow(-1, 0u, &u); printf(\"%d %u\\n\", o, u);
+    o = __builtin_add_overflow(100, 27, &c); printf(\"%d %d\\n\", o, c);
+    o = __builtin_add_overflow(100, 28, &c); printf(\"%d %d\\n\", o, c);
+    o = __builtin_mul_overflow(300, 300, &h); printf(\"%d %u\\n\", o, h);
+    o = __builtin_mul_overflow(LONG_MIN, -1L, &l); printf(\"%d %ld\\n\", o, l);
+    sigset_t s; sigemptyset(&s); sigaddset(&s, SIGUSR1);
+    printf(\"%d %d\\n\", sigismember(&s, SIGUSR1), sigismember(&s, SIGUSR2));
+    printf(\"%d %d\\n\", strcasecmp(\"HeLLo\", \"hello\") == 0, strncasecmp(\"abcX\", \"ABCy\", 3) == 0);
+    struct rlimit rl; getrlimit(RLIMIT_NOFILE, &rl); printf(\"%d\\n\", rl.rlim_cur > 0);
+    pthread_barrier_init(&bar, NULL, 4);
+    pthread_t t[3];
+    for (long i = 0; i < 3; i++) pthread_create(&t[i], NULL, w, (void *)i);
+    int serial = pthread_barrier_wait(&bar);
+    for (int i = 0; i < 3; i++) pthread_join(t[i], NULL);
+    printf(\"barrier %d\\n\", arrived);
+    (void)serial;
+    return 0;
+\}
+";
+
+// __builtin_{add,sub,mul}_overflow with mixed signedness and narrow
+// results; signal.h's sets, strings.h, getrlimit, static_assert and a
+// pthread barrier.
+fn TestCOverflowSignals(ref t.T tt) {
+    runCHeaders(ref tt, C_OVERFLOW_SIGNALS, "1 -2147483648
+0 3
+1 4294967295
+0 2147483647
+1 -2
+0 -15
+1 1
+1 4294967295
+0 127
+1 -128
+1 24464
+1 -9223372036854775808
+1 0
+1 1
+1
+barrier 3
 ", 0);
 }

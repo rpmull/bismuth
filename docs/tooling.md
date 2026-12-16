@@ -912,12 +912,17 @@ then rewritten into idiomatic Bismuth step by step.
   `sched.h`, `sys/random.h` and others on `std.io.fs` and `std.os`, for
   every target bic builds for (OSMX included). A call a target cannot make
   fails with `errno` set (`ioctl` `ENOTTY`; `dup`, `pipe`,
-  `memfd_create` and `ftw` `ENOSYS`), `dlopen` and `dlsym` find nothing,
-  and `mmap` gives heap memory (a file mapping is a private copy).
+  `memfd_create`, `ftw`, `poll` and `eventfd` `ENOSYS`), `dlopen` and
+  `dlsym` find nothing, `mmap` gives heap memory (a file mapping is a
+  private copy), signal handlers are kept and never run, and `flock` is a
+  no-op. `linux/types.h` and `asm/ioctl.h` are there for kernel interface
+  headers (DRM).
 - Each pthread is an OS thread of its own; mutexes, conditions and
   read-write locks wait as Bismuth's task locks do, and all of them are
   ready when zeroed. `_Thread_local` is accepted and dropped: such a
   variable is one global for every thread (use `pthread_getspecific`).
+- `__builtin_add_overflow`, `_sub_` and `_mul_` work on integers of up
+  to 64 bits, of any signedness.
 - The GCC `__atomic` and `__sync` builtins and `stdatomic.h` work on
   objects of 1 to 8 bytes; every operation is sequentially consistent.
   `_Atomic` is dropped: `++` and `op=` on an `_Atomic` object are not

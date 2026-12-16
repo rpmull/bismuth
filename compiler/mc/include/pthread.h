@@ -9,6 +9,7 @@
 #include <sys/types.h>
 #include <time.h>
 #include <sched.h>
+#include <signal.h>
 typedef unsigned long pthread_t;
 typedef unsigned int pthread_key_t;
 typedef int pthread_once_t;
@@ -110,6 +111,40 @@ int pthread_spin_destroy(pthread_spinlock_t *l);
 int pthread_spin_lock(pthread_spinlock_t *l);
 int pthread_spin_trylock(pthread_spinlock_t *l);
 int pthread_spin_unlock(pthread_spinlock_t *l);
+typedef struct __mc_pthread_barrier_s {
+    pthread_mutex_t mc_m;
+    pthread_cond_t mc_c;
+    unsigned mc_count;
+    unsigned mc_waiting;
+    unsigned mc_phase;
+} pthread_barrier_t;
+typedef struct { int mc_pshared; } pthread_barrierattr_t;
+#define PTHREAD_BARRIER_SERIAL_THREAD (-1)
+static inline int pthread_barrier_init(pthread_barrier_t *b, const pthread_barrierattr_t *a, unsigned count) {
+    (void)a;
+    if (count == 0) return 22;
+    pthread_mutex_init(&b->mc_m, 0);
+    pthread_cond_init(&b->mc_c, 0);
+    b->mc_count = count;
+    b->mc_waiting = 0;
+    b->mc_phase = 0;
+    return 0;
+}
+static inline int pthread_barrier_destroy(pthread_barrier_t *b) { (void)b; return 0; }
+static inline int pthread_barrier_wait(pthread_barrier_t *b) {
+    pthread_mutex_lock(&b->mc_m);
+    unsigned phase = b->mc_phase;
+    if (++b->mc_waiting == b->mc_count) {
+        b->mc_waiting = 0;
+        b->mc_phase++;
+        pthread_cond_broadcast(&b->mc_c);
+        pthread_mutex_unlock(&b->mc_m);
+        return PTHREAD_BARRIER_SERIAL_THREAD;
+    }
+    while (phase == b->mc_phase) pthread_cond_wait(&b->mc_c, &b->mc_m);
+    pthread_mutex_unlock(&b->mc_m);
+    return 0;
+}
 int pthread_setname_np(pthread_t t, const char *name);
 int pthread_getname_np(pthread_t t, char *name, size_t n);
 int pthread_setcancelstate(int state, int *old);

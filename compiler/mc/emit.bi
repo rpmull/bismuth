@@ -2231,6 +2231,13 @@ impl Emitter {
             "__builtin_strcmp" => "crt.strcmp({a.join(", ")})",
             "__builtin_strlen" => "crt.strlen({a.join(", ")})",
             "__builtin_alloca" => "core.stackAlloc(core.bitcast<int>(u64.wrap({a0})))",
+            "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => {
+                let op = name == "__builtin_add_overflow" ? 0 : (name == "__builtin_sub_overflow" ? 1 : 2);
+                let ta = self.prog.types[self.prog.nodes[nd.kids[0]].ty];
+                let tb = self.prog.types[self.prog.nodes[nd.kids[1]].ty];
+                let rt = self.prog.types[self.prog.types[self.prog.nodes[nd.kids[2]].ty].base];
+                "crt.overflowOp({op}, core.bitcast<i64>({a[0]}), {ta.isUnsigned}, core.bitcast<i64>({a[1]}), {tb.isUnsigned}, {rt.size}, {rt.isUnsigned}, mem.cast<u8>({a[2]}))"
+            },
             _ => {
                 ref self.err("unsupported builtin {name}");
                 "0"
