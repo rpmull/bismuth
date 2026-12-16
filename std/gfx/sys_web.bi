@@ -738,3 +738,7 @@ fn sysCommit(*DevState s) unsafe {
     __bi_gpu_present(w[0].windowed ? 1 : 0, s[0].timing ? 1 : 0);
     if s[0].timing { s[0].gpuMs = __bi_gpu_ms(); }
 }
+
+// vkCopyFormat is the byte order of memory a Vulkan device copies its
+// frames into (openPixels): B, G, R, A.
+fn vkCopyFormat() : PixelFormat { PixelFormat.Bgra8 }
