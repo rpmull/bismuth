@@ -221,9 +221,21 @@ impl SparseSet {
 // ---------------------------------------------------------------------------
 // Liveness
 
+// LiveInfo is the registers live out of each block: as bits (liveOut), or
+// for a large function as sorted lists (outList, with sparse set).
 struct LiveInfo {
     List<List<int>> liveIn;
     List<List<int>> liveOut;
+    bool sparse = false;
+    List<List<int>> outList = List<List<int>>();
+}
+
+impl LiveInfo {
+    // outOf lists the registers live out of block bi, in increasing order.
+    fn outOf(view self, int bi) : List<int> {
+        if self.sparse { return self.outList[bi]; }
+        bsMembers(self.liveOut[bi])
+    }
 }
 
 // instRegs lists an instruction's used and defined registers (Go's
@@ -263,6 +275,7 @@ fn see(ref List<int> g, ref List<int> k, view List<int> uses, view List<int> def
 fn liveness(ref mir.MFunc mf) : LiveInfo {
     let n = mf.cls.len();
     let nb = mf.blocks.len();
+    if nb * ((n + 63) / 64) > mf.denseLiveWords { return sparseLiveness(ref mf); }
     var li = LiveInfo { liveIn: List<List<int>>(), liveOut: List<List<int>>() };
     var gen = List<List<int>>();
     var kill = List<List<int>>();
@@ -316,6 +329,120 @@ fn liveness(ref mir.MFunc mf) : LiveInfo {
         }
     }
     li
+}
+
+// sparseLiveness is liveness as sorted lists of registers. Its size is
+// the number of (block, live register) pairs, not blocks times registers:
+// a long chain of blocks has few registers live across each.
+fn sparseLiveness(ref mir.MFunc mf) : LiveInfo {
+    let n = mf.cls.len();
+    let nb = mf.blocks.len();
+    var gen = List<List<int>>.withCapacity(nb);
+    var kill = List<List<int>>.withCapacity(nb);
+    var inl = List<List<int>>.withCapacity(nb);
+    var outl = List<List<int>>.withCapacity(nb);
+    // the block a register was last used before a def in, or defined in
+    var gmark = util.ints(n, -1);
+    var kmark = util.ints(n, -1);
+    var i = 0;
+    while i < nb {
+        let h = mf.blocks[i];
+        mf.bl[h].id = i;
+        var g = List<int>();
+        var k = List<int>();
+        var us = List<int>();
+        var ds = List<int>();
+        var j = 0;
+        let ni = mf.bl[h].insts.len();
+        while j <= ni {
+            ref us.clear();
+            ref ds.clear();
+            if j < ni { instRegs(mf, mf.bl[h].insts[j], ref us, ref ds); } else { termRegs(mf.bl[h].term, ref us, ref ds); }
+            for u in us {
+                if kmark[u] != i && gmark[u] != i {
+                    gmark[u] = i;
+                    ref g.push(u);
+                }
+            }
+            for d in ds {
+                if kmark[d] != i {
+                    kmark[d] = i;
+                    ref k.push(d);
+                }
+            }
+            j += 1;
+        }
+        ref g.sort();
+        ref k.sort();
+        ref gen.push(mem.take(g));
+        ref kill.push(mem.take(k));
+        ref inl.push(List<int>());
+        ref outl.push(List<int>());
+        i += 1;
+    }
+    var changed = true;
+    while changed {
+        changed = false;
+        i = nb - 1;
+        while i >= 0 {
+            let h = mf.blocks[i];
+            var o = List<int>();
+            for s in mf.bl[h].term.succs { o = sortedUnion(o, inl[mf.bl[s].id]); }
+            let ni = sortedUnion(gen[i], sortedMinus(o, kill[i]));
+            // the sets only grow, so a change is a change of size
+            if ni.len() != inl[i].len() {
+                inl[i] = ni;
+                changed = true;
+            }
+            outl[i] = o;
+            i -= 1;
+        }
+    }
+    LiveInfo { liveIn: List<List<int>>(), liveOut: List<List<int>>(), sparse: true, outList: outl }
+}
+
+// sortedUnion merges two increasing lists without repeats.
+fn sortedUnion(view List<int> a, view List<int> b) : List<int> {
+    if a.len() == 0 { return b; }
+    if b.len() == 0 { return a; }
+    var out = List<int>.withCapacity(a.len() + b.len());
+    var i = 0;
+    var j = 0;
+    while i < a.len() && j < b.len() {
+        if a[i] < b[j] {
+            ref out.push(a[i]);
+            i += 1;
+        } else if b[j] < a[i] {
+            ref out.push(b[j]);
+            j += 1;
+        } else {
+            ref out.push(a[i]);
+            i += 1;
+            j += 1;
+        }
+    }
+    while i < a.len() {
+        ref out.push(a[i]);
+        i += 1;
+    }
+    while j < b.len() {
+        ref out.push(b[j]);
+        j += 1;
+    }
+    out
+}
+
+// sortedMinus is a without the members of b; both are increasing.
+fn sortedMinus(view List<int> a, view List<int> b) : List<int> {
+    if a.len() == 0 || b.len() == 0 { return a; }
+    var out = List<int>.withCapacity(a.len());
+    var j = 0;
+    for x in a {
+        while j < b.len() && b[j] < x { j += 1; }
+        if j < b.len() && b[j] == x { continue; }
+        ref out.push(x);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -556,9 +683,13 @@ impl Irc {
     fn combine(ref self, int u, int v) {
         ref self.moveTo(v, ST_COALESCED);
         self.alias[v] = u;
-        let mv = self.moveList[v];
-        for m in mv { ref self.moveList[u].push(m); }
         ref self.enableMoves(v);
+        // v's moves go to u and v keeps none, as nothing reads the moves of
+        // a coalesced node. A copy left in each node took memory quadratic
+        // in the length of a chain of coalesces (a variable carried through
+        // thousands of joins: 6 GB for 20000).
+        let mv = mem.take(self.moveList[v]);
+        for m in mv { ref self.moveList[u].push(m); }
         let cnt = self.adjList[v].len();
         var i = 0;
         while i < cnt {
@@ -825,7 +956,7 @@ fn run(ref Irc a, ref mir.MFunc mf, view LiveInfo li) : List<int> {
             d += 1;
         }
         ref live.clear();
-        for x in bsMembers(li.liveOut[bi]) { ref live.add(x); }
+        for x in li.outOf(bi) { ref live.add(x); }
         var tu = List<int>();
         var td = List<int>();
         termRegs(mf.bl[h].term, ref tu, ref td);

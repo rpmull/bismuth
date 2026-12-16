@@ -80,11 +80,13 @@ fn register(ref t.Suite s) {
     ref s.add("TestRotates");
     ref s.add("TestDivByConst");
     ref s.add("TestRandomPrograms");
+    ref s.add("TestRandomProgramsSparseLive");
     ref s.add("TestBenchSieve");
     ref s.add("TestBenchNbody");
     ref s.add("TestOptCross");
     ref s.add("TestOptCrossRandom");
     ref s.add("TestLargeFunctionCompileTime");
+    ref s.add("TestDeepJoinChain");
     ref s.add("TestCStructABI");
     ref s.add("TestCStructABIAAPCS");
     ref s.add("TestARM64");
@@ -197,11 +199,13 @@ fn run(str name, ref t.T tt) : bool {
         "TestSpillDeadStores" => be_slots.TestSpillDeadStores(ref tt),
         "TestSpillRanges" => be_slots.TestSpillRanges(ref tt),
         "TestRandomPrograms" => be_fuzz.TestRandomPrograms(ref tt),
+        "TestRandomProgramsSparseLive" => be_fuzz.TestRandomProgramsSparseLive(ref tt),
         "TestBenchSieve" => be_bench.TestBenchSieve(ref tt),
         "TestBenchNbody" => be_bench.TestBenchNbody(ref tt),
         "TestOptCross" => be_optcross.TestOptCross(ref tt),
         "TestOptCrossRandom" => be_optcross.TestOptCrossRandom(ref tt),
         "TestLargeFunctionCompileTime" => be_scale.TestLargeFunctionCompileTime(ref tt),
+        "TestDeepJoinChain" => be_scale.TestDeepJoinChain(ref tt),
         "TestCStructABI" => be_abi.TestCStructABI(ref tt),
         "TestCStructABIAAPCS" => be_aapcs.TestCStructABIAAPCS(ref tt),
         "TestARM64" => be_arm64.TestARM64(ref tt),

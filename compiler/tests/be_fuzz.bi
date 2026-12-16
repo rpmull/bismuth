@@ -350,10 +350,15 @@ fn fuzzN(int def) : int {
     }
 }
 
-fn TestRandomPrograms(ref t.T tt) { randomPrograms(ref tt, h.testArch()); }
+fn TestRandomPrograms(ref t.T tt) { randomPrograms(ref tt, h.testArch(), fuzzN(300), -1); }
 
-fn randomPrograms(ref t.T tt, str arch) {
-    let n = fuzzN(300);
+// TestRandomProgramsSparseLive: the same programs with register liveness
+// always kept as lists, the form a function too large for bits gets.
+fn TestRandomProgramsSparseLive(ref t.T tt) { randomPrograms(ref tt, h.testArch(), fuzzN(150), 0); }
+
+// randomPrograms runs n generated programs; denseLiveWords >= 0 sets that
+// backend option.
+fn randomPrograms(ref t.T tt, str arch, int n, int denseLiveWords) {
     var ran = 0;
     var skipped = 0;
     var seed = 1;
@@ -373,6 +378,7 @@ fn randomPrograms(ref t.T tt, str arch) {
         }
         var o = h.opts();
         o.arch = arch;
+        if denseLiveWords >= 0 { o.denseLiveWords = denseLiveWords; }
         let text = print.moduleString(m);
         let got = h.run(ref tt, ref m, o);
         if !got.ok { return; }

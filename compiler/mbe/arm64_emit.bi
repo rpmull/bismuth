@@ -911,6 +911,7 @@ fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<
             ms.fb.mf.trackSpills = tracker.on;
         }
         ms.fb.mf.shareSpills = share;
+        ms.fb.mf.denseLiveWords = opts.denseLiveWords;
         var colors = List<int>();
         let used = regalloc.allocate(ref ms.fb.mf, true, ref colors);
         if tracker.on { tracker.colors = colors; }
