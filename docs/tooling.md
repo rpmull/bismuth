@@ -918,6 +918,22 @@ then rewritten into idiomatic Bismuth step by step.
   the attribute after the body) takes the smallest integer type that holds
   its values, and C23's `enum E : T` takes `T`.
 
+- The Microsoft x64 `va_list` (`__builtin_ms_va_list` and its
+  `__builtin_ms_va_start`, `_end` and `_copy`, as Wine's and MinGW's
+  headers use them) is the same `crt.VaList`: inside one translated
+  program the calling convention (`__attribute__((ms_abi))`) does not
+  change how variadic arguments pass. The TS 18661-3 types of glibc's
+  headers are C's: `_Float32` is `float`, `_Float64` and `_Float32x`
+  `double`, and `_Float64x`, `_Float128` and `__float128` `double`, as
+  `long double` is.
+- A typedef may be declared again, and a variable or member may take a
+  typedef's name (`typedef HANDLE HMODULE;` twice, `HANDLE HDC;`).
+  `offsetof` takes a subscript computed at run time, as GCC does.
+- An error stops only the top-level declaration it is in: c2bi records
+  it, skips to the end of that declaration and goes on. A function whose
+  body failed stays declared and panics when called (a note says so).
+  The exit status is 1 when there was an error.
+
 It writes `MIGRATION_REPORT.md` (`--report PATH`) with what could not be
 translated. Flags: `-o/--out FILE`, `--pkg NAME`, `-I`, `-D`, `-U`, `--cc
 CMD`, `--crt MODULE`, `--report PATH`.
