@@ -21,6 +21,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCppAutofix");
     ref s.add("TestCppEndToEndCompile");
     ref s.add("TestCppPrintf");
+    ref s.add("TestCppOutOfLineTemplateMembers");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -31,6 +32,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCppAutofix" { TestCppAutofix(ref tt); return true; }
     if name == "TestCppEndToEndCompile" { TestCppEndToEndCompile(ref tt); return true; }
     if name == "TestCppPrintf" { TestCppPrintf(ref tt); return true; }
+    if name == "TestCppOutOfLineTemplateMembers" { TestCppOutOfLineTemplateMembers(ref tt); return true; }
     false
 }
 
@@ -334,4 +336,27 @@ int main() \{
         "printRaw(\"\{s\}=\{d:.6\} \{('z')\}%\")", "print(\"\{(n > 3 ? \"big\" : \"small\")\}\")", "eprint(\"err ", "print(\"done\")"] {
         if !out.contains(want) { ref tt.errorf("missing {want}:\n{out}"); }
     }
+}
+
+// DXVK defines the members of its class templates out of line, with a
+// Windows calling convention between the result and the name.
+fn TestCppOutOfLineTemplateMembers(ref t.T tt) {
+    let src = "
+template<typename ContextType>
+HRESULT STDMETHODCALLTYPE D3D11CommonContext<ContextType>::QueryInterface(REFIID riid, void** ppvObject) \{
+    return 0;
+\}
+template<typename A, typename B>
+UINT WINAPI Outer<A, B>::Count() \{ return 1; \}
+int __stdcall Plain(int x) \{ return x; \}
+";
+    let unit = cppparse.parseCpp(src, "ctx.cpp");
+    if unit.notes.len() > 0 { ref tt.errorf("parse notes: {unit.notes}"); }
+    var List<str> got = List<str>();
+    for d in unit.rootDecls {
+        let decl = unit.tree.decls[d];
+        ref got.push("{decl.ownerClass}.{decl.name}");
+    }
+    let List<str> want = ["D3D11CommonContext.QueryInterface", "Outer.Count", ".Plain"];
+    if got != want { ref tt.errorf("declarations {got}, want {want}"); }
 }
