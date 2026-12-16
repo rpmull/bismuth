@@ -1212,8 +1212,13 @@ int main(void) \{
 \}
 ";
 
+const C_INTTYPES = "#include <inttypes.h>
+#include <stdio.h>
+int main(void)\{int8_t a=-5; uint64_t b=1ull<<40; int_fast16_t c=-300; printf(\"%\" PRIi8 \" %\" PRIu64 \" %\" PRIdFAST16 \" %\" PRIxMAX \" %\" PRIXLEAST32 \" %\" PRIo16 \"\\n\", a, b, c, (intmax_t)255, (uint_least32_t)0xabc, (uint16_t)8); return 0;\}
+";
+
 // TestCElfInotify: elf.h's types have glibc's sizes; inotify_init1 fails
-// with ENOSYS.
+// with ENOSYS; inttypes.h has every PRI format. The outputs are gcc's.
 fn TestCElfInotify(ref t.T tt) {
     runCHeaders(ref tt, C_ELF, "64 56 64 24 52
 69 2 62
@@ -1221,5 +1226,7 @@ fn TestCElfInotify(ref t.T tt) {
 c8 1000000
 ", 0);
     runCHeaders(ref tt, C_INOTIFY, "-1 1
+", 0);
+    runCHeaders(ref tt, C_INTTYPES, "-5 1099511627776 -300 ff ABC 10
 ", 0);
 }
