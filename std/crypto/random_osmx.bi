@@ -38,6 +38,7 @@ fn osmRandOpen() : int unsafe {
 }
 
 fn osmRandClose(int fd) unsafe {
+    core.osmFdTurned(fd);
     var [11]u64 r = [u64(0); 11];
     r[0] = u64.wrap(OSM_R_SYS_CALL);
     r[1] = u64.wrap(OSM_R_SLOT_VFS);

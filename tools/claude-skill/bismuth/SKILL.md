@@ -709,7 +709,7 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 | Import | For |
 |---|---|
 | `std.os` | `args()`, `env(name) : str?`, `setEnv`, `exit(code)`, `cpuCount()` |
-| `std.os.process` | `run(["git", "status"]) : Output ! ProcessError` (`status.code`, `stdout`, `stderr`), `start` for a `Child` |
+| `std.os.process` | `run(["git", "status"]) : Output ! ProcessError` (`status.code`, `stdout`, `stderr`), `start` for a `Child`; `Options.passFds` hands sockets to the child (`net.streamFromFd` there) |
 | `std.os.signal`, `std.os.unix`, `std.os.windows`, `std.os.windows.d3d11`/`.dxgi`, `std.os.dbus`, `std.os.osmx` | signals, ioctl/TUN (`std.os.unix` on `--target osmx`: processes, users, limits only; ioctl is ENOSYS), registry/services, Direct3D 11 and DXGI, D-Bus, OSMX IPC, shared memory and desktop windows |
 | `std.io.fs` | `readText(path) : str ! IoError`, `read` (bytes), `write(path, text)`, `writeBytes`, `append`, `exists`, `listDir`, `makeDirAll`, `remove`, `removeAll`, `rename`, `stat`, `open` (a `File`: `read` `write` `writeBytes` `seek` `position` `close`) |
 | `std.io.stdin` | `readLine() : str?`, `lines()`, `readAll()`, `prompt(q)` |

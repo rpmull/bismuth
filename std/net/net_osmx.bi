@@ -106,7 +106,9 @@ const ERR_DESTADDRREQ = 89;
 
 // What this process knows of its descriptors as sockets: fam 0 not yet
 // asked, 1 not AF_INET, 2 AF_INET, then where its segment is mapped (0:
-// not yet) and the segment's id. c_close forgets a descriptor.
+// not yet) and the segment's id, as of the descriptor number's turn
+// (core.osmFdTurns): a close anywhere in std, or std.os.osmx's forgetFd
+// after one outside it, turns it and the entry goes (osmFresh).
 struct OsmNetState {
     int lock;
     int ep;                // the "net" service, for names (OSM_NET_RESOLVE)
@@ -115,6 +117,7 @@ struct OsmNetState {
     [256]int fam;
     [256]int base;
     [256]int shm;
+    [256]int turn;
 }
 
 fn osmNetSt() : *OsmNetState unsafe { core.static<OsmNetState>("net.osmx.state") }
@@ -501,14 +504,32 @@ fn osmKick(int b, int word) unsafe {
 fn osmKnow(int fd, int fam) unsafe {
     if fd < 0 || fd >= OSM_FD_MAX { return; }
     let st = osmNetSt();
+    // a new descriptor: whatever std kept for the number is stale
+    core.osmFdTurned(fd);
     osmNetLock();
     st[0].fam[fd] = fam;
     st[0].base[fd] = 0;
     st[0].shm[fd] = 0;
+    st[0].turn[fd] = core.osmFdTurns(fd);
     osmNetUnlock();
 }
 
 fn osmForget(int fd) unsafe { osmKnow(fd, 0); }
+
+// osmFresh: what this process knew of fd goes if the number has turned
+// since (closed elsewhere in std, or forgetFd): its segment may be another
+// socket's now, or mapped no more
+fn osmFresh(int i) unsafe {
+    let st = osmNetSt();
+    let t = core.osmFdTurns(i);
+    if core.atomicLoad(mem.addr(st[0].turn[i])) == t { return; }
+    osmNetLock();
+    st[0].fam[i] = 0;
+    st[0].base[i] = 0;
+    st[0].shm[i] = 0;
+    st[0].turn[i] = t;
+    osmNetUnlock();
+}
 
 // osmInetBase: where this process maps AF_INET socket fd's segment, asking
 // init for it the first time; 0 when fd isn't one, or the segment couldn't
@@ -516,6 +537,7 @@ fn osmForget(int fd) unsafe { osmKnow(fd, 0); }
 fn osmInetBase(i32 fd) : int unsafe {
     let i = int(fd);
     if i < 0 || i >= OSM_FD_MAX { return 0; }
+    osmFresh(i);
     let st = osmNetSt();
     let fam = core.atomicLoad(mem.addr(st[0].fam[i]));
     if fam == 1 { return 0; }
@@ -566,6 +588,7 @@ fn osmInetBase(i32 fd) : int unsafe {
 fn osmIsInet(i32 fd) : bool unsafe {
     let i = int(fd);
     if i < 0 || i >= OSM_FD_MAX { return false; }
+    osmFresh(i);
     let fam = core.atomicLoad(mem.addr(osmNetSt()[0].fam[i]));
     if fam != 0 { return fam == 2; }
     let _ = osmInetBase(fd);
@@ -841,7 +864,10 @@ fn c_connect(i32 fd, *u8 addr, u32 len) : i32 unsafe {
     i32.wrap(osmInitRc(rc))
 }
 
+// c_close closes a socket, first waking any task waiting on it (and taking
+// it out of the poller's set)
 fn c_close(i32 fd) : i32 unsafe {
+    core.pollClose(int(fd));
     osmForget(int(fd));
     var [8]int w = [0; 8];
     w[0] = int(fd);

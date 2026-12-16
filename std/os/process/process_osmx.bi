@@ -31,6 +31,8 @@ const OSM_P_VFS_CLOSE = 2;
 const OSM_P_VFS_PIPE = 15;
 const OSM_P_VFS_IOCTL = 16;
 const OSM_P_TIOC_SET_NONBLOCK = 5;
+const OSM_P_VFS_SETFD = 34;
+const OSM_P_FD_INHERIT = 1;
 
 fn osmPInfo(int label, int length) : int { (label << 16) | (length & 4095) }
 
@@ -88,8 +90,37 @@ fn osmPSetNonBlock(int fd, bool nb) unsafe {
     let ignored = osmPRaw(OSM_P_SLOT_VFS, OSM_P_VFS_IOCTL, w, 3, ref mr);
 }
 
+// osmPSetFd sets fd's descriptor flags (OSM_P_FD_INHERIT; -1 only reads
+// them) and returns the ones it had, or a negative error
+fn osmPSetFd(int fd, int flags) : int unsafe {
+    var [8]int w = [0; 8];
+    w[0] = fd;
+    w[1] = flags;
+    var [8]int mr = [0; 8];
+    osmPRaw(OSM_P_SLOT_VFS, OSM_P_VFS_SETFD, w, 2, ref mr)
+}
+
+// osmPPass marks opts.passFds to pass to the next child (init gives a
+// child its stdin, stdout and stderr and the descriptors marked
+// FD_INHERIT, at the same numbers), returning each one's flags before,
+// for osmPUnpass; an error when one is not open
+fn osmPPass(view Options opts, ref List<(int, int)> had) : void ! ProcessError unsafe {
+    for fd in opts.passFds {
+        if fd <= 2 { continue; }
+        let old = osmPSetFd(fd, -1);
+        if old < 0 { return ProcessError.InvalidInput("passFds: descriptor {fd} is not open"); }
+        ref had.push((fd, old));
+        let _ = osmPSetFd(fd, OSM_P_FD_INHERIT);
+    }
+}
+
+fn osmPUnpass(view List<(int, int)> had) unsafe {
+    for h in had { let _ = osmPSetFd(h.0, h.1); }
+}
+
 fn sysClose(int h) unsafe {
     if h < 0 { return; }
+    core.osmFdTurned(h);
     var [8]int w = [0; 8];
     w[0] = h;
     var [8]int mr = [0; 8];
@@ -235,6 +266,17 @@ fn sysSpawn(view List<str> argv, view Options opts) : Proc ! ProcessError unsafe
             return ProcessError.NotFound(wantCwd);
         }
     }
+    var List<(int, int)> had = [];
+    let passed = osmPPass(opts, ref had);
+    if passed.isErr() {
+        osmPUnpass(had);
+        if wantCwd != null && oldCwd != "" { let _ = os.setCurrentDir(oldCwd); }
+        for fd in closeAfter { sysClose(fd); }
+        sysClose(p.inH);
+        sysClose(p.outH);
+        sysClose(p.errH);
+        passed?;
+    }
     let len = osmPPutBytes(payload.cstr(), payload.len());
     var [8]int w = [0; 8];
     w[0] = argv.len();
@@ -244,6 +286,7 @@ fn sysSpawn(view List<str> argv, view Options opts) : Proc ! ProcessError unsafe
     w[4] = childErr;
     var [8]int mr = [0; 8];
     let pid = osmPRaw(OSM_P_SLOT_PROC, OSM_P_PROC_SPAWN, w, len, ref mr);
+    osmPUnpass(had);
     if wantCwd != null && oldCwd != "" {
         let ignored = os.setCurrentDir(oldCwd);
     }

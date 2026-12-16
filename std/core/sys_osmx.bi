@@ -773,6 +773,28 @@ fn osmProcCall4(int label, int w0, int w1, int w2, int w3, int nWords, ref [4]in
     outMr[0]
 }
 
+// Descriptor numbers change hands (closed, given out again) under caches
+// kept by number (std.net's ring mappings). Each of std's paths that
+// closes a descriptor counts a turn of its number, as do std.net's new
+// sockets and std.os.osmx's forgetFd (for a close or dup2 made outside
+// std); an entry of such a cache holds while the count it was made at does
+struct OsmFdTurns {
+    [256]int n;
+}
+
+fn osmFdTurnsSt() : *OsmFdTurns unsafe { core.static<OsmFdTurns>("rt.osmfdturns") }
+
+// osmFdTurned: fd was closed, or is another descriptor now
+fn osmFdTurned(int fd) unsafe {
+    if fd >= 0 && fd < 256 { core.atomicAdd(mem.addr(osmFdTurnsSt()[0].n[fd]), 1); }
+}
+
+// osmFdTurns: how many times fd has turned
+fn osmFdTurns(int fd) : int unsafe {
+    if fd < 0 || fd >= 256 { return 0; }
+    core.atomicLoad(mem.addr(osmFdTurnsSt()[0].n[fd]))
+}
+
 fn osmIpcBufAddr() : int unsafe {
     let va = osmRawSys(OSM_SYS_TLS, 2, 0, 0, 0, 0, 0);
     va != 0 ? va : 549756862464
@@ -957,7 +979,6 @@ export c fn osmRtThreadEntry(int blockAddr, int tid) {
         if which == 2 { let _ = workerMain(arg); }
         else if which == 3 { let _ = monitorMain(arg); }
         else if which == 4 { let _ = threadFnMain(arg); }
-        else if which == 5 { let _ = osmInitPollMain(arg); }
         else { let _ = poolWorker(arg); }
         let _ = osmRawSys(OSM_SYS_TLS, 1, 0, 0, 0, 0, 0);
         efiFree(core.bitcast<*u8>(tls));

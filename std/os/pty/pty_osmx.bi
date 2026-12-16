@@ -58,6 +58,7 @@ fn osmPtyPutBytes(*u8 src, int n) : int unsafe {
 
 fn osmPtyCloseFd(int fd) unsafe {
     if fd < 0 { return; }
+    core.osmFdTurned(fd);
     var [8]int w = [0; 8];
     w[0] = fd;
     var [8]int mr = [0; 8];

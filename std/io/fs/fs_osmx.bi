@@ -144,6 +144,7 @@ fn osmCall(int slot, int label, int w0, int w1, int nWords, ref [8]int outMr, re
 
 // osmForget: fd is closed (or not a file of ours any more)
 fn osmForget(int fd) unsafe {
+    core.osmFdTurned(fd);
     if fd >= 0 && fd < OSM_MAX_FD {
         osmDirect()[fd] = 0;
         osmLent()[fd] = 0;
@@ -378,6 +379,7 @@ fn sysListDir(view str path, ref List<str> out) : bool unsafe {
         if n < 0 {
             let saved = core.errnoPtr()[0];
             var [8]int cmr = [0; 8];
+            osmForget(fd);
             osmVfsCall(OSM_VFS_CLOSE, fd, 0, 0, 1, ref cmr);
             core.errnoPtr()[0] = saved;
             return false;
@@ -398,6 +400,7 @@ fn sysListDir(view str path, ref List<str> out) : bool unsafe {
         }
     }
     var [8]int cmr = [0; 8];
+    osmForget(fd);
     osmVfsCall(OSM_VFS_CLOSE, fd, 0, 0, 1, ref cmr);
     true
 }

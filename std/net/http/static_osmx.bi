@@ -51,6 +51,7 @@ fn fileOpen(str path) : i32 unsafe {
 }
 
 fn fileClose(i32 fd) unsafe {
+    core.osmFdTurned(int(fd));
     var [4]int mr = [0; 4];
     let _ = osmSfCall(OSM_SF_VFS_CLOSE, int(fd), 0, 0, 1, ref mr);
 }
