@@ -45,4 +45,6 @@ int open(const char *path, int flags, ...);
 int openat(int dirfd, const char *path, int flags, ...);
 int creat(const char *path, mode_t mode);
 int fcntl(int fd, int cmd, ...);
+/* ftruncate is not there: posix_fallocate gives ENOSYS (as its result) */
+static inline int posix_fallocate(int fd, off_t off, off_t len) { (void)fd; (void)off; (void)len; return 38; }
 #endif

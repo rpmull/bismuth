@@ -80,4 +80,26 @@ float truncf(float x);
 float fminf(float x, float y);
 float fmaxf(float x, float y);
 float powf(float x, float y);
+static inline float rintf(float x) { return (float)rint(x); }
+static inline long lrintf(float x) { return lrint(x); }
+static inline long long llrintf(float x) { return llrint(x); }
+static inline long lroundf(float x) { return lround(x); }
+static inline float nearbyintf(float x) { return (float)nearbyint(x); }
+static inline float fmodf(float x, float y) { return (float)fmod(x, y); }
+static inline float expf(float x) { return (float)exp(x); }
+static inline float exp2f(float x) { return (float)exp2(x); }
+static inline float logf(float x) { return (float)log(x); }
+static inline float log2f(float x) { return (float)log2(x); }
+static inline float log10f(float x) { return (float)log10(x); }
+static inline float sinf(float x) { return (float)sin(x); }
+static inline float cosf(float x) { return (float)cos(x); }
+static inline float tanf(float x) { return (float)tan(x); }
+static inline float asinf(float x) { return (float)asin(x); }
+static inline float acosf(float x) { return (float)acos(x); }
+static inline float atanf(float x) { return (float)atan(x); }
+static inline float atan2f(float y, float x) { return (float)atan2(y, x); }
+static inline float hypotf(float x, float y) { return (float)hypot(x, y); }
+static inline float cbrtf(float x) { return (float)cbrt(x); }
+static inline float copysignf(float x, float y) { return (float)copysign(x, y); }
+static inline float ldexpf(float x, int e) { return (float)ldexp(x, e); }
 #endif

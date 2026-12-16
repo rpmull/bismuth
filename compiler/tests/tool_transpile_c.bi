@@ -31,6 +31,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCSseHeaders");
     ref s.add("TestCRegex");
     ref s.add("TestCElfInotify");
+    ref s.add("TestCLibcExtras");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -51,6 +52,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCSseHeaders" { TestCSseHeaders(ref tt); return true; }
     if name == "TestCRegex" { TestCRegex(ref tt); return true; }
     if name == "TestCElfInotify" { TestCElfInotify(ref tt); return true; }
+    if name == "TestCLibcExtras" { TestCLibcExtras(ref tt); return true; }
     false
 }
 
@@ -1228,5 +1230,171 @@ c8 1000000
     runCHeaders(ref tt, C_INOTIFY, "-1 1
 ", 0);
     runCHeaders(ref tt, C_INTTYPES, "-5 1099511627776 -300 ff ABC 10
+", 0);
+}
+
+const C_LIBC_EXTRAS = "#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <math.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/sysmacros.h>
+
+static void bye(void) \{ printf(\"atexit ran\\n\"); \}
+
+static int cmp_r(const void *a, const void *b, void *arg) \{
+    int d = *(const int *)a - *(const int *)b;
+    return *(int *)arg ? -d : d;
+\}
+static int cmp(const void *a, const void *b) \{ return *(const int *)a - *(const int *)b; \}
+
+static int counter_once(void) \{ return 41; \}
+static int counter(void) \{
+    static int once = 0;   /* a static local named like a function */
+    once++;
+    return counter_once() + once;
+\}
+
+int main(void) \{
+    atexit(bye);
+    void *p = 0;
+    int rc = posix_memalign(&p, 64, 100);
+    printf(\"memalign %d %d\\n\", rc, (int)((uintptr_t)p % 64));
+    memset(p, 7, 100);
+    p = realloc(p, 200);
+    printf(\"realloc %d\\n\", ((unsigned char *)p)[99]);
+    free(p);
+    printf(\"einval %d\\n\", posix_memalign(&p, 24, 8));
+
+    setenv(\"MC_T\", \"one\", 1);
+    setenv(\"MC_T\", \"two\", 0);
+    printf(\"env %s\\n\", getenv(\"MC_T\"));
+    unsetenv(\"MC_T\");
+    printf(\"unset %d\\n\", getenv(\"MC_T\") == 0);
+
+    char *ms = 0;
+    size_t msn = 0;
+    FILE *m = open_memstream(&ms, &msn);
+    fprintf(m, \"hello %d\", 42);
+    fflush(m);
+    printf(\"memstream [%s] %d\\n\", ms, (int)msn);
+    fprintf(m, \" more\");
+    fclose(m);
+    printf(\"memstream [%s] %d\\n\", ms, (int)msn);
+    free(ms);
+
+    int a, n;
+    unsigned u;
+    long l;
+    double d;
+    float f;
+    char w[16], set[16], c2[3] = \{0\};
+    int got = sscanf(\"  -12 0x1f 99999999999 3.5e2 2.25 word abc123 XY\", \"%d %x %ld %lf %f %15s %15[a-c]%*d %2c%n\",
+                     &a, &u, &l, &d, &f, w, set, c2, &n);
+    printf(\"sscanf %d: %d %u %ld %g %g %s %s %s %d\\n\", got, a, u, l, d, f, w, set, c2, n);
+    printf(\"sscanf2 %d %d\\n\", sscanf(\"\", \"%d\", &a), sscanf(\"x\", \"%d\", &a));
+    int ma, mi;
+    printf(\"sscanf3 %d\", sscanf(\"1.25-rc\", \"%d.%d\", &ma, &mi));
+    printf(\" %d %d\\n\", ma, mi);
+
+    char tmpl[] = \"@PATH@.XXXXXX\";
+    int fd = mkstemp(tmpl);
+    printf(\"mkstemp %d %d\\n\", fd >= 0, strlen(tmpl) == sizeof tmpl - 1 && strchr(tmpl, 'X') == 0);
+    char *rp = realpath(tmpl, 0);
+    printf(\"realpath %d\\n\", rp != 0 && rp[0] == '/');
+    free(rp);
+    FILE *wf = fopen(tmpl, \"w\");
+    fputs(\"line one\\nline two\\n3 4\\n\", wf);
+    fclose(wf);
+    FILE *rf = fopen(tmpl, \"r\");
+    char buf[64];
+    printf(\"fgets [%s]\", fgets(buf, sizeof buf, rf));
+    char *line = 0;
+    size_t cap = 0;
+    ssize_t k = getline(&line, &cap, rf);
+    printf(\"getline %d [%s]\", (int)k, line);
+    int x, y;
+    int fs = fscanf(rf, \"%d %d\", &x, &y);
+    printf(\"fscanf %d %d %d\\n\", fs, x, y);
+    rewind(rf);
+    printf(\"rewind %c\\n\", fgetc(rf));
+    fclose(rf);
+    free(line);
+    if (fd >= 0) close(fd);
+    int r1 = remove(tmpl);
+    int r2 = remove(tmpl);
+    printf(\"remove %d %d\\n\", r1, r2);
+
+    char s1[] = \"a,b,,c\";
+    char *save, *t;
+    for (t = strtok_r(s1, \",\", &save); t; t = strtok_r(0, \",\", &save)) printf(\"[%s]\", t);
+    char s2[] = \"a,b,,c\";
+    char *sp = s2;
+    while ((t = strsep(&sp, \",\"))) printf(\"<%s>\", t);
+    printf(\"\\n\");
+    char *nd = strndup(\"abcdef\", 3);
+    char cat[16];
+    char *e = stpcpy(cat, \"ab\");
+    stpcpy(e, \"cd\");
+    printf(\"%s %s %s %s %d\\n\", nd, strpbrk(\"hello\", \"ol\"), cat, (char *)memmem(\"xxabcxx\", 7, \"bc\", 2), strcasecmp(\"ABC\", \"abd\") < 0);
+    free(nd);
+
+    int arr[] = \{5, 1, 4, 2, 3\};
+    int desc = 1;
+    qsort_r(arr, 5, sizeof(int), cmp_r, &desc);
+    printf(\"qsort_r %d %d %d %d %d\\n\", arr[0], arr[1], arr[2], arr[3], arr[4]);
+    int sorted[] = \{1, 3, 5, 7, 9\}, key = 7;
+    int *hit = bsearch(&key, sorted, 5, sizeof(int), cmp);
+    printf(\"bsearch %d\\n\", hit ? (int)(hit - sorted) : -1);
+
+    printf(\"lrintf %ld %g %ld\\n\", lrintf(2.5f), rintf(3.5f), lrintf(-1.5f));
+    char *as = 0;
+    int an = asprintf(&as, \"%s-%04d\", \"id\", 7);
+    printf(\"asprintf %d %s\\n\", an, as);
+    free(as);
+    dev_t dv = makedev(226, 128);
+    printf(\"dev %u %u\\n\", major(dv), minor(dv));
+    int c1 = counter();
+    int c2b = counter();
+    printf(\"static %d %d\\n\", c1, c2b);
+    return 0;
+\}
+";
+
+// TestCLibcExtras: posix_memalign, atexit, setenv, open_memstream, the
+// scanf family, mkstemp, fgets, getline, the string.h and stdlib.h
+// extensions, the float math functions, a ternary with i++ in it, and a
+// static local named like a function. The output is glibc's.
+fn TestCLibcExtras(ref t.T tt) {
+    runCHeaders(ref tt, C_LIBC_EXTRAS, "memalign 0 0
+realloc 7
+einval 22
+env one
+unset 1
+memstream [hello 42] 8
+memstream [hello 42 more] 13
+sscanf 8: -12 31 99999999999 350 2.25 word abc XY 48
+sscanf2 -1 0
+sscanf3 2 1 25
+mkstemp 1 1
+realpath 1
+fgets [line one
+]getline 9 [line two
+]fscanf 2 3 4
+rewind l
+remove 0 -1
+[a][b][c]<a><b><><c>
+abc llo abcd bcxx 1
+qsort_r 5 4 3 2 1
+bsearch 3
+lrintf 2 4 -2
+asprintf 7 id-0007
+dev 226 128
+static 42 43
+atexit ran
 ", 0);
 }

@@ -1398,7 +1398,7 @@ impl Parser {
                 }
                 let fname = self.curFn >= 0 ? self.prog.objs[self.curFn].name : "";
                 self.anon += 1;
-                let o = ref self.prog.addObj(ast.Obj { name: "{fname}_{name}", ty: ty, isStatic: true, isDefinition: true, file: self.tok().file });
+                let o = ref self.prog.addObj(ast.Obj { name: "{fname}_{name}", ty: ty, isStatic: true, isStaticLocal: true, isDefinition: true, file: self.tok().file });
                 if self.prog.types[ty].isConst { self.prog.objs[o].isConst = true; }
                 ref self.pushVar(name, VarScope { obj: o });
                 if ref self.consume("=") {

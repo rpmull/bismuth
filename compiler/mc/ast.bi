@@ -159,6 +159,7 @@ struct Obj {
     bool isLocal = false;
     bool isFunction = false;
     bool isStatic = false;
+    bool isStaticLocal = false;  // a static local: a global of its own, whatever its name
     bool isExtern = false;
     bool isDefinition = false;
     bool isInline = false;

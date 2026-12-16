@@ -158,4 +158,14 @@ int pthread_getcpuclockid(pthread_t t, clockid_t *clk);
 static inline int pthread_setcanceltype(int type, int *old) { (void)type; if (old) *old = PTHREAD_CANCEL_DEFERRED; return 0; }
 static inline int pthread_cancel(pthread_t t) { (void)t; return ENOSYS; }
 static inline void pthread_testcancel(void) {}
+/* affinity and priority are kept by no target: as sched_setaffinity */
+static inline int pthread_getaffinity_np(pthread_t t, size_t n, cpu_set_t *s) { (void)t; return sched_getaffinity(0, n, s); }
+static inline int pthread_setaffinity_np(pthread_t t, size_t n, const cpu_set_t *s) { (void)t; return sched_setaffinity(0, n, s); }
+static inline int pthread_setschedparam(pthread_t t, int policy, const struct sched_param *p) { (void)t; (void)policy; (void)p; return 0; }
+static inline int pthread_getschedparam(pthread_t t, int *policy, struct sched_param *p) {
+    (void)t;
+    *policy = SCHED_OTHER;
+    p->sched_priority = 0;
+    return 0;
+}
 #endif

@@ -921,6 +921,16 @@ then rewritten into idiomatic Bismuth step by step.
   no-op. `inotify_init` fails with `ENOSYS`. `linux/types.h` and
   `asm/ioctl.h` are there for kernel interface headers (DRM), and `elf.h`
   has glibc's ELF types and constants.
+- `posix_memalign` and `aligned_alloc` give blocks that `free` and
+  `realloc` take: every `malloc` block has a 16-byte header with its size
+  (`malloc_usable_size` gives it). `atexit` keeps 32 functions, which
+  `exit` and a return from `main` call. The scanf family reads strings
+  and streams opened for reading (not stdin). `open_memstream`, `fdopen`
+  (a stream for reading reads all of the descriptor at once), `getline`,
+  `asprintf`, `mkstemp`, `realpath`, `setenv`, `qsort_r` and the GNU
+  string functions (`strndup`, `strtok_r`, `strsep`, `stpcpy`, `memmem`
+  and others) are there. `chown`, `mknod` and `posix_fallocate` give
+  `ENOSYS`; thread affinity and priority are kept by no target.
 - `regex.h` is on `std.text.regex`: `regcomp` changes an ERE or BRE
   pattern to that syntax. Matching is leftmost-first, not POSIX
   leftmost-longest; a back-reference gives `REG_BADPAT`, and

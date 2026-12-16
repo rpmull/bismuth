@@ -4,6 +4,7 @@
  * std.os; a call a target cannot make fails with ENOSYS. */
 #include <stddef.h>
 #include <sys/types.h>
+#include <errno.h>
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
@@ -65,4 +66,14 @@ unsigned int sleep(unsigned int s);
 int usleep(useconds_t us);
 long syscall(long n, ...);
 int gethostname(char *name, size_t n);
+static inline int chown(const char *path, uid_t u, gid_t g) { (void)path; (void)u; (void)g; errno = ENOSYS; return -1; }
+static inline int fchown(int fd, uid_t u, gid_t g) { (void)fd; (void)u; (void)g; errno = ENOSYS; return -1; }
+/* unlinkat and the others take AT_FDCWD or an absolute path */
+static inline int unlinkat(int dirfd, const char *path, int flags) {
+    if (dirfd != -100 && path[0] != '/') {
+        errno = ENOSYS;
+        return -1;
+    }
+    return (flags & 0x200) ? rmdir(path) : unlink(path);
+}
 #endif

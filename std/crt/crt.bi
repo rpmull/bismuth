@@ -52,8 +52,25 @@ fn argc() : i32 unsafe { i32.wrap(core.rtState()[0]) }
 fn argv() : **i8 unsafe { core.bitcast<**i8>(core.rtState()[1]) }
 
 fn exit(i32 status) : never unsafe {
+    let n = core.static<i64>("crt.atexit.n");
+    let fs = core.static<[32]u64>("crt.atexit");
+    while n[0] > 0 {
+        n[0] -= 1;
+        let f = core.bitcast<extern c fn()>(fs[0][n[0]]);
+        f();
+    }
     flushAll();
     core.exit(status)
+}
+
+// atexit keeps up to 32 functions; exit (and a return from main) calls
+// them, the last first.
+fn atexit(extern c fn() f) : i32 unsafe {
+    let n = core.static<i64>("crt.atexit.n");
+    if n[0] >= 32 { return -1; }
+    core.static<[32]u64>("crt.atexit")[0][n[0]] = core.bitcast<u64>(f);
+    n[0] += 1;
+    0
 }
 
 fn abort() : never unsafe {
@@ -71,6 +88,44 @@ fn __mc_assert_fail(*i8 expr, *i8 file, i32 line, *i8 func) : never unsafe {
 fn __mc_errno() : *i32 unsafe { core.static<i32>("crt.errno") }
 
 fn getenv(*i8 name) : *i8 unsafe { mem.cast<i8>(core.getenv(mem.cast<u8>(name))) }
+
+fn setenv(*i8 name, *i8 value, i32 overwrite) : i32 unsafe {
+    let k = cstr(name);
+    if !os.envName(k) { return fail(22); }
+    if overwrite == 0 && !mem.isNull(getenv(name)) { return 0; }
+    os.setEnv(k, cstr(value)) ? 0 : fail(12)
+}
+
+fn unsetenv(*i8 name) : i32 unsafe {
+    let k = cstr(name);
+    if !os.envName(k) { return fail(22); }
+    let _ = os.unsetEnv(k);
+    0
+}
+
+// realpath writes into out, or into a new block when out is null.
+fn realpath(*i8 path, *i8 out) : *i8 unsafe {
+    let r = match fs.realPath(cstr(path)) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = failOs();
+            return mem.null<i8>();
+        },
+    };
+    let k = r.len();
+    var dst = out;
+    if mem.isNull(dst) {
+        dst = mem.cast<i8>(malloc(u64(k + 1)));
+    } else if k >= 4096 {
+        let _ = fail(36);
+        return mem.null<i8>();
+    }
+    let b = r.bytes();
+    let d = mem.cast<u8>(dst);
+    for i in 0..k { d[i] = b[i]; }
+    d[k] = 0;
+    dst
+}
 
 fn unreachable() : never { panic("C code reached __builtin_unreachable") }
 
@@ -98,7 +153,22 @@ fn cstr(*i8 s) : str unsafe {
 
 // ---------------------------------------------------------------- memory
 
-fn malloc(u64 n) : *u8 unsafe { core.malloc(core.bitcast<int>(n == 0 ? u64(1) : n)) }
+// Every block has a 16-byte header before it: the offset back to the
+// start of the block core.malloc gave, and the size asked for. free and
+// realloc thus take the blocks of posix_memalign too.
+const MC_HDR = 16;
+
+fn malloc(u64 n) : *u8 unsafe {
+    let raw = core.malloc(core.bitcast<int>(n + u64(MC_HDR)));
+    if mem.isNull(raw) { return raw; }
+    let h = mem.cast<u64>(raw);
+    h[0] = u64(MC_HDR);
+    h[1] = n;
+    mem.offset(raw, MC_HDR)
+}
+
+fn blockHdr(*u8 p) : *u64 unsafe { mem.cast<u64>(mem.offset(p, -MC_HDR)) }
+fn blockRaw(*u8 p) : *u8 unsafe { mem.offset(p, -core.bitcast<int>(blockHdr(p)[0])) }
 
 fn calloc(u64 n, u64 size) : *u8 unsafe {
     let total = n * size;
@@ -109,14 +179,59 @@ fn calloc(u64 n, u64 size) : *u8 unsafe {
 
 fn realloc(*u8 p, u64 n) : *u8 unsafe {
     if mem.isNull(p) { return malloc(n); }
-    core.realloc(p, core.bitcast<int>(n == 0 ? u64(1) : n))
+    let h = blockHdr(p);
+    if h[0] != u64(MC_HDR) {
+        // an aligned block: a new plain block, and the bytes copied
+        let q = malloc(n);
+        if mem.isNull(q) { return q; }
+        let _ = memcpy(q, p, h[1] < n ? h[1] : n);
+        free(p);
+        return q;
+    }
+    let raw = core.realloc(blockRaw(p), core.bitcast<int>(n + u64(MC_HDR)));
+    if mem.isNull(raw) { return raw; }
+    mem.cast<u64>(raw)[1] = n;
+    mem.offset(raw, MC_HDR)
 }
 
 fn free(*u8 p) unsafe {
-    if !mem.isNull(p) { core.free(p); }
+    if !mem.isNull(p) { core.free(blockRaw(p)); }
 }
 
-fn malloc_usable_size(*u8 p) : u64 { 0 }
+fn malloc_usable_size(*u8 p) : u64 unsafe { mem.isNull(p) ? u64(0) : blockHdr(p)[1] }
+
+// posix_memalign gives a block aligned to align (a power of two, a
+// multiple of the pointer size) that free and realloc take.
+fn posix_memalign(**u8 out, u64 align, u64 size) : i32 unsafe {
+    if align < 8 || (align & (align - 1)) != 0 { return 22; }
+    if align <= u64(MC_HDR) {
+        let p = malloc(size);
+        if mem.isNull(p) { return 12; }
+        out[0] = p;
+        return 0;
+    }
+    let raw = core.malloc(core.bitcast<int>(size + align + u64(MC_HDR)));
+    if mem.isNull(raw) { return 12; }
+    let at = core.bitcast<u64>(raw);
+    let a = (at + u64(MC_HDR) + align - 1) & ~(align - 1);
+    let p = core.bitcast<*u8>(a);
+    let h = blockHdr(p);
+    h[0] = a - at;
+    h[1] = size;
+    out[0] = p;
+    0
+}
+
+fn aligned_alloc(u64 align, u64 size) : *u8 unsafe {
+    var p = mem.null<u8>();
+    if posix_memalign(mem.addr(p), align < 8 ? u64(8) : align, size) != 0 {
+        setErrno(12);
+        return mem.null<u8>();
+    }
+    p
+}
+
+fn memalign(u64 align, u64 size) : *u8 unsafe { aligned_alloc(align, size) }
 
 fn memcpy(*u8 d, *u8 s, u64 n) : *u8 unsafe {
     if n == 0 { return d; }
@@ -919,6 +1034,8 @@ struct File {
     bool reading = false;
     bool writing = false;
     *i8 path = mem.null<i8>();
+    **i8 memPtr = mem.null<*i8>();   // open_memstream: where fflush and fclose put the text
+    *u64 memSize = mem.null<u64>();
 }
 
 const FILE_BUF = 4096;
@@ -957,6 +1074,10 @@ fn writeAll(i32 fd, *u8 p, i64 n) : bool unsafe {
 fn fflush(*File f) : i32 unsafe {
     if mem.isNull(f) {
         flushAll();
+        return 0;
+    }
+    if !mem.isNull(f[0].memPtr) {
+        memSync(f);
         return 0;
     }
     if f[0].writing && f[0].fd >= 0 && f[0].len > 0 {
@@ -1071,6 +1192,18 @@ fn fopen(*i8 path, *i8 mode) : *File unsafe {
 
 fn fclose(*File f) : i32 unsafe {
     if mem.isNull(f) { return -1; }
+    if !mem.isNull(f[0].memPtr) {
+        memSync(f);
+        free(mem.cast<u8>(f));
+        return 0;
+    }
+    if f[0].fd > 2 {
+        let rc = fflush(f);
+        let _ = close(f[0].fd);
+        free(f[0].buf);
+        free(mem.cast<u8>(f));
+        return rc;
+    }
     if f[0].fd >= 0 { return fflush(f); }
     var rc = 0i32;
     if f[0].writing && !mem.isNull(f[0].path) {
@@ -1125,6 +1258,264 @@ fn fseek(*File f, i64 off, i32 whence) : i32 unsafe {
 }
 
 fn ftell(*File f) : i64 unsafe { f[0].reading ? f[0].pos : f[0].len }
+
+// memSync gives an open_memstream's text, NUL-terminated, to its owner.
+fn memSync(*File f) unsafe {
+    if mem.isNull(f[0].buf) || f[0].cap < f[0].len + 1 {
+        let nc = f[0].len + 1 > FILE_BUF ? f[0].len + 1 : FILE_BUF;
+        f[0].buf = realloc(f[0].buf, u64(nc));
+        f[0].cap = nc;
+    }
+    f[0].buf[f[0].len] = 0;
+    f[0].memPtr[0] = mem.cast<i8>(f[0].buf);
+    f[0].memSize[0] = u64(f[0].len);
+}
+
+fn open_memstream(**i8 ptr, *u64 size) : *File unsafe {
+    let f = mem.cast<File>(calloc(1, u64(sizeof(File))));
+    f[0] = File {};
+    f[0].writing = true;
+    f[0].memPtr = ptr;
+    f[0].memSize = size;
+    f[0].cap = FILE_BUF;
+    f[0].buf = malloc(u64(FILE_BUF));
+    memSync(f);
+    f
+}
+
+// fdopen: a stream for writing writes through to fd; one for reading
+// reads all of fd at once.
+fn fdopen(i32 fd, *i8 mode) : *File unsafe {
+    if fd < 0 {
+        let _ = fail(9);
+        return mem.null<File>();
+    }
+    let f = mem.cast<File>(calloc(1, u64(sizeof(File))));
+    f[0] = File {};
+    if mem.cast<u8>(mode)[0] == 114 {
+        var cap = i64(FILE_BUF);
+        var buf = malloc(u64(cap));
+        var n = i64(0);
+        loop {
+            if n == cap {
+                cap *= 2;
+                buf = realloc(buf, u64(cap));
+            }
+            let k = read(fd, mem.offset(buf, n), u64(cap - n));
+            if k <= 0 { break; }
+            n += k;
+        }
+        f[0].buf = buf;
+        f[0].len = n;
+        f[0].reading = true;
+        f[0].fd = -1;
+        let _ = close(fd);
+    } else {
+        f[0].fd = fd;
+        f[0].writing = true;
+    }
+    f
+}
+
+// fileno gives the descriptor of a stream that has one (the standard
+// streams and fdopen's for writing), else -1 with EBADF.
+fn fileno(*File f) : i32 unsafe { f[0].fd >= 0 ? f[0].fd : fail(9) }
+
+// ---------------------------------------------------------------- scanf
+
+// Scan is the input of the scanf family: a string, or the rest of a
+// stream's buffer.
+struct Scan {
+    *u8 p = mem.null<u8>();
+    i64 n = 0;
+    i64 i = 0;
+}
+
+fn scanPeek(view Scan sc) : i32 unsafe { sc.i < sc.n ? i32(sc.p[sc.i]) : -1 }
+
+fn scanSpace(ref Scan sc) unsafe {
+    while sc.i < sc.n && isspace(i32(sc.p[sc.i])) != 0 { sc.i += 1; }
+}
+
+fn scanDigit(i32 c) : i32 {
+    if c >= 48 && c <= 57 { return c - 48; }
+    if c >= 97 && c <= 122 { return c - 87; }
+    if c >= 65 && c <= 90 { return c - 55; }
+    99
+}
+
+// scanStore writes v as an integer of the size the length modifier names.
+fn scanStore(*u8 dst, i32 size, u64 v) unsafe {
+    if size == 1 { dst[0] = u8.wrap(v); return; }
+    if size == 2 { mem.cast<u16>(dst)[0] = u16.wrap(v); return; }
+    if size == 4 { mem.cast<u32>(dst)[0] = u32.wrap(v); return; }
+    mem.cast<u64>(dst)[0] = v;
+}
+
+// vscan is the scanf family's engine: %d %i %u %o %x %X %p %f %e %g %a %s
+// %c %[set] %n %%, with widths, * and the hh h l ll j z t L modifiers.
+fn vscan(ref Scan sc, *i8 fmt0, *VaList ap) : i32 unsafe {
+    let fmt = mem.cast<u8>(fmt0);
+    var k = 0;
+    var count = 0i32;
+    loop {
+        let c = fmt[k];
+        if c == 0 { break; }
+        if isspace(i32(c)) != 0 {
+            scanSpace(ref sc);
+            k += 1;
+            continue;
+        }
+        if c != 37 || fmt[k + 1] == 37 {
+            if c == 37 { k += 1; scanSpace(ref sc); }
+            if scanPeek(sc) != i32(fmt[k]) { return count == 0 && sc.i >= sc.n ? -1 : count; }
+            sc.i += 1;
+            k += 1;
+            continue;
+        }
+        k += 1;
+        var skip = false;
+        if fmt[k] == 42 { skip = true; k += 1; }
+        var width = i64(0);
+        while fmt[k] >= 48 && fmt[k] <= 57 { width = width * 10 + i64(fmt[k] - 48); k += 1; }
+        var size = 4i32;
+        var isLong = false;
+        loop {
+            let m = fmt[k];
+            if m == 104 { size = size == 2 ? 1i32 : 2i32; k += 1; continue; }
+            if m == 108 || m == 106 || m == 122 || m == 116 || m == 76 || m == 113 { size = 8; isLong = true; k += 1; continue; }
+            break;
+        }
+        let conv = fmt[k];
+        k += 1;
+        if conv == 110 {   // %n
+            if !skip { scanStore(vaPtr(ap), size, u64(sc.i)); }
+            continue;
+        }
+        if conv != 99 && conv != 91 { scanSpace(ref sc); }
+        if sc.i >= sc.n { return count == 0 ? -1 : count; }
+        let lim = width > 0 ? width : i64.max;
+        if conv == 100 || conv == 105 || conv == 117 || conv == 111 || conv == 120 || conv == 88 || conv == 112 {
+            var base = conv == 111 ? 8i32 : conv == 120 || conv == 88 || conv == 112 ? 16i32 : conv == 105 ? 0i32 : 10i32;
+            let start = sc.i;
+            var used = i64(0);
+            var neg = false;
+            let s0 = scanPeek(sc);
+            if (s0 == 45 || s0 == 43) && used < lim { neg = s0 == 45; sc.i += 1; used += 1; }
+            if (base == 16 || base == 0) && scanPeek(sc) == 48 && used + 1 < lim && sc.i + 1 < sc.n && (sc.p[sc.i + 1] | 32) == 120 {
+                sc.i += 2;
+                used += 2;
+                base = 16;
+            } else if base == 0 {
+                base = scanPeek(sc) == 48 ? 8i32 : 10i32;
+            }
+            var v = u64(0);
+            var any = false;
+            while used < lim && sc.i < sc.n {
+                let d = scanDigit(i32(sc.p[sc.i]));
+                if d >= base { break; }
+                v = v * u64(base) + u64(d);
+                any = true;
+                sc.i += 1;
+                used += 1;
+            }
+            if !any && !(base == 16 && sc.i > start + 1) && !(base == 8 && sc.p[start] == 48) {
+                sc.i = start;
+                return count;
+            }
+            if neg { v = 0 - v; }
+            if conv == 112 { size = 8; }
+            if !skip {
+                scanStore(vaPtr(ap), size, v);
+                count += 1;
+            }
+            continue;
+        }
+        if conv == 102 || conv == 101 || conv == 103 || conv == 69 || conv == 71 || conv == 97 || conv == 70 || conv == 65 {
+            var [64]u8 tmp = [0; 64];
+            var t = 0;
+            let maxw = lim < 63 ? lim : i64(63);
+            while i64(t) < maxw && sc.i + i64(t) < sc.n {
+                let ch = sc.p[sc.i + i64(t)];
+                if isspace(i32(ch)) != 0 { break; }
+                tmp[t] = ch;
+                t += 1;
+            }
+            tmp[t] = 0;
+            var end = mem.null<i8>();
+            let v = strtod(mem.cast<i8>(mem.addr(tmp)), mem.addr(end));
+            let took = core.bitcast<i64>(mem.cast<u8>(end)) - core.bitcast<i64>(mem.addr(tmp));
+            if took <= 0 { return count; }
+            sc.i += took;
+            if !skip {
+                let dst = vaPtr(ap);
+                if isLong { mem.cast<f64>(dst)[0] = v; } else { mem.cast<f32>(dst)[0] = f32(v); }
+                count += 1;
+            }
+            continue;
+        }
+        if conv == 115 || conv == 99 || conv == 91 {
+            var List<bool> set = List<bool>();
+            var negSet = false;
+            if conv == 91 {
+                for i in 0..256 { ref set.push(false); }
+                if fmt[k] == 94 { negSet = true; k += 1; }
+                if fmt[k] == 93 { set[93] = true; k += 1; }
+                while fmt[k] != 0 && fmt[k] != 93 {
+                    if fmt[k + 1] == 45 && fmt[k + 2] != 93 && fmt[k + 2] != 0 {
+                        for ch in int(fmt[k])..=int(fmt[k + 2]) { set[ch] = true; }
+                        k += 3;
+                    } else {
+                        set[int(fmt[k])] = true;
+                        k += 1;
+                    }
+                }
+                if fmt[k] == 93 { k += 1; }
+            }
+            let cap = conv == 99 ? (width > 0 ? width : i64(1)) : lim;
+            let dst = skip ? mem.null<u8>() : vaPtr(ap);
+            var t = i64(0);
+            while t < cap && sc.i < sc.n {
+                let ch = sc.p[sc.i];
+                if conv == 115 && isspace(i32(ch)) != 0 { break; }
+                if conv == 91 && set[int(ch)] == negSet { break; }
+                if !skip { dst[t] = ch; }
+                t += 1;
+                sc.i += 1;
+            }
+            if t == 0 || (conv == 99 && t < cap) { return count; }
+            if !skip {
+                if conv != 99 { dst[t] = 0; }
+                count += 1;
+            }
+            continue;
+        }
+        return count;
+    }
+    count
+}
+
+fn vsscanf(*i8 s, *i8 fmt, VaList ap0) : i32 unsafe {
+    var ap = ap0;
+    var sc = Scan { p: mem.cast<u8>(s), n: core.bitcast<i64>(strlen(s)) };
+    vscan(ref sc, fmt, mem.addr(ap))
+}
+
+fn sscanf(*i8 s, *i8 fmt, *Va args, i64 n) : i32 unsafe { vsscanf(s, fmt, vaListOf(args, n)) }
+
+// vfscanf reads from a stream opened for reading (fopen "r", fdopen); on
+// another stream it gives EOF.
+fn vfscanf(*File f, *i8 fmt, VaList ap0) : i32 unsafe {
+    if !f[0].reading { return -1; }
+    var ap = ap0;
+    var sc = Scan { p: mem.offset(f[0].buf, f[0].pos), n: f[0].len - f[0].pos };
+    let r = vscan(ref sc, fmt, mem.addr(ap));
+    f[0].pos += sc.i;
+    if f[0].pos >= f[0].len { f[0].eof = 1; }
+    r
+}
+
+fn fscanf(*File f, *i8 fmt, *Va args, i64 n) : i32 unsafe { vfscanf(f, fmt, vaListOf(args, n)) }
 fn ferror(*File f) : i32 unsafe { f[0].err }
 fn feof(*File f) : i32 unsafe { f[0].eof }
 

@@ -79,7 +79,9 @@ const CRT_FUNCS = [
     "stat", "lstat", "fstat", "fstatat", "mkdir", "chmod", "fchmod", "umask", "mmap", "munmap", "mprotect",
     "madvise", "msync", "memfd_create", "ioctl", "getrandom", "getentropy", "sched_yield", "sched_getcpu",
     "__mc_progname", "opendir", "fdopendir", "readdir", "rewinddir", "closedir", "dirfd",
-    "regcomp", "regexec", "regfree", "regerror",
+    "regcomp", "regexec", "regfree", "regerror", "posix_memalign", "aligned_alloc", "memalign", "atexit",
+    "setenv", "unsetenv", "realpath", "open_memstream", "fdopen", "fileno", "sscanf", "fscanf", "vsscanf",
+    "vfscanf",
     // pthread.h
     "pthread_create", "pthread_join", "pthread_detach", "pthread_exit", "pthread_self", "pthread_equal",
     "pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize", "pthread_attr_getstacksize",
@@ -253,7 +255,8 @@ impl Emitter {
         for o in self.prog.globals {
             let ob = self.prog.objs[o];
             if !ob.isDefinition { continue; }
-            let key = ob.isStatic ? "{ob.tu}:{ob.name}" : ob.name;
+            // a static local never names another definition (f_x may be a function too)
+            let key = ob.isStaticLocal ? "local:{o}" : ob.isStatic ? "{ob.tu}:{ob.name}" : ob.name;
             let prev = defs.get(key);
             if prev != null {
                 // a tentative definition met again (int x; int x = 1;): one object
@@ -1891,6 +1894,8 @@ impl Emitter {
                 }
                 let a = ref self.exprV(nd.then);
                 let b = ref self.exprV(nd.els);
+                // a block (i++ makes one) is no operand of ?: in Bismuth
+                if a.startsWith("\{") || b.startsWith("\{") { return "(if {c} \{ {a} \} else \{ {b} \})"; }
                 return "({c} ? {a} : {b})";
             },
             ast.ND_COMMA => {
