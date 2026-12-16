@@ -746,7 +746,7 @@ int main(void) \{
 ";
 
 // TestCDirsParser: dirent.h on std.io.fs, the socket, syslog and auxv
-// stubs, a typedef name reused as a member, a repeated typedef and
+// stubs, libgen.h and pwd.h, a typedef name reused as a member, a repeated typedef and
 // attribute statements.
 fn TestCDirsParser(ref t.T tt) {
     runCHeaders(ref tt, C_DIRS_PARSER, "7 11 10 -1
@@ -755,4 +755,30 @@ fn TestCDirsParser(ref t.T tt) {
 1
 1
 ", 0);
+    runCHeaders(ref tt, C_LIBGEN_PWD, "/usr/lib/x.so|x.so|/usr/lib
+/usr/lib/|lib|/usr
+x.so|x.so|.
+/|/|/
+a/b|b|a
+/x|x|/
+1
+", 0);
 }
+
+const C_LIBGEN_PWD = "#include <stdio.h>
+#include <string.h>
+#include <libgen.h>
+#include <pwd.h>
+int main(void) \{
+    const char *in[] = \{\"/usr/lib/x.so\", \"/usr/lib/\", \"x.so\", \"/\", \"a/b\", \"/x\"\};
+    for (int i = 0; i < 6; i++) \{
+        char a[64], b[64];
+        strcpy(a, in[i]); strcpy(b, in[i]);
+        char *bn = basename(a);
+        char *dn = dirname(b);
+        printf(\"%s|%s|%s\\n\", in[i], bn, dn);
+    \}
+    printf(\"%d\\n\", getpwuid(12345) == NULL);
+    return 0;
+\}
+";

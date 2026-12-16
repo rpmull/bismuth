@@ -914,7 +914,7 @@ then rewritten into idiomatic Bismuth step by step.
   target cannot make fails with `errno` set (`ioctl` `ENOTTY`; `dup`,
   `pipe`, `memfd_create`, `ftw`, `poll`, `eventfd` and the socket calls
   `ENOSYS`), `readdir` gives `DT_UNKNOWN`, `syslog` drops its message,
-  `getauxval` names no CPU features, `dlopen` and
+  `getauxval` names no CPU features, `getpwuid` finds no user, `dlopen` and
   `dlsym` find nothing, `mmap` gives heap memory (a file mapping is a
   private copy), signal handlers are kept and never run, and `flock` is a
   no-op. `linux/types.h` and `asm/ioctl.h` are there for kernel interface

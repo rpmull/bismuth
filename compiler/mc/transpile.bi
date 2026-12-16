@@ -38,6 +38,7 @@ fn headers() : List<(str, str)> {
     ref h.push(("float.h", core.includeStr("include/float.h")));
     ref h.push(("ftw.h", core.includeStr("include/ftw.h")));
     ref h.push(("inttypes.h", core.includeStr("include/inttypes.h")));
+    ref h.push(("libgen.h", core.includeStr("include/libgen.h")));
     ref h.push(("limits.h", core.includeStr("include/limits.h")));
     ref h.push(("linux/ioctl.h", core.includeStr("include/linux/ioctl.h")));
     ref h.push(("linux/types.h", core.includeStr("include/linux/types.h")));
@@ -47,6 +48,7 @@ fn headers() : List<(str, str)> {
     ref h.push(("netinet/in.h", core.includeStr("include/netinet/in.h")));
     ref h.push(("poll.h", core.includeStr("include/poll.h")));
     ref h.push(("pthread.h", core.includeStr("include/pthread.h")));
+    ref h.push(("pwd.h", core.includeStr("include/pwd.h")));
     ref h.push(("sched.h", core.includeStr("include/sched.h")));
     ref h.push(("signal.h", core.includeStr("include/signal.h")));
     ref h.push(("stdalign.h", core.includeStr("include/stdalign.h")));
