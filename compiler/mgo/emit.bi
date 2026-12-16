@@ -1650,7 +1650,7 @@ struct Emitter {
                 if gotypes.isMap(u) { return "{ref self.bt(t)}()"; }
                 if gotypes.isChan(u) {
                     let cap = args.len() >= 2 ? ref self.intIndex(args[1]) : "0";
-                    if cap == "0" { return "Chan<{ref self.bt(gotypes.elem(u))}>(1)"; }
+                    if cap == "0" { return "Chan<{ref self.bt(gotypes.elem(u))}>.unbuffered()"; }
                     return "Chan<{ref self.bt(gotypes.elem(u))}>({cap})";
                 }
                 return ref self.zero(t);
