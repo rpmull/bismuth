@@ -90,6 +90,7 @@ fn osmPSetNonBlock(int fd, bool nb) unsafe {
 
 fn sysClose(int h) unsafe {
     if h < 0 { return; }
+    core.osmFdTurned(h);
     var [8]int w = [0; 8];
     w[0] = h;
     var [8]int mr = [0; 8];

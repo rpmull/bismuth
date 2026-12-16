@@ -6,13 +6,9 @@ const O_NONBLOCK = 2048;
 const EAGAIN = 11;
 const EINTR = 4;
 
-// pollOnce: init's descriptors (everything a program has but netd's
-// sockets, numbered from 10000) wait in init's VFS_POLL; a netd socket is
-// taken as ready, for its caller to try
-fn pollOnce(int fd, bool write, int ns) : bool unsafe {
-    if fd >= 0 && fd < 10000 { return core.osmInitReady(fd, write, ns); }
-    true
-}
+// pollOnce: init answers for every kind of descriptor (files, pipes,
+// terminals, poll sets and sockets of both families), waiting up to ns
+fn pollOnce(int fd, bool write, int ns) : bool unsafe { core.osmInitReady(fd, write, ns) }
 
 fn setNonBlocking(int fd) unsafe {
     var [11]u64 r = [u64(0); 11];
