@@ -2,7 +2,7 @@
 
 // The calls on paths (sysOpen, sysUnlink, sysMkdir, sysRmdir, sysAccess,
 // sysChmod, sysRename, sysStat, sysListDir, sysRealPath, sysSetTimes,
-// sysChown, sysSyncDir), on descriptors (c_close, c_lseek, sysFsync) and
+// sysChown, sysSyncDir), on descriptors (sysRead, c_close, c_lseek, sysFsync) and
 // the open flags are per OS: fs_unix.bi, fs_linux.bi, fs_darwin.bi and
 // fs_windows.bi. On Windows paths go to the wide (UTF-16) calls, so any
 // path works, not only those in the code page.
@@ -46,7 +46,7 @@ impl File {
         // and a push per byte (#301)
         ref buf.reserve(max);
         let d = buf.asSlice().data();
-        let n = core.read(self.fd, mem.offset(d, buf.len()), max);
+        let n = sysRead(self.fd, mem.offset(d, buf.len()), max);
         if n < 0 { return ioError(self.path); }
         mem.write(mem.addr(buf), 0, List<u8>.fromRaw(d, buf.len() + n, buf.capacity()));
         n
@@ -81,7 +81,7 @@ impl File {
         let tmp = List<u8>.withCapacity(65536);
         let tp = tmp.asSlice().data();
         loop {
-            let n = core.read(self.fd, tp, 65536);
+            let n = sysRead(self.fd, tp, 65536);
             if n < 0 { return ioError(self.path); }
             if n == 0 { break; }
             ref b.writeBytes(tp, n);
@@ -147,7 +147,7 @@ fn read(str path) : List<u8> ! IoError unsafe {
             cap *= 2;
             data = mem.realloc(data, cap);
         }
-        let r = core.read(fd, mem.offset(data, n), cap - n);
+        let r = sysRead(fd, mem.offset(data, n), cap - n);
         if r < 0 {
             c_close(fd);
             mem.free(data);

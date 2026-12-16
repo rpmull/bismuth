@@ -98,3 +98,7 @@ fn sysListDir(view str path, ref List<str> out) : bool unsafe {
     c_closedir(d);
     true
 }
+
+// sysRead reads up to n bytes of fd into buf: the count, 0 at the end, or
+// -1 with errno set
+fn sysRead(i32 fd, *u8 buf, int n) : int unsafe { core.read(fd, buf, n) }
