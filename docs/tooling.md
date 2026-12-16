@@ -938,6 +938,14 @@ then rewritten into idiomatic Bismuth step by step.
 - Adjacent narrow and wide string literals join into one wide literal,
   as C11 says (`L"1\0" "1847\0"`): the narrow part's UTF-8 becomes one
   code unit for each character.
+- An enumeration constant that does not fit `int` has the enum's type,
+  as in GCC and C23: `unsigned int` for `0x80000200`, `long` past that.
+- Two anonymous structs or unions are one Bismuth struct only when their
+  members have the same types, pointer targets included: a struct of
+  `char *` and one of `wchar_t *` stay two.
+- The temporaries of the code that c2bi writes (`lp`, `sp`, `old`, `bp`,
+  `bv`, `st`, `a1`, `sw1` and others) never hide a C name: a C local of
+  the same name is renamed.
 - `--short-wchar` gives a 2-byte `wchar_t`, as `cc -fshort-wchar`: it is
   passed to the preprocessor, and `L"..."` holds UTF-16 units. Windows
   code such as Wine needs it; without it `L"..."` is UTF-32.
