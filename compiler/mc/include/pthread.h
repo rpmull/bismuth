@@ -10,6 +10,7 @@
 #include <time.h>
 #include <sched.h>
 #include <signal.h>
+#include <errno.h>
 typedef unsigned long pthread_t;
 typedef unsigned int pthread_key_t;
 typedef int pthread_once_t;
@@ -56,6 +57,9 @@ typedef struct __mc_pthread_rwlockattr { int mc_kind; int mc_pad; } pthread_rwlo
 #define PTHREAD_PROCESS_SHARED 1
 #define PTHREAD_CANCEL_ENABLE 0
 #define PTHREAD_CANCEL_DISABLE 1
+#define PTHREAD_CANCEL_DEFERRED 0
+#define PTHREAD_CANCEL_ASYNCHRONOUS 1
+#define PTHREAD_CANCELED ((void *)-1)
 #define PTHREAD_ONCE_INIT 0
 #define PTHREAD_KEYS_MAX 1024
 #define PTHREAD_STACK_MIN 16384
@@ -149,4 +153,9 @@ int pthread_setname_np(pthread_t t, const char *name);
 int pthread_getname_np(pthread_t t, char *name, size_t n);
 int pthread_setcancelstate(int state, int *old);
 int pthread_getcpuclockid(pthread_t t, clockid_t *clk);
+/* Threads cannot be cancelled: pthread_cancel fails with ENOSYS, so a
+ * thread that is to stop must be told some other way. */
+static inline int pthread_setcanceltype(int type, int *old) { (void)type; if (old) *old = PTHREAD_CANCEL_DEFERRED; return 0; }
+static inline int pthread_cancel(pthread_t t) { (void)t; return ENOSYS; }
+static inline void pthread_testcancel(void) {}
 #endif

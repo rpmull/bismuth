@@ -40,6 +40,8 @@ struct Parser {
     int anon = 0;
     bool failed = false;
     List<str> lastParamNames = List<str>();
+    int paramDepth = 0;                    // > 0 while parsing a parameter list
+    int innerDims = 0;                     // > 0 after an array's first dimension
     int tu = 0;
 }
 
@@ -140,6 +142,33 @@ impl Parser {
         }
         ref self.next();
         t.text
+    }
+
+    // constBefore tells whether the tokens up to the next close parses as a
+    // constant expression, and leaves the position and errors as they were.
+    fn constBefore(ref self, view str close) : bool {
+        let save = self.pos;
+        let saveFailed = self.failed;
+        let saveErrs = self.prog.errors.len();
+        let n = ref self.conditional();
+        var ok = !self.failed && self.prog.errors.len() == saveErrs && self.is(close);
+        if ok { let _ = self.eval(n, ref ok); }
+        self.pos = save;
+        self.failed = saveFailed;
+        while self.prog.errors.len() > saveErrs { ref self.prog.errors.pop(); }
+        ok
+    }
+
+    // skipTo moves to the next close at this nesting depth.
+    fn skipTo(ref self, view str close) {
+        var depth = 0;
+        while self.tok().kind != lex.TK_EOF {
+            let t = self.tok().text;
+            if depth == 0 && t == close { return; }
+            if t == "(" || t == "[" || t == "\{" { depth += 1; }
+            if t == ")" || t == "]" || t == "}" { depth -= 1; }
+            ref self.next();
+        }
     }
 
     fn skipParens(ref self) {
@@ -473,15 +502,34 @@ impl Parser {
             ref self.next();
             while self.isWord("static") || self.isWord("const") || self.isWord("restrict") || self.isWord("__restrict") { ref self.next(); }
             if ref self.consume("]") {
-                let inner = ref self.typeSuffix(ty);
+                let inner = ref self.arrayInner(ty);
+                return ref self.prog.arrayOf(inner, -1);
+            }
+            // a parameter's array size may name earlier parameters (C99
+            // variably modified types); the outer array is a pointer anyway,
+            // but an inner one would need a stride known only at run time
+            if self.paramDepth > 0 && !ref self.constBefore("]") {
+                if self.innerDims > 0 {
+                    ref self.error("an array parameter with a run-time inner size is not supported");
+                }
+                ref self.skipTo("]");
+                ref self.expect("]");
+                let inner = ref self.arrayInner(ty);
                 return ref self.prog.arrayOf(inner, -1);
             }
             let n = ref self.constExpr();
             ref self.expect("]");
-            let inner = ref self.typeSuffix(ty);
+            let inner = ref self.arrayInner(ty);
             return ref self.prog.arrayOf(inner, int(n));
         }
         ty
+    }
+
+    // arrayInner parses the dimensions after an array's first one.
+    fn arrayInner(ref self, int ty) : int {
+        self.innerDims += 1;
+        defer self.innerDims -= 1;
+        ref self.typeSuffix(ty)
     }
 
     fn funcParams(ref self, int ret) : int {
@@ -498,6 +546,13 @@ impl Parser {
         var List<int> params = List<int>();
         var List<str> names = List<str>();
         var variadic = false;
+        self.paramDepth += 1;
+        let savedInner = self.innerDims;
+        self.innerDims = 0;
+        defer {
+            self.paramDepth -= 1;
+            self.innerDims = savedInner;
+        }
         loop {
             if ref self.consume("...") {
                 variadic = true;
@@ -2304,7 +2359,10 @@ impl Parser {
                     ref self.expect("(");
                     let ty = ref self.typename();
                     ref self.expect(",");
+                    // the offset is a constant unless an index is not (GCC
+                    // allows offsetof(T, a[n]) with a run-time n)
                     var off = 0;
+                    var dyn = -1;
                     var cur = ty;
                     loop {
                         let mname = ref self.ident();
@@ -2319,17 +2377,33 @@ impl Parser {
                         }
                         off += self.prog.recs[r].members[mi].offset;
                         cur = self.prog.recs[r].members[mi].ty;
-                        if ref self.consume("[") {
-                            let ix = ref self.constExpr();
+                        while ref self.consume("[") {
+                            let ixn = ref self.expr();
                             ref self.expect("]");
                             let et = self.prog.types[cur].base;
-                            off += int(ix) * self.prog.types[et].size;
+                            let esize = self.prog.types[et].size;
+                            var ok = true;
+                            let ix = self.eval(ixn, ref ok);
+                            if ok {
+                                off += int(ix) * esize;
+                            } else {
+                                let cix = ref self.convert(ixn, ast.T_ULONG);
+                                let sz = ref self.numNode(i64(esize), ast.T_ULONG);
+                                let term = ref self.arith(ast.ND_MUL, cix, sz);
+                                if dyn < 0 {
+                                    dyn = term;
+                                } else {
+                                    dyn = ref self.arith(ast.ND_ADD, dyn, term);
+                                }
+                            }
                             cur = et;
                         }
                         if !ref self.consume(".") { break; }
                     }
                     ref self.expect(")");
-                    return ref self.numNode(i64(off), ast.T_ULONG);
+                    let base = ref self.numNode(i64(off), ast.T_ULONG);
+                    if dyn < 0 { return base; }
+                    return ref self.arith(ast.ND_ADD, base, dyn);
                 },
                 "__builtin_types_compatible_p" => {
                     ref self.next();

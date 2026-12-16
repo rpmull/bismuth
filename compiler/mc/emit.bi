@@ -800,11 +800,16 @@ impl Emitter {
         n
     }
 
+    // endsInReturn: the last statement of b is a return. A block's
+    // statements of -1 (declarations with nothing to run) do not count.
     fn endsInReturn(view self, int b) : bool {
+        if b < 0 { return false; }
         let nd = self.prog.nodes[b];
         if nd.kind == ast.ND_RETURN { return true; }
-        if nd.kind == ast.ND_BLOCK && nd.kids.len() > 0 { return self.endsInReturn(nd.kids[nd.kids.len() - 1]); }
-        false
+        if nd.kind != ast.ND_BLOCK { return false; }
+        var i = nd.kids.len() - 1;
+        while i >= 0 && nd.kids[i] < 0 { i -= 1; }
+        i >= 0 && self.endsInReturn(nd.kids[i])
     }
 
     // ------------------------------------------------------------ goto analysis

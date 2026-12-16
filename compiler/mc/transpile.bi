@@ -72,6 +72,7 @@ fn headers() : List<(str, str)> {
     ref h.push(("sys/resource.h", core.includeStr("include/sys/resource.h")));
     ref h.push(("sys/socket.h", core.includeStr("include/sys/socket.h")));
     ref h.push(("sys/stat.h", core.includeStr("include/sys/stat.h")));
+    ref h.push(("sys/statvfs.h", core.includeStr("include/sys/statvfs.h")));
     ref h.push(("sys/syscall.h", core.includeStr("include/sys/syscall.h")));
     ref h.push(("sys/sysmacros.h", core.includeStr("include/sys/sysmacros.h")));
     ref h.push(("sys/time.h", core.includeStr("include/sys/time.h")));

@@ -25,6 +25,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCPosixFiles");
     ref s.add("TestCOverflowSignals");
     ref s.add("TestCDirsParser");
+    ref s.add("TestCRuntimeOffsetof");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -39,6 +40,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCPosixFiles" { TestCPosixFiles(ref tt); return true; }
     if name == "TestCOverflowSignals" { TestCOverflowSignals(ref tt); return true; }
     if name == "TestCDirsParser" { TestCDirsParser(ref tt); return true; }
+    if name == "TestCRuntimeOffsetof" { TestCRuntimeOffsetof(ref tt); return true; }
     false
 }
 
@@ -782,3 +784,56 @@ int main(void) \{
     return 0;
 \}
 ";
+
+const C_RUNTIME_OFFSETOF = "#include <stdio.h>
+#include <stddef.h>
+#include <stdlib.h>
+struct item \{ int a; double b; \};
+struct set \{ int n; long pad; struct item items[]; \};
+struct grid \{ char tag; int cells[4][5]; \};
+static int sum(int n, const struct item arr[n], int m, int mat[][2]) \{
+    int s = 0;
+    for (int i = 0; i < n; i++) s += arr[i].a + mat[i][0];
+    return s;
+\}
+int main(void) \{
+    int k = 3;
+    size_t sz = offsetof(struct set, items[k + 1]);
+    printf(\"%zu %zu\\n\", sz, offsetof(struct set, items[2]));
+    int i = 2, j = 3;
+    printf(\"%zu %zu\\n\", offsetof(struct grid, cells[i][j]), offsetof(struct grid, cells[1][j]));
+    struct set *s = malloc(offsetof(struct set, items[k]));
+    s->n = k;
+    for (int x = 0; x < k; x++) s->items[x].a = x + 1;
+    int mat[3][2] = \{\{10, 0\}, \{20, 0\}, \{30, 0\}\};
+    printf(\"%d\\n\", sum(k, s->items, 2, mat));
+    free(s);
+    return 0;
+\}
+";
+
+const C_CANCEL_STATVFS = "#include <stdio.h>
+#include <errno.h>
+#include <pthread.h>
+#include <sys/statvfs.h>
+int main(void) \{
+    int old = -1;
+    printf(\"%d %d\\n\", pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, &old), old);
+    struct statvfs st;
+    printf(\"%d %d\\n\", statvfs(\"/\", &st), errno == ENOSYS);
+    return 0;
+\}
+";
+
+// TestCRuntimeOffsetof: offsetof with indexes known only at run time, an
+// array parameter whose size names an earlier parameter, and the
+// pthread cancel and statvfs stubs. The first program gives gcc's output.
+fn TestCRuntimeOffsetof(ref t.T tt) {
+    runCHeaders(ref tt, C_RUNTIME_OFFSETOF, "80 48
+56 36
+66
+", 0);
+    runCHeaders(ref tt, C_CANCEL_STATVFS, "0 0
+-1 1
+", 0);
+}
