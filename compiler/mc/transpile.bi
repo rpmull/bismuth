@@ -98,6 +98,7 @@ fn headers() : List<(str, str)> {
     ref h.push(("utime.h", core.includeStr("include/utime.h")));
     ref h.push(("x86intrin.h", core.includeStr("include/x86intrin.h")));
     ref h.push(("xmmintrin.h", core.includeStr("include/xmmintrin.h")));
+    ref h.push(("zlib.h", core.includeStr("include/zlib.h")));
     h
 }
 

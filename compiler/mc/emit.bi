@@ -82,6 +82,10 @@ const CRT_FUNCS = [
     "regcomp", "regexec", "regfree", "regerror", "posix_memalign", "aligned_alloc", "memalign", "atexit",
     "setenv", "unsetenv", "realpath", "open_memstream", "fdopen", "fileno", "sscanf", "fscanf", "vsscanf",
     "vfscanf",
+    // zlib.h
+    "deflateInit2", "deflate", "deflateEnd", "deflateReset", "inflateInit2", "inflate", "inflateEnd",
+    "inflateReset", "compress2", "uncompress", "crc32", "crc32_z", "adler32", "adler32_z", "gzopen", "gzdopen",
+    "gzwrite", "gzputs", "gzputc", "gzread", "gzgetc", "gzgets", "gzeof", "gzflush", "gzclose", "gzerror",
     // pthread.h
     "pthread_create", "pthread_join", "pthread_detach", "pthread_exit", "pthread_self", "pthread_equal",
     "pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize", "pthread_attr_getstacksize",
@@ -112,6 +116,8 @@ fn newEmitter(ast.Prog prog, str pkg) : Emitter {
     ref e.crtTypes.set("__mc_dir", "crt.Dir");
     ref e.crtTypes.set("__mc_regex", "crt.RegexT");
     ref e.crtTypes.set("__mc_regmatch", "crt.RegmatchT");
+    ref e.crtTypes.set("z_stream_s", "crt.ZStream");
+    ref e.crtTypes.set("gzFile_s", "crt.GzFile");
     ref e.crtTypes.set("__mc_pthread_attr", "crt.PthreadAttr");
     ref e.crtTypes.set("__mc_pthread_mutex", "crt.PthreadMutex");
     ref e.crtTypes.set("__mc_pthread_mutexattr", "crt.PthreadMutexattr");

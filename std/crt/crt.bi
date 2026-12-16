@@ -13,6 +13,7 @@ import std.io.fs;
 import std.os;
 import std.crypto;
 import std.text.regex;
+import std.io.compression.deflate as zdeflate;
 
 // ---------------------------------------------------------------- varargs
 
@@ -1320,6 +1321,441 @@ fn fdopen(i32 fd, *i8 mode) : *File unsafe {
 // fileno gives the descriptor of a stream that has one (the standard
 // streams and fdopen's for writing), else -1 with EBADF.
 fn fileno(*File f) : i32 unsafe { f[0].fd >= 0 ? f[0].fd : fail(9) }
+
+// ---------------------------------------------------------------- zlib.h
+
+// ZStream mirrors zlib.h's z_stream. zalloc, zfree and opaque are kept but
+// not used: the state comes from malloc.
+struct ZStream {
+    *u8 next_in = mem.null<u8>();
+    u32 avail_in = 0;
+    u64 total_in = 0;
+    *u8 next_out = mem.null<u8>();
+    u32 avail_out = 0;
+    u64 total_out = 0;
+    *i8 msg = mem.null<i8>();
+    *u8 state = mem.null<u8>();
+    *u8 zalloc = mem.null<u8>();
+    *u8 zfree = mem.null<u8>();
+    *u8 opaque = mem.null<u8>();
+    i32 data_type = 0;
+    u64 adler = 0;
+    u64 reserved = 0;
+}
+
+// ZState is a stream's state, in a malloc block. deflate keeps all the
+// input and compresses it at Z_FINISH; inflate keeps the input until it
+// holds the whole stream, then decodes it. Each gives its output in the
+// pieces that avail_out lets through.
+struct ZState {
+    i32 kind = 0;      // 1 deflate, 2 inflate
+    i32 level = 6;
+    i32 format = 1;    // 0 raw, 1 zlib, 2 gzip, 3 zlib or gzip (inflate)
+    i32 ended = 0;     // the output is made
+    *u8 inBuf = mem.null<u8>();
+    i64 inLen = 0;
+    i64 inCap = 0;
+    *u8 outBuf = mem.null<u8>();
+    i64 outLen = 0;
+    i64 outPos = 0;
+}
+
+const Z_OK = 0i32;
+const Z_STREAM_END = 1i32;
+const Z_STREAM_ERROR = -2i32;
+const Z_DATA_ERROR = -3i32;
+const Z_MEM_ERROR = -4i32;
+const Z_BUF_ERROR = -5i32;
+
+fn zState(*ZStream s) : *ZState unsafe { mem.isNull(s) ? mem.null<ZState>() : mem.cast<ZState>(s[0].state) }
+
+fn zFormat(zdeflate.Format f) : i32 {
+    match f {
+        Raw => 0i32,
+        Zlib => 1i32,
+        Gzip => 2i32,
+    }
+}
+
+fn zFormatOf(i32 f) : zdeflate.Format {
+    f == 0 ? zdeflate.Format.Raw : f == 2 ? zdeflate.Format.Gzip : zdeflate.Format.Zlib
+}
+
+// zBytes copies n bytes at p into a list.
+fn zBytes(*u8 p, i64 n) : List<u8> unsafe {
+    var l = List<u8>.withCapacity(int(n));
+    for i in 0..n { ref l.push(p[i]); }
+    l
+}
+
+// zSetOut makes a list the state's output.
+fn zSetOut(*ZState st, view List<u8> out) unsafe {
+    free(st[0].outBuf);
+    let n = out.len();
+    st[0].outBuf = malloc(u64(n + 1));
+    if n > 0 { let _ = memcpy(st[0].outBuf, out.asSlice().data(), u64(n)); }
+    st[0].outLen = n;
+    st[0].outPos = 0;
+    st[0].ended = 1;
+}
+
+// zIn takes all of next_in into the state.
+fn zIn(*ZState st, *ZStream s) unsafe {
+    let n = i64(s[0].avail_in);
+    if n == 0 { return; }
+    if st[0].inLen + n > st[0].inCap {
+        var c = st[0].inCap < 4096 ? i64(4096) : st[0].inCap;
+        while c < st[0].inLen + n { c *= 2; }
+        st[0].inBuf = realloc(st[0].inBuf, u64(c));
+        st[0].inCap = c;
+    }
+    let _ = memcpy(mem.offset(st[0].inBuf, st[0].inLen), s[0].next_in, u64(n));
+    st[0].inLen += n;
+    s[0].next_in = mem.offset(s[0].next_in, n);
+    s[0].avail_in = 0;
+    s[0].total_in += u64(n);
+}
+
+// zOut gives as much output as avail_out takes; true when all is given.
+fn zOut(*ZState st, *ZStream s) : bool unsafe {
+    var n = st[0].outLen - st[0].outPos;
+    if n > i64(s[0].avail_out) { n = i64(s[0].avail_out); }
+    if n > 0 {
+        let _ = memcpy(s[0].next_out, mem.offset(st[0].outBuf, st[0].outPos), u64(n));
+        s[0].next_out = mem.offset(s[0].next_out, n);
+        s[0].avail_out -= u32(n);
+        s[0].total_out += u64(n);
+        st[0].outPos += n;
+    }
+    st[0].outPos == st[0].outLen
+}
+
+fn zNew(*ZStream s, i32 kind, i32 level, i32 format) : i32 unsafe {
+    if mem.isNull(s) { return Z_STREAM_ERROR; }
+    let st = mem.cast<ZState>(calloc(1, u64(sizeof(ZState))));
+    if mem.isNull(st) { return Z_MEM_ERROR; }
+    st[0] = ZState { kind: kind, level: level, format: format };
+    s[0].state = mem.cast<u8>(st);
+    s[0].total_in = 0;
+    s[0].total_out = 0;
+    s[0].msg = mem.null<i8>();
+    s[0].adler = format == 2 ? u64(0) : u64(1);
+    Z_OK
+}
+
+fn zEnd(*ZStream s, i32 kind) : i32 unsafe {
+    let st = zState(s);
+    if mem.isNull(st) || st[0].kind != kind { return Z_STREAM_ERROR; }
+    free(st[0].inBuf);
+    free(st[0].outBuf);
+    free(mem.cast<u8>(st));
+    s[0].state = mem.null<u8>();
+    Z_OK
+}
+
+fn zReset(*ZStream s, i32 kind) : i32 unsafe {
+    let st = zState(s);
+    if mem.isNull(st) || st[0].kind != kind { return Z_STREAM_ERROR; }
+    st[0].inLen = 0;
+    st[0].outLen = 0;
+    st[0].outPos = 0;
+    st[0].ended = 0;
+    s[0].total_in = 0;
+    s[0].total_out = 0;
+    s[0].adler = st[0].format == 2 ? u64(0) : u64(1);
+    Z_OK
+}
+
+// windowBits: 8..15 zlib, -8..-15 raw, 16 + n gzip, 32 + n (inflate) either.
+fn zBits(i32 bits, bool inflating) : i32 {
+    if bits < 0 { return bits >= -15 && bits <= -8 ? 0i32 : -1i32; }
+    if bits >= 32 { return inflating && bits <= 47 ? 3i32 : -1i32; }
+    if bits >= 16 { return bits <= 31 ? 2i32 : -1i32; }
+    bits == 0 && inflating || bits >= 8 && bits <= 15 ? 1i32 : -1i32
+}
+
+fn deflateInit2(*ZStream s, i32 level, i32 method, i32 bits, i32 memLevel, i32 strategy) : i32 unsafe {
+    let f = zBits(bits, false);
+    if f < 0 || method != 8 || level < -1 || level > 9 || memLevel < 1 || memLevel > 9 { return Z_STREAM_ERROR; }
+    zNew(s, 1, level < 0 ? 6i32 : level, f)
+}
+
+fn deflate(*ZStream s, i32 flush) : i32 unsafe {
+    let st = zState(s);
+    if mem.isNull(st) || st[0].kind != 1 { return Z_STREAM_ERROR; }
+    if st[0].ended == 0 {
+        zIn(st, s);
+        if flush != 4 { return Z_OK; }   // only Z_FINISH makes output
+        let data = zBytes(st[0].inBuf, st[0].inLen);
+        zSetOut(st, zdeflate.compress(data, int(st[0].level), zFormatOf(st[0].format)));
+        let p = st[0].inBuf;
+        let n = int(st[0].inLen);
+        if st[0].format == 1 { s[0].adler = u64(zdeflate.adler32Raw(1, p, n)); }
+        if st[0].format == 2 { s[0].adler = u64(zdeflate.crc32Raw(0, p, n)); }
+    }
+    if zOut(st, s) { return Z_STREAM_END; }
+    s[0].avail_out == 0 ? Z_OK : Z_BUF_ERROR
+}
+
+fn deflateEnd(*ZStream s) : i32 unsafe { zEnd(s, 1) }
+fn deflateReset(*ZStream s) : i32 unsafe { zReset(s, 1) }
+
+fn inflateInit2(*ZStream s, i32 bits) : i32 unsafe {
+    let f = zBits(bits, true);
+    if f < 0 { return Z_STREAM_ERROR; }
+    zNew(s, 2, 0, f)
+}
+
+fn inflate(*ZStream s, i32 flush) : i32 unsafe {
+    let st = zState(s);
+    if mem.isNull(st) || st[0].kind != 2 { return Z_STREAM_ERROR; }
+    if st[0].ended == 0 {
+        let got = s[0].avail_in > 0;
+        zIn(st, s);
+        var f = st[0].format;
+        if f == 3 { f = st[0].inLen >= 2 && st[0].inBuf[0] == 0x1f && st[0].inBuf[1] == 0x8b ? 2i32 : 1i32; }
+        let data = zBytes(st[0].inBuf, st[0].inLen);
+        match zdeflate.decompress(data, zFormatOf(f)) {
+            Ok(out) => {
+                zSetOut(st, out);
+                let p = st[0].outBuf;
+                let n = int(st[0].outLen);
+                if f == 1 { s[0].adler = u64(zdeflate.adler32Raw(1, p, n)); }
+                if f == 2 { s[0].adler = u64(zdeflate.crc32Raw(0, p, n)); }
+            },
+            Err(e) => {
+                match e {
+                    TooShort => { return got ? Z_OK : Z_BUF_ERROR; },
+                    BadData => {
+                        s[0].msg = mem.cast<i8>(core.strData("invalid compressed data\0"));
+                        return Z_DATA_ERROR;
+                    },
+                }
+            },
+        }
+    }
+    if zOut(st, s) { return Z_STREAM_END; }
+    s[0].avail_out == 0 ? Z_OK : Z_BUF_ERROR
+}
+
+fn inflateEnd(*ZStream s) : i32 unsafe { zEnd(s, 2) }
+fn inflateReset(*ZStream s) : i32 unsafe { zReset(s, 2) }
+
+fn compress2(*u8 dst, *u64 dstLen, *u8 src, u64 srcLen, i32 level) : i32 unsafe {
+    if level < -1 || level > 9 { return Z_STREAM_ERROR; }
+    let out = zdeflate.compress(zBytes(src, i64(srcLen)), level < 0 ? 6 : int(level), zdeflate.Format.Zlib);
+    if u64(out.len()) > dstLen[0] { return Z_BUF_ERROR; }
+    if out.len() > 0 { let _ = memcpy(dst, out.asSlice().data(), u64(out.len())); }
+    dstLen[0] = u64(out.len());
+    Z_OK
+}
+
+fn uncompress(*u8 dst, *u64 dstLen, *u8 src, u64 srcLen) : i32 unsafe {
+    match zdeflate.decompress(zBytes(src, i64(srcLen)), zdeflate.Format.Zlib) {
+        Ok(out) => {
+            if u64(out.len()) > dstLen[0] { return Z_BUF_ERROR; }
+            if out.len() > 0 { let _ = memcpy(dst, out.asSlice().data(), u64(out.len())); }
+            dstLen[0] = u64(out.len());
+            Z_OK
+        },
+        Err(e) => Z_DATA_ERROR,
+    }
+}
+
+fn crc32_z(u64 crc, *u8 p, u64 n) : u64 unsafe {
+    if mem.isNull(p) { return 0; }
+    u64(zdeflate.crc32Raw(u32.wrap(crc), p, int(n)))
+}
+
+fn crc32(u64 crc, *u8 p, u32 n) : u64 unsafe { crc32_z(crc, p, u64(n)) }
+
+fn adler32_z(u64 adler, *u8 p, u64 n) : u64 unsafe {
+    if mem.isNull(p) { return 1; }
+    u64(zdeflate.adler32Raw(u32.wrap(adler), p, int(n)))
+}
+
+fn adler32(u64 adler, *u8 p, u32 n) : u64 unsafe { adler32_z(adler, p, u64(n)) }
+
+// GzFile is a gzip file. One opened for writing keeps what is written and
+// writes it, as one gzip member, at gzclose; one opened for reading reads
+// and decodes the whole file at once (a file that is not gzip is read as
+// it is, as zlib does).
+struct GzFile {
+    i32 writing = 0;
+    i32 append = 0;
+    i32 fd = -1;
+    i32 level = 6;
+    i32 eof = 0;
+    *i8 path = mem.null<i8>();
+    *u8 buf = mem.null<u8>();
+    i64 len = 0;
+    i64 cap = 0;
+    i64 pos = 0;
+}
+
+fn gzMode(*i8 mode, *GzFile g) unsafe {
+    let m = mem.cast<u8>(mode);
+    var i = 0;
+    while m[i] != 0 {
+        let c = m[i];
+        if c == 119 { g[0].writing = 1; }
+        if c == 97 { g[0].writing = 1; g[0].append = 1; }
+        if c >= 48 && c <= 57 { g[0].level = i32(c - 48); }
+        i += 1;
+    }
+}
+
+// gzLoad takes the bytes read for a file, decoded when they are gzip.
+fn gzLoad(*GzFile g, view List<u8> raw) : bool unsafe {
+    var data = raw.clone();
+    if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+        match zdeflate.decompress(raw, zdeflate.Format.Gzip) {
+            Ok(v) => { data = v; },
+            Err(e) => { return false; },
+        }
+    }
+    let n = data.len();
+    g[0].buf = malloc(u64(n + 1));
+    if n > 0 { let _ = memcpy(g[0].buf, data.asSlice().data(), u64(n)); }
+    g[0].len = n;
+    true
+}
+
+fn gzopen(*i8 path, *i8 mode) : *GzFile unsafe {
+    let g = mem.cast<GzFile>(calloc(1, u64(sizeof(GzFile))));
+    g[0] = GzFile {};
+    gzMode(mode, g);
+    if g[0].writing != 0 {
+        g[0].path = strdup(path);
+        return g;
+    }
+    let ok = match fs.read(cstr(path)) {
+        Ok(bytes) => gzLoad(g, bytes),
+        Err(e) => {
+            let _ = failOs();
+            false
+        },
+    };
+    if !ok {
+        free(mem.cast<u8>(g));
+        return mem.null<GzFile>();
+    }
+    g
+}
+
+fn gzdopen(i32 fd, *i8 mode) : *GzFile unsafe {
+    if fd < 0 { return mem.null<GzFile>(); }
+    let g = mem.cast<GzFile>(calloc(1, u64(sizeof(GzFile))));
+    g[0] = GzFile {};
+    gzMode(mode, g);
+    g[0].fd = fd;
+    if g[0].writing != 0 { return g; }
+    var List<u8> raw = List<u8>();
+    var [4096]u8 chunk = [0; 4096];
+    loop {
+        let k = read(fd, mem.addr(chunk), 4096);
+        if k <= 0 { break; }
+        for i in 0..k { ref raw.push(chunk[i]); }
+    }
+    let _ = close(fd);
+    g[0].fd = -1;
+    if !gzLoad(g, raw) {
+        free(mem.cast<u8>(g));
+        return mem.null<GzFile>();
+    }
+    g
+}
+
+fn gzwrite(*GzFile g, *u8 p, u32 n) : i32 unsafe {
+    if mem.isNull(g) || g[0].writing == 0 { return 0; }
+    let k = i64(n);
+    if g[0].len + k > g[0].cap {
+        var c = g[0].cap < 4096 ? i64(4096) : g[0].cap;
+        while c < g[0].len + k { c *= 2; }
+        g[0].buf = realloc(g[0].buf, u64(c));
+        g[0].cap = c;
+    }
+    if k > 0 { let _ = memcpy(mem.offset(g[0].buf, g[0].len), p, u64(k)); }
+    g[0].len += k;
+    i32(n)
+}
+
+fn gzputs(*GzFile g, *i8 s) : i32 unsafe { gzwrite(g, mem.cast<u8>(s), u32(strlen(s))) }
+
+fn gzputc(*GzFile g, i32 c) : i32 unsafe {
+    var u8 b = u8.wrap(c);
+    gzwrite(g, mem.addr(b), 1) == 1 ? i32(b) : -1i32
+}
+
+fn gzread(*GzFile g, *u8 p, u32 n) : i32 unsafe {
+    if mem.isNull(g) || g[0].writing != 0 { return -1; }
+    var k = g[0].len - g[0].pos;
+    if k > i64(n) { k = i64(n); }
+    if k > 0 { let _ = memcpy(p, mem.offset(g[0].buf, g[0].pos), u64(k)); }
+    g[0].pos += k;
+    if g[0].pos >= g[0].len { g[0].eof = 1; }
+    i32(k)
+}
+
+fn gzgetc(*GzFile g) : i32 unsafe {
+    var u8 b = 0;
+    gzread(g, mem.addr(b), 1) == 1 ? i32(b) : -1i32
+}
+
+fn gzgets(*GzFile g, *i8 out, i32 n) : *i8 unsafe {
+    if n <= 0 { return mem.null<i8>(); }
+    let o = mem.cast<u8>(out);
+    var i = 0;
+    while i < int(n) - 1 {
+        let c = gzgetc(g);
+        if c < 0 { break; }
+        o[i] = u8(c);
+        i += 1;
+        if c == 10 { break; }
+    }
+    if i == 0 { return mem.null<i8>(); }
+    o[i] = 0;
+    out
+}
+
+fn gzeof(*GzFile g) : i32 unsafe { g[0].eof }
+
+// gzflush writes nothing yet: the data goes out at gzclose.
+fn gzflush(*GzFile g, i32 flush) : i32 unsafe { mem.isNull(g) ? Z_STREAM_ERROR : Z_OK }
+
+fn gzclose(*GzFile g) : i32 unsafe {
+    if mem.isNull(g) { return Z_STREAM_ERROR; }
+    var rc = Z_OK;
+    if g[0].writing != 0 {
+        let out = zdeflate.compress(zBytes(g[0].buf, g[0].len), int(g[0].level), zdeflate.Format.Gzip);
+        if g[0].fd >= 0 {
+            if !writeAll(g[0].fd, out.asSlice().data(), out.len()) { rc = -1; }
+            let _ = close(g[0].fd);
+        } else {
+            var List<u8> all = List<u8>();
+            if g[0].append != 0 {
+                match fs.read(cstr(g[0].path)) {
+                    Ok(v) => { all = v; },
+                    Err(e) => {},
+                }
+            }
+            for b in out { ref all.push(b); }
+            match fs.writeBytes(cstr(g[0].path), all) {
+                Ok(v) => {},
+                Err(e) => { rc = -1; },
+            }
+            free(mem.cast<u8>(g[0].path));
+        }
+    }
+    free(g[0].buf);
+    free(mem.cast<u8>(g));
+    rc
+}
+
+fn gzerror(*GzFile g, *i32 errnum) : *i8 unsafe {
+    if !mem.isNull(errnum) { errnum[0] = 0; }
+    mem.cast<i8>(core.strData("\0"))
+}
 
 // ---------------------------------------------------------------- scanf
 

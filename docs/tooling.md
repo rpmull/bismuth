@@ -935,6 +935,14 @@ then rewritten into idiomatic Bismuth step by step.
   pattern to that syntax. Matching is leftmost-first, not POSIX
   leftmost-longest; a back-reference gives `REG_BADPAT`, and
   `REG_NOTBOL` and `REG_NOTEOL` have no effect.
+- `zlib.h` is on `std.io.compression`: `deflate`, `inflate`,
+  `compress2`, `uncompress`, `crc32`, `adler32` and the `gz*` file
+  functions, with zlib's names and values. The compressed bytes can
+  differ from zlib's, but each side reads the other's. `deflate` makes
+  output only at `Z_FINISH`; `inflate` decodes when it has the whole
+  stream, and data after the stream's end is an error. A `gzFile` opened
+  for writing writes its data at `gzclose` (`gzflush` does no I/O).
+  `zalloc`, `zfree` and `opaque` are not used.
 - Each pthread is an OS thread of its own; mutexes, conditions and
   read-write locks wait as Bismuth's task locks do, and all of them are
   ready when zeroed. `_Thread_local` is accepted and dropped: such a

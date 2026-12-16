@@ -32,6 +32,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCRegex");
     ref s.add("TestCElfInotify");
     ref s.add("TestCLibcExtras");
+    ref s.add("TestCZlib");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -53,6 +54,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCRegex" { TestCRegex(ref tt); return true; }
     if name == "TestCElfInotify" { TestCElfInotify(ref tt); return true; }
     if name == "TestCLibcExtras" { TestCLibcExtras(ref tt); return true; }
+    if name == "TestCZlib" { TestCZlib(ref tt); return true; }
     false
 }
 
@@ -1409,5 +1411,155 @@ asprintf 7 id-0007
 dev 226 128
 static 42 43
 atexit ran
+", 0);
+}
+
+const C_ZLIB = "#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zlib.h>
+
+static unsigned seed = 12345;
+static unsigned rnd(void) \{ seed = seed * 1103515245u + 12345u; return seed >> 16; \}
+
+/* Mesa's util/compress.c pattern. */
+static size_t mesa_compress(const unsigned char *in, size_t n, unsigned char *out, size_t cap)
+\{
+    z_stream strm;
+    strm.zalloc = Z_NULL;
+    strm.zfree = Z_NULL;
+    strm.opaque = Z_NULL;
+    strm.next_in = (Bytef *)in;
+    strm.avail_in = n;
+    strm.next_out = out;
+    strm.avail_out = cap;
+    int ret = deflateInit(&strm, Z_BEST_COMPRESSION);
+    if (ret != Z_OK) \{ deflateEnd(&strm); return 0; \}
+    int flush = Z_FINISH;
+    ret = deflate(&strm, flush);
+    if (ret != Z_STREAM_END) \{ deflateEnd(&strm); return 0; \}
+    size_t r = strm.total_out;
+    deflateEnd(&strm);
+    return r;
+\}
+
+static int mesa_decompress(const unsigned char *in, size_t n, unsigned char *out, size_t outn)
+\{
+    z_stream strm;
+    strm.zalloc = Z_NULL;
+    strm.zfree = Z_NULL;
+    strm.opaque = Z_NULL;
+    strm.next_in = (Bytef *)in;
+    strm.avail_in = n;
+    strm.next_out = out;
+    strm.avail_out = outn;
+    int ret = inflateInit(&strm);
+    if (ret != Z_OK) return 0;
+    ret = inflate(&strm, Z_NO_FLUSH);
+    int ok = ret == Z_STREAM_END && strm.avail_out == 0 && strm.total_out == outn;
+    inflateEnd(&strm);
+    return ok;
+\}
+
+int main(void)
+\{
+    /* checksums */
+    const char *s = \"The quick brown fox jumps over the lazy dog\";
+    unsigned long c = crc32(0, (const Bytef *)s, strlen(s));
+    unsigned long a = adler32(1, (const Bytef *)s, strlen(s));
+    unsigned long c2 = crc32(crc32(0, (const Bytef *)s, 10), (const Bytef *)s + 10, strlen(s) - 10);
+    printf(\"crc %08lx adler %08lx split %08lx null %lu %lu\\n\", c, a, c2, crc32(0, Z_NULL, 0), adler32(0, Z_NULL, 0));
+    printf(\"mesa crc %08lx\\n\", ~crc32(0, (const Bytef *)s, strlen(s)) & 0xffffffffUL);
+
+    /* Mesa round trips, text and random, within Mesa's bound */
+    for (int k = 0; k < 2; k++) \{
+        size_t n = 100000;
+        unsigned char *in = malloc(n);
+        for (size_t i = 0; i < n; i++) in[i] = k == 0 ? \"abcabcabd\"[i % 9] : (unsigned char)rnd();
+        size_t bound = n + 6 + 5 * ((n + 16383) / 16384);
+        unsigned char *z = malloc(bound);
+        size_t zn = mesa_compress(in, n, z, bound);
+        unsigned char *back = malloc(n);
+        int ok = zn > 0 && mesa_decompress(z, zn, back, n) && memcmp(in, back, n) == 0;
+        printf(\"round %d ok %d small %d\\n\", k, ok, k == 0 ? zn < 2000 : zn <= bound);
+        free(in); free(z); free(back);
+    \}
+
+    /* compress2/uncompress, and a buffer too small */
+    unsigned char buf[256], out[256];
+    uLongf bl = sizeof buf;
+    int r = compress2(buf, &bl, (const Bytef *)s, strlen(s) + 1, 6);
+    uLongf ol = sizeof out;
+    int r2 = uncompress(out, &ol, buf, bl);
+    printf(\"compress2 %d uncompress %d %lu %s\\n\", r, r2, ol, out);
+    uLongf tiny = 4;
+    printf(\"small dst %d\\n\", uncompress(out, &tiny, buf, bl));
+    buf[bl / 2] ^= 0x55; buf[bl / 2 + 1] ^= 0x55;
+    ol = sizeof out;
+    printf(\"bad data %d\\n\", uncompress(out, &ol, buf, bl) < 0);
+    printf(\"bound ok %d\\n\", compressBound(1000) >= 1000 + 6 + 5);
+
+    /* streaming inflate in small pieces */
+    bl = sizeof buf;
+    compress2(buf, &bl, (const Bytef *)s, strlen(s) + 1, 9);
+    z_stream st;
+    memset(&st, 0, sizeof st);
+    inflateInit(&st);
+    unsigned char o2[256];
+    st.next_out = o2;
+    st.avail_out = 8;
+    int ret = Z_OK;
+    size_t fed = 0;
+    while (ret == Z_OK) \{
+        if (st.avail_in == 0 && fed < bl) \{ st.next_in = buf + fed; st.avail_in = (bl - fed) > 5 ? 5 : bl - fed; fed += st.avail_in; \}
+        if (st.avail_out == 0) st.avail_out = 8;
+        ret = inflate(&st, Z_NO_FLUSH);
+    \}
+    printf(\"stream %d %lu %lu %s\\n\", ret, st.total_in, st.total_out, o2);
+    inflateEnd(&st);
+
+    /* gzip file: write, append, read back */
+    const char *path = \"@PATH@\";
+    gzFile g = gzopen(path, \"wb\");
+    gzwrite(g, \"line one\\n\", 9);
+    gzputs(g, \"line two\\n\");
+    gzflush(g, Z_SYNC_FLUSH);
+    gzclose(g);
+    g = gzopen(path, \"ab\");
+    gzputs(g, \"line three\\n\");
+    gzclose(g);
+    FILE *f = fopen(path, \"rb\");
+    int m0 = fgetc(f), m1 = fgetc(f);
+    fclose(f);
+    printf(\"magic %02x %02x\\n\", m0, m1);
+    g = gzopen(path, \"rb\");
+    char line[64];
+    while (gzgets(g, line, sizeof line)) printf(\"got %s\", line);
+    printf(\"eof %d\\n\", gzeof(g));
+    gzclose(g);
+    printf(\"version %d %s\\n\", zlibVersion()[0] == 0x31, zError(Z_DATA_ERROR));
+    return 0;
+\}
+";
+
+// TestCZlib: zlib.h on std.io.compression. The checksums, the round trips
+// (Mesa's deflate and inflate pattern), the error codes and the gzip file
+// lines are those of zlib 1.3.
+fn TestCZlib(ref t.T tt) {
+    runCHeaders(ref tt, C_ZLIB, "crc 414fa339 adler 5bdc0fda split 414fa339 null 0 1
+mesa crc beb05cc6
+round 0 ok 1 small 1
+round 1 ok 1 small 1
+compress2 0 uncompress 0 44 The quick brown fox jumps over the lazy dog
+small dst -5
+bad data 1
+bound ok 1
+stream 1 51 44 The quick brown fox jumps over the lazy dog
+magic 1f 8b
+got line one
+got line two
+got line three
+eof 1
+version 1 data error
 ", 0);
 }
