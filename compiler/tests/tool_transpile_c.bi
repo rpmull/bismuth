@@ -20,6 +20,9 @@ fn register(ref t.Suite s) {
     ref s.add("TestCEndToEndLowLevel");
     ref s.add("TestCAllocaAndInlineHints");
     ref s.add("TestCBitfieldSharedUnit");
+    ref s.add("TestCAtomics");
+    ref s.add("TestCThreads");
+    ref s.add("TestCPosixFiles");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -29,6 +32,9 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCEndToEndLowLevel" { TestCEndToEndLowLevel(ref tt); return true; }
     if name == "TestCAllocaAndInlineHints" { TestCAllocaAndInlineHints(ref tt); return true; }
     if name == "TestCBitfieldSharedUnit" { TestCBitfieldSharedUnit(ref tt); return true; }
+    if name == "TestCAtomics" { TestCAtomics(ref tt); return true; }
+    if name == "TestCThreads" { TestCThreads(ref tt); return true; }
+    if name == "TestCPosixFiles" { TestCPosixFiles(ref tt); return true; }
     false
 }
 
@@ -54,7 +60,12 @@ fn runC(ref t.T tt, view str src, view str want, int wantCode) {
     let r = transpile.translate(sources, transpile.Options {});
     for e in r.errors { ref tt.errorf("translate: {e}"); }
     if r.errors.len() > 0 { return; }
-    toolutil.write("{dir}/main.bi", r.code);
+    buildRun(ref tt, dir, r.code, want, wantCode);
+}
+
+// buildRun compiles the Bismuth code in dir, runs it and compares its output and exit code.
+fn buildRun(ref t.T tt, view str dir, view str code, view str want, int wantCode) {
+    toolutil.write("{dir}/main.bi", code);
     var diags = "";
     var m = toolutil.compileFile("{dir}/main.bi", toolutil.hostOS(), ref diags);
     if diags != "" {
@@ -288,4 +299,305 @@ fn TestCBitfieldSharedUnit(ref t.T tt) {
     }
     // the sum over k < 1000 of k + 3 * (k & 1) + 7 * k + 2 + 9
     runC(ref tt, C_BITFIELD_UNIT, "4008500 16 1\n", 0);
+}
+
+// runCHeaders translates src as bic c2bi does from the command line:
+// preprocessed by cc against the bundled headers. Without a cc it skips.
+fn runCHeaders(ref t.T tt, view str src, view str want, int wantCode) {
+    let List<str> probe = ["cc", "--version"];
+    match process.run(probe, { stdin: .discard }) {
+        Ok(res) => {
+            if (res.status.code ?? -1) != 0 {
+                ref tt.skip("no cc to preprocess with");
+                return;
+            }
+        },
+        Err(e) => {
+            ref tt.skip("no cc to preprocess with");
+            return;
+        },
+    }
+    let dir = toolutil.tempDir();
+    defer toolutil.removeAll(dir);
+    toolutil.write("{dir}/main.c", src.replace("@PATH@", "{dir}/data.txt"));
+    let List<str> args = ["{dir}/main.c", "-o", "{dir}/c.bi", "--report", "{dir}/report.md"];
+    if transpile.cMain(args) != 0 {
+        ref tt.errorf("bic c2bi failed");
+        return;
+    }
+    var err = "";
+    let code = toolutil.read("{dir}/c.bi", ref err);
+    if err != "" {
+        ref tt.errorf("read c.bi: {err}");
+        return;
+    }
+    buildRun(ref tt, dir, code, want, wantCode);
+}
+
+const C_ATOMICS = "#include <stdio.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdalign.h>
+#include <endian.h>
+
+struct s \{ char c; uint8_t b; uint16_t h; uint32_t w; uint64_t q; void *p; \};
+static atomic_int counter = ATOMIC_VAR_INIT(5);
+
+int main(void) \{
+    struct s v = \{ 1, 250, 65530, 4000000000u, 1, 0 \};
+    printf(\"%d\\n\", __atomic_fetch_add(&v.b, 10, __ATOMIC_SEQ_CST));
+    printf(\"%d %d\\n\", v.b, v.c);
+    printf(\"%u\\n\", (unsigned)__atomic_add_fetch(&v.h, 10, __ATOMIC_RELAXED));
+    uint32_t e = 4000000000u;
+    bool ok = __atomic_compare_exchange_n(&v.w, &e, 7, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    printf(\"%d %u\\n\", ok, v.w);
+    e = 99;
+    ok = __atomic_compare_exchange_n(&v.w, &e, 8, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    printf(\"%d %u %u\\n\", ok, v.w, e);
+    printf(\"%lu\\n\", (unsigned long)__sync_fetch_and_or(&v.q, 6));
+    printf(\"%lu\\n\", (unsigned long)__sync_sub_and_fetch(&v.q, 1));
+    printf(\"%d\\n\", __sync_bool_compare_and_swap(&v.q, 6, 40));
+    printf(\"%lu\\n\", (unsigned long)__sync_val_compare_and_swap(&v.q, 1, 2));
+    void *old = __atomic_exchange_n(&v.p, (void *)&v, __ATOMIC_SEQ_CST);
+    printf(\"%d %d\\n\", old == 0, v.p == &v);
+    atomic_fetch_add(&counter, 3);
+    atomic_fetch_sub_explicit(&counter, 1, memory_order_relaxed);
+    printf(\"%d\\n\", atomic_load(&counter));
+    atomic_store(&counter, -2);
+    int x = atomic_exchange(&counter, 11);
+    printf(\"%d %d\\n\", x, counter);
+    int16_t sh = -5;
+    __atomic_fetch_sub(&sh, 3, __ATOMIC_SEQ_CST);
+    printf(\"%d\\n\", sh);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    __sync_synchronize();
+    atomic_flag f = ATOMIC_FLAG_INIT;
+    int f1 = atomic_flag_test_and_set(&f);
+    int f2 = atomic_flag_test_and_set(&f);
+    printf(\"%d %d\\n\", f1, f2);
+    atomic_flag_clear(&f);
+    printf(\"%d\\n\", atomic_flag_test_and_set(&f));
+    printf(\"%d %d\\n\", (int)__atomic_always_lock_free(8, 0), (int)alignof(uint64_t));
+    printf(\"%x %x\\n\", htobe32(0x11223344), le16toh(0x1234));
+    return 0;
+\}
+";
+
+// The GCC __atomic and __sync builtins and stdatomic.h, on objects of 1 to
+// 8 bytes (a byte inside a struct, a short, pointers), give what gcc's do.
+fn TestCAtomics(ref t.T tt) {
+    runCHeaders(ref tt, C_ATOMICS, "250
+4 1
+4
+1 7
+0 7 7
+1
+6
+1
+40
+1 1
+7
+-2 11
+-8
+0 1
+0
+1 8
+44332211 1234
+", 0);
+}
+
+const C_THREADS = "#include <stdio.h>
+#include <stdlib.h>
+#include <pthread.h>
+#include <threads.h>
+#include <stdatomic.h>
+#include <errno.h>
+#include <time.h>
+
+#define N 8
+#define ITERS 2000
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+static long total = 0;
+static int ready = 0;
+static atomic_long hits = 0;
+static pthread_once_t once = PTHREAD_ONCE_INIT;
+static int onceRuns = 0;
+static pthread_key_t key;
+static int dtorRuns = 0;
+static pthread_rwlock_t rw = PTHREAD_RWLOCK_INITIALIZER;
+
+static void initOnce(void) \{ onceRuns++; \}
+static void dtor(void *p) \{ __atomic_fetch_add(&dtorRuns, 1, __ATOMIC_SEQ_CST); free(p); \}
+
+static void *worker(void *arg) \{
+    long id = (long)arg;
+    pthread_once(&once, initOnce);
+    long *mine = malloc(sizeof(long));
+    *mine = id;
+    pthread_setspecific(key, mine);
+    for (int i = 0; i < ITERS; i++) \{
+        pthread_mutex_lock(&lock);
+        total += 1;
+        pthread_mutex_unlock(&lock);
+        atomic_fetch_add(&hits, 1);
+    \}
+    pthread_rwlock_rdlock(&rw);
+    pthread_rwlock_unlock(&rw);
+    pthread_mutex_lock(&lock);
+    while (!ready) pthread_cond_wait(&cv, &lock);
+    pthread_mutex_unlock(&lock);
+    long *back = pthread_getspecific(key);
+    return (void *)(*back * 10);
+\}
+
+static int c11(void *arg) \{ return *(int *)arg + 1; \}
+
+int main(void) \{
+    pthread_key_create(&key, dtor);
+    pthread_t t[N];
+    for (long i = 0; i < N; i++) pthread_create(&t[i], NULL, worker, (void *)i);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 50000000;
+    if (ts.tv_nsec >= 1000000000) \{ ts.tv_sec++; ts.tv_nsec -= 1000000000; \}
+    pthread_mutex_lock(&lock);
+    int r = pthread_cond_timedwait(&cv, &lock, &ts);
+    printf(\"timedwait: %s\\n\", r == ETIMEDOUT ? \"timed out\" : \"woke\");
+    ready = 1;
+    pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&lock);
+    long sum = 0;
+    for (int i = 0; i < N; i++) \{
+        void *res;
+        pthread_join(t[i], &res);
+        sum += (long)res;
+    \}
+    printf(\"total %ld hits %ld sum %ld once %d dtors %d\\n\", total, (long)hits, sum, onceRuns, dtorRuns);
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_t rm;
+    pthread_mutex_init(&rm, &a);
+    pthread_mutex_lock(&rm);
+    pthread_mutex_lock(&rm);
+    printf(\"trylock again: %d\\n\", pthread_mutex_trylock(&rm));
+    pthread_mutex_unlock(&rm);
+    pthread_mutex_unlock(&rm);
+    pthread_mutex_unlock(&rm);
+    printf(\"busy: %d\\n\", pthread_mutex_trylock(&lock) == 0 && pthread_mutex_trylock(&lock) == EBUSY);
+    pthread_mutex_unlock(&lock);
+    pthread_rwlock_wrlock(&rw);
+    printf(\"rw busy: %d\\n\", pthread_rwlock_tryrdlock(&rw) == EBUSY);
+    pthread_rwlock_unlock(&rw);
+    thrd_t ct;
+    int in = 41, out = 0;
+    thrd_create(&ct, c11, &in);
+    thrd_join(ct, &out);
+    mtx_t m;
+    mtx_init(&m, mtx_plain);
+    mtx_lock(&m);
+    mtx_unlock(&m);
+    mtx_destroy(&m);
+    printf(\"c11 %d self %d\\n\", out, thrd_equal(thrd_current(), thrd_current()));
+    return 0;
+\}
+";
+
+// pthreads (mutex, condition with a timeout, once, keys and their
+// destructors, read-write and recursive locks) and C11 threads.h.
+fn TestCThreads(ref t.T tt) {
+    runCHeaders(ref tt, C_THREADS, "timedwait: timed out
+total 16000 hits 16000 sum 280 once 1 dtors 8
+trylock again: 0
+busy: 1
+rw busy: 1
+c11 42 self 1
+", 0);
+}
+
+const C_POSIX_FILES = "#include <stdio.h>
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/mman.h>
+#include <sys/types.h>
+#include <sys/random.h>
+#include <sys/ioctl.h>
+#include <dlfcn.h>
+#include <locale.h>
+#include <sched.h>
+#include <netinet/in.h>
+
+int main(int argc, char **argv) \{
+    const char *path = argc > 1 ? argv[1] : \"@PATH@\";
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    printf(\"open %d\\n\", fd >= 0);
+    printf(\"write %zd\\n\", write(fd, \"hello, posix\\n\", 13));
+    close(fd);
+    struct stat st;
+    int sr = stat(path, &st);
+    printf(\"stat %d size %ld reg %d\\n\", sr, (long)st.st_size, S_ISREG(st.st_mode));
+    fd = open(path, O_RDONLY);
+    char buf[64] = \{0\};
+    printf(\"pread %zd \", pread(fd, buf, 5, 7));
+    printf(\"[%s]\\n\", buf);
+    printf(\"lseek %ld\\n\", (long)lseek(fd, 0, SEEK_END));
+    struct stat fs;
+    int fr = fstat(fd, &fs);
+    printf(\"fstat %d size %ld\\n\", fr, (long)fs.st_size);
+    char *m = mmap(NULL, 13, PROT_READ, MAP_PRIVATE, fd, 0);
+    printf(\"mmap %d [%.5s]\\n\", m != MAP_FAILED, m);
+    munmap(m, 13);
+    long *z = mmap(NULL, 1 << 16, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    printf(\"anon %d aligned %d zero %ld\\n\", z != MAP_FAILED, ((unsigned long)z & 4095) == 0, z[100]);
+    munmap(z, 1 << 16);
+    close(fd);
+    int a1 = access(path, F_OK);
+    int a2 = access(\"/nonexistent/x\", F_OK) == -1 && errno == ENOENT;
+    printf(\"access %d %d\\n\", a1, a2);
+    printf(\"unlink %d\\n\", unlink(path));
+    int ir = ioctl(0, 0x1234);
+    printf(\"ioctl %d %d\\n\", ir, errno == ENOTTY);
+    unsigned char r[16];
+    printf(\"random %zd\\n\", getrandom(r, sizeof r, 0));
+    printf(\"dlopen %d\\n\", dlopen(\"libfoo.so\", RTLD_NOW) == NULL);
+    printf(\"pagesize %ld cpus %d\\n\", sysconf(_SC_PAGESIZE), sysconf(_SC_NPROCESSORS_ONLN) > 0);
+    cpu_set_t cs;
+    sched_getaffinity(0, sizeof cs, &cs);
+    printf(\"affinity %d\\n\", CPU_COUNT(&cs) > 0);
+    printf(\"pid %d\\n\", getpid() > 0);
+    printf(\"htons %x\\n\", htons(0x1234));
+    printf(\"locale %s\\n\", setlocale(LC_ALL, \"C\"));
+    return 0;
+\}
+";
+
+// open, write, pread, lseek, stat, fstat, mmap (a file and anonymous),
+// access, unlink; ioctl and dlopen fail as documented; getrandom,
+// sysconf, sched_getaffinity, setlocale.
+fn TestCPosixFiles(ref t.T tt) {
+    runCHeaders(ref tt, C_POSIX_FILES, "open 1
+write 13
+stat 0 size 13 reg 1
+pread 5 [posix]
+lseek 13
+fstat 0 size 13
+mmap 1 [hello]
+anon 1 aligned 1 zero 0
+access 0 1
+unlink 0
+ioctl -1 1
+random 16
+dlopen 1
+pagesize 4096 cpus 1
+affinity 1
+pid 1
+htons 3412
+locale C
+", 0);
 }

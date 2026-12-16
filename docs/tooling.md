@@ -907,7 +907,24 @@ then rewritten into idiomatic Bismuth step by step.
   count; `va_list` is `crt.VaList`. A function called through a function
   pointer passes structs by address.
 - `std.crt` is the libc: the printf family, strings and memory, `malloc`,
-  `strtod`, math, time and `FILE`.
+  `strtod`, math, time and `FILE`, and a POSIX layer: `unistd.h`,
+  `fcntl.h`, `sys/stat.h`, `sys/mman.h`, `pthread.h`, `threads.h`,
+  `sched.h`, `sys/random.h` and others on `std.io.fs` and `std.os`, for
+  every target bic builds for (OSMX included). A call a target cannot make
+  fails with `errno` set (`ioctl` `ENOTTY`; `dup`, `pipe`,
+  `memfd_create` and `ftw` `ENOSYS`), `dlopen` and `dlsym` find nothing,
+  and `mmap` gives heap memory (a file mapping is a private copy).
+- Each pthread is an OS thread of its own; mutexes, conditions and
+  read-write locks wait as Bismuth's task locks do, and all of them are
+  ready when zeroed. `_Thread_local` is accepted and dropped: such a
+  variable is one global for every thread (use `pthread_getspecific`).
+- The GCC `__atomic` and `__sync` builtins and `stdatomic.h` work on
+  objects of 1 to 8 bytes; every operation is sequentially consistent.
+  `_Atomic` is dropped: `++` and `op=` on an `_Atomic` object are not
+  atomic (use `atomic_fetch_add` and the others).
+- SIMD intrinsics are off: the host compiler's `__SSE2__`, `__AVX__`,
+  `__ARM_NEON` and the others are undefined when it preprocesses, so code
+  takes its portable paths, and `__MC_C2BI__` is defined.
 - `alloca` is `core.stackAlloc`: memory of the calling function's stack
   frame, released when it returns (on x86-64 Linux; on the other targets
   it is heap memory that is never freed). `inline` and

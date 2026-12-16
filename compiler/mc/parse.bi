@@ -2030,6 +2030,141 @@ impl Parser {
         ref self.prog.addNode(ast.Node { kind: ast.ND_BUILTIN, ty: retTy, name: name, kids: args })
     }
 
+    // builtinArgs converts the arguments of the libc-like builtins to their
+    // parameters' types, as a call of the declared function would.
+    fn builtinArgs(ref self, int n) {
+        let name = self.prog.nodes[n].name;
+        var List<int> want = List<int>();
+        let cp = ref self.prog.pointerTo(ast.T_CHAR);
+        match name {
+            "__builtin_memcpy" | "__builtin_memmove" => { want = [ast.T_VOIDPTR, ast.T_VOIDPTR, ast.T_ULONG]; },
+            "__builtin_memset" => { want = [ast.T_VOIDPTR, ast.T_INT, ast.T_ULONG]; },
+            "__builtin_memcmp" => { want = [ast.T_VOIDPTR, ast.T_VOIDPTR, ast.T_ULONG]; },
+            "__builtin_strcmp" => { want = [cp, cp]; },
+            "__builtin_strlen" => { want = [cp]; },
+            _ => { return; },
+        }
+        let kids = self.prog.nodes[n].kids.clone();
+        for i, k in kids {
+            if i < want.len() { self.prog.nodes[n].kids[i] = ref self.convert(k, want[i]); }
+        }
+    }
+
+    // atomicBuiltin parses a GCC __atomic_ or __sync_ builtin (the name is
+    // read) into an ND_BUILTIN that the emitter writes as a std.crt atomic
+    // call: its name is "atomic.<op>", its kids the object pointer and the
+    // values, converted to the object's type. Memory orders are dropped:
+    // every operation is sequentially consistent, which C allows.
+    fn atomicBuiltin(ref self, str name) : int {
+        let n = ref self.builtinCall(name, ast.T_VOID);
+        let args = self.prog.nodes[n].kids.clone();
+        if name == "__sync_synchronize" || name == "__atomic_thread_fence" || name == "__atomic_signal_fence" {
+            return ref self.atomicNode("fence", List<int>(), ast.T_VOID);
+        }
+        if name == "__atomic_always_lock_free" || name == "__atomic_is_lock_free" {
+            if args.len() < 1 { ref self.error("{name} needs a size"); return ref self.numNode(0, ast.T_INT); }
+            var ok = true;
+            let sz = self.eval(args[0], ref ok);
+            if ok { return ref self.numNode(sz <= 8 ? 1 : 0, ast.T_BOOL); }
+            return ref self.atomicNode("lockfree", [ref self.convert(args[0], ast.T_ULONG)], ast.T_BOOL);
+        }
+        if args.len() < 1 {
+            ref self.error("{name} needs a pointer");
+            return ref self.numNode(0, ast.T_INT);
+        }
+        var p = args[0];
+        let pk = self.kindOf(p);
+        if pk != ast.TY_PTR {
+            ref self.error("{name}: the first argument is not a pointer");
+            return ref self.numNode(0, ast.T_INT);
+        }
+        var elem = self.prog.types[self.ty(p)].base;
+        if name == "__atomic_test_and_set" || name == "__atomic_clear" {
+            // on a byte (bool or char)
+            elem = ast.T_BOOL;
+            p = ref self.convert(p, ref self.prog.pointerTo(ast.T_BOOL));
+            let one = ref self.numNode(name == "__atomic_clear" ? 0 : 1, ast.T_BOOL);
+            if name == "__atomic_clear" { return ref self.atomicNode("store", [p, one], ast.T_VOID); }
+            return ref self.atomicNode("exchange", [p, one], ast.T_BOOL);
+        }
+        let ek = self.prog.types[elem].kind;
+        if ek == ast.TY_VOID || ek == ast.TY_STRUCT || ek == ast.TY_UNION || ek == ast.TY_ARRAY || self.prog.types[elem].size > 8 {
+            ref self.error("{name}: atomics on objects of more than 8 bytes, or on records, are not supported");
+            return ref self.numNode(0, ast.T_INT);
+        }
+        let pe = ref self.prog.pointerTo(elem);
+        p = ref self.convert(p, pe);
+        // arg i converted to the object's type, or to a pointer to it
+        var List<int> a = List<int>();
+        for i in 1..args.len() { ref a.push(args[i]); }
+        match name {
+            "__atomic_load_n" => { return ref self.atomicNode("load", [p], elem); },
+            "__atomic_load" => {
+                if a.len() < 1 { ref self.error("{name} needs 3 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("loadInto", [p, ref self.convert(a[0], pe)], ast.T_VOID);
+            },
+            "__atomic_store_n" => {
+                if a.len() < 1 { ref self.error("{name} needs 3 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("store", [p, ref self.convert(a[0], elem)], ast.T_VOID);
+            },
+            "__atomic_store" => {
+                if a.len() < 1 { ref self.error("{name} needs 3 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("storeFrom", [p, ref self.convert(a[0], pe)], ast.T_VOID);
+            },
+            "__sync_lock_release" => {
+                return ref self.atomicNode("store", [p, ref self.convert(ref self.numNode(0, ast.T_INT), elem)], ast.T_VOID);
+            },
+            "__atomic_exchange_n" | "__sync_lock_test_and_set" => {
+                if a.len() < 1 { ref self.error("{name} needs a value"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("exchange", [p, ref self.convert(a[0], elem)], elem);
+            },
+            "__atomic_exchange" => {
+                if a.len() < 2 { ref self.error("{name} needs 4 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("exchangeInto", [p, ref self.convert(a[0], pe), ref self.convert(a[1], pe)], ast.T_VOID);
+            },
+            "__atomic_compare_exchange_n" => {
+                if a.len() < 2 { ref self.error("{name} needs 6 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("compareExchange", [p, ref self.convert(a[0], pe), ref self.convert(a[1], elem)], ast.T_BOOL);
+            },
+            "__atomic_compare_exchange" => {
+                if a.len() < 2 { ref self.error("{name} needs 6 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("compareExchangeFrom", [p, ref self.convert(a[0], pe), ref self.convert(a[1], pe)], ast.T_BOOL);
+            },
+            "__sync_bool_compare_and_swap" => {
+                if a.len() < 2 { ref self.error("{name} needs 3 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("casBool", [p, ref self.convert(a[0], elem), ref self.convert(a[1], elem)], ast.T_BOOL);
+            },
+            "__sync_val_compare_and_swap" => {
+                if a.len() < 2 { ref self.error("{name} needs 3 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("casVal", [p, ref self.convert(a[0], elem), ref self.convert(a[1], elem)], elem);
+            },
+            _ => {},
+        }
+        // read-modify-write: __atomic_fetch_OP, __atomic_OP_fetch,
+        // __sync_fetch_and_OP, __sync_OP_and_fetch
+        var op = "";
+        var after = false;
+        for o in ["add", "sub", "and", "or", "xor", "nand"] {
+            if name == "__atomic_fetch_{o}" || name == "__sync_fetch_and_{o}" { op = o; }
+            if name == "__atomic_{o}_fetch" || name == "__sync_{o}_and_fetch" {
+                op = o;
+                after = true;
+            }
+        }
+        if op == "" {
+            ref self.error("unsupported builtin {name}");
+            return ref self.numNode(0, ast.T_INT);
+        }
+        if a.len() < 1 { ref self.error("{name} needs a value"); return ref self.numNode(0, ast.T_INT); }
+        // the operand as 64 bits: pointers are not scaled (GCC's rule)
+        let v = ref self.convert(a[0], ast.T_ULONG);
+        ref self.atomicNode(after ? "opFetch.{op}" : "fetchOp.{op}", [p, v], elem)
+    }
+
+    fn atomicNode(ref self, str op, List<int> kids, int ty) : int {
+        ref self.prog.addNode(ast.Node { kind: ast.ND_BUILTIN, ty: ty, name: "atomic.{op}", kids: kids })
+    }
+
     fn primary(ref self) : int {
         let t = self.tok();
         if ref self.consume("(") {
@@ -2182,7 +2317,11 @@ impl Parser {
                 },
                 _ => {},
             }
-            if name.startsWith("__builtin_") || name == "__sync_synchronize" {
+            if name.startsWith("__atomic_") || name.startsWith("__sync_") {
+                ref self.next();
+                return ref self.atomicBuiltin(name);
+            }
+            if name.startsWith("__builtin_") {
                 ref self.next();
                 let rt = builtinResult(name);
                 if rt == -2 { ref self.error("unsupported builtin {name}"); return ref self.numNode(0, ast.T_INT); }
@@ -2194,7 +2333,9 @@ impl Parser {
                     if self.prog.nodes[n].kids.len() > 0 { self.prog.nodes[n].ty = self.promote(self.ty(self.prog.nodes[n].kids[0])); }
                     return n;
                 }
-                return ref self.builtinCall(name, retTy);
+                let n = ref self.builtinCall(name, retTy);
+                ref self.builtinArgs(n);
+                return n;
             }
             ref self.next();
             let v = self.findVar(name);

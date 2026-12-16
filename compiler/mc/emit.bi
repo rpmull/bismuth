@@ -71,6 +71,26 @@ const CRT_FUNCS = [
     "fesetround", "fegetround", "__mc_errno", "time", "clock", "clock_gettime", "localtime_r", "gmtime_r",
     "mktime", "gettimeofday", "isalpha", "isdigit", "isalnum", "isspace", "isupper", "islower", "isxdigit",
     "isprint", "toupper", "tolower", "strtoimax", "strtoumax", "alloca",
+    // time.h, POSIX
+    "clock_getres", "nanosleep", "clock_nanosleep", "read", "write", "pread", "pwrite", "close", "lseek", "dup",
+    "dup2", "pipe", "fsync", "fdatasync", "ftruncate", "isatty", "access", "unlink", "rmdir", "rename", "symlink",
+    "readlink", "getcwd", "chdir", "getpid", "getppid", "gettid", "getuid", "geteuid", "getgid", "getegid",
+    "sysconf", "getpagesize", "sleep", "usleep", "syscall", "gethostname", "open", "openat", "creat", "fcntl",
+    "stat", "lstat", "fstat", "fstatat", "mkdir", "chmod", "fchmod", "umask", "mmap", "munmap", "mprotect",
+    "madvise", "msync", "memfd_create", "ioctl", "getrandom", "getentropy", "sched_yield", "sched_getcpu",
+    // pthread.h
+    "pthread_create", "pthread_join", "pthread_detach", "pthread_exit", "pthread_self", "pthread_equal",
+    "pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize", "pthread_attr_getstacksize",
+    "pthread_attr_setdetachstate", "pthread_attr_getdetachstate", "pthread_mutex_init", "pthread_mutex_destroy",
+    "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_timedlock", "pthread_mutex_unlock",
+    "pthread_mutexattr_init", "pthread_mutexattr_destroy", "pthread_mutexattr_settype", "pthread_mutexattr_gettype",
+    "pthread_cond_init", "pthread_cond_destroy", "pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_signal",
+    "pthread_cond_broadcast", "pthread_condattr_init", "pthread_condattr_destroy", "pthread_condattr_setclock",
+    "pthread_rwlock_init", "pthread_rwlock_destroy", "pthread_rwlock_rdlock", "pthread_rwlock_tryrdlock",
+    "pthread_rwlock_wrlock", "pthread_rwlock_trywrlock", "pthread_rwlock_unlock", "pthread_once",
+    "pthread_key_create", "pthread_key_delete", "pthread_getspecific", "pthread_setspecific", "pthread_spin_init",
+    "pthread_spin_destroy", "pthread_spin_lock", "pthread_spin_trylock", "pthread_spin_unlock",
+    "pthread_setname_np", "pthread_getname_np", "pthread_setcancelstate", "pthread_getcpuclockid",
 ];
 
 const CRT_VARS = ["stdin", "stdout", "stderr"];
@@ -83,6 +103,14 @@ fn newEmitter(ast.Prog prog, str pkg) : Emitter {
     ref e.crtTypes.set("timeval", "crt.Timeval");
     ref e.crtTypes.set("timespec", "crt.Timespec");
     ref e.crtTypes.set("tm", "crt.Tm");
+    ref e.crtTypes.set("stat", "crt.Stat");
+    ref e.crtTypes.set("__mc_pthread_attr", "crt.PthreadAttr");
+    ref e.crtTypes.set("__mc_pthread_mutex", "crt.PthreadMutex");
+    ref e.crtTypes.set("__mc_pthread_mutexattr", "crt.PthreadMutexattr");
+    ref e.crtTypes.set("__mc_pthread_cond", "crt.PthreadCond");
+    ref e.crtTypes.set("__mc_pthread_condattr", "crt.PthreadCondattr");
+    ref e.crtTypes.set("__mc_pthread_rwlock", "crt.PthreadRwlock");
+    ref e.crtTypes.set("__mc_pthread_rwlockattr", "crt.PthreadRwlockattr");
     e
 }
 
@@ -2172,6 +2200,7 @@ impl Emitter {
         let name = nd.name;
         let a0 = a.len() > 0 ? a[0] : "";
         let t0 = nd.kids.len() > 0 ? self.prog.nodes[nd.kids[0]].ty : ast.T_INT;
+        if name.startsWith("atomic.") { return atomicText(name.sub(7, name.len()), a); }
         match name {
             "__builtin_clz" => "crt.clz32(u32.wrap({a0}))",
             "__builtin_ctz" => "crt.ctz32(u32.wrap({a0}))",
@@ -2186,7 +2215,7 @@ impl Emitter {
             "__builtin_bswap64" => "crt.bswap64(u64.wrap({a0}))",
             "__builtin_unreachable" => "crt.unreachable()",
             "__builtin_trap" | "__builtin_abort" => "crt.abort()",
-            "__sync_synchronize" | "__builtin_prefetch" => "\{\}",
+            "__builtin_prefetch" => "\{\}",
             "__builtin_frame_address" | "__builtin_return_address" => "crt.frameAddress()",
             "__builtin_inf" | "__builtin_huge_val" => "crt.inf()",
             "__builtin_inff" | "__builtin_huge_valf" => "f32(crt.inf())",
@@ -2207,6 +2236,41 @@ impl Emitter {
                 "0"
             },
         }
+    }
+}
+
+// atomicText writes an atomic builtin (the parser's "atomic.<op>" node,
+// its kids emitted as a) as a std.crt call.
+fn atomicText(view str op, view List<str> a) : str {
+    let args = a.join(", ");
+    match op {
+        "fence" => "crt.atomicFence()",
+        "lockfree" => "({a[0]} <= 8u64 ? 1u8 : 0u8)",
+        "load" => "crt.atomicLoad({args})",
+        "loadInto" => "crt.atomicLoadInto({args})",
+        "store" => "crt.atomicStore({args})",
+        "storeFrom" => "crt.atomicStoreFrom({args})",
+        "exchange" => "crt.atomicExchange({args})",
+        "exchangeInto" => "crt.atomicExchangeInto({args})",
+        "compareExchange" => "crt.atomicCompareExchange({args})",
+        "compareExchangeFrom" => "crt.atomicCompareExchangeFrom({args})",
+        "casBool" => "crt.atomicCasBool({args})",
+        "casVal" => "crt.atomicCasVal({args})",
+        _ => {
+            // fetchOp.<op> gives the value before, opFetch.<op> the value after
+            let after = op.startsWith("opFetch.");
+            let o = op.sub(op.find(".") ?? 0, op.len());
+            var code = 0;
+            match o {
+                ".add" => { code = 0; },
+                ".sub" => { code = 1; },
+                ".and" => { code = 2; },
+                ".or" => { code = 3; },
+                ".xor" => { code = 4; },
+                _ => { code = 5; },
+            }
+            "crt.atomic{after ? "OpFetch" : "FetchOp"}({a[0]}, {code}, {a[1]})"
+        },
     }
 }
 
