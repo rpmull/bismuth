@@ -39,6 +39,8 @@ struct Emitter {
     List<int> varFns = List<int>();              // variadic functions defined here
 }
 
+const TEMP_NAMES = ["lp", "sp", "old", "bp", "bv", "st"];
+
 const KEYWORDS = [
     "fn", "let", "var", "const", "struct", "enum", "impl", "type", "distinct", "import", "if", "else", "for",
     "while", "loop", "match", "return", "break", "continue", "defer", "unsafe", "extern", "export", "async",
@@ -158,9 +160,17 @@ impl Emitter {
     fn note(ref self, view str s) { ref self.notes.push(s); }
     fn err(ref self, view str s) { ref self.errors.push(s); }
 
+    // newTmp: a name for a temporary that no C name of the function or
+    // file uses (the locals are named before the body is written).
     fn newTmp(ref self, view str base) : str {
-        self.tmp += 1;
-        "{base}{self.tmp}"
+        loop {
+            self.tmp += 1;
+            let n = "{base}{self.tmp}";
+            if !self.localNames.has(n) && !self.topNames.has(n) {
+                ref self.localNames.set(n, true);
+                return n;
+            }
+        }
     }
 
     // ------------------------------------------------------------ names
@@ -216,19 +226,46 @@ impl Emitter {
         }
     }
 
-    fn recordKey(view self, int r) : str {
+    fn recordKey(view self, int r) : str { self.recordKeyAt(r, 0) }
+
+    // recordKeyAt: what makes two records the same struct. A member's type
+    // counts whole, pointer targets included: a struct of char pointers and
+    // one of WCHAR pointers are two structs.
+    fn recordKeyAt(view self, int r, int depth) : str {
         let rec = self.prog.recs[r];
         var b = StrBuf.new();
         ref b.write("{rec.tag}|{rec.isUnion}|{rec.size}|{rec.packed}");
         for m in rec.members {
-            let t = self.prog.types[m.ty];
-            ref b.write("|{m.name}:{t.kind}:{t.size}:{t.isUnsigned}:{m.offset}:{m.bitWidth}:{m.bitOffset}");
-            if t.kind == ast.TY_STRUCT || t.kind == ast.TY_UNION {
-                let rr = self.prog.recs[t.rec];
-                if rr.tag == "" { ref b.write(":\{{self.recordKey(t.rec)}\}"); } else { ref b.write(":{rr.tag}"); }
-            }
+            ref b.write("|{m.name}:{m.offset}:{m.bitWidth}:{m.bitOffset}:");
+            self.typeKey(ref b, m.ty, depth);
         }
         b.str()
+    }
+
+    fn typeKey(view self, ref StrBuf b, int ty, int depth) {
+        if ty < 0 {
+            ref b.write("-");
+            return;
+        }
+        let t = self.prog.types[ty];
+        ref b.write("{t.kind}.{t.size}.{t.isUnsigned}");
+        if depth > 8 { return; }
+        if t.kind == ast.TY_PTR || t.kind == ast.TY_ARRAY {
+            ref b.write("[{t.arrayLen}](");
+            self.typeKey(ref b, t.base, depth + 1);
+            ref b.write(")");
+        } else if t.kind == ast.TY_STRUCT || t.kind == ast.TY_UNION {
+            let rr = self.prog.recs[t.rec];
+            if rr.tag == "" { ref b.write("\{{self.recordKeyAt(t.rec, depth + 1)}\}"); } else { ref b.write(":{rr.tag}"); }
+        } else if t.kind == ast.TY_FUNC {
+            ref b.write("(");
+            self.typeKey(ref b, t.ret, depth + 1);
+            for pa in t.params {
+                ref b.write(",");
+                self.typeKey(ref b, pa, depth + 1);
+            }
+            ref b.write(t.variadic ? ",...)" : ")");
+        }
     }
 
     fn assignNames(ref self) {
@@ -727,6 +764,9 @@ impl Emitter {
         let ft = self.prog.types[ob.ty];
         // names: parameters, then locals, unique in the function
         for k in KEYWORDS { ref self.localNames.set(k, true); }
+        // the fixed names of the code written for assignments, increments,
+        // bit-fields and gotos: a C local of the same name is renamed
+        for k in TEMP_NAMES { ref self.localNames.set(k, true); }
         for p in ob.params { self.prog.objs[p].biName = ref self.localName(self.prog.objs[p].name); }
         for l in ob.locals {
             if self.prog.objs[l].biName == "" { self.prog.objs[l].biName = ref self.localName(self.prog.objs[l].name); }
@@ -1091,7 +1131,8 @@ impl Emitter {
         let v = ref self.exprV(nd.cond);
         ref self.line("\{");
         self.ind += 1;
-        let sv = "sw{id}";
+        var sv = "sw{id}";
+        if self.localNames.has(sv) || self.topNames.has(sv) { sv = ref self.newTmp("sw_"); }
         ref self.line("let {bt} {sv} = {v};");
         // dispatch: a match whose arms jump to the case marks
         var defaultMark = -1;

@@ -36,6 +36,11 @@ fn register(ref t.Suite s) {
     ref s.add("TestCAlignasMember");
     ref s.add("TestCMsVaListAndFloatN");
     ref s.add("TestCErrorRecovery");
+    ref s.add("TestCErrorRecoveryStatics");
+    ref s.add("TestCWideStringJoin");
+    ref s.add("TestCAnonRecordsPointerTypes");
+    ref s.add("TestCEnumLargeConstants");
+    ref s.add("TestCTempNamesHygiene");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -61,6 +66,11 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCAlignasMember" { TestCAlignasMember(ref tt); return true; }
     if name == "TestCMsVaListAndFloatN" { TestCMsVaListAndFloatN(ref tt); return true; }
     if name == "TestCErrorRecovery" { TestCErrorRecovery(ref tt); return true; }
+    if name == "TestCErrorRecoveryStatics" { TestCErrorRecoveryStatics(ref tt); return true; }
+    if name == "TestCWideStringJoin" { TestCWideStringJoin(ref tt); return true; }
+    if name == "TestCAnonRecordsPointerTypes" { TestCAnonRecordsPointerTypes(ref tt); return true; }
+    if name == "TestCEnumLargeConstants" { TestCEnumLargeConstants(ref tt); return true; }
+    if name == "TestCTempNamesHygiene" { TestCTempNamesHygiene(ref tt); return true; }
     false
 }
 
@@ -86,10 +96,15 @@ fn TestCParse(ref t.T tt) {
 
 // runC translates src, builds the Bismuth, runs it and compares its output and exit code.
 fn runC(ref t.T tt, view str src, view str want, int wantCode) {
+    runCWith(ref tt, src, want, wantCode, transpile.Options {});
+}
+
+// runCWith is runC with the given c2bi options.
+fn runCWith(ref t.T tt, view str src, view str want, int wantCode, view transpile.Options o) {
     let dir = toolutil.tempDir();
     defer toolutil.removeAll(dir);
     let List<(str, str)> sources = [("main.c", src)];
-    let r = transpile.translate(sources, transpile.Options {});
+    let r = transpile.translate(sources, o);
     for e in r.errors { ref tt.errorf("translate: {e}"); }
     if r.errors.len() > 0 { return; }
     buildRun(ref tt, dir, r.code, want, wantCode);
@@ -1675,4 +1690,84 @@ T t1;";
     for o in p.prog.objs { if o.name == "t1" { hasT1 = true; } }
     if !hasT1 { ref tt.errorf("t1 after the error was not parsed"); }
     if p.prog.notes.len() == 0 { ref tt.errorf("no note for bad"); }
+}
+
+// A declaration that fails part-way leaves nothing half-built behind: a
+// static local whose initializer failed is dropped with its function, and
+// the parser does not loop at the end of the input.
+fn TestCErrorRecoveryStatics(ref t.T tt) {
+    let src = "static int q(int x) \{ static int a[] = \{ 1 + \}; return a[x]; \}
+int g(void) \{ return 2; \}
+int h(void) \{ static const short w[] = L\"1\" 1 \"2\"; return w[0]; \}
+int k(void) \{ return 3; \}";
+    let List<(str, str)> sources = [("main.c", src)];
+    let r = transpile.translate(sources, transpile.Options {});
+    if r.errors.len() != 2 { ref tt.errorf("errors: {r.errors}"); }
+    if !r.code.contains("fn g()") || !r.code.contains("fn k()") { ref tt.errorf("g or k missing:\n{r.code}"); }
+    if r.code.contains("q_a") || r.code.contains("h_w") { ref tt.errorf("a failed static local was emitted:\n{r.code}"); }
+}
+
+// Adjacent narrow and wide literals join into one wide literal (C11 6.4.5),
+// and --short-wchar makes L"..." UTF-16, as cc -fshort-wchar does.
+const C_WIDE_JOIN = "int printf(const char *fmt, ...);
+typedef unsigned short WCHAR;
+static const WCHAR s[] = L\"ab\" \"c\\0\" \"1847\";
+static const WCHAR u[] = \"x\" L\"\\u00e9\" \"é\";
+int main(void) \{
+    printf(\"%d %d %d %d\\n\", (int)sizeof(s), s[1], s[3], s[4]);
+    printf(\"%d %d %d %d\\n\", (int)sizeof(u), u[0], u[1], u[2]);
+    return 0;
+\}";
+
+fn TestCWideStringJoin(ref t.T tt) {
+    runCWith(ref tt, C_WIDE_JOIN, "18 98 0 49\n8 120 233 233\n", 0, transpile.Options { shortWchar: true });
+}
+
+// Two anonymous structs alike but for their pointer targets stay two
+// structs (msvcrt's __lc_time_data has one of char pointers and one of
+// WCHAR pointers).
+fn TestCAnonRecordsPointerTypes(ref t.T tt) {
+    runC(ref tt, "int printf(const char *fmt, ...);
+struct T \{
+    union \{ const char *s[2]; struct \{ const char *a; const char *b; \} names; \} str;
+    union \{ const unsigned short *s[2]; struct \{ const unsigned short *a; const unsigned short *b; \} names; \} wstr;
+\};
+static const unsigned short w[] = \{ 104, 105, 0 \};
+int main(void) \{
+    struct T t;
+    t.str.names.a = \"x\";
+    t.wstr.names.a = w;
+    printf(\"%d %d %c\\n\", (int)sizeof(t), t.wstr.names.a[1], t.str.names.a[0]);
+    return 0;
+\}", "32 105 x\n", 0);
+}
+
+// An enumerator that does not fit int takes the enum's type, as in GCC:
+// unsigned int for 0x80000200 (msvcrt's FENV_Y_UP), long past that.
+fn TestCEnumLargeConstants(ref t.T tt) {
+    runC(ref tt, "int printf(const char *fmt, ...);
+enum E \{ A = 1, B = 0x80000200 \};
+enum F \{ C = -1, D = 0x100000000 \};
+int main(void) \{
+    unsigned r = 0;
+    r |= B;
+    printf(\"%u %d %d %ld\\n\", r, (int)sizeof(B), B > 0, (long)D);
+    return 0;
+\}", "2147484160 4 1 4294967296\n", 0);
+}
+
+// C locals with the names of the emitter's temporaries (lp, sp, old, st,
+// a1, sw1) keep their own values (kernelbase/file.c has
+// tmpshortpath[sp++] = longpath[lp++]).
+fn TestCTempNamesHygiene(ref t.T tt) {
+    runC(ref tt, "int printf(const char *fmt, ...);
+int main(void) \{
+    unsigned short src[4] = \{ 7, 8, 9, 0 \}, dst[4] = \{ 0 \};
+    unsigned lp = 1, sp = 0, old = 5, st = 2, a1 = 3, sw1 = 1;
+    dst[sp++] = src[lp++];
+    dst[sp++] = src[lp++];
+    switch (sw1) \{ case 1: old += a1; break; default: break; \}
+    printf(\"%d %d %u %u %u %u\\n\", dst[0], dst[1], lp, sp, old, st);
+    return 0;
+\}", "8 9 3 2 8 2\n", 0);
 }

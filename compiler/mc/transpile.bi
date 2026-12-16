@@ -20,6 +20,7 @@ struct Options {
     str cc = "cc";
     str crt = "std.crt";
     str report = "";
+    bool shortWchar = false;            // --short-wchar: 2-byte wchar_t, as -fshort-wchar
 }
 
 // HEADERS are the bundled C headers: path, text.
@@ -157,12 +158,14 @@ fn translate(view List<(str, str)> sources, view Options o) : Result {
     var prog = ast.newProg();
     var List<str> names = List<str>();
     for i, s in sources {
-        let lx = lex.tokenize(s.1);
+        let lx = lex.tokenizeWith(s.1, o.shortWchar ? 2 : 4);
         var p = parse.newParserWith(lx, prog, i + 1);
         parse.parseProgram(ref p);
         prog = p.prog;
         for e in prog.errors { ref r.errors.push("{s.0}: {e}"); }
         prog.errors = List<str>();
+        for x in prog.notes { ref r.notes.push("{s.0}: {x}"); }
+        prog.notes = List<str>();
         ref names.push(s.0);
     }
     var e = emit.newEmitter(prog, o.pkg);
@@ -216,6 +219,9 @@ fn cMain(view List<str> argv) : int {
             ref o.cflags.push(argv[i]);
         } else if a.startsWith("-I") || a.startsWith("-D") || a.startsWith("-U") {
             ref o.cflags.push(a);
+        } else if a == "--short-wchar" || a == "-fshort-wchar" {
+            o.shortWchar = true;
+            ref o.cflags.push("-fshort-wchar");
         } else if a == "--lang" || a == "--from" {
             i += 1;
         } else if a.startsWith("-") {
@@ -296,4 +302,6 @@ flags:
   --cc CMD          the preprocessor's compiler (default: cc)
   --crt MODULE      the runtime module to import (default: std.crt)
   --report FILE     the migration report (default: MIGRATION_REPORT.md)
+  --short-wchar     a 2-byte wchar_t, as cc -fshort-wchar: L\"...\" holds
+                    UTF-16 units (Windows code such as Wine)
 ";
