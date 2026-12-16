@@ -27,6 +27,7 @@ struct VarAttr {
     // __attribute__((noinline))
     bool noInline = false;
     int align = 0;
+    bool autoType = false;     // __auto_type: the type comes from the initializer
 }
 
 struct Parser {
@@ -347,7 +348,14 @@ impl Parser {
                 continue;
             }
             if w == "__builtin_va_list" { ty = ast.T_VALIST; ref self.next(); continue; }
-            if w == "__auto_type" { ref self.error("__auto_type is not supported"); return ast.T_INT; }
+            if w == "__auto_type" {
+                // GNU: the type comes from the initializer (declaration)
+                if ty >= 0 { break; }
+                attr.autoType = true;
+                ty = ast.T_INT;
+                ref self.next();
+                continue;
+            }
             let total = void_ + bool_ + char_ + short_ + int_ + long_ + float_ + double_ + signed_ + unsigned_ + i128;
             match w {
                 "void" => { void_ += 1; },
@@ -1284,6 +1292,21 @@ impl Parser {
             var name = "";
             var ty = ref self.declarator(base, ref name);
             ref self.skipAttrsOnly();
+            if attr.autoType {
+                // __auto_type x = e: x takes e's type, decayed
+                if attr.isStatic || attr.isExtern || !self.is("=") {
+                    ref self.error("__auto_type is supported only on a local with an initializer");
+                    return;
+                }
+                ref self.next();
+                let e = ref self.decay(ref self.assign());
+                let vt = ref self.prog.unqual(self.ty(e));
+                let o = ref self.newLocal(name, vt);
+                let a = ref self.prog.addNode(ast.Node { kind: ast.ND_ASSIGN, ty: vt, lhs: ref self.varNode(o), rhs: ref self.convert(e, vt) });
+                ref stmts.push(ref self.exprStmt(a));
+                if self.failed { return; }
+                continue;
+            }
             if self.prog.types[ty].kind == ast.TY_VOID { ref self.error("variable declared void"); return; }
             if attr.isStatic || attr.isExtern {
                 // a static local is a global with a hidden name

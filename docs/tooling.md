@@ -915,7 +915,7 @@ then rewritten into idiomatic Bismuth step by step.
   `pipe`, `memfd_create`, `ftw`, `poll`, `eventfd` and the socket calls
   `ENOSYS`), `readdir` gives `DT_UNKNOWN`, `syslog` drops its message,
   `getauxval` names no CPU features, `getpwuid` finds no user,
-  `statvfs` and `pthread_cancel` fail with `ENOSYS`, `dlopen` and
+  `statvfs`, `utime` and `pthread_cancel` fail with `ENOSYS`, `dlopen` and
   `dlsym` find nothing, `mmap` gives heap memory (a file mapping is a
   private copy), signal handlers are kept and never run, and `flock` is a
   no-op. `linux/types.h` and `asm/ioctl.h` are there for kernel interface
@@ -927,7 +927,8 @@ then rewritten into idiomatic Bismuth step by step.
 - `offsetof` takes indexes known only at run time (`offsetof(T,
   a[n + 1])`). An array parameter's size may name an earlier parameter
   (`int n, T a[n]`); a run-time size in a later dimension (`int a[n][m]`)
-  is an error, as its stride is not known until run time.
+  is an error, as its stride is not known until run time. `__auto_type`
+  works on a local with an initializer.
 - `__builtin_add_overflow`, `_sub_` and `_mul_` work on integers of up
   to 64 bits, of any signedness.
 - The GCC `__atomic` and `__sync` builtins and `stdatomic.h` work on

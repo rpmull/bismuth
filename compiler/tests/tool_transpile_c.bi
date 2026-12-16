@@ -827,7 +827,8 @@ int main(void) \{
 
 // TestCRuntimeOffsetof: offsetof with indexes known only at run time, an
 // array parameter whose size names an earlier parameter, and the
-// pthread cancel and statvfs stubs. The first program gives gcc's output.
+// pthread cancel, statvfs and utime stubs, and __auto_type. The first and
+// last programs give gcc's output.
 fn TestCRuntimeOffsetof(ref t.T tt) {
     runCHeaders(ref tt, C_RUNTIME_OFFSETOF, "80 48
 56 36
@@ -836,4 +837,33 @@ fn TestCRuntimeOffsetof(ref t.T tt) {
     runCHeaders(ref tt, C_CANCEL_STATVFS, "0 0
 -1 1
 ", 0);
+    runCHeaders(ref tt, C_AUTO_TYPE, "10 3 3.5 3 5 50 8 1099511627776
+-1 1
+", 0);
 }
+
+const C_AUTO_TYPE = "#include <stdio.h>
+#include <errno.h>
+#include <utime.h>
+#define SWAP(a, b) do \{ __auto_type _t = (a); (a) = (b); (b) = _t; \} while (0)
+struct pt \{ int x, y; \};
+int main(void) \{
+    int a = 3, b = 9;
+    SWAP(a, b);
+    const double d = 2.5;
+    __auto_type e = d;
+    e += 1.0;
+    int arr[4] = \{1, 2, 3, 4\};
+    __auto_type p = arr;
+    p += 2;
+    struct pt q = \{5, 6\};
+    __auto_type r = q;
+    r.x = 50;
+    __auto_type big = 1ul << 40;
+    for (__auto_type i = 0; i < 2; i++) a += i;
+    printf(\"%d %d %.1f %d %d %d %d %lu\\n\", a, b, e, *p, q.x, r.x, (int)sizeof(big), big);
+    int u = utime(\"/nonexistent\", NULL);
+    printf(\"%d %d\\n\", u, errno != 0);
+    return 0;
+\}
+";

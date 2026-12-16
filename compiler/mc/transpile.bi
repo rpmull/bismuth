@@ -83,6 +83,7 @@ fn headers() : List<(str, str)> {
     ref h.push(("threads.h", core.includeStr("include/threads.h")));
     ref h.push(("time.h", core.includeStr("include/time.h")));
     ref h.push(("unistd.h", core.includeStr("include/unistd.h")));
+    ref h.push(("utime.h", core.includeStr("include/utime.h")));
     h
 }
 
