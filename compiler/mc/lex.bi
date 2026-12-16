@@ -54,8 +54,13 @@ fn fileIndex(ref Lexer lx, str name) : int {
     lx.files.len() - 1
 }
 
-// tokenize splits preprocessed C into tokens.
-fn tokenize(view str src) : Lexer {
+// tokenize splits preprocessed C into tokens, with a 4-byte wchar_t.
+fn tokenize(view str src) : Lexer { tokenizeWith(src, 4) }
+
+// tokenizeWith is tokenize with wchar_t of wcharWidth bytes: 2 for code
+// built with -fshort-wchar (Windows code such as Wine), where L"..." holds
+// UTF-16 units.
+fn tokenizeWith(view str src, int wcharWidth) : Lexer {
     var lx = Lexer {};
     ref lx.files.push("<input>");
     var file = 0;
@@ -121,7 +126,7 @@ fn tokenize(view str src) : Lexer {
         let qc = i + pre < n ? int(src.byteAt(i + pre)) : 0;
         if qc == 34 || qc == 39 {
             var width = 1;
-            if pre == 1 { width = c == 117 ? 2 : 4; }
+            if pre == 1 { width = c == 117 ? 2 : (c == 76 ? wcharWidth : 4); }
             var tok = Token { kind: qc == 34 ? TK_STR : TK_CHAR, file: file, line: line, charWidth: width };
             var j = i + pre + 1;
             var List<int> cps = List<int>();
@@ -196,11 +201,25 @@ fn tokenize(view str src) : Lexer {
             }
             // adjacent literals are joined
             let nt = lx.toks.len();
-            if nt > 0 && lx.toks[nt - 1].kind == TK_STR && lx.toks[nt - 1].charWidth == tok.charWidth {
-                for b in tok.bytes { ref lx.toks[nt - 1].bytes.push(b); }
-            } else {
-                ref lx.toks.push(tok);
+            if nt > 0 && lx.toks[nt - 1].kind == TK_STR {
+                let pw = lx.toks[nt - 1].charWidth;
+                if pw == tok.charWidth {
+                    for b in tok.bytes { ref lx.toks[nt - 1].bytes.push(b); }
+                    continue;
+                }
+                if pw == 1 || tok.charWidth == 1 {
+                    // a narrow literal joined to a wide one is wide (C11 6.4.5)
+                    let w = pw > tok.charWidth ? pw : tok.charWidth;
+                    if pw == 1 {
+                        lx.toks[nt - 1].bytes = widen(lx.toks[nt - 1].bytes, w);
+                        lx.toks[nt - 1].charWidth = w;
+                    }
+                    let add = tok.charWidth == 1 ? widen(tok.bytes, w) : tok.bytes;
+                    for b in add { ref lx.toks[nt - 1].bytes.push(b); }
+                    continue;
+                }
             }
+            ref lx.toks.push(tok);
             continue;
         }
         if isIdStart(c) {
@@ -361,4 +380,36 @@ fn ldexp(f64 m, int e) : f64 {
     while k > 0 { r = r * 2.0; k -= 1; }
     while k < 0 { r = r * 0.5; k += 1; }
     r
+}
+
+// widen: the bytes of a narrow string literal as little-endian units of w
+// bytes. UTF-8 sequences become one code point each; other bytes stay as
+// they are, as an escape such as \xff gives.
+fn widen(view List<u8> b, int w) : List<u8> {
+    var List<u8> out = List<u8>();
+    var i = 0;
+    let n = b.len();
+    while i < n {
+        var cp = int(b[i]);
+        var len = 1;
+        if cp >= 0xc2 && cp <= 0xdf { len = 2; cp = cp & 0x1f; }
+        else if cp >= 0xe0 && cp <= 0xef { len = 3; cp = cp & 0x0f; }
+        else if cp >= 0xf0 && cp <= 0xf4 { len = 4; cp = cp & 0x07; }
+        var ok = len == 1 || i + len <= n;
+        if ok && len > 1 {
+            for k in 1..len {
+                let c = int(b[i + k]);
+                if (c & 0xc0) != 0x80 { ok = false; break; }
+                cp = (cp << 6) | (c & 0x3f);
+            }
+        }
+        if !ok {
+            cp = int(b[i]);
+            len = 1;
+        }
+        var k = 0;
+        while k < w { ref out.push(u8((cp >> (8 * k)) & 255)); k += 1; }
+        i += len;
+    }
+    out
 }

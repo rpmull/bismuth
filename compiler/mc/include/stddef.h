@@ -4,7 +4,11 @@
 typedef unsigned long size_t;
 typedef long ptrdiff_t;
 typedef long ssize_t;
+#ifdef __WCHAR_TYPE__
+typedef __WCHAR_TYPE__ wchar_t;
+#else
 typedef int wchar_t;
+#endif
 typedef long max_align_t;
 #define NULL ((void *)0)
 #define offsetof(type, member) __builtin_offsetof(type, member)

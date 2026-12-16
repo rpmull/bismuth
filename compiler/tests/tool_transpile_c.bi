@@ -23,6 +23,8 @@ fn register(ref t.Suite s) {
     ref s.add("TestCPackedEnum");
     ref s.add("TestCMsVaListAndFloatN");
     ref s.add("TestCErrorRecovery");
+    ref s.add("TestCErrorRecoveryStatics");
+    ref s.add("TestCWideStringJoin");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -35,6 +37,8 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCPackedEnum" { TestCPackedEnum(ref tt); return true; }
     if name == "TestCMsVaListAndFloatN" { TestCMsVaListAndFloatN(ref tt); return true; }
     if name == "TestCErrorRecovery" { TestCErrorRecovery(ref tt); return true; }
+    if name == "TestCErrorRecoveryStatics" { TestCErrorRecoveryStatics(ref tt); return true; }
+    if name == "TestCWideStringJoin" { TestCWideStringJoin(ref tt); return true; }
     false
 }
 
@@ -54,10 +58,15 @@ fn TestCParse(ref t.T tt) {
 
 // runC translates src, builds the Bismuth, runs it and compares its output and exit code.
 fn runC(ref t.T tt, view str src, view str want, int wantCode) {
+    runCWith(ref tt, src, want, wantCode, transpile.Options {});
+}
+
+// runCWith is runC with the given c2bi options.
+fn runCWith(ref t.T tt, view str src, view str want, int wantCode, view transpile.Options o) {
     let dir = toolutil.tempDir();
     defer toolutil.removeAll(dir);
     let List<(str, str)> sources = [("main.c", src)];
-    let r = transpile.translate(sources, transpile.Options {});
+    let r = transpile.translate(sources, o);
     for e in r.errors { ref tt.errorf("translate: {e}"); }
     if r.errors.len() > 0 { return; }
     toolutil.write("{dir}/main.bi", r.code);
@@ -410,4 +419,35 @@ T t1;";
     for o in p.prog.objs { if o.name == "t1" { hasT1 = true; } }
     if !hasT1 { ref tt.errorf("t1 after the error was not parsed"); }
     if p.prog.notes.len() == 0 { ref tt.errorf("no note for bad"); }
+}
+
+// A declaration that fails part-way leaves nothing half-built behind: a
+// static local whose initializer failed is dropped with its function, and
+// the parser does not loop at the end of the input.
+fn TestCErrorRecoveryStatics(ref t.T tt) {
+    let src = "static int q(int x) \{ static int a[] = \{ 1 + \}; return a[x]; \}
+int g(void) \{ return 2; \}
+int h(void) \{ static const short w[] = L\"1\" 1 \"2\"; return w[0]; \}
+int k(void) \{ return 3; \}";
+    let List<(str, str)> sources = [("main.c", src)];
+    let r = transpile.translate(sources, transpile.Options {});
+    if r.errors.len() != 2 { ref tt.errorf("errors: {r.errors}"); }
+    if !r.code.contains("fn g()") || !r.code.contains("fn k()") { ref tt.errorf("g or k missing:\n{r.code}"); }
+    if r.code.contains("q_a") || r.code.contains("h_w") { ref tt.errorf("a failed static local was emitted:\n{r.code}"); }
+}
+
+// Adjacent narrow and wide literals join into one wide literal (C11 6.4.5),
+// and --short-wchar makes L"..." UTF-16, as cc -fshort-wchar does.
+const C_WIDE_JOIN = "int printf(const char *fmt, ...);
+typedef unsigned short WCHAR;
+static const WCHAR s[] = L\"ab\" \"c\\0\" \"1847\";
+static const WCHAR u[] = \"x\" L\"\\u00e9\" \"é\";
+int main(void) \{
+    printf(\"%d %d %d %d\\n\", (int)sizeof(s), s[1], s[3], s[4]);
+    printf(\"%d %d %d %d\\n\", (int)sizeof(u), u[0], u[1], u[2]);
+    return 0;
+\}";
+
+fn TestCWideStringJoin(ref t.T tt) {
+    runCWith(ref tt, C_WIDE_JOIN, "18 98 0 49\n8 120 233 233\n", 0, transpile.Options { shortWchar: true });
 }
