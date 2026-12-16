@@ -1048,15 +1048,22 @@ int main(void) \{
 \}
 ";
 
-// C_XMM_ONLY: xmmintrin.h alone gives __m128i, as GCC's does; __asm
-// __volatile is dropped; limits.h has NAME_MAX.
+// C_XMM_ONLY: xmmintrin.h gives __m128i, as GCC's does; __asm __volatile
+// is dropped; limits.h has NAME_MAX; the streaming loads and stores are
+// plain ones.
 const C_XMM_ONLY = "#include <xmmintrin.h>
+#include <smmintrin.h>
 #include <limits.h>
 #include <stdio.h>
 int main(void) \{
     __m128i v = _mm_set_epi32(0, 0, 0, 3);
     __asm __volatile (\"\" ::: \"memory\");
-    printf(\"%d %d\\n\", _mm_cvtsi128_si32(v), NAME_MAX);
+    __m128i w;
+    _mm_stream_si128(&w, v);
+    __m128i z = _mm_stream_load_si128(&w);
+    int s;
+    _mm_stream_si32(&s, 5);
+    printf(\"%d %d %d %d\\n\", _mm_cvtsi128_si32(v), NAME_MAX, _mm_cvtsi128_si32(z), s);
     return 0;
 \}
 ";
@@ -1120,7 +1127,7 @@ testz 1 0
 csr 1f80 8000
 malloc 1
 ", 0);
-    runCHeaders(ref tt, C_XMM_ONLY, "3 255\n", 0);
+    runCHeaders(ref tt, C_XMM_ONLY, "3 255 3 5\n", 0);
 }
 
 const C_REGEX = "#include <regex.h>

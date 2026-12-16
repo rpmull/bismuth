@@ -69,4 +69,6 @@ static inline __m128i _mm_cvtepu8_epi32(__m128i a) {
     __MC_LANES(uint8_t, 16, a, l);
     return _mm_set_epi32(l[3], l[2], l[1], l[0]);
 }
+/* a non-temporal load is a load */
+static inline __m128i _mm_stream_load_si128(const __m128i *p) { return _mm_load_si128(p); }
 #endif

@@ -107,6 +107,9 @@ static inline void _mm_storeu_si128(void *p, __m128i a) { memcpy(p, &a, 16); }
 static inline void _mm_store_si128(void *p, __m128i a) { memcpy(p, &a, 16); }
 static inline void _mm_storel_epi64(void *p, __m128i a) { memcpy(p, &a, 8); }
 static inline void _mm_stream_si128(void *p, __m128i a) { memcpy(p, &a, 16); }
+static inline void _mm_stream_pd(double *p, __m128d a) { memcpy(p, &a, 16); }
+static inline void _mm_stream_si32(int *p, int a) { *p = a; }
+static inline void _mm_stream_si64(long long *p, long long a) { *p = a; }
 static inline int _mm_cvtsi128_si32(__m128i a) { __MC_LANES(int32_t, 4, a, l); return l[0]; }
 static inline long long _mm_cvtsi128_si64(__m128i a) { return a[0]; }
 static inline __m128i _mm_cvtsi32_si128(int a) { return _mm_set_epi32(0, 0, 0, a); }
