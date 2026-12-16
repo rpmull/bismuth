@@ -9,9 +9,11 @@
 //   - every program runs as root (uid and gid 0): userById(0) and
 //     userByName("root") are root, home /root, shell /bin/osh.
 //   - getrlimit says unlimited, setrlimit accepts what it is given.
-//   - statvfs, loadavg and ioctl fail with ENOSYS.
+//   - statvfs asks init (VFS_STATFS), loadavg reads /proc/loadavg; on an
+//     OSMX older than either they fail with ENOSYS. ioctl fails with ENOSYS.
 import std.os;
 import std.io.fs;
+import std.os.osmx;
 
 @cname("__bi_cpu_syscall") unsafe extern c fn osmUnixSyscall(*u64 regs);
 
@@ -24,6 +26,7 @@ const OSM_PROC_KILL = 7;
 const OSM_PROC_MEMINFO = 12;
 const OSM_PROC_UPTIME = 17;
 const OSM_VFS_IOCTL = 16;
+const OSM_VFS_STATFS = 44;
 const OSM_TIOC_SET_NONBLOCK = 5;
 
 // errno values: OSMX uses Linux's numbers
@@ -269,7 +272,18 @@ struct FsStats {
     int filesFree;
 }
 
-fn statvfs(str path) : FsStats ! SysError { sysErr("statvfs {path}", ENOSYS) }
+// statvfs: VFS_STATFS with the path (word 0 -1): 0, block size, blocks,
+// free, available, files, files free
+fn statvfs(str path) : FsStats ! SysError unsafe {
+    var [8]int w = [0; 8];
+    w[0] = -1;
+    let len = osmx.putBytes(path.cstr(), path.len());
+    var [8]int mr = [0; 8];
+    let r = osmx.call(OSM_SLOT_VFS, OSM_VFS_STATFS, w, len, ref mr);
+    if r < 0 { return sysErr("statvfs {path}", -r); }
+    let bs = mr[1];
+    FsStats { total: mr[2] * bs, free: mr[3] * bs, available: mr[4] * bs, blockSize: bs, files: mr[5], filesFree: mr[6] }
+}
 
 // ---------------------------------------------------------------- load
 
@@ -306,7 +320,20 @@ fn sysinfo() : SysInfo ! SysError unsafe {
     }
 }
 
-fn loadavg() : (f64, f64, f64) ! SysError { sysErr("getloadavg", ENOSYS) }
+// loadavg: /proc/loadavg's first three fields
+fn loadavg() : (f64, f64, f64) ! SysError {
+    let text = fs.readText("/proc/loadavg").or("");
+    let f = text.trim().split(" ");
+    if f.len() < 3 { return sysErr("getloadavg", ENOSYS); }
+    var [3]f64 l = [f64(0.0); 3];
+    for i in 0..3 {
+        match f[i].parseFloat() {
+            Ok(v) => { l[i] = v; },
+            Err(_) => { return sysErr("getloadavg", EIO); },
+        }
+    }
+    (l[0], l[1], l[2])
+}
 
 fn uptime() : int ! SysError unsafe {
     var [8]int mr = [0; 8];
