@@ -79,6 +79,7 @@ const CRT_FUNCS = [
     "stat", "lstat", "fstat", "fstatat", "mkdir", "chmod", "fchmod", "umask", "mmap", "munmap", "mprotect",
     "madvise", "msync", "memfd_create", "ioctl", "getrandom", "getentropy", "sched_yield", "sched_getcpu",
     "__mc_progname", "opendir", "fdopendir", "readdir", "rewinddir", "closedir", "dirfd",
+    "regcomp", "regexec", "regfree", "regerror",
     // pthread.h
     "pthread_create", "pthread_join", "pthread_detach", "pthread_exit", "pthread_self", "pthread_equal",
     "pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize", "pthread_attr_getstacksize",
@@ -107,6 +108,8 @@ fn newEmitter(ast.Prog prog, str pkg) : Emitter {
     ref e.crtTypes.set("stat", "crt.Stat");
     ref e.crtTypes.set("dirent", "crt.Dirent");
     ref e.crtTypes.set("__mc_dir", "crt.Dir");
+    ref e.crtTypes.set("__mc_regex", "crt.RegexT");
+    ref e.crtTypes.set("__mc_regmatch", "crt.RegmatchT");
     ref e.crtTypes.set("__mc_pthread_attr", "crt.PthreadAttr");
     ref e.crtTypes.set("__mc_pthread_mutex", "crt.PthreadMutex");
     ref e.crtTypes.set("__mc_pthread_mutexattr", "crt.PthreadMutexattr");
@@ -2224,6 +2227,11 @@ impl Emitter {
             "__builtin_unreachable" => "crt.unreachable()",
             "__builtin_trap" | "__builtin_abort" => "crt.abort()",
             "__builtin_prefetch" => "\{\}",
+            // x86 cache flushes and fences: a full fence (there is no cache to
+            // flush for another device in a transpiled program); pause: nothing
+            "__builtin_ia32_clflush" | "__builtin_ia32_clflushopt" | "__builtin_ia32_mfence" | "__builtin_ia32_lfence" |
+                "__builtin_ia32_sfence" => "crt.atomicFence()",
+            "__builtin_ia32_pause" => "\{\}",
             "__builtin_frame_address" | "__builtin_return_address" => "crt.frameAddress()",
             "__builtin_inf" | "__builtin_huge_val" => "crt.inf()",
             "__builtin_inff" | "__builtin_huge_valf" => "f32(crt.inf())",

@@ -28,6 +28,7 @@ struct VarAttr {
     bool noInline = false;
     int align = 0;
     bool autoType = false;     // __auto_type: the type comes from the initializer
+    int vectorSize = 0;        // __attribute__((vector_size(n))): the vector's bytes
 }
 
 struct Parser {
@@ -42,6 +43,7 @@ struct Parser {
     bool failed = false;
     List<str> lastParamNames = List<str>();
     int paramDepth = 0;                    // > 0 while parsing a parameter list
+    Map<str, int> vectorTypes = Map<str, int>();   // vectorOf's types, by element and size
     int innerDims = 0;                     // > 0 after an array's first dimension
     int tu = 0;
 }
@@ -266,6 +268,9 @@ impl Parser {
             if s == "packed" || s == "__packed__" { packed = true; }
             if s == "noinline" || s == "__noinline__" { attr.noInline = true; }
             if s == "always_inline" || s == "__always_inline__" { attr.isInline = true; }
+            if (s == "vector_size" || s == "__vector_size__") && i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
+                attr.vectorSize = int(self.toks[i + 2].ival);
+            }
             if (s == "aligned" || s == "__aligned__") && i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
                 attr.align = int(self.toks[i + 2].ival);
             }
@@ -397,7 +402,36 @@ impl Parser {
                 return ast.T_INT;
             }
         }
+        if attr.vectorSize > 0 {
+            ty = ref self.vectorOf(ty, attr.vectorSize);
+            attr.vectorSize = 0;
+        }
         if isConst { ty = ref self.prog.withConst(ty); }
+        ty
+    }
+
+    // vectorOf is GCC's vector of elem, n bytes long: a struct with one
+    // array member, so that it is copied, passed and returned by value; a
+    // subscript reads the array. One type for each element type and size.
+    fn vectorOf(ref self, int elem, int n) : int {
+        let esize = self.prog.types[elem].size;
+        if esize <= 0 || n % esize != 0 || n <= 0 {
+            ref self.error("vector_size({n}) does not fit its element type");
+            return elem;
+        }
+        let key = "{elem}:{n}";
+        let known = self.vectorTypes.get(key);
+        if known != null { return known; }
+        let r = self.prog.recs.len();
+        ref self.prog.recs.push(ast.Record { tag: "", isUnion: false });
+        let at = ref self.prog.arrayOf(elem, n / esize);
+        var List<ast.Member> members = List<ast.Member>();
+        ref members.push(ast.Member { name: "mc_v", ty: at });
+        layoutRecord(ref self.prog, r, members, false, false);
+        let align = min(n, 16);
+        self.prog.recs[r].align = max(align, self.prog.recs[r].align);
+        let ty = ref self.prog.addType(ast.CType { kind: ast.TY_STRUCT, size: self.prog.recs[r].size, align: self.prog.recs[r].align, rec: r, isVector: true });
+        ref self.vectorTypes.set(key, ty);
         ty
     }
 
@@ -2098,6 +2132,13 @@ impl Parser {
                     base = idx;
                     ix = n;
                 }
+                if self.prog.types[self.ty(base)].isVector {
+                    // v[i] is the vector's array member, indexed
+                    let vt = self.ty(base);
+                    var mt = self.prog.recs[self.prog.types[vt].rec].members[0].ty;
+                    if self.prog.types[vt].isConst { mt = ref self.prog.withConst(mt); }
+                    base = ref self.prog.addNode(ast.Node { kind: ast.ND_MEMBER, ty: mt, lhs: base, member: 0 });
+                }
                 let bt = self.ty(base);
                 let k = self.prog.types[bt].kind;
                 if k != ast.TY_PTR && k != ast.TY_ARRAY { ref self.error("subscript of a non-pointer"); return n; }
@@ -2652,6 +2693,8 @@ fn builtinResult(view str name) : int {
         "__builtin_bswap32" => ast.T_UINT,
         "__builtin_bswap64" => ast.T_ULONG,
         "__builtin_unreachable" | "__builtin_trap" | "__builtin_abort" | "__sync_synchronize" | "__builtin_prefetch" => ast.T_VOID,
+        "__builtin_ia32_clflush" | "__builtin_ia32_clflushopt" | "__builtin_ia32_mfence" | "__builtin_ia32_lfence" |
+            "__builtin_ia32_sfence" | "__builtin_ia32_pause" => ast.T_VOID,
         "__builtin_frame_address" | "__builtin_return_address" | "__builtin_alloca" => ast.T_VOIDPTR,
         "__builtin_inf" | "__builtin_huge_val" | "__builtin_nan" | "__builtin_fabs" | "__builtin_isnan" => ast.T_DOUBLE,
         "__builtin_inff" | "__builtin_huge_valf" | "__builtin_nanf" | "__builtin_fabsf" => ast.T_FLOAT,

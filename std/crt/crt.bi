@@ -12,6 +12,7 @@
 import std.io.fs;
 import std.os;
 import std.crypto;
+import std.text.regex;
 
 // ---------------------------------------------------------------- varargs
 
@@ -2680,6 +2681,184 @@ fn closedir(*Dir d) : i32 unsafe {
 }
 
 fn dirfd(*Dir d) : i32 unsafe { fail(38) }
+
+// ---------------------------------------------------------------- regex.h
+
+// RegexT and RegmatchT mirror regex.h. regcomp keeps a copy of the pattern,
+// changed to std.text.regex syntax; regexec compiles it again for each call.
+// Matching is leftmost-first (std.text.regex), not POSIX leftmost-longest,
+// and back-references are refused (REG_BADPAT).
+struct RegexT {
+    u64 re_nsub = 0;
+    *u8 mc_pat = mem.null<u8>();
+    i32 mc_cflags = 0;
+}
+
+struct RegmatchT {
+    i32 rm_so = 0;
+    i32 rm_eo = 0;
+}
+
+// reTranslate changes a POSIX pattern (ERE, or BRE without REG_EXTENDED)
+// to std.text.regex syntax. In a bracket expression a backslash is a
+// literal, and a ] first in it is a literal.
+fn reTranslate(view str p, i32 cflags) : str unsafe {
+    var b = StrBuf.new();
+    if (cflags & 2) != 0 { ref b.write("(?i)"); }
+    ref b.write((cflags & 4) != 0 ? "(?m)" : "(?s)");
+    let ere = (cflags & 1) != 0;
+    let n = p.len();
+    var i = 0;
+    var first = true;   // at the start of the pattern or of a group: BRE * is a literal there
+    while i < n {
+        let c = p.byteAt(i);
+        if c == 91 {   // [
+            ref b.writeByte(91);
+            i += 1;
+            if i < n && p.byteAt(i) == 94 { ref b.writeByte(94); i += 1; }
+            if i < n && p.byteAt(i) == 93 { ref b.write("\\]"); i += 1; }
+            while i < n && p.byteAt(i) != 93 {
+                let d = p.byteAt(i);
+                if d == 91 && i + 1 < n && (p.byteAt(i + 1) == 58 || p.byteAt(i + 1) == 46 || p.byteAt(i + 1) == 61) {
+                    let k = p.byteAt(i + 1);
+                    var j = i + 2;
+                    while j + 1 < n && !(p.byteAt(j) == k && p.byteAt(j + 1) == 93) { j += 1; }
+                    if k == 58 {
+                        ref b.write(p.sub(i, min(j + 2, n)));
+                    } else {
+                        for q in (i + 2)..j {   // [.c.] and [=c=]: the characters themselves
+                            let e = p.byteAt(q);
+                            if e == 92 || e == 91 || e == 93 || e == 94 || e == 45 { ref b.writeByte(92); }
+                            ref b.writeByte(e);
+                        }
+                    }
+                    i = min(j + 2, n);
+                    continue;
+                }
+                if d == 92 || d == 91 { ref b.writeByte(92); }
+                ref b.writeByte(d);
+                i += 1;
+            }
+            ref b.writeByte(93);
+            i += 1;
+            first = false;
+            continue;
+        }
+        if ere {
+            if c == 92 && i + 1 < n {
+                let d = p.byteAt(i + 1);
+                if d >= 49 && d <= 57 { return ""; }   // back-reference
+                ref b.writeByte(92);
+                ref b.writeByte(d);
+                i += 2;
+            } else {
+                ref b.writeByte(c);
+                i += 1;
+            }
+            continue;
+        }
+        // BRE: \( \) \{ \} \| \+ \? are the operators; ( ) { } | + ? are literals.
+        if c == 92 && i + 1 < n {
+            let d = p.byteAt(i + 1);
+            if d >= 49 && d <= 57 { return ""; }
+            if d == 40 || d == 41 || d == 123 || d == 125 || d == 124 || d == 43 || d == 63 {
+                ref b.writeByte(d);
+            } else {
+                ref b.writeByte(92);
+                ref b.writeByte(d);
+            }
+            first = d == 40 || d == 124;
+            i += 2;
+            continue;
+        }
+        if c == 40 || c == 41 || c == 123 || c == 125 || c == 124 || c == 43 || c == 63 {
+            ref b.writeByte(92);
+        } else if c == 42 && first {
+            ref b.writeByte(92);
+        } else if c == 94 && !first {
+            ref b.writeByte(92);
+        } else if c == 36 && i + 1 < n && !(i + 2 < n && p.byteAt(i + 1) == 92 && (p.byteAt(i + 2) == 41 || p.byteAt(i + 2) == 124)) {
+            ref b.writeByte(92);
+        }
+        ref b.writeByte(c);
+        first = c == 94 && first;
+        i += 1;
+    }
+    b.str()
+}
+
+fn regcomp(*RegexT re, *i8 pattern, i32 cflags) : i32 unsafe {
+    let pat = reTranslate(cstr(pattern), cflags);
+    if pat == "" { return 2; }   // REG_BADPAT
+    match regex.compile(pat) {
+        Ok(r) => {
+            let k = pat.len();
+            let buf = malloc(u64(k + 1));
+            let bs = pat.bytes();
+            for i in 0..k { buf[i] = bs[i]; }
+            buf[k] = 0;
+            re[0].re_nsub = u64(r.groupCount());
+            re[0].mc_pat = buf;
+            re[0].mc_cflags = cflags;
+            0
+        },
+        Err(e) => 2,
+    }
+}
+
+// regexec flags: REG_NOTBOL (1) and REG_NOTEOL (2) are not supported;
+// REG_STARTEND (4) takes the range from pmatch[0].
+fn regexec(*RegexT re, *i8 s, u64 nmatch, *RegmatchT pmatch, i32 eflags) : i32 unsafe {
+    if mem.isNull(re[0].mc_pat) { return 2; }
+    let r = match regex.compile(cstr(mem.cast<i8>(re[0].mc_pat))) {
+        Ok(v) => v,
+        Err(e) => {
+            return 2;
+        },
+    };
+    var hay = cstr(s);
+    var base = 0;
+    if (eflags & 4) != 0 && !mem.isNull(pmatch) {
+        base = int(pmatch[0].rm_so);
+        hay = hay.sub(base, min(int(pmatch[0].rm_eo), hay.len()));
+    }
+    let want = (re[0].mc_cflags & 8) != 0 || mem.isNull(pmatch) ? 0 : int(nmatch);
+    let caps = r.captures(hay);
+    if caps == null { return 1; }   // REG_NOMATCH
+    for i in 0..want {
+        let a = caps.start(i);
+        let z = caps.end(i);
+        pmatch[i].rm_so = a < 0 ? -1 : i32(a + base);
+        pmatch[i].rm_eo = z < 0 ? -1 : i32(z + base);
+    }
+    0
+}
+
+fn regfree(*RegexT re) unsafe {
+    if !mem.isNull(re[0].mc_pat) { free(re[0].mc_pat); }
+    re[0].mc_pat = mem.null<u8>();
+}
+
+const REG_MESSAGES = [
+    "Success", "No match", "Invalid regular expression", "Invalid collation character",
+    "Invalid character class name", "Trailing backslash", "Invalid back reference", "Unmatched [, [^, [:, [., or [=",
+    "Unmatched ( or \\(", "Unmatched \\\{", "Invalid content of \\\{\\\}", "Invalid range end", "Memory exhausted",
+    "Invalid preceding regular expression", "Premature end of regular expression", "Regular expression too big",
+    "Unmatched ) or \\)",
+];
+
+fn regerror(i32 code, *RegexT re, *i8 buf, u64 size) : u64 unsafe {
+    let msg = code >= 0 && int(code) < REG_MESSAGES.len ? REG_MESSAGES[int(code)] : "Unknown error";
+    let k = msg.len();
+    if size > 0 && !mem.isNull(buf) {
+        let m = min(k, int(size) - 1);
+        let bs = msg.bytes();
+        let o = mem.cast<u8>(buf);
+        for i in 0..m { o[i] = bs[i]; }
+        o[m] = 0;
+    }
+    u64(k + 1)
+}
 
 // __mc_progname backs program_invocation_name: the program's path (argv[0]),
 // made on first use and kept.

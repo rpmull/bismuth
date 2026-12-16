@@ -918,8 +918,13 @@ then rewritten into idiomatic Bismuth step by step.
   `statvfs`, `utime` and `pthread_cancel` fail with `ENOSYS`, `dlopen` and
   `dlsym` find nothing, `mmap` gives heap memory (a file mapping is a
   private copy), signal handlers are kept and never run, and `flock` is a
-  no-op. `linux/types.h` and `asm/ioctl.h` are there for kernel interface
-  headers (DRM).
+  no-op. `inotify_init` fails with `ENOSYS`. `linux/types.h` and
+  `asm/ioctl.h` are there for kernel interface headers (DRM), and `elf.h`
+  has glibc's ELF types and constants.
+- `regex.h` is on `std.text.regex`: `regcomp` changes an ERE or BRE
+  pattern to that syntax. Matching is leftmost-first, not POSIX
+  leftmost-longest; a back-reference gives `REG_BADPAT`, and
+  `REG_NOTBOL` and `REG_NOTEOL` have no effect.
 - Each pthread is an OS thread of its own; mutexes, conditions and
   read-write locks wait as Bismuth's task locks do, and all of them are
   ready when zeroed. `_Thread_local` is accepted and dropped: such a
@@ -938,6 +943,18 @@ then rewritten into idiomatic Bismuth step by step.
 - SIMD intrinsics are off: the host compiler's `__SSE2__`, `__AVX__`,
   `__ARM_NEON` and the others are undefined when it preprocesses, so code
   takes its portable paths, and `__MC_C2BI__` is defined.
+- GCC vector types (`__attribute__((vector_size(N)))`) are a struct with
+  one array member, of GCC's size and alignment; they take brace
+  initializers and subscripts, but not arithmetic operators.
+- `xmmintrin.h` to `nmmintrin.h` (SSE to SSE4.2), `immintrin.h`,
+  `x86intrin.h` and `popcntintrin.h` are portable C on these vector
+  types, so code that includes them without a `__SSE__` check builds for
+  every target. They give the results of real SSE, with these limits:
+  MXCSR is a variable (`_mm_setcsr` changes no rounding and sets no
+  exception flags), the AVX types are declared without functions, and
+  `cpuid.h`, `_xgetbv` and `__rdtsc` give zeros, so CPU detection finds
+  no features. `__builtin_ia32_mfence`, `_lfence`, `_sfence`, `_clflush`
+  and `_clflushopt` are a full fence; `_pause` does nothing.
 - `alloca` is `core.stackAlloc`: memory of the calling function's stack
   frame, released when it returns (on x86-64 Linux; on the other targets
   it is heap memory that is never freed). `inline` and

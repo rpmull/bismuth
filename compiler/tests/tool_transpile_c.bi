@@ -27,6 +27,10 @@ fn register(ref t.Suite s) {
     ref s.add("TestCOverflowSignals");
     ref s.add("TestCDirsParser");
     ref s.add("TestCRuntimeOffsetof");
+    ref s.add("TestCVectorTypes");
+    ref s.add("TestCSseHeaders");
+    ref s.add("TestCRegex");
+    ref s.add("TestCElfInotify");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -43,6 +47,10 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCOverflowSignals" { TestCOverflowSignals(ref tt); return true; }
     if name == "TestCDirsParser" { TestCDirsParser(ref tt); return true; }
     if name == "TestCRuntimeOffsetof" { TestCRuntimeOffsetof(ref tt); return true; }
+    if name == "TestCVectorTypes" { TestCVectorTypes(ref tt); return true; }
+    if name == "TestCSseHeaders" { TestCSseHeaders(ref tt); return true; }
+    if name == "TestCRegex" { TestCRegex(ref tt); return true; }
+    if name == "TestCElfInotify" { TestCElfInotify(ref tt); return true; }
     false
 }
 
@@ -911,5 +919,293 @@ fn TestCPackedEnum(ref t.T tt) {
 4 4 4 1 2 4
 -1 200 -5 70000
 2 -1 300 1
+", 0);
+}
+
+const C_VECTOR_TYPES = "#include <stdio.h>
+typedef float __attribute__((vector_size(16))) v4f;
+typedef long long __attribute__((vector_size(16))) v2i;
+typedef float __attribute__((vector_size(16))) v4f_again;
+struct holder \{ char c; v4f v; \};
+static v4f make(float a) \{ v4f r = \{a, a + 1, a + 2, a + 3\}; return r; \}
+static float sum(v4f v) \{ return v[0] + v[1] + v[2] + v[3]; \}
+int main(void) \{
+    v4f a = \{1.5f\};
+    v4f b = make(2.0f);
+    b[3] = 10.0f;
+    v2i c = \{7, -8\};
+    v4f_again d = b;
+    const v4f e = b;
+    struct holder h;
+    h.v = a;
+    printf(\"%d %d %d\\n\", (int)sizeof(v4f), (int)_Alignof(v4f), (int)sizeof(struct holder));
+    printf(\"%.1f %.1f %.1f %.1f\\n\", a[0], a[1], b[2], sum(b));
+    printf(\"%lld %lld %.1f %.1f %.1f\\n\", c[0], c[1], d[3], e[1], h.v[0]);
+    return 0;
+\}
+";
+
+// TestCVectorTypes: GCC vector_size types are a struct of one array: their
+// size and alignment, brace initialisers and subscripts. The output is gcc's.
+fn TestCVectorTypes(ref t.T tt) {
+    runCHeaders(ref tt, C_VECTOR_TYPES, "16 16 32
+1.5 0.0 4.0 19.0
+7 -8 10.0 3.0 1.5
+", 0);
+}
+
+const C_SSE_HEADERS = "#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <math.h>
+#include <smmintrin.h>
+#include <nmmintrin.h>
+
+static void p4(const char *n, __m128 v) \{ float f[4]; _mm_storeu_ps(f, v); printf(\"%s %g %g %g %g\\n\", n, f[0], f[1], f[2], f[3]); \}
+static void pi(const char *n, __m128i v) \{ uint32_t u[4]; _mm_storeu_si128((__m128i *)u, v); printf(\"%s %08x %08x %08x %08x\\n\", n, u[0], u[1], u[2], u[3]); \}
+static void pd(const char *n, __m128d v) \{ double d[2]; _mm_storeu_pd(d, v); printf(\"%s %g %g\\n\", n, d[0], d[1]); \}
+
+int main(void) \{
+    float fa[4] = \{1.5f, -2.25f, 3.0f, NAN\}, fb[4] = \{0.5f, 4.0f, -1.0f, 2.0f\};
+    __m128 a = _mm_loadu_ps(fa), b = _mm_loadu_ps(fb);
+    p4(\"add\", _mm_add_ps(a, b));
+    p4(\"mul\", _mm_mul_ps(a, b));
+    p4(\"min\", _mm_min_ps(a, b));
+    p4(\"max\", _mm_max_ps(a, b));
+    p4(\"shuf\", _mm_shuffle_ps(a, b, _MM_SHUFFLE(0, 1, 2, 3)));
+    p4(\"unlo\", _mm_unpacklo_ps(a, b));
+    p4(\"unhi\", _mm_unpackhi_ps(a, b));
+    p4(\"sets\", _mm_set_ps(4, 3, 2, 1));
+    p4(\"addss\", _mm_add_ss(a, b));
+    printf(\"mask %d %d\\n\", _mm_movemask_ps(_mm_cmplt_ps(a, b)), _mm_movemask_ps(a));
+    float halves[6] = \{2.5f, 3.5f, -2.5f, 1e10f, -0.5f, 2147483647.0f\};
+    for (int i = 0; i < 6; i++) \{
+        __m128 h = _mm_load_ss(&halves[i]);
+        printf(\"cvt %d %d %lld %lld\\n\", _mm_cvtss_si32(h), _mm_cvttss_si32(h), _mm_cvtss_si64(h), _mm_cvttss_si64(h));
+    \}
+    double dd = -3.5, de = 7.25;
+    __m128d d1 = _mm_load_sd(&dd);
+    printf(\"cvtsd %d %lld %d\\n\", _mm_cvtsd_si32(d1), _mm_cvtsd_si64(d1), _mm_cvttsd_si32(d1));
+    pd(\"pd\", _mm_add_pd(_mm_set_pd(de, dd), _mm_set1_pd(1.0)));
+    float r = 2.5f, out;
+    __m128 m = _mm_load_ss(&r);
+    __m128d md = _mm_load_sd(&dd);
+    double dout;
+#define ROUND(mode) \\
+    _mm_store_ss(&out, _mm_round_ss(m, m, (mode) | _MM_FROUND_NO_EXC)); \\
+    _mm_store_sd(&dout, _mm_round_sd(md, md, (mode) | _MM_FROUND_NO_EXC)); \\
+    printf(\"round %d %g %g\\n\", (mode), out, dout);
+    ROUND(0) ROUND(1) ROUND(2) ROUND(3) ROUND(4)
+    uint32_t ia[4] = \{0x80000001u, 2, 0xffffffffu, 7\}, ib[4] = \{3, 0xfffffffeu, 1, 0x10000u\};
+    __m128i x = _mm_loadu_si128((const __m128i *)ia), y = _mm_loadu_si128((const __m128i *)ib);
+    pi(\"add32\", _mm_add_epi32(x, y));
+    pi(\"add64\", _mm_add_epi64(x, y));
+    pi(\"sub32\", _mm_sub_epi32(x, y));
+    pi(\"xor\", _mm_xor_si128(x, y));
+    pi(\"andn\", _mm_andnot_si128(x, y));
+    pi(\"mulu\", _mm_mul_epu32(x, y));
+    pi(\"mullo\", _mm_mullo_epi32(x, y));
+    pi(\"shuf\", _mm_shuffle_epi32(x, _MM_SHUFFLE(2, 3, 0, 1)));
+    pi(\"sll64\", _mm_slli_epi64(x, 5));
+    pi(\"srl64\", _mm_srli_epi64(x, 33));
+    pi(\"sra32\", _mm_srai_epi32(x, 4));
+    pi(\"srl32\", _mm_srli_epi32(x, 31));
+    pi(\"slsi\", _mm_slli_si128(x, 3));
+    pi(\"srsi\", _mm_srli_si128(x, 5));
+    pi(\"cmpgt\", _mm_cmpgt_epi32(x, y));
+    pi(\"cmpeq8\", _mm_cmpeq_epi8(x, x));
+    pi(\"min32\", _mm_min_epi32(x, y));
+    pi(\"maxu32\", _mm_max_epu32(x, y));
+    pi(\"unlo32\", _mm_unpacklo_epi32(x, y));
+    pi(\"unhi16\", _mm_unpackhi_epi16(x, y));
+    pi(\"set\", _mm_set_epi64x(0x1122334455667788ll, -2));
+    pi(\"set1\", _mm_set1_epi32(-5));
+    pi(\"pshufb\", _mm_shuffle_epi8(x, _mm_set_epi32(0x80808080, 0x0f0e0d0c, 0x03020100, 0x07060504)));
+    pi(\"abs\", _mm_abs_epi32(x));
+    pi(\"cvtps\", _mm_cvtps_epi32(_mm_setr_ps(1.5f, 2.5f, -1.5f, 1e10f)));
+    p4(\"cvtepi\", _mm_cvtepi32_ps(x));
+    printf(\"ext %d %d %d %08x\\n\", _mm_extract_epi32(x, 2), _mm_extract_epi16(x, 1), _mm_movemask_epi8(x), _mm_cvtsi128_si32(y));
+    printf(\"popc %d %lld crc %08x %08x\\n\", _mm_popcnt_u32(0xf0f0f001u), _mm_popcnt_u64(~0ull), _mm_crc32_u32(0xffffffffu, 0x12345678u), (unsigned)_mm_crc32_u64(0, 0x1122334455667788ull));
+    printf(\"testz %d %d\\n\", _mm_testz_si128(x, _mm_setzero_si128()), _mm_testz_si128(x, y));
+    unsigned int csr = _mm_getcsr();
+    _mm_setcsr(csr | _MM_FLUSH_ZERO_MASK);
+    printf(\"csr %x %x\\n\", csr & ~_MM_EXCEPT_MASK, _mm_getcsr() & _MM_FLUSH_ZERO_MASK);
+    _mm_setcsr(csr);
+    void *p = _mm_malloc(100, 64);
+    printf(\"malloc %d\\n\", ((uintptr_t)p & 63) == 0);
+    _mm_free(p);
+    _mm_mfence();
+    _mm_prefetch((const char *)fa, _MM_HINT_T0);
+    return 0;
+\}
+";
+
+// TestCSseHeaders: the portable SSE to SSE4.2 headers (xmmintrin.h to
+// nmmintrin.h) in plain C. The output is that of gcc -msse4.2 on real SSE;
+// the MXCSR exception flags are masked, as the portable MXCSR does not set them.
+fn TestCSseHeaders(ref t.T tt) {
+    runCHeaders(ref tt, C_SSE_HEADERS, "add 2 1.75 2 nan
+mul 0.75 -9 -3 nan
+min 0.5 -2.25 -1 2
+max 1.5 4 3 2
+shuf nan 3 4 0.5
+unlo 1.5 0.5 -2.25 4
+unhi 3 -1 nan 2
+sets 1 2 3 4
+addss 2 -2.25 3 nan
+mask 2 2
+cvt 2 2 2 2
+cvt 4 3 4 3
+cvt -2 -2 -2 -2
+cvt -2147483648 -2147483648 10000000000 10000000000
+cvt 0 0 0 0
+cvt -2147483648 -2147483648 2147483648 2147483648
+cvtsd -4 -4 -3
+pd -2.5 8.25
+round 0 2 -4
+round 1 2 -4
+round 2 3 -3
+round 3 2 -3
+round 4 2 -4
+add32 80000004 00000000 00000000 00010007
+add64 80000004 00000000 00000000 00010008
+sub32 7ffffffe 00000004 fffffffe ffff0007
+xor 80000002 fffffffc fffffffe 00010007
+andn 00000002 fffffffc 00000000 00010000
+mulu 80000003 00000001 ffffffff 00000000
+mullo 80000003 fffffffc ffffffff 00070000
+shuf 00000002 80000001 00000007 ffffffff
+sll64 00000020 00000050 ffffffe0 000000ff
+srl64 00000001 00000000 00000003 00000000
+sra32 f8000000 00000000 ffffffff 00000000
+srl32 00000001 00000000 00000001 00000000
+slsi 01000000 02800000 ff000000 07ffffff
+srsi ff000000 07ffffff 00000000 00000000
+cmpgt 00000000 ffffffff 00000000 00000000
+cmpeq8 ffffffff ffffffff ffffffff ffffffff
+min32 80000001 fffffffe ffffffff 00000007
+maxu32 80000001 fffffffe ffffffff 00010000
+unlo32 80000001 00000003 00000002 fffffffe
+unhi16 0001ffff 0000ffff 00000007 00010000
+set fffffffe ffffffff 55667788 11223344
+set1 fffffffb fffffffb fffffffb fffffffb
+pshufb 00000002 80000001 00000007 00000000
+abs 7fffffff 00000002 00000001 00000007
+cvtps 00000002 00000002 fffffffe 80000000
+cvtepi -2.14748e+09 2 -1 7
+ext -1 32768 3848 00000003
+popc 13 64 crc 4dece20c 2371e39c
+testz 1 0
+csr 1f80 8000
+malloc 1
+", 0);
+}
+
+const C_REGEX = "#include <regex.h>
+#include <stdio.h>
+#include <string.h>
+
+static void t(const char *pat, int cf, const char *s) \{
+    regex_t re;
+    regmatch_t m[3] = \{\{7, 7\}, \{7, 7\}, \{7, 7\}\};
+    int rc = regcomp(&re, pat, cf);
+    if (rc != 0) \{
+        char buf[64];
+        regerror(rc, &re, buf, sizeof buf);
+        printf(\"%s: comp %d %s\\n\", pat, rc, buf);
+        return;
+    \}
+    rc = regexec(&re, s, 3, m, 0);
+    if (rc == REG_NOMATCH) printf(\"%s ~ %s: no (nsub %d)\\n\", pat, s, (int)re.re_nsub);
+    else printf(\"%s ~ %s: %d-%d %d-%d %d-%d\\n\", pat, s, m[0].rm_so, m[0].rm_eo, m[1].rm_so, m[1].rm_eo,
+                (int)re.re_nsub > 1 ? m[2].rm_so : -9, (int)re.re_nsub > 1 ? m[2].rm_eo : -9);
+    regfree(&re);
+\}
+
+int main(void) \{
+    t(\"^1\\\\.[0-9]+\", REG_EXTENDED | REG_NOSUB, \"1.25 x\");
+    t(\"^1\\\\.[0-9]+\", REG_EXTENDED | REG_NOSUB, \"2.0\");
+    t(\"([a-z]+)-([0-9]+)\", REG_EXTENDED, \"xx abc-123 yy\");
+    t(\"a\\\\(b*\\\\)c\", 0, \"zabbbc\");
+    t(\"a(b)c\", 0, \"a(b)c\");
+    t(\"[]x]+\", REG_EXTENDED, \"q]x]z\");
+    t(\"[\\\\.]\", REG_EXTENDED, \"ab\\\\c\");
+    t(\"[[:digit:]]+\", REG_EXTENDED, \"ab42\");
+    t(\"HELLO\", REG_EXTENDED | REG_ICASE, \"say hello\");
+    t(\"^b\", REG_EXTENDED | REG_NEWLINE, \"a\\nb\");
+    t(\"^b\", REG_EXTENDED, \"a\\nb\");
+    t(\"a.b\", REG_EXTENDED, \"a\\nb\");
+    t(\"*a\", 0, \"x*a\");
+    t(\"a\\\\\{2\\\\\}\", 0, \"caaa\");
+    t(\"x$y\", 0, \"x$y\");
+    return 0;
+\}
+";
+
+// TestCRegex: regex.h on std.text.regex, ERE and BRE, bracket expressions,
+// REG_ICASE, REG_NEWLINE and REG_NOSUB. The output is glibc's.
+fn TestCRegex(ref t.T tt) {
+    runCHeaders(ref tt, C_REGEX, "^1\\.[0-9]+ ~ 1.25 x: 7-7 7-7 -9--9
+^1\\.[0-9]+ ~ 2.0: no (nsub 0)
+([a-z]+)-([0-9]+) ~ xx abc-123 yy: 3-10 3-6 7-10
+a\\(b*\\)c ~ zabbbc: 1-6 2-5 -9--9
+a(b)c ~ a(b)c: 0-5 -1--1 -9--9
+[]x]+ ~ q]x]z: 1-4 -1--1 -9--9
+[\\.] ~ ab\\c: 2-3 -1--1 -9--9
+[[:digit:]]+ ~ ab42: 2-4 -1--1 -9--9
+HELLO ~ say hello: 4-9 -1--1 -9--9
+^b ~ a
+b: 2-3 -1--1 -9--9
+^b ~ a
+b: no (nsub 0)
+a.b ~ a
+b: 0-3 -1--1 -9--9
+*a ~ x*a: 1-3 -1--1 -9--9
+a\\\{2\\\} ~ caaa: 1-3 -1--1 -9--9
+x$y ~ x$y: 0-3 -1--1 -9--9
+", 0);
+}
+
+const C_ELF = "#include <sys/auxv.h>
+#include <elf.h>
+#include <sys/inotify.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(void) \{
+    Elf64_Ehdr h;
+    memset(&h, 0, sizeof h);
+    memcpy(h.e_ident, ELFMAG, SELFMAG);
+    h.e_ident[EI_CLASS] = ELFCLASS64;
+    h.e_machine = EM_X86_64;
+    printf(\"%d %d %d %d %d\\n\", (int)sizeof(Elf64_Ehdr), (int)sizeof(Elf64_Phdr), (int)sizeof(Elf64_Shdr),
+           (int)sizeof(Elf64_Sym), (int)sizeof(Elf32_Ehdr));
+    printf(\"%d %d %d\\n\", h.e_ident[1], h.e_ident[EI_CLASS], h.e_machine);
+    printf(\"%d %d\\n\", AT_HWCAP, (int)sizeof(struct inotify_event));
+    printf(\"%x %x\\n\", IN_CLOSE_WRITE | IN_MOVE, IN_ONLYDIR);
+    return 0;
+\}
+";
+
+const C_INOTIFY = "#include <sys/inotify.h>
+#include <errno.h>
+#include <stdio.h>
+int main(void) \{
+    int fd = inotify_init1(IN_NONBLOCK);
+    printf(\"%d %d\\n\", fd, errno == ENOSYS);
+    return 0;
+\}
+";
+
+// TestCElfInotify: elf.h's types have glibc's sizes; inotify_init1 fails
+// with ENOSYS.
+fn TestCElfInotify(ref t.T tt) {
+    runCHeaders(ref tt, C_ELF, "64 56 64 24 52
+69 2 62
+16 16
+c8 1000000
+", 0);
+    runCHeaders(ref tt, C_INOTIFY, "-1 1
 ", 0);
 }

@@ -28,15 +28,19 @@ fn headers() : List<(str, str)> {
     ref h.push(("alloca.h", core.includeStr("include/alloca.h")));
     ref h.push(("asm/ioctl.h", core.includeStr("include/asm/ioctl.h")));
     ref h.push(("assert.h", core.includeStr("include/assert.h")));
+    ref h.push(("cpuid.h", core.includeStr("include/cpuid.h")));
     ref h.push(("ctype.h", core.includeStr("include/ctype.h")));
     ref h.push(("dirent.h", core.includeStr("include/dirent.h")));
     ref h.push(("dlfcn.h", core.includeStr("include/dlfcn.h")));
+    ref h.push(("elf.h", core.includeStr("include/elf.h")));
+    ref h.push(("emmintrin.h", core.includeStr("include/emmintrin.h")));
     ref h.push(("endian.h", core.includeStr("include/endian.h")));
     ref h.push(("errno.h", core.includeStr("include/errno.h")));
     ref h.push(("fcntl.h", core.includeStr("include/fcntl.h")));
     ref h.push(("fenv.h", core.includeStr("include/fenv.h")));
     ref h.push(("float.h", core.includeStr("include/float.h")));
     ref h.push(("ftw.h", core.includeStr("include/ftw.h")));
+    ref h.push(("immintrin.h", core.includeStr("include/immintrin.h")));
     ref h.push(("inttypes.h", core.includeStr("include/inttypes.h")));
     ref h.push(("libgen.h", core.includeStr("include/libgen.h")));
     ref h.push(("limits.h", core.includeStr("include/limits.h")));
@@ -45,12 +49,18 @@ fn headers() : List<(str, str)> {
     ref h.push(("locale.h", core.includeStr("include/locale.h")));
     ref h.push(("malloc.h", core.includeStr("include/malloc.h")));
     ref h.push(("math.h", core.includeStr("include/math.h")));
+    ref h.push(("mmintrin.h", core.includeStr("include/mmintrin.h")));
     ref h.push(("netinet/in.h", core.includeStr("include/netinet/in.h")));
+    ref h.push(("nmmintrin.h", core.includeStr("include/nmmintrin.h")));
+    ref h.push(("pmmintrin.h", core.includeStr("include/pmmintrin.h")));
     ref h.push(("poll.h", core.includeStr("include/poll.h")));
+    ref h.push(("popcntintrin.h", core.includeStr("include/popcntintrin.h")));
     ref h.push(("pthread.h", core.includeStr("include/pthread.h")));
     ref h.push(("pwd.h", core.includeStr("include/pwd.h")));
+    ref h.push(("regex.h", core.includeStr("include/regex.h")));
     ref h.push(("sched.h", core.includeStr("include/sched.h")));
     ref h.push(("signal.h", core.includeStr("include/signal.h")));
+    ref h.push(("smmintrin.h", core.includeStr("include/smmintrin.h")));
     ref h.push(("stdalign.h", core.includeStr("include/stdalign.h")));
     ref h.push(("stdarg.h", core.includeStr("include/stdarg.h")));
     ref h.push(("stdatomic.h", core.includeStr("include/stdatomic.h")));
@@ -65,6 +75,7 @@ fn headers() : List<(str, str)> {
     ref h.push(("sys/auxv.h", core.includeStr("include/sys/auxv.h")));
     ref h.push(("sys/eventfd.h", core.includeStr("include/sys/eventfd.h")));
     ref h.push(("sys/file.h", core.includeStr("include/sys/file.h")));
+    ref h.push(("sys/inotify.h", core.includeStr("include/sys/inotify.h")));
     ref h.push(("sys/ioctl.h", core.includeStr("include/sys/ioctl.h")));
     ref h.push(("sys/mman.h", core.includeStr("include/sys/mman.h")));
     ref h.push(("sys/poll.h", core.includeStr("include/sys/poll.h")));
@@ -82,8 +93,11 @@ fn headers() : List<(str, str)> {
     ref h.push(("syslog.h", core.includeStr("include/syslog.h")));
     ref h.push(("threads.h", core.includeStr("include/threads.h")));
     ref h.push(("time.h", core.includeStr("include/time.h")));
+    ref h.push(("tmmintrin.h", core.includeStr("include/tmmintrin.h")));
     ref h.push(("unistd.h", core.includeStr("include/unistd.h")));
     ref h.push(("utime.h", core.includeStr("include/utime.h")));
+    ref h.push(("x86intrin.h", core.includeStr("include/x86intrin.h")));
+    ref h.push(("xmmintrin.h", core.includeStr("include/xmmintrin.h")));
     h
 }
 
