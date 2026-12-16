@@ -6,6 +6,7 @@
 @cname("posix_spawn_file_actions_init") extern c fn c_actionsInit(*u8 fa) : i32;
 @cname("posix_spawn_file_actions_destroy") extern c fn c_actionsDestroy(*u8 fa) : i32;
 @cname("posix_spawn_file_actions_adddup2") extern c fn c_actionsDup2(*u8 fa, i32 fd, i32 to) : i32;
+@cname("posix_spawn_file_actions_addclose") extern c fn c_actionsClose(*u8 fa, i32 fd) : i32;
 @cname("posix_spawn_file_actions_addopen") extern c fn c_actionsOpen(*u8 fa, i32 fd, *u8 path, i32 flags, i32 mode) : i32;
 @cname("posix_spawnattr_init") extern c fn c_attrInit(*u8 attr) : i32;
 @cname("posix_spawnattr_destroy") extern c fn c_attrDestroy(*u8 attr) : i32;
@@ -150,7 +151,10 @@ fn spawnWith(view List<str> argv, view Options opts, ref Proc c, *u8 fa, *u8 att
     if cwd != null {
         if !addChdir(fa, cwd) { return ProcessError.Io("a working directory needs glibc 2.29 or later"); }
     }
-    closeOthers(fa);
+    for fd in opts.passFds {
+        if fd > 2 && c_fcntl(i32.wrap(fd), 1) < 0 { return ProcessError.InvalidInput("passFds: descriptor {fd} is not open"); }
+    }
+    closeOthers(fa, opts.passFds);
 
     // argv and envp: arrays of C strings, ending in null
     var cargv = mem.alloc<*u8>(argv.len + 1);
