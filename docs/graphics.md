@@ -919,6 +919,7 @@ Direct3D 11 neither imports nor binds at offsets.
 | Windows | Direct3D 11 (`d3d11.dll`, flip-model swapchain; hardware, then WARP; its layouts and slots are `std.os.windows.d3d11`'s) | slice 3, translated on one thread; the fallback that works on every Windows 10/11 machine, in CI and in VMs |
 | macOS | Metal (`CAMetalLayer` on the content view) | slice 3, untested (no macOS runner, #26) |
 | macOS | Vulkan through MoltenVK | possible through the same `vulkan.bi`, with `VK_EXT_metal_surface`; low priority |
+| OSMX | Vulkan through a driver the program links in (`gfx.provideVulkan`; OSMX has no loader), frames copied into the window's surface | the hook and the copied frames run on Linux (`tests/gpu/gfxprovider.bi`); on OSMX `open` says no driver until a Venus client links in (ryan/osmx#385) |
 
 Every API is loaded at run time (`dl`), and their functions are called
 through C function pointer types: Vulkan's dispatch table from
@@ -934,6 +935,43 @@ on macOS. `BISMUTH_GFX=vulkan|d3d12|d3d11|metal` overrides it.
 Passes on Vulkan are dynamic rendering (`VK_KHR_dynamic_rendering`, core
 in 1.3), so there are no `VkRenderPass`/`VkFramebuffer` objects and
 pipelines name their attachment formats instead of a render pass.
+
+#### A driver linked in, and frames copied into memory
+
+`gfx.provideVulkan(gipa)` names a Vulkan driver the program links in,
+by a `PFN_vkGetInstanceProcAddr` (`gfx.VkGetInstanceProcAddr`): a
+loader's `vkGetInstanceProcAddr`, or an installable client driver's
+`vk_icdGetInstanceProcAddr`, which each of Mesa's drivers exports. Every
+device opened afterwards builds its dispatch table through it instead of
+`dl`-loading the system's loader; `withdrawVulkan()` goes back to the
+loader and `vulkanProvided()` asks. It is how OSMX gets Vulkan at all:
+OSMX has no loader, so `sys_osmx.bi`'s `VK_LIB` is empty and, with no
+driver named, `open` returns `GfxError.Unavailable("no Vulkan driver:
+...")`, which gfxdraw and gfxmore report as a skip. A driver that wants
+`vk_icdNegotiateLoaderICDInterfaceVersion` called first is the program's
+to negotiate with, before it names the driver. A C function given from
+Bismuth is `core.bitcast<gfx.VkGetInstanceProcAddr>(core.fnAddr(f))`.
+
+A device with no surface to present to copies its frames into memory
+instead (`vkCopyTargets` in `vulkan.bi`): each frame in flight draws into
+a color image of the device's own, in the memory's byte order, and
+`commit()` copies it into a host-visible buffer, waits for it and copies
+that into the memory. OSMX's windows are drawn this way: their drawable
+area is shared pixels that the desktop composites, so `gfx.open(w)` copies
+each frame into `w.native().display` and presents it with `w.present()`;
+after a Resize the next frame asks the window for its new surface.
+`gfx.openPixels(pixels, width, height)` does the same into any memory,
+on any OS with Vulkan (B, G, R, A bytes; `swapchainFormat()` says).
+Waiting for each frame before copying it out keeps the copy simple and
+costs the overlap of one frame with the next.
+
+`tests/gpu/gfxprovider.bi` checks both with a fake driver: a C function
+that counts gfx's lookups and passes them on to the system's loader (a
+driver that answers none makes `open` say `vkCreateInstance` is
+missing), a triangle drawn through `openPixels` against the same triangle
+read back from a render target, and, where Mesa's lavapipe is installed,
+a device on `libvulkan_lvp.so`'s own `vk_icdGetInstanceProcAddr` with no
+loader at all, as a Venus client would be on OSMX.
 
 ## 3. Shaders
 

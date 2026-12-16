@@ -170,3 +170,7 @@ fn sysStorageLimits(*DevState s) : StorageLimits unsafe {
 // sysComputeFeatures is for the web's backend (sys_web.bi); compute.bi asks
 // Vulkan and Direct3D itself.
 fn sysComputeFeatures(*DevState s) : ComputeFeatures? { null }
+
+// vkCopyFormat is the byte order of memory a Vulkan device copies its
+// frames into (openPixels): B, G, R, A.
+fn vkCopyFormat() : PixelFormat { PixelFormat.Bgra8 }
