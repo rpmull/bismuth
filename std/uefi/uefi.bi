@@ -371,17 +371,24 @@ fn readFile(str path) : List<u8> ! EfiError {
         var int size = 0;
         check(core.bitcast<FileGetPositionFn>(field(f, 48))(f, mem.addr(size)))?;
         check(core.bitcast<FilePositionFn>(field(f, 56))(f, 0))?;
-        var List<u8> out = [];
-        for i in 0..size { ref out.push(u8(0)); }
+        // one buffer of the file's size, read into in place: a list grown a
+        // byte at a time doubled its way there, through blocks that add up
+        // to some three times the file, all of them loader memory an
+        // operating system reading its boot archive this way can't get back
+        if size <= 0 { return List<u8>.new(); }
+        let buf = mem.alloc<u8>(size);
         var done = 0;
         while done < size {
             var int n = size - done;
-            check(core.bitcast<FileReadFn>(field(f, 32))(f, mem.addr(n), mem.addr(out[done])))?;
+            let st2 = core.bitcast<FileReadFn>(field(f, 32))(f, mem.addr(n), mem.offset(buf, done));
+            if st2 != 0 {
+                mem.free(buf);
+                check(st2)?;
+            }
             if n == 0 { break; }
             done += n;
         }
-        if done < size { ref out.truncate(done); }
-        out
+        List<u8>.fromRaw(buf, done, size)
     }
 }
 
