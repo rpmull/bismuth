@@ -801,10 +801,14 @@ impl Parser {
         self.prog.types[ty].align = attr.align > 0 ? max(attr.align, self.prog.recs[r].align) : self.prog.recs[r].align;
         self.prog.recs[r].align = self.prog.types[ty].align;
         // other type entries of the same record (const copies) share the layout
-        for i in 0..self.prog.types.len() {
-            if (self.prog.types[i].kind == ast.TY_STRUCT || self.prog.types[i].kind == ast.TY_UNION) && self.prog.types[i].rec == r {
-                self.prog.types[i].size = self.prog.types[ty].size;
-                self.prog.types[i].align = self.prog.types[ty].align;
+        if r < self.prog.recTypes.len() {
+            let size = self.prog.types[ty].size;
+            let align = self.prog.types[ty].align;
+            for i in self.prog.recTypes[r] {
+                if (self.prog.types[i].kind == ast.TY_STRUCT || self.prog.types[i].kind == ast.TY_UNION) && self.prog.types[i].rec == r {
+                    self.prog.types[i].size = size;
+                    self.prog.types[i].align = align;
+                }
             }
         }
         ty

@@ -12,6 +12,8 @@ import std.os.process;
 import mc.lex;
 import mc.parse;
 import mc.transpile;
+import mc.ast;
+import std.time;
 
 fn register(ref t.Suite s) {
     ref s.add("TestCSmoke");
@@ -44,6 +46,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCAnonRecordsPointerTypes");
     ref s.add("TestCEnumLargeConstants");
     ref s.add("TestCTempNamesHygiene");
+    ref s.add("TestCManyStructs");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -77,6 +80,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCAnonRecordsPointerTypes" { TestCAnonRecordsPointerTypes(ref tt); return true; }
     if name == "TestCEnumLargeConstants" { TestCEnumLargeConstants(ref tt); return true; }
     if name == "TestCTempNamesHygiene" { TestCTempNamesHygiene(ref tt); return true; }
+    if name == "TestCManyStructs" { TestCManyStructs(ref tt); return true; }
     false
 }
 
@@ -1954,4 +1958,43 @@ int main(void) \{
     printf(\"%d %d %u %u %u %u\\n\", dst[0], dst[1], lp, sp, old, st);
     return 0;
 \}", "8 9 3 2 8 2\n", 0);
+}
+
+// TestCManyStructs: a program with many struct definitions, as when the
+// preprocessed sources of a large library (each with the same headers)
+// become one module. A definition gives its layout to the const copies of
+// its type made before it; finding them by a walk over every type made
+// the parse quadratic (Mesa's Venus driver: minutes in structDecl).
+fn TestCManyStructs(ref t.T tt) {
+    // with the walk over every type this took about 14 s; now about 0.4 s
+    let n = 60000;
+    var b = StrBuf.new();
+    var i = 0;
+    while i < n {
+        ref b.write("struct S{i}; typedef const struct S{i} CS{i}; struct S{i} \{ int a; char c; \};\n");
+        i += 1;
+    }
+    let start = time.now();
+    var p = parse.newParser(lex.tokenize(b.str()));
+    parse.parseProgram(ref p);
+    let d = start.elapsed();
+    if p.prog.errors.len() != 0 {
+        ref tt.errorf("errors: {p.prog.errors[0]}");
+        return;
+    }
+    if d.secs() > 3.0 {
+        ref tt.errorf("{n} struct definitions took {d.millis()}ms");
+    }
+    var copies = 0;
+    for ty in p.prog.types {
+        if ty.kind != ast.TY_STRUCT || ty.rec < 0 { continue; }
+        copies += 1;
+        if ty.size != 8 || ty.align != 4 {
+            ref tt.errorf("struct S{ty.rec}: size {ty.size} align {ty.align}, want 8 and 4");
+            return;
+        }
+    }
+    if copies < 2 * n {
+        ref tt.errorf("{copies} struct type entries, want the const copies too ({2 * n})");
+    }
 }

@@ -200,6 +200,9 @@ struct Prog {
     List<str> files = List<str>();
     List<str> errors = List<str>();
     List<str> notes = List<str>();
+    // the struct and union type entries of each record (its const copies
+    // share its layout), by record
+    List<List<int>> recTypes = List<List<int>>();
 }
 
 // The basic types, created first by newProg so that their ids are fixed.
@@ -249,7 +252,12 @@ impl Prog {
 
     fn addType(ref self, CType t) : int {
         ref self.types.push(t);
-        self.types.len() - 1
+        let i = self.types.len() - 1;
+        if (t.kind == TY_STRUCT || t.kind == TY_UNION) && t.rec >= 0 {
+            while self.recTypes.len() <= t.rec { ref self.recTypes.push(List<int>()); }
+            ref self.recTypes[t.rec].push(i);
+        }
+        i
     }
 
     fn pointerTo(ref self, int base) : int {
