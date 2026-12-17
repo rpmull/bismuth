@@ -24,6 +24,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCBitfieldSharedUnit");
     ref s.add("TestCPackedEnum");
     ref s.add("TestCAtomics");
+    ref s.add("TestCLinuxDmaBufHeaders");
     ref s.add("TestCThreads");
     ref s.add("TestCPosixFiles");
     ref s.add("TestCOverflowSignals");
@@ -62,6 +63,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCBitfieldSharedUnit" { TestCBitfieldSharedUnit(ref tt); return true; }
     if name == "TestCPackedEnum" { TestCPackedEnum(ref tt); return true; }
     if name == "TestCAtomics" { TestCAtomics(ref tt); return true; }
+    if name == "TestCLinuxDmaBufHeaders" { TestCLinuxDmaBufHeaders(ref tt); return true; }
     if name == "TestCThreads" { TestCThreads(ref tt); return true; }
     if name == "TestCPosixFiles" { TestCPosixFiles(ref tt); return true; }
     if name == "TestCOverflowSignals" { TestCOverflowSignals(ref tt); return true; }
@@ -448,6 +450,30 @@ int main(void) \{
     return 0;
 \}
 ";
+
+const C_DMABUF = "#include <stdio.h>
+#include <linux/dma-buf.h>
+#include <linux/udmabuf.h>
+
+int main(void) \{
+    struct udmabuf_create c = \{ .memfd = 3, .flags = UDMABUF_FLAGS_CLOEXEC, .size = 4096 \};
+    printf(\"%x %x %x\\n\", (unsigned)UDMABUF_CREATE, (unsigned)UDMABUF_CREATE_LIST, (unsigned)DMA_BUF_IOCTL_SYNC);
+    printf(\"%x %x %x\\n\", (unsigned)DMA_BUF_SET_NAME_B, (unsigned)DMA_BUF_IOCTL_EXPORT_SYNC_FILE, (unsigned)DMA_BUF_IOCTL_IMPORT_SYNC_FILE);
+    printf(\"%d %d %d %d\\n\", (int)sizeof(c), (int)sizeof(struct udmabuf_create_list), DMA_BUF_SYNC_RW | DMA_BUF_SYNC_END, DMA_BUF_NAME_LEN);
+    printf(\"%u %u %lu\\n\", c.memfd, c.flags, (unsigned long)c.size);
+    return 0;
+\}
+";
+
+// linux/dma-buf.h and linux/udmabuf.h (virglrenderer's Venus renderer
+// includes them) give the kernel's ioctl numbers and struct sizes.
+fn TestCLinuxDmaBufHeaders(ref t.T tt) {
+    runCHeaders(ref tt, C_DMABUF, "40187542 40087543 40086200
+40086201 c0086202 40086203
+24 8 7 32
+3 1 4096
+", 0);
+}
 
 // The GCC __atomic and __sync builtins and stdatomic.h, on objects of 1 to
 // 8 bytes (a byte inside a struct, a short, pointers), give what gcc's do.

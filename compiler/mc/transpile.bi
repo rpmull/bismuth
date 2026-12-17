@@ -46,8 +46,10 @@ fn headers() : List<(str, str)> {
     ref h.push(("inttypes.h", core.includeStr("include/inttypes.h")));
     ref h.push(("libgen.h", core.includeStr("include/libgen.h")));
     ref h.push(("limits.h", core.includeStr("include/limits.h")));
+    ref h.push(("linux/dma-buf.h", core.includeStr("include/linux/dma-buf.h")));
     ref h.push(("linux/ioctl.h", core.includeStr("include/linux/ioctl.h")));
     ref h.push(("linux/types.h", core.includeStr("include/linux/types.h")));
+    ref h.push(("linux/udmabuf.h", core.includeStr("include/linux/udmabuf.h")));
     ref h.push(("locale.h", core.includeStr("include/locale.h")));
     ref h.push(("malloc.h", core.includeStr("include/malloc.h")));
     ref h.push(("math.h", core.includeStr("include/math.h")));
