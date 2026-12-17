@@ -12,6 +12,8 @@ import std.os.process;
 import mc.lex;
 import mc.parse;
 import mc.transpile;
+import mc.ast;
+import std.time;
 
 fn register(ref t.Suite s) {
     ref s.add("TestCSmoke");
@@ -44,6 +46,10 @@ fn register(ref t.Suite s) {
     ref s.add("TestCAnonRecordsPointerTypes");
     ref s.add("TestCEnumLargeConstants");
     ref s.add("TestCTempNamesHygiene");
+    ref s.add("TestCManyStructs");
+    ref s.add("TestCManySources");
+    ref s.add("TestCTwoFilesOpaqueHandle");
+    ref s.add("TestCWeakFunctions");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -77,6 +83,10 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCAnonRecordsPointerTypes" { TestCAnonRecordsPointerTypes(ref tt); return true; }
     if name == "TestCEnumLargeConstants" { TestCEnumLargeConstants(ref tt); return true; }
     if name == "TestCTempNamesHygiene" { TestCTempNamesHygiene(ref tt); return true; }
+    if name == "TestCManyStructs" { TestCManyStructs(ref tt); return true; }
+    if name == "TestCManySources" { TestCManySources(ref tt); return true; }
+    if name == "TestCTwoFilesOpaqueHandle" { TestCTwoFilesOpaqueHandle(ref tt); return true; }
+    if name == "TestCWeakFunctions" { TestCWeakFunctions(ref tt); return true; }
     false
 }
 
@@ -1954,4 +1964,134 @@ int main(void) \{
     printf(\"%d %d %u %u %u %u\\n\", dst[0], dst[1], lp, sp, old, st);
     return 0;
 \}", "8 9 3 2 8 2\n", 0);
+}
+
+// TestCManyStructs: a program with many struct definitions, as when the
+// preprocessed sources of a large library (each with the same headers)
+// become one module. A definition gives its layout to the const copies of
+// its type made before it; finding them by a walk over every type made
+// the parse quadratic (Mesa's Venus driver: minutes in structDecl).
+fn TestCManyStructs(ref t.T tt) {
+    // with the walk over every type this took about 14 s; now about 0.4 s
+    let n = 60000;
+    var b = StrBuf.new();
+    var i = 0;
+    while i < n {
+        ref b.write("struct S{i}; typedef const struct S{i} CS{i}; struct S{i} \{ int a; char c; \};\n");
+        i += 1;
+    }
+    let start = time.now();
+    var p = parse.newParser(lex.tokenize(b.str()));
+    parse.parseProgram(ref p);
+    let d = start.elapsed();
+    if p.prog.errors.len() != 0 {
+        ref tt.errorf("errors: {p.prog.errors[0]}");
+        return;
+    }
+    if d.secs() > 3.0 {
+        ref tt.errorf("{n} struct definitions took {d.millis()}ms");
+    }
+    var copies = 0;
+    for ty in p.prog.types {
+        if ty.kind != ast.TY_STRUCT || ty.rec < 0 { continue; }
+        copies += 1;
+        if ty.size != 8 || ty.align != 4 {
+            ref tt.errorf("struct S{ty.rec}: size {ty.size} align {ty.align}, want 8 and 4");
+            return;
+        }
+    }
+    if copies < 2 * n {
+        ref tt.errorf("{copies} struct type entries, want the const copies too ({2 * n})");
+    }
+}
+
+// TestCManySources: many preprocessed sources with the same header become
+// one module, as for a large library. The program moved into the parser of
+// each source and back by copy, and the unique name of each copy of a static
+// function was searched from its first suffix: both quadratic in the sources.
+fn TestCManySources(ref t.T tt) {
+    // the copies of the program took about 150 s here, and now it takes about 1.5 s
+    let n = 400;
+    var hb = StrBuf.new();
+    var k = 0;
+    while k < 200 {
+        ref hb.write("struct H{k} \{ int a; long b[4]; \}; static inline int h{k}(struct H{k} *p) \{ return p->a + (int)p->b[1]; \}\n");
+        k += 1;
+    }
+    let header = hb.str();
+    var List<(str, str)> sources = List<(str, str)>();
+    var i = 0;
+    while i < n {
+        ref sources.push(("s{i}.i", "{header}int f{i}(int x) \{ struct H1 h = \{ x, \{ 0, {i} \} \}; return h1(&h); \}\n"));
+        i += 1;
+    }
+    let start = time.now();
+    let r = transpile.translate(sources, transpile.Options {});
+    let d = start.elapsed();
+    if r.errors.len() != 0 {
+        ref tt.errorf("errors: {r.errors[0]}");
+        return;
+    }
+    if d.secs() > 30.0 {
+        ref tt.errorf("{n} sources took {d.millis()}ms");
+    }
+    // each source has its own copy of the static h1: h1, h1_, h1_2 ... h1_399
+    for want in ["fn f399(", "fn h1(", "fn h1_(", "fn h1_2(", "fn h1_399("] {
+        if !r.code.contains(want) { ref tt.errorf("no {want} in the module"); }
+    }
+    if r.code.contains("fn h1_400(") { ref tt.errorf("h1_400: one copy too many"); }
+}
+
+// TestCTwoFilesOpaqueHandle: a struct that no file completes, used only
+// through pointers in several files (Vulkan's handles: typedef struct
+// VkDevice_T *VkDevice), is one type in the module, not one a file.
+fn TestCTwoFilesOpaqueHandle(ref t.T tt) {
+    let List<(str, str)> sources = [("a.c", "typedef struct Handle_T *Handle;
+typedef union Any_U *Any;
+int printf(const char *, ...);
+Handle make(int n);
+int value(Handle h);
+Any pick(Handle h);
+int main(void) \{
+    Handle h = make(41);
+    printf(\"%d %d\\n\", value(h), pick(h) == (Any)h);
+    return 0;
+\}
+"), ("b.c", "typedef struct Handle_T *Handle;
+typedef union Any_U *Any;
+static int cells[4];
+Handle make(int n) \{ cells[1] = n + 1; return (Handle)&cells[1]; \}
+int value(Handle h) \{ return *(int *)h; \}
+Any pick(Handle h) \{ return (Any)h; \}
+")];
+    let dir = toolutil.tempDir();
+    defer toolutil.removeAll(dir);
+    let r = transpile.translate(sources, transpile.Options {});
+    for e in r.errors { ref tt.errorf("translate: {e}"); }
+    if r.errors.len() > 0 { return; }
+    buildRun(ref tt, dir, r.code, "42 1\n", 0);
+}
+
+// TestCWeakFunctions: the address of a weak function that no file defines
+// is null, as Mesa's entry point tables need (each driver defines only some
+// of the weak vn_* functions); a weak function with a definition is that
+// definition.
+fn TestCWeakFunctions(ref t.T tt) {
+    runC(ref tt, "int printf(const char *, ...);
+void maybe(void) __attribute__((weak));
+__attribute__((weak)) int other(int);
+int strong(int) __attribute__((__weak__));
+int strong(int x) \{ return x + 1; \}
+typedef void (*fp)(void);
+struct table \{ fp a; int (*b)(int); int (*c)(int); \};
+static const struct table tab = \{ maybe, other, strong \};
+int main(void) \{
+    fp f = maybe;
+    int (*g)(int) = other;
+    printf(\"%d %d %d\\n\", f == 0, g == 0, strong == 0);
+    printf(\"%d %d %d\\n\", tab.a == 0, tab.b == 0, tab.c(2));
+    if (maybe) maybe();
+    return 0;
+\}
+", "1 1 0\n1 1 3\n", 0);
 }

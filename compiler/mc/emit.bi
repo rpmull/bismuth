@@ -24,6 +24,11 @@ struct Emitter {
     List<str> errors = List<str>();
     // names
     Map<str, bool> topNames = Map<str, bool>();
+    // functions declared weak that no file defines: their address is null
+    Map<str, bool> weakNull = Map<str, bool>();
+    // the suffix number of the last name uniqueTop made from a base: the
+    // names before it are taken, so the next search starts there
+    Map<str, int> topNext = Map<str, int>();
     // the function being emitted
     int curFn = -1;
     int tmp = 0;
@@ -183,10 +188,18 @@ impl Emitter {
             if n.startsWith("__") { n = "c{n}"; }
             var k = 1;
             var cand = n;
-            if self.topNames.has(cand) { cand = "{n}_"; }
-            while self.topNames.has(cand) {
-                k += 1;
-                cand = "{n}_{k}";
+            if self.topNames.has(cand) {
+                // the same order as a search from n_ (k 1), n_2, n_3...,
+                // without the names it already found taken: many C files
+                // with the same static function (from a header) were
+                // quadratic
+                k = self.topNext.get(n) ?? 1;
+                cand = k == 1 ? "{n}_" : "{n}_{k}";
+                while self.topNames.has(cand) {
+                    k += 1;
+                    cand = "{n}_{k}";
+                }
+                ref self.topNext.set(n, k);
             }
             name = cand;
         }
@@ -213,12 +226,26 @@ impl Emitter {
                 }
             }
         }
-        // an incomplete struct takes the one complete struct of its tag
+        // an incomplete struct takes the one complete struct of its tag;
+        // when no file completes the tag (an opaque handle, such as
+        // Vulkan's VkDevice_T), its incomplete structs are one record, as
+        // C makes them compatible across files
+        var Map<str, int> opened = Map<str, int>();
         for r in 0..self.prog.recs.len() {
             let rec = self.prog.recs[r];
             if rec.complete || rec.tag == "" { continue; }
-            let c = byTag.get(rec.tag) ?? -1;
-            if c >= 0 { self.prog.recs[r].alias = c; }
+            if byTag.has(rec.tag) {
+                let c = byTag.get(rec.tag) ?? -1;
+                if c >= 0 { self.prog.recs[r].alias = c; }
+                continue;
+            }
+            let key = rec.isUnion ? "union {rec.tag}" : "struct {rec.tag}";
+            let first = opened.get(key);
+            if first != null {
+                self.prog.recs[r].alias = first;
+            } else {
+                ref opened.set(key, r);
+            }
         }
         for t in 0..self.prog.types.len() {
             let r = self.prog.types[t].rec;
@@ -345,6 +372,7 @@ impl Emitter {
                 self.prog.objs[o].isBuiltin = true;
                 continue;
             }
+            if ob.isFunction && ob.isWeak { ref self.weakNull.set(ob.name, true); }
             let ext = defs.get("extern:{ob.name}");
             if ext != null {
                 self.prog.objs[o].biName = self.prog.objs[ext].biName;
@@ -1804,6 +1832,9 @@ impl Emitter {
 
     fn fnValue(ref self, int o) : str {
         let ob = self.prog.objs[o];
+        if !ob.isDefinition && !ob.linked && !ob.isBuiltin && self.weakNull.has(ob.name) {
+            return "core.bitcast<{self.fnPtrType(ob.ty)}>(u64(0))";
+        }
         if ob.isBuiltin {
             ref self.crtValues.set(ob.name, ob.ty);
             return "core.bitcast<{self.fnPtrType(ob.ty)}>(core.fnAddr(crt_{ob.name}))";
@@ -1840,7 +1871,8 @@ impl Emitter {
         }
         let t = nd.ty;
         let v = ref self.exprV(n);
-        if self.isFnPtr(t) { return "(core.bitcast<u64>({v}) != 0)"; }
+        // a function as a condition (if (f), for a weak f) is its address
+        if self.isFnPtr(t) || self.prog.types[t].kind == ast.TY_FUNC { return "(core.bitcast<u64>({v}) != 0)"; }
         if self.prog.isPtr(t) || self.prog.types[t].kind == ast.TY_ARRAY { return "!mem.isNull({v})"; }
         if self.prog.types[t].kind == ast.TY_FLOAT { return "({v} != 0.0f32)"; }
         if self.prog.types[t].kind == ast.TY_DOUBLE { return "({v} != 0.0f64)"; }

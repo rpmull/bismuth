@@ -26,6 +26,8 @@ struct VarAttr {
     bool isInline = false;
     // __attribute__((noinline))
     bool noInline = false;
+    // __attribute__((weak))
+    bool isWeak = false;
     int align = 0;
     bool autoType = false;     // __auto_type: the type comes from the initializer
     int vectorSize = 0;        // __attribute__((vector_size(n))): the vector's bytes
@@ -46,6 +48,9 @@ struct Parser {
     Map<str, int> vectorTypes = Map<str, int>();   // vectorOf's types, by element and size
     int innerDims = 0;                     // > 0 after an array's first dimension
     int tu = 0;
+    // an __attribute__((weak)) was skipped (a declarator skips the ones
+    // after a function's parameters)
+    bool sawWeak = false;
 }
 
 fn newParser(view lex.Lexer lx) : Parser {
@@ -58,7 +63,7 @@ fn newParser(view lex.Lexer lx) : Parser {
 // newParserWith parses another translation unit into prog (its objects
 // carry tu): one program of several C files.
 fn newParserWith(view lex.Lexer lx, ast.Prog prog, int tu) : Parser {
-    var p = Parser { toks: lx.toks, prog: prog };
+    var p = Parser { toks: lx.toks, prog: mem.take(prog) };
     let off = p.prog.files.len();
     for f in lx.files { ref p.prog.files.push(f); }
     for i in 0..p.toks.len() { p.toks[i].file += off; }
@@ -354,6 +359,10 @@ impl Parser {
             let s = self.toks[i].text;
             if s == "packed" || s == "__packed__" { packed = true; }
             if s == "noinline" || s == "__noinline__" { attr.noInline = true; }
+            if s == "weak" || s == "__weak__" {
+                attr.isWeak = true;
+                self.sawWeak = true;
+            }
             if s == "always_inline" || s == "__always_inline__" { attr.isInline = true; }
             if (s == "vector_size" || s == "__vector_size__") && i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
                 attr.vectorSize = int(self.toks[i + 2].ival);
@@ -801,10 +810,14 @@ impl Parser {
         self.prog.types[ty].align = attr.align > 0 ? max(attr.align, self.prog.recs[r].align) : self.prog.recs[r].align;
         self.prog.recs[r].align = self.prog.types[ty].align;
         // other type entries of the same record (const copies) share the layout
-        for i in 0..self.prog.types.len() {
-            if (self.prog.types[i].kind == ast.TY_STRUCT || self.prog.types[i].kind == ast.TY_UNION) && self.prog.types[i].rec == r {
-                self.prog.types[i].size = self.prog.types[ty].size;
-                self.prog.types[i].align = self.prog.types[ty].align;
+        if r < self.prog.recTypes.len() {
+            let size = self.prog.types[ty].size;
+            let align = self.prog.types[ty].align;
+            for i in self.prog.recTypes[r] {
+                if (self.prog.types[i].kind == ast.TY_STRUCT || self.prog.types[i].kind == ast.TY_UNION) && self.prog.types[i].rec == r {
+                    self.prog.types[i].size = size;
+                    self.prog.types[i].align = align;
+                }
             }
         }
         ty
@@ -940,6 +953,7 @@ impl Parser {
 
     fn function(ref self, int base, VarAttr attr) {
         var name = "";
+        self.sawWeak = false;
         let ty = ref self.declarator(base, ref name);
         let pnames = self.lastParamNames.clone();
         while self.isWord("__attribute__") || self.isWord("__asm__") || self.isWord("__asm") {
@@ -949,9 +963,10 @@ impl Parser {
             if a.noInline { attr.noInline = true; }
             if a.isInline { attr.isInline = true; }
         }
+        if self.sawWeak { attr.isWeak = true; }
         var fo = self.findGlobal(name);
         if fo < 0 {
-            fo = ref self.prog.addObj(ast.Obj { name: name, ty: ty, isFunction: true, isStatic: attr.isStatic, isInline: attr.isInline, noInline: attr.noInline, file: self.tok().file });
+            fo = ref self.prog.addObj(ast.Obj { name: name, ty: ty, isFunction: true, isStatic: attr.isStatic, isInline: attr.isInline, noInline: attr.noInline, isWeak: attr.isWeak, file: self.tok().file });
             ref self.pushVar(name, VarScope { obj: fo });
             ref self.prog.globals.push(fo);
         } else {
@@ -960,6 +975,7 @@ impl Parser {
             if attr.isStatic { self.prog.objs[fo].isStatic = true; }
             if attr.isInline { self.prog.objs[fo].isInline = true; }
             if attr.noInline { self.prog.objs[fo].noInline = true; }
+            if attr.isWeak { self.prog.objs[fo].isWeak = true; }
         }
         if ref self.consume(";") { return; }
         if self.is(",") {

@@ -159,9 +159,11 @@ fn translate(view List<(str, str)> sources, view Options o) : Result {
     var List<str> names = List<str>();
     for i, s in sources {
         let lx = lex.tokenizeWith(s.1, o.shortWchar ? 2 : 4);
-        var p = parse.newParserWith(lx, prog, i + 1);
+        // the program moves into the parser and back: a copy of it for
+        // each source is quadratic in a module of many sources
+        var p = parse.newParserWith(lx, mem.take(prog), i + 1);
         parse.parseProgram(ref p);
-        prog = p.prog;
+        prog = mem.take(p.prog);
         for e in prog.errors { ref r.errors.push("{s.0}: {e}"); }
         prog.errors = List<str>();
         for x in prog.notes { ref r.notes.push("{s.0}: {x}"); }
