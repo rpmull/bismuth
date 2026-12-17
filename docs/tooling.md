@@ -912,20 +912,23 @@ then rewritten into idiomatic Bismuth step by step.
   `sched.h`, `dirent.h`, `sys/random.h` and others on `std.io.fs` and
   `std.os`, for every target bic builds for (OSMX included). A call a
   target cannot make fails with `errno` set (`ioctl` `ENOTTY`; `dup`,
-  `pipe`, `memfd_create`, `ftw`, `poll`, `eventfd` and the socket calls
-  `ENOSYS`), `readdir` gives `DT_UNKNOWN`, `syslog` drops its message,
+  `pipe`, `ftw`, `poll`, `eventfd` and the socket calls `ENOSYS`), `readdir` gives `DT_UNKNOWN`, `syslog` drops its message,
   `getauxval` names no CPU features, `getpwuid` finds no user,
   `statvfs`, `utime` and `pthread_cancel` fail with `ENOSYS`, `dlopen` and
   `dlsym` find nothing, `mmap` gives heap memory (a file mapping is a
   copy of the file; `MAP_FIXED` maps into memory an earlier `mmap` gave;
   a `MAP_SHARED` file mapping writes the bytes that changed back to the
   file at `msync` and `munmap`, and `close` keeps the file open until
-  then), signal handlers are kept and never run, and `flock` and
+  then), `memfd_create` gives a file of the program's own (a descriptor
+  that the OS does not know; its `MAP_SHARED` mappings are all the same
+  memory, and it cannot grow past that memory while mapped: `EBUSY`),
+  signal handlers are kept and never run, and `flock` and
   `fcntl` record locks are taken at once (`F_GETLK` reports `F_UNLCK`).
   `ftruncate` and `truncate` set a file's size, and `posix_fallocate`
   makes a file longer (with zeros, and no disk space held).
-  `inotify_init` fails with `ENOSYS`. `linux/types.h` and `asm/ioctl.h`
-  are there for kernel interface headers (DRM), and `elf.h`
+  `inotify_init` fails with `ENOSYS`. `linux/types.h`, `asm/ioctl.h`,
+  `linux/dma-buf.h` and `linux/udmabuf.h` are there for kernel interface
+  headers (DRM, virglrenderer), and `elf.h`
   has glibc's ELF types and constants.
 - `posix_memalign` and `aligned_alloc` give blocks that `free` and
   `realloc` take: every `malloc` block has a 16-byte header with its size
