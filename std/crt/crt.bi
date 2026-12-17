@@ -3829,6 +3829,8 @@ struct CrtMaps {
     *CrtShared shared;
     *CrtMemfd memfds;   // the anonymous files of memfd_create
     int memfdCount;     // the memfds made so far
+    int memfdAlloc;     // memfdMemory's functions, 0 for the heap
+    int memfdFree;
 }
 
 fn crtMaps() : *CrtMaps unsafe { core.static<CrtMaps>("crt.maps") }
@@ -4076,6 +4078,16 @@ fn msync(*u8 addr, u64 n, i32 flags) : i32 unsafe {
 // ftruncate sizes it; while it is mapped, it cannot grow past its buffer
 // (EBUSY). Each munmap inside its buffer ends one mapping; it goes when it
 // is closed and no mapping is left.
+//
+// memfdOver gives one over memory the caller owns (a shared memory
+// segment, a device's mapping): its bytes are that memory and its size is
+// fixed, and closing it leaves the memory alone. Over null it maps
+// nothing (ENXIO) but still has a size, as a token for memory that is not
+// in this process.
+//
+// memfdMemory gives memfds' buffers from the program's own functions in
+// place of the heap (OSMX's Venus renderer: shared memory segments, which
+// other processes can map), and memfdData says where a memfd's buffer is.
 
 const MEMFD_BASE = 0x40000000;
 
@@ -4088,6 +4100,8 @@ struct CrtMemfd {
     int pos;        // the offset of read and write
     int maps;
     bool closed;
+    bool borrowed;  // data is the caller's (memfdOver): never freed or moved
+    bool given;     // raw came from memfdMemory's alloc, and goes to its free
     *CrtMemfd next;
 }
 
@@ -4102,6 +4116,49 @@ fn memfd_create(*i8 name, u32 flags) : i32 unsafe {
     m[0].memfds = f;
     spinUnlock(mem.addr(m[0].lock));
     f[0].fd
+}
+
+// memfdOver: a memfd whose bytes are the size bytes at data, which stay
+// the caller's; data may be null. Its descriptor, or -1 with errno
+fn memfdOver(*u8 data, int size) : i32 unsafe {
+    if size < 0 { return fail(22); }
+    let fd = memfd_create(core.bitcast<*i8>(0), u32(0));
+    if fd < 0 { return fd; }
+    let m = crtMaps();
+    spinLock(mem.addr(m[0].lock));
+    let f = memfdOf(m, fd);
+    f[0].borrowed = true;
+    f[0].data = data;
+    f[0].size = size;
+    f[0].cap = mem.isNull(data) ? 0 : size;
+    spinUnlock(mem.addr(m[0].lock));
+    fd
+}
+
+// MemfdAlloc gives bytes of zeroed, page-aligned memory, or null;
+// MemfdFree takes back what it gave
+type MemfdAlloc = extern c fn(i64) : *u8;
+type MemfdFree = extern c fn(*u8);
+
+// memfdMemory: memfds' buffers come from alloc and go back to free, from
+// the next one made or grown on (a buffer from the heap goes back to it)
+fn memfdMemory(MemfdAlloc alloc, MemfdFree release) unsafe {
+    let m = crtMaps();
+    spinLock(mem.addr(m[0].lock));
+    m[0].memfdAlloc = core.bitcast<int>(alloc);
+    m[0].memfdFree = core.bitcast<int>(release);
+    spinUnlock(mem.addr(m[0].lock));
+}
+
+// memfdData: memfd fd's buffer (it moves when the memfd grows while it is
+// not mapped), null for none
+fn memfdData(i32 fd) : *u8 unsafe {
+    let m = crtMaps();
+    spinLock(mem.addr(m[0].lock));
+    let f = memfdOf(m, fd);
+    let p = mem.isNull(f) ? mem.null<u8>() : f[0].data;
+    spinUnlock(mem.addr(m[0].lock));
+    p
 }
 
 fn isMemfd(i32 fd) : bool { int(fd) >= MEMFD_BASE }
@@ -4134,21 +4191,38 @@ fn memfdDrop(*CrtMaps m, *CrtMemfd f) unsafe {
         while p[0].next != f { p = p[0].next; }
         p[0].next = f[0].next;
     }
-    if f[0].raw != 0 { free(core.bitcast<*u8>(f[0].raw)); }
+    memfdRelease(m, f);
     free(mem.cast<u8>(f));
+}
+
+// memfdRelease gives f's buffer back to where it came from
+fn memfdRelease(*CrtMaps m, *CrtMemfd f) unsafe {
+    if f[0].raw == 0 { return; }
+    if f[0].given {
+        core.bitcast<MemfdFree>(m[0].memfdFree)(core.bitcast<*u8>(f[0].raw));
+    } else {
+        free(core.bitcast<*u8>(f[0].raw));
+    }
 }
 
 // memfdResize makes f n bytes long: 0, or an errno
 fn memfdResize(*CrtMemfd f, int n) : i32 unsafe {
+    if f[0].borrowed {
+        // the caller's memory: no other size
+        return n == f[0].size ? i32(0) : i32(27);
+    }
     let want = (n + 4095) & -4096;
     if want > f[0].cap {
         if f[0].maps > 0 { return 16; }
-        let raw = calloc(1, u64(want + 4096));
+        let m = crtMaps();
+        let given = m[0].memfdAlloc != 0;
+        let raw = given ? core.bitcast<MemfdAlloc>(m[0].memfdAlloc)(i64(want)) : calloc(1, u64(want + 4096));
         if mem.isNull(raw) { return 12; }
         let data = core.bitcast<*u8>((core.bitcast<int>(raw) + 4095) & -4096);
         if f[0].size > 0 { memcpy(data, f[0].data, u64(f[0].size)); }
-        if f[0].raw != 0 { free(core.bitcast<*u8>(f[0].raw)); }
+        memfdRelease(m, f);
         f[0].raw = core.bitcast<int>(raw);
+        f[0].given = given;
         f[0].data = data;
         f[0].cap = want;
     } else if n < f[0].size {

@@ -26,6 +26,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCAtomics");
     ref s.add("TestCLinuxDmaBufHeaders");
     ref s.add("TestCMemfdShared");
+    ref s.add("TestCMemfdOver");
     ref s.add("TestCThreads");
     ref s.add("TestCPosixFiles");
     ref s.add("TestCOverflowSignals");
@@ -66,6 +67,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCAtomics" { TestCAtomics(ref tt); return true; }
     if name == "TestCLinuxDmaBufHeaders" { TestCLinuxDmaBufHeaders(ref tt); return true; }
     if name == "TestCMemfdShared" { TestCMemfdShared(ref tt); return true; }
+    if name == "TestCMemfdOver" { TestCMemfdOver(ref tt); return true; }
     if name == "TestCThreads" { TestCThreads(ref tt); return true; }
     if name == "TestCPosixFiles" { TestCPosixFiles(ref tt); return true; }
     if name == "TestCOverflowSignals" { TestCOverflowSignals(ref tt); return true; }
@@ -518,6 +520,83 @@ fn TestCMemfdShared(ref t.T tt) {
 S s -1
 0 1048576
 0
+", 0);
+}
+
+// std.crt's memfdOver: a memfd over memory its caller owns. MAP_SHARED
+// gives that memory, its size is fixed (EFBIG), closing it frees nothing,
+// and over null it is a size alone (mmap: ENXIO). memfdMemory: memfds'
+// buffers from the program's functions, and back to them; memfdData
+const BI_MEMFD_OVER = "import std.crt;
+
+fn given() : *int unsafe \{ mem.cast<int>(core.static<[4]int>(\"test.given\")) \}
+
+export c fn testAlloc(i64 n) : *u8 \{
+    unsafe \{
+        let g = given();
+        g[0] += 1;
+        g[1] = int(n);
+        let raw = mem.alloc<u8>(int(n) + 4096);
+        let p = core.bitcast<*u8>((core.bitcast<int>(raw) + 4095) & -4096);
+        for i in 0..int(n) \{ p[i] = u8(0); \}
+        g[2] = core.bitcast<int>(p);
+        p
+    \}
+\}
+
+export c fn testFree(*u8 p) \{
+    unsafe \{
+        let g = given();
+        if core.bitcast<int>(p) == g[2] \{ g[3] += 1; \}
+    \}
+\}
+
+fn main() \{
+    unsafe \{
+        let p = mem.alloc<u8>(8192);
+        p[0] = u8(65);
+        let fd = crt.memfdOver(p, 8192);
+        let q = crt.mmap(mem.null<u8>(), u64(8192), i32(3), i32(1), fd, i64(0));
+        q[1] = u8(66);
+        print(\"\{core.bitcast<int>(q) == core.bitcast<int>(p)\} \{p[1]\} \{crt.lseek(fd, i64(0), i32(2))\}\");
+        let grow = crt.ftruncate(fd, i64(16384));
+        print(\"\{grow\} \{crt.__mc_errno()[0]\} \{crt.ftruncate(fd, i64(8192))\}\");
+        let _ = crt.lseek(fd, i64(8190), i32(0));
+        var [4]u8 w = [u8(1), u8(2), u8(3), u8(4)];
+        let wrote = crt.write(fd, mem.addr(w[0]), u64(4));
+        print(\"\{wrote\} \{crt.__mc_errno()[0]\}\");
+        let _ = crt.munmap(q, u64(8192));
+        let _ = crt.close(fd);
+        p[2] = u8(67);
+        print(\"\{p[0]\} \{p[1]\} \{p[2]\}\");
+        let t = crt.memfdOver(mem.null<u8>(), 4096);
+        let r = crt.mmap(mem.null<u8>(), u64(4096), i32(3), i32(1), t, i64(0));
+        print(\"\{crt.lseek(t, i64(0), i32(2))\} \{core.bitcast<int>(r)\} \{crt.__mc_errno()[0]\} \{crt.close(t)\}\");
+        crt.memfdMemory(core.bitcast<crt.MemfdAlloc>(core.fnAddr(testAlloc)), core.bitcast<crt.MemfdFree>(core.fnAddr(testFree)));
+        let s = crt.memfd_create(core.bitcast<*i8>(0), u32(0));
+        let _ = crt.ftruncate(s, i64(5000));
+        let d = crt.mmap(mem.null<u8>(), u64(5000), i32(3), i32(1), s, i64(0));
+        d[4999] = u8(9);
+        let g = given();
+        print(\"\{g[0]\} \{g[1]\} \{core.bitcast<int>(d) == g[2]\} \{core.bitcast<int>(crt.memfdData(s)) == g[2]\}\");
+        let _ = crt.close(s);
+        let before = g[3];
+        let _ = crt.munmap(d, u64(5000));
+        print(\"\{before\} \{g[3]\}\");
+    \}
+\}
+";
+
+fn TestCMemfdOver(ref t.T tt) {
+    let dir = toolutil.tempDir();
+    defer toolutil.removeAll(dir);
+    buildRun(ref tt, dir, BI_MEMFD_OVER, "true 66 8192
+-1 27 0
+-1 27
+65 66 67
+4096 -1 6 0
+1 8192 true true
+0 1
 ", 0);
 }
 

@@ -921,7 +921,11 @@ then rewritten into idiomatic Bismuth step by step.
   file at `msync` and `munmap`, and `close` keeps the file open until
   then), `memfd_create` gives a file of the program's own (a descriptor
   that the OS does not know; its `MAP_SHARED` mappings are all the same
-  memory, and it cannot grow past that memory while mapped: `EBUSY`),
+  memory, and it cannot grow past that memory while mapped: `EBUSY`;
+  `memfdOver(data, size)` gives one over memory the caller owns, of a
+  fixed size, or over null a size alone; `memfdMemory(alloc, free)` takes
+  memfds' buffers from the program's own functions, as for shared memory
+  that another process maps, and `memfdData(fd)` says where one is),
   signal handlers are kept and never run, and `flock` and
   `fcntl` record locks are taken at once (`F_GETLK` reports `F_UNLCK`).
   `ftruncate` and `truncate` set a file's size, and `posix_fallocate`
