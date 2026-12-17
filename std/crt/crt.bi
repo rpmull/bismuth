@@ -3211,12 +3211,14 @@ fn creat(*i8 path, u32 mode) : i32 unsafe {
 }
 
 fn read(i32 fd, *u8 buf, u64 n) : i64 unsafe {
+    if isMemfd(fd) { return memfdIo(fd, buf, n, false); }
     let r = fs.sysRead(fd, buf, core.bitcast<int>(n));
     if r < 0 { return i64(failOs()); }
     r
 }
 
 fn write(i32 fd, *u8 buf, u64 n) : i64 unsafe {
+    if isMemfd(fd) { return memfdIo(fd, buf, n, true); }
     if fd == 1 || fd == 2 { flushAll(); }
     let r = core.write(fd, buf, core.bitcast<int>(n));
     if r < 0 { return i64(failOs()); }
@@ -3244,6 +3246,15 @@ fn close(i32 fd) : i32 unsafe {
     if fd <= 2 { return 0; }
     let m = crtMaps();
     spinLock(mem.addr(m[0].lock));
+    if isMemfd(fd) {
+        let f = memfdOf(m, fd);
+        if !mem.isNull(f) {
+            f[0].closed = true;
+            memfdDrop(m, f);
+        }
+        spinUnlock(mem.addr(m[0].lock));
+        return mem.isNull(f) ? fail(9) : 0;
+    }
     var held = false;
     var sh = m[0].shared;
     while !mem.isNull(sh) {
@@ -3260,6 +3271,19 @@ fn close(i32 fd) : i32 unsafe {
 }
 
 fn lseek(i32 fd, i64 off, i32 whence) : i64 unsafe {
+    if isMemfd(fd) {
+        let m = crtMaps();
+        spinLock(mem.addr(m[0].lock));
+        let f = memfdOf(m, fd);
+        var r = i64(-9);
+        if !mem.isNull(f) {
+            let at = whence == 0 ? off : whence == 1 ? f[0].pos + off : whence == 2 ? f[0].size + off : -1;
+            r = at < 0 ? i64(-22) : at;
+            if at >= 0 { f[0].pos = at; }
+        }
+        spinUnlock(mem.addr(m[0].lock));
+        return r < 0 ? i64(fail(i32.wrap(-r))) : r;
+    }
     let r = fs.c_lseek(fd, off, whence);
     if r < 0 { return i64(failOs()); }
     r
@@ -3278,6 +3302,14 @@ fn fsync(i32 fd) : i32 unsafe {
 fn fdatasync(i32 fd) : i32 unsafe { fsync(fd) }
 fn ftruncate(i32 fd, i64 n) : i32 unsafe {
     if n < 0 { return fail(22); }
+    if isMemfd(fd) {
+        let m = crtMaps();
+        spinLock(mem.addr(m[0].lock));
+        let f = memfdOf(m, fd);
+        let e = mem.isNull(f) ? i32(9) : memfdResize(f, n);
+        spinUnlock(mem.addr(m[0].lock));
+        return e == 0 ? 0 : fail(e);
+    }
     if fs.sysFtruncate(fd, n) != 0 { return failOs(); }
     0
 }
@@ -3445,6 +3477,20 @@ fn lstat(*i8 path, *Stat st) : i32 unsafe {
 // anything else a character device.
 fn fstat(i32 fd, *Stat st) : i32 unsafe {
     var r = Stat {};
+    if isMemfd(fd) {
+        let m = crtMaps();
+        spinLock(mem.addr(m[0].lock));
+        let f = memfdOf(m, fd);
+        if !mem.isNull(f) { r.st_size = f[0].size; }
+        spinUnlock(mem.addr(m[0].lock));
+        if mem.isNull(f) { return fail(9); }
+        r.st_mode = 33152;
+        r.st_blocks = (r.st_size + 511) / 512;
+        r.st_blksize = 4096;
+        r.st_nlink = 1;
+        st[0] = r;
+        return 0;
+    }
     let cur = fd > 2 ? fs.c_lseek(fd, 0, 1) : -1;
     if cur >= 0 {
         let end = fs.c_lseek(fd, 0, 2);
@@ -3781,6 +3827,8 @@ struct CrtMaps {
     int cap;        // a power of two, or 0
     int count;
     *CrtShared shared;
+    *CrtMemfd memfds;   // the anonymous files of memfd_create
+    int memfdCount;     // the memfds made so far
 }
 
 fn crtMaps() : *CrtMaps unsafe { core.static<CrtMaps>("crt.maps") }
@@ -3910,6 +3958,7 @@ fn mmap(*u8 addr, u64 n, i32 prot, i32 flags, i32 fd, i64 off) : *u8 unsafe {
     let want = core.bitcast<int>(n);
     let anon = (flags & 32) != 0;
     let fixed = (flags & 16) != 0;
+    if !anon && isMemfd(fd) { return memfdMap(addr, n, prot, flags, fd, off); }
     let m = crtMaps();
     var p = addr;
     if fixed {
@@ -3986,6 +4035,13 @@ fn munmap(*u8 addr, u64 n) : i32 unsafe {
     let m = crtMaps();
     var raw = 0;
     spinLock(mem.addr(m[0].lock));
+    let f = memfdAt(m, a);
+    if !mem.isNull(f) {
+        if f[0].maps > 0 { f[0].maps -= 1; }
+        memfdDrop(m, f);
+        spinUnlock(mem.addr(m[0].lock));
+        return 0;
+    }
     mapRelease(m, a, k, false);
     if m[0].cap > 0 {
         let i = mapSlot(m, a);
@@ -4009,7 +4065,166 @@ fn msync(*u8 addr, u64 n, i32 flags) : i32 unsafe {
     spinUnlock(mem.addr(m[0].lock));
     0
 }
-fn memfd_create(*i8 name, u32 flags) : i32 unsafe { fail(38) }
+
+// ---------------------------------------------------------------- memfd
+
+// memfd_create gives an anonymous file of this process. Its bytes are one
+// page-aligned heap buffer, and every MAP_SHARED mapping of it is that
+// buffer, so two mappings, read and write all see the same bytes, as on
+// Linux. Its descriptor is above any that the OS gives (MEMFD_BASE and
+// up): it means nothing to the OS, and no other process can map it.
+// ftruncate sizes it; while it is mapped, it cannot grow past its buffer
+// (EBUSY). Each munmap inside its buffer ends one mapping; it goes when it
+// is closed and no mapping is left.
+
+const MEMFD_BASE = 0x40000000;
+
+struct CrtMemfd {
+    i32 fd;
+    *u8 data;       // page-aligned, cap bytes
+    int raw;        // the heap block behind data
+    int size;
+    int cap;
+    int pos;        // the offset of read and write
+    int maps;
+    bool closed;
+    *CrtMemfd next;
+}
+
+fn memfd_create(*i8 name, u32 flags) : i32 unsafe {
+    let f = mem.cast<CrtMemfd>(calloc(1, u64(sizeof(CrtMemfd))));
+    if mem.isNull(f) { return fail(12); }
+    let m = crtMaps();
+    spinLock(mem.addr(m[0].lock));
+    f[0].fd = i32.wrap(MEMFD_BASE + m[0].memfdCount);
+    m[0].memfdCount += 1;
+    f[0].next = m[0].memfds;
+    m[0].memfds = f;
+    spinUnlock(mem.addr(m[0].lock));
+    f[0].fd
+}
+
+fn isMemfd(i32 fd) : bool { int(fd) >= MEMFD_BASE }
+
+// memfdOf is fd's memfd, or null. The caller holds the maps' lock
+fn memfdOf(*CrtMaps m, i32 fd) : *CrtMemfd unsafe {
+    var f = m[0].memfds;
+    while !mem.isNull(f) && f[0].fd != fd { f = f[0].next; }
+    f
+}
+
+// memfdAt is the memfd whose buffer holds address a, or null
+fn memfdAt(*CrtMaps m, int a) : *CrtMemfd unsafe {
+    var f = m[0].memfds;
+    while !mem.isNull(f) {
+        let lo = core.bitcast<int>(f[0].data);
+        if f[0].cap > 0 && lo <= a && a < lo + f[0].cap { return f; }
+        f = f[0].next;
+    }
+    f
+}
+
+// memfdDrop frees f once it is closed and unmapped
+fn memfdDrop(*CrtMaps m, *CrtMemfd f) unsafe {
+    if !f[0].closed || f[0].maps > 0 { return; }
+    if m[0].memfds == f {
+        m[0].memfds = f[0].next;
+    } else {
+        var p = m[0].memfds;
+        while p[0].next != f { p = p[0].next; }
+        p[0].next = f[0].next;
+    }
+    if f[0].raw != 0 { free(core.bitcast<*u8>(f[0].raw)); }
+    free(mem.cast<u8>(f));
+}
+
+// memfdResize makes f n bytes long: 0, or an errno
+fn memfdResize(*CrtMemfd f, int n) : i32 unsafe {
+    let want = (n + 4095) & -4096;
+    if want > f[0].cap {
+        if f[0].maps > 0 { return 16; }
+        let raw = calloc(1, u64(want + 4096));
+        if mem.isNull(raw) { return 12; }
+        let data = core.bitcast<*u8>((core.bitcast<int>(raw) + 4095) & -4096);
+        if f[0].size > 0 { memcpy(data, f[0].data, u64(f[0].size)); }
+        if f[0].raw != 0 { free(core.bitcast<*u8>(f[0].raw)); }
+        f[0].raw = core.bitcast<int>(raw);
+        f[0].data = data;
+        f[0].cap = want;
+    } else if n < f[0].size {
+        memset(mem.offset(f[0].data, n), 0, u64(f[0].size - n));
+    }
+    f[0].size = n;
+    0
+}
+
+// memfdIo reads (write false) or writes n bytes at buf at f's offset
+fn memfdIo(i32 fd, *u8 buf, u64 n, bool write) : i64 unsafe {
+    let m = crtMaps();
+    spinLock(mem.addr(m[0].lock));
+    let f = memfdOf(m, fd);
+    var r = i64(-9);
+    if !mem.isNull(f) {
+        let k = core.bitcast<int>(n);
+        if write {
+            let e = f[0].pos + k > f[0].size ? memfdResize(f, f[0].pos + k) : i32(0);
+            if e != 0 {
+                r = -i64(e);
+            } else {
+                memcpy(mem.offset(f[0].data, f[0].pos), buf, n);
+                f[0].pos += k;
+                r = k;
+            }
+        } else {
+            let got = max(min(k, f[0].size - f[0].pos), 0);
+            if got > 0 { memcpy(buf, mem.offset(f[0].data, f[0].pos), u64(got)); }
+            f[0].pos += got;
+            r = got;
+        }
+    }
+    spinUnlock(mem.addr(m[0].lock));
+    if r < 0 { return i64(fail(i32.wrap(-r))); }
+    r
+}
+
+// memfdMap maps n bytes of memfd fd from off: MAP_SHARED gives its buffer,
+// MAP_PRIVATE (or MAP_FIXED) a copy
+fn memfdMap(*u8 addr, u64 n, i32 prot, i32 flags, i32 fd, i64 off) : *u8 unsafe {
+    let failed = core.bitcast<*u8>(-1);
+    let m = crtMaps();
+    let k = core.bitcast<int>(n);
+    spinLock(mem.addr(m[0].lock));
+    let f = memfdOf(m, fd);
+    var e = 0;
+    var p = failed;
+    if mem.isNull(f) {
+        e = 9;
+    } else if off < 0 || (off & 4095) != 0 {
+        e = 22;
+    } else if (flags & 1) != 0 && (flags & 16) == 0 {
+        if off + k > f[0].cap {
+            e = 6;
+        } else {
+            p = mem.offset(f[0].data, off);
+            f[0].maps += 1;
+        }
+    }
+    spinUnlock(mem.addr(m[0].lock));
+    if e != 0 {
+        setErrno(i32(e));
+        return failed;
+    }
+    if p != failed { return p; }
+    let q = mmap(addr, n, prot, (flags & ~3) | 2 | 32, -1, 0);
+    if q == failed { return failed; }
+    spinLock(mem.addr(m[0].lock));
+    let g = memfdOf(m, fd);
+    if !mem.isNull(g) && off < g[0].size {
+        memcpy(q, mem.offset(g[0].data, off), u64(min(k, g[0].size - off)));
+    }
+    spinUnlock(mem.addr(m[0].lock));
+    q
+}
 
 // ---------------------------------------------------------------- process, devices
 

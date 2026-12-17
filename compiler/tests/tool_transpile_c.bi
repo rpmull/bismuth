@@ -24,6 +24,8 @@ fn register(ref t.Suite s) {
     ref s.add("TestCBitfieldSharedUnit");
     ref s.add("TestCPackedEnum");
     ref s.add("TestCAtomics");
+    ref s.add("TestCLinuxDmaBufHeaders");
+    ref s.add("TestCMemfdShared");
     ref s.add("TestCThreads");
     ref s.add("TestCPosixFiles");
     ref s.add("TestCOverflowSignals");
@@ -62,6 +64,8 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCBitfieldSharedUnit" { TestCBitfieldSharedUnit(ref tt); return true; }
     if name == "TestCPackedEnum" { TestCPackedEnum(ref tt); return true; }
     if name == "TestCAtomics" { TestCAtomics(ref tt); return true; }
+    if name == "TestCLinuxDmaBufHeaders" { TestCLinuxDmaBufHeaders(ref tt); return true; }
+    if name == "TestCMemfdShared" { TestCMemfdShared(ref tt); return true; }
     if name == "TestCThreads" { TestCThreads(ref tt); return true; }
     if name == "TestCPosixFiles" { TestCPosixFiles(ref tt); return true; }
     if name == "TestCOverflowSignals" { TestCOverflowSignals(ref tt); return true; }
@@ -448,6 +452,74 @@ int main(void) \{
     return 0;
 \}
 ";
+
+const C_DMABUF = "#include <stdio.h>
+#include <linux/dma-buf.h>
+#include <linux/udmabuf.h>
+
+int main(void) \{
+    struct udmabuf_create c = \{ .memfd = 3, .flags = UDMABUF_FLAGS_CLOEXEC, .size = 4096 \};
+    printf(\"%x %x %x\\n\", (unsigned)UDMABUF_CREATE, (unsigned)UDMABUF_CREATE_LIST, (unsigned)DMA_BUF_IOCTL_SYNC);
+    printf(\"%x %x %x\\n\", (unsigned)DMA_BUF_SET_NAME_B, (unsigned)DMA_BUF_IOCTL_EXPORT_SYNC_FILE, (unsigned)DMA_BUF_IOCTL_IMPORT_SYNC_FILE);
+    printf(\"%d %d %d %d\\n\", (int)sizeof(c), (int)sizeof(struct udmabuf_create_list), DMA_BUF_SYNC_RW | DMA_BUF_SYNC_END, DMA_BUF_NAME_LEN);
+    printf(\"%u %u %lu\\n\", c.memfd, c.flags, (unsigned long)c.size);
+    return 0;
+\}
+";
+
+// linux/dma-buf.h and linux/udmabuf.h (virglrenderer's Venus renderer
+// includes them) give the kernel's ioctl numbers and struct sizes.
+fn TestCLinuxDmaBufHeaders(ref t.T tt) {
+    runCHeaders(ref tt, C_DMABUF, "40187542 40087543 40086200
+40086201 c0086202 40086203
+24 8 7 32
+3 1 4096
+", 0);
+}
+
+const C_MEMFD = "#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+
+int main(void) \{
+    int fd = memfd_create(\"t\", MFD_CLOEXEC);
+    if (fd < 0 || ftruncate(fd, 10000) != 0) \{ printf(\"create failed\\n\"); return 1; \}
+    char *a = mmap(NULL, 12288, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    char *b = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 4096);
+    if (a == MAP_FAILED || b == MAP_FAILED) \{ printf(\"map failed\\n\"); return 1; \}
+    strcpy(a + 4096, \"shared\");
+    b[100] = 'x';
+    struct stat st;
+    fstat(fd, &st);
+    printf(\"%s %c %ld\\n\", b, a[4196], (long)st.st_size);
+    char buf[8] = \{0\};
+    lseek(fd, 4096, SEEK_SET);
+    printf(\"%ld %s\\n\", (long)read(fd, buf, 6), buf);
+    char *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 4096);
+    p[0] = 'S';
+    printf(\"%c %c %d\\n\", p[0], a[4096], ftruncate(fd, 1 << 20));
+    munmap(p, 4096);
+    munmap(b, 8192);
+    munmap(a, 12288);
+    printf(\"%d %ld\\n\", ftruncate(fd, 1 << 20), (long)lseek(fd, 0, SEEK_END));
+    printf(\"%d\\n\", close(fd));
+    return 0;
+\}
+";
+
+// memfd_create: two MAP_SHARED mappings of one memfd are the same memory,
+// read sees what they wrote, MAP_PRIVATE is a copy, and the file cannot
+// grow past its buffer while mapped (as vkr's shared-memory blobs need).
+fn TestCMemfdShared(ref t.T tt) {
+    runCHeaders(ref tt, C_MEMFD, "shared x 10000
+6 shared
+S s -1
+0 1048576
+0
+", 0);
+}
 
 // The GCC __atomic and __sync builtins and stdatomic.h, on objects of 1 to
 // 8 bytes (a byte inside a struct, a short, pointers), give what gcc's do.
