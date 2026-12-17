@@ -1,8 +1,9 @@
 #ifndef _MC_SYS_MMAN_H
 #define _MC_SYS_MMAN_H
 /* mmap on std.crt: anonymous mappings are zeroed heap memory; a file
- * mapping is a private copy of the file's bytes (MAP_SHARED writes do
- * not reach the file). */
+ * mapping is a copy of the file's bytes (MAP_SHARED writes reach the file
+ * at msync and munmap). A memfd_create file is this process's own: its
+ * MAP_SHARED mappings are all the same memory. */
 #include <sys/types.h>
 #define PROT_NONE 0
 #define PROT_READ 1
