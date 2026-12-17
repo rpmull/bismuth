@@ -8,10 +8,8 @@ import std.io.fs;
 
 const OSM_PTY_SYS_CALL = 2;
 const OSM_PTY_SYS_YIELD = 7;
-const OSM_PTY_SYS_TLS = 13;
 const OSM_PTY_SLOT_PROC = 2;
 const OSM_PTY_SLOT_VFS = 5;
-const OSM_PTY_IPCBUF_FALLBACK = 549756862464;
 const OSM_PTY_BYTES_AT = 64;
 const OSM_PTY_BYTES_MAX = 3776;
 
@@ -26,14 +24,8 @@ const OSM_PTY_VFS_PTY = 18;
 const OSM_PTY_TIOC_SET_SIZE = 4;
 const OSM_PTY_TIOC_SET_NONBLOCK = 5;
 
-fn osmPtyIpcBuf() : int unsafe {
-    var [11]u64 r = [u64(0); 11];
-    r[0] = u64(OSM_PTY_SYS_TLS);
-    r[1] = u64(2);
-    osmPtySyscall(mem.addr(r[0]));
-    let va = core.bitcast<int>(r[0]);
-    va != 0 ? va : OSM_PTY_IPCBUF_FALLBACK
-}
+// the thread's IPC buffer, which std's runtime keeps (no system call)
+fn osmPtyIpcBuf() : int unsafe { core.osmIpcBufAddr() }
 
 fn osmPtyCall(int slot, int label, view [8]int w, int nWords, ref [8]int outMr) : int unsafe {
     var [11]u64 r = [u64(0); 11];

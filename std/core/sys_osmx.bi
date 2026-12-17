@@ -97,6 +97,7 @@ fn sysInit() unsafe {
     keep[14] = core.bitcast<int>(core.fnAddr(efiMemchr));
     keep[15] = core.bitcast<int>(core.fnAddr(efiStrerror));
     efiKeepMath();
+    osmTlsStart();
     st[0] = 0;
     st[1] = 0;
     if mem.isNull(mem.cast<u8>(pair)) { return; }
@@ -801,9 +802,15 @@ fn osmFdTurns(int fd) : int unsafe {
     core.atomicLoad(mem.addr(osmFdTurnsSt()[0].n[fd]))
 }
 
+// osmIpcBufAddr: this thread's IPC buffer, asked of the kernel once and
+// kept in its thread block
 fn osmIpcBufAddr() : int unsafe {
-    let va = osmRawSys(OSM_SYS_TLS, 2, 0, 0, 0, 0, 0);
-    va != 0 ? va : 549756862464
+    let b = osmTlsBlock();
+    if b[OSM_TLS_IPCBUF] != 0 { return b[OSM_TLS_IPCBUF]; }
+    var va = osmRawSys(OSM_SYS_TLS, 2, 0, 0, 0, 0, 0);
+    if va == 0 { va = 549756862464; }
+    b[OSM_TLS_IPCBUF] = va;
+    va
 }
 
 fn osmFutexWait(*int uaddr, int val, int timeoutNs) : int unsafe {
@@ -833,19 +840,57 @@ fn osmMprotect(*u8 p, int bytes, int prot) : int unsafe {
 
 // ---------------------------------------------------------------- per-thread TLS
 
-// Per-thread 68-int block stored in Tcb.fsBase via SYS_TLS:
+// Per-thread block of OSM_TLS_WORDS ints, its address the thread's
+// Tcb.fsBase (SYS_TLS 1), which the kernel keeps in the thread pointer
+// (FS's base on x86-64, TPIDR_EL0 on AArch64):
 //   [0] task/worker slot   [1] tlsInit flag   [2..65] 64 TLS keys
-//   [66] errno             [67] reserved
+//   [66] errno             [67] the block's own address
+//   [68] the thread's IPC buffer (0: not asked yet)
+// Once sysInit has given the main thread its block (rt.osmtlsfast), every
+// thread has one before it runs any std code (osmRtThreadEntry), so the
+// block is read from the thread pointer with no system call: the
+// scheduler and the heap look it up many times a wake, and SYS_TLS 0 each
+// time cost an idle program tens of thousands of calls a second.
 const EFI_KEYS = 64;
+const OSM_TLS_WORDS = 72;
+const OSM_TLS_SELF = 67;
+const OSM_TLS_IPCBUF = 68;
 
-fn osmMainTls() : *int unsafe { mem.cast<int>(core.static<[68]int>("rt.osmtls0")) }
+@cname("__bi_cpu_tp_load") unsafe extern c fn osmTpLoad(int off) : int;
+
+fn osmMainTls() : *int unsafe { mem.cast<int>(core.static<[72]int>("rt.osmtls0")) }
+
+fn osmTlsFast() : bool unsafe { core.atomicLoad(core.static<int>("rt.osmtlsfast")) != 0 }
+
+// osmTlsNew: a thread block, for the thread that SYS_TLS 1 then gives it
+fn osmTlsNew() : *int unsafe {
+    let tls = mem.cast<int>(efiCalloc(OSM_TLS_WORDS, 8));
+    tls[1] = 1;
+    tls[OSM_TLS_SELF] = core.bitcast<int>(tls);
+    tls
+}
 
 fn osmTlsBlock() : *int unsafe {
+    if osmTlsFast() { return core.bitcast<*int>(osmTpLoad(OSM_TLS_SELF * 8)); }
     let p = osmRawSys(OSM_SYS_TLS, 0, 0, 0, 0, 0, 0);
     if p != 0 { return core.bitcast<*int>(p); }
     let m = osmMainTls();
+    m[OSM_TLS_SELF] = core.bitcast<int>(m);
     let _ = osmRawSys(OSM_SYS_TLS, 1, core.bitcast<int>(m), 0, 0, 0, 0);
     m
+}
+
+// osmTlsStart gives the main thread its block, as the program starts: from
+// then on the block is read from the thread pointer. Not when the kernel
+// refuses it (no thread pointer to read).
+fn osmTlsStart() unsafe {
+    let m = osmMainTls();
+    m[OSM_TLS_SELF] = core.bitcast<int>(m);
+    let p = osmRawSys(OSM_SYS_TLS, 0, 0, 0, 0, 0, 0);
+    if p != 0 && p != core.bitcast<int>(m) { return; }
+    if osmRawSys(OSM_SYS_TLS, 1, core.bitcast<int>(m), 0, 0, 0, 0) != 0 { return; }
+    if osmTpLoad(OSM_TLS_SELF * 8) != core.bitcast<int>(m) { return; }
+    core.atomicStore(core.static<int>("rt.osmtlsfast"), 1);
 }
 
 fn tlsInit() unsafe { osmTlsBlock()[1] = 1; }
@@ -936,15 +981,32 @@ fn unixNanos() : int unsafe {
     w > 0 ? w : nowNanos()
 }
 
+// sleepRaw: a timed wait on a word nobody wakes, which the kernel ends at
+// its deadline (futex.bi's one-shot timer), in this thread with no call to
+// init (lib/os.bi's sleep does the same). A short sleep used to spin on
+// SYS_YIELD until the clock passed (hundreds of system calls a sleep, and
+// the scheduler's monitor sleeps 100 us at a time while it watches for
+// tasks no worker polls for), and a longer one was a PROC_SLEEP call that
+// woke init's timer as well as this thread.
 fn sleepRaw(int ns) unsafe {
     if ns <= 0 { return; }
-    if ns < 500000 {
-        let end = nowNanos() + ns;
-        while nowNanos() < end { sysYield(); }
-        return;
+    let end = nowNanos() + ns;
+    var [1]int word = [0];
+    loop {
+        let left = end - nowNanos();
+        if left <= 0 { return; }
+        let r = osmFutexWait(mem.addr(word[0]), 0, left);
+        // a kernel without timed waits refuses them (lib/os.bi's test):
+        // init's timer, or the old spin for a short sleep
+        if r != 0 && r != -110 && r != -11 {
+            if left >= 500000 {
+                var [4]int mr = [0; 4];
+                let _ = osmProcCall4(OSM_PROC_SLEEP, left, 0, 0, 0, 1, ref mr);
+                return;
+            }
+            sysYield();
+        }
     }
-    var [4]int mr = [0; 4];
-    let _ = osmProcCall4(OSM_PROC_SLEEP, ns, 0, 0, 0, 1, ref mr);
 }
 
 fn cpuCount() : int unsafe {
@@ -975,10 +1037,11 @@ fn efiFatal(str msg) unsafe {
 
 export c fn osmRtThreadEntry(int blockAddr, int tid) {
     unsafe {
-        let tls = mem.cast<int>(efiCalloc(68, 8));
-        tls[1] = 1;
-        let _ = osmRawSys(OSM_SYS_TLS, 1, core.bitcast<int>(tls), 0, 0, 0, 0);
+        // the thread block first, before anything reads it: its starter
+        // made it (threadStartStack)
         let blk = core.bitcast<*int>(blockAddr);
+        let tls = core.bitcast<*int>(blk[2]);
+        let _ = osmRawSys(OSM_SYS_TLS, 1, core.bitcast<int>(tls), 0, 0, 0, 0);
         let which = blk[0];
         let arg = core.bitcast<*u8>(blk[1]);
         efiFree(core.bitcast<*u8>(blk));
@@ -986,7 +1049,9 @@ export c fn osmRtThreadEntry(int blockAddr, int tid) {
         else if which == 3 { let _ = monitorMain(arg); }
         else if which == 4 { let _ = threadFnMain(arg); }
         else { let _ = poolWorker(arg); }
-        let _ = osmRawSys(OSM_SYS_TLS, 1, 0, 0, 0, 0, 0);
+        // its last steps on the main thread's block, as with none
+        // (osmTlsBlock): the heap frees this one meanwhile
+        let _ = osmRawSys(OSM_SYS_TLS, 1, core.bitcast<int>(osmMainTls()), 0, 0, 0, 0);
         efiFree(core.bitcast<*u8>(tls));
         var [4]int mr = [0; 4];
         let _ = osmProcCall4(OSM_PROC_THREAD_EXIT, tid, 0, 0, 0, 1, ref mr);
@@ -1000,13 +1065,15 @@ fn threadSpawnFn(*u8 arg, int stack) unsafe { threadStartStack(4, arg, stack); }
 
 fn threadStartStack(int which, *u8 arg, int stack) unsafe {
     markThreaded();
-    let blk = mem.cast<int>(efiCalloc(2, 8));
+    let blk = mem.cast<int>(efiCalloc(3, 8));
     blk[0] = which;
     blk[1] = core.bitcast<int>(arg);
+    blk[2] = core.bitcast<int>(osmTlsNew());
     let entry = core.bitcast<int>(core.fnAddr(osmRtThreadEntry));
     var [4]int mr = [0; 4];
     let tid = osmProcCall4(OSM_PROC_THREAD, entry, core.bitcast<int>(blk), 0, 0, 2, ref mr);
     if tid < 0 {
+        efiFree(core.bitcast<*u8>(core.bitcast<*int>(blk[2])));
         efiFree(core.bitcast<*u8>(blk));
         efiFatal("threadStart: PROC_THREAD failed ({tid})");
     }

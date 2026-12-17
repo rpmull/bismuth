@@ -24,7 +24,6 @@ import std.os.process;
 @cname("__bi_cpu_syscall") unsafe extern c fn osmWvSyscall(*u64 regs);
 
 const OSM_WV_SYS_CALL = 2;
-const OSM_WV_SYS_TLS = 13;
 const OSM_WV_SLOT_PROC = 2;
 const OSM_WV_PROC_LOOKUP = 14;
 const OSM_WV_PROC_SHM_CREATE = 19;
@@ -32,7 +31,6 @@ const OSM_WV_PROC_SHM_FREE = 21;
 const OSM_WV_SLOT_PAGER = 6;
 const OSM_WV_PROC_SHM_GRANT = 44;
 const OSM_WV_E_NOSYS = 38;
-const OSM_WV_IPCBUF_FALLBACK = 549756862464;
 const OSM_WV_BYTES_AT = 64;
 const OSM_WV_RECV_SLOT_OFF = 3992;
 const OSM_WV_DESKTOP_SLOT = 14410;
@@ -101,14 +99,8 @@ fn winSysZero() : WinSys {
     }
 }
 
-fn osmWvIpcBuf() : int unsafe {
-    var [11]u64 r = [u64(0); 11];
-    r[0] = u64(OSM_WV_SYS_TLS);
-    r[1] = u64(2);
-    osmWvSyscall(mem.addr(r[0]));
-    let va = core.bitcast<int>(r[0]);
-    va != 0 ? va : OSM_WV_IPCBUF_FALLBACK
-}
+// the thread's IPC buffer, which std's runtime keeps (no system call)
+fn osmWvIpcBuf() : int unsafe { core.osmIpcBufAddr() }
 
 fn osmWvPutBytes(*u8 src, int n) : int unsafe {
     let dst = core.bitcast<*u8>(osmWvIpcBuf() + OSM_WV_BYTES_AT);

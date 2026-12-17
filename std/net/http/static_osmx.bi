@@ -5,23 +5,15 @@ import std.io.fs;
 @cname("__bi_cpu_syscall") unsafe extern c fn osmSfSyscall(*u64 regs);
 
 const OSM_SF_SYS_CALL = 2;
-const OSM_SF_SYS_TLS = 13;
 const OSM_SF_SLOT_VFS = 5;
 const OSM_SF_VFS_OPEN = 1;
 const OSM_SF_VFS_CLOSE = 2;
 const OSM_SF_VFS_SEEK = 5;
 const OSM_SF_VFS_FSTAT = 7;
-const OSM_SF_IPCBUF_FALLBACK = 549756862464;
 const OSM_SF_BYTES_AT = 64;
 
-fn osmSfIpcBuf() : int unsafe {
-    var [11]u64 r = [u64(0); 11];
-    r[0] = u64(OSM_SF_SYS_TLS);
-    r[1] = u64(2);
-    osmSfSyscall(mem.addr(r[0]));
-    let va = core.bitcast<int>(r[0]);
-    va != 0 ? va : OSM_SF_IPCBUF_FALLBACK
-}
+// the thread's IPC buffer, which std's runtime keeps (no system call)
+fn osmSfIpcBuf() : int unsafe { core.osmIpcBufAddr() }
 
 fn osmSfCall(int label, int w0, int w1, int w2, int nWords, ref [4]int mr) : int unsafe {
     var [11]u64 r = [u64(0); 11];

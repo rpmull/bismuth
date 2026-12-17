@@ -57,11 +57,9 @@ const IPV6_UNICAST_HOPS = 16;
 // OSMX kernel / netd constants
 const OSM_NET_SYS_CALL = 2;
 const OSM_NET_SYS_YIELD = 7;
-const OSM_NET_SYS_TLS = 13;
 const OSM_NET_SLOT_PROC = 2;
 const OSM_NET_PROC_LOOKUP = 14;
 const OSM_NET_PROC_SLEEP = 16;
-const OSM_NET_IPCBUF_FALLBACK = 549756862464;
 const OSM_NET_BYTES_AT = 64;
 const OSM_NET_BYTES_MAX = 3776;
 const OSM_NET_RECV_SLOT_OFF = 3992;
@@ -113,11 +111,14 @@ struct OsmNetState {
     int lock;
     int ep;                // the "net" service, for names (OSM_NET_RESOLVE)
     int pid;
-    int kick;              // the slot whose signal wakes netd
+    int kick;              // the slot whose signal wakes netd (to look at every socket)
     [256]int fam;
     [256]int base;
     [256]int shm;
     [256]int turn;
+    // each socket's own kick slot (SOCK_RING's word 3: netd looks only at
+    // that socket's bucket), 0 from an init that gives none (kick then)
+    [256]int kicks;
 }
 
 fn osmNetSt() : *OsmNetState unsafe { core.static<OsmNetState>("net.osmx.state") }
@@ -134,14 +135,8 @@ fn osmNetLock() unsafe {
 
 fn osmNetUnlock() unsafe { core.atomicStore(mem.addr(osmNetSt()[0].lock), 0); }
 
-fn osmNetIpcBuf() : int unsafe {
-    var [11]u64 r = [u64(0); 11];
-    r[0] = u64(OSM_NET_SYS_TLS);
-    r[1] = u64(2);
-    osmNetSyscall(mem.addr(r[0]));
-    let va = core.bitcast<int>(r[0]);
-    va != 0 ? va : OSM_NET_IPCBUF_FALLBACK
-}
+// the thread's IPC buffer, which std's runtime keeps (no system call)
+fn osmNetIpcBuf() : int unsafe { core.osmIpcBufAddr() }
 
 fn osmNetPutBytes(*u8 src, int n) : int unsafe {
     let buf = osmNetIpcBuf();
@@ -487,11 +482,15 @@ fn osmLock(int a) unsafe {
     }
 }
 
-// osmKick wakes netd: after adding to tx when it waits for that (C_KICK),
-// or after taking from rx when it waits for room (C_ROOM)
-fn osmKick(int b, int word) unsafe {
+// osmKick wakes netd for socket fd: after adding to tx when it waits for
+// that (C_KICK), or after taking from rx when it waits for room (C_ROOM).
+// With the socket's own slot netd steps only that socket's bucket, not
+// every socket (ryan/osmx#409).
+fn osmKick(int fd, int b, int word) unsafe {
     if osmRd(b + word) == 0 || !osmCas(b + word, 1, 0) { return; }
-    let k = core.atomicLoad(mem.addr(osmNetSt()[0].kick));
+    let st = osmNetSt();
+    var k = fd >= 0 && fd < OSM_FD_MAX ? core.atomicLoad(mem.addr(st[0].kicks[fd])) : 0;
+    if k == 0 { k = core.atomicLoad(mem.addr(st[0].kick)); }
     if k == 0 { return; }
     var [11]u64 r = [u64(0); 11];
     r[0] = u64(OSM_NET_SYS_SEND);
@@ -510,6 +509,7 @@ fn osmKnow(int fd, int fam) unsafe {
     st[0].fam[fd] = fam;
     st[0].base[fd] = 0;
     st[0].shm[fd] = 0;
+    st[0].kicks[fd] = 0;
     st[0].turn[fd] = core.osmFdTurns(fd);
     osmNetUnlock();
 }
@@ -527,6 +527,7 @@ fn osmFresh(int i) unsafe {
     st[0].fam[i] = 0;
     st[0].base[i] = 0;
     st[0].shm[i] = 0;
+    st[0].kicks[i] = 0;
     st[0].turn[i] = t;
     osmNetUnlock();
 }
@@ -556,10 +557,12 @@ fn osmInetBase(i32 fd) : int unsafe {
     }
     let shm = mr[1];
     let kick = mr[2];
+    let own = mr[3];
     // a dup of a socket already mapped shares its mapping
     var b = 0;
     osmNetLock();
     if kick != 0 { st[0].kick = kick; }
+    st[0].kicks[i] = own;
     st[0].fam[i] = 2;
     for j in 0..OSM_FD_MAX {
         if st[0].shm[j] == shm && st[0].base[j] != 0 {
@@ -597,7 +600,7 @@ fn osmIsInet(i32 fd) : bool unsafe {
 
 // osmStreamPut: up to n bytes from src into a stream's tx: how many went
 // (0: none fit, or it can't take any now)
-fn osmStreamPut(int b, *u8 src, int n) : int unsafe {
+fn osmStreamPut(i32 fd, int b, *u8 src, int n) : int unsafe {
     let fl = osmRd(b + OSM_C_FLAGS);
     if (fl & (OSM_F_ERR | OSM_F_NOTX)) != 0 || (fl & OSM_F_CONNECTED) == 0 || n <= 0 { return 0; }
     osmLock(b + OSM_C_TXLOCK);
@@ -615,12 +618,12 @@ fn osmStreamPut(int b, *u8 src, int n) : int unsafe {
     }
     osmWr(b + OSM_C_TXLOCK, 0);
     if k <= 0 { return 0; }
-    osmKick(b, OSM_C_KICK);
+    osmKick(int(fd), b, OSM_C_KICK);
     k
 }
 
 // osmStreamGet: up to n bytes of a stream's rx to dst: how many came
-fn osmStreamGet(int b, *u8 dst, int n) : int unsafe {
+fn osmStreamGet(i32 fd, int b, *u8 dst, int n) : int unsafe {
     if n <= 0 { return 0; }
     osmLock(b + OSM_C_RXLOCK);
     let r = b + OSM_SR_RX;
@@ -637,7 +640,7 @@ fn osmStreamGet(int b, *u8 dst, int n) : int unsafe {
     }
     osmWr(b + OSM_C_RXLOCK, 0);
     if k <= 0 { return 0; }
-    osmKick(b, OSM_C_ROOM);
+    osmKick(int(fd), b, OSM_C_ROOM);
     k
 }
 
@@ -647,7 +650,7 @@ fn osmStreamGet(int b, *u8 dst, int n) : int unsafe {
 fn osmInetSend(i32 fd, int b, *u8 buf, int n) : int unsafe {
     if n <= 0 { return 0; }
     for i in 0..OSM_SPIN {
-        let k = osmStreamPut(b, buf, n);
+        let k = osmStreamPut(fd, b, buf, n);
         if k > 0 { return k; }
         if (osmRd(b + OSM_C_FLAGS) & OSM_F_CONNECTED) == 0 { break; }
         osmYield();
@@ -660,10 +663,10 @@ fn osmInetSend(i32 fd, int b, *u8 buf, int n) : int unsafe {
 fn osmInetRecv(i32 fd, int b, *u8 buf, int n) : int unsafe {
     if n <= 0 { return 0; }
     for i in 0..OSM_SPIN {
-        let k = osmStreamGet(b, buf, n);
+        let k = osmStreamGet(fd, b, buf, n);
         if k > 0 { return k; }
         let fl = osmRd(b + OSM_C_FLAGS);
-        if (fl & (OSM_F_EOF | OSM_F_ERR)) == OSM_F_EOF { return osmStreamGet(b, buf, n); }
+        if (fl & (OSM_F_EOF | OSM_F_ERR)) == OSM_F_EOF { return osmStreamGet(fd, b, buf, n); }
         if (fl & OSM_F_ERR) != 0 { break; }
         osmYield();
     }
@@ -750,7 +753,7 @@ fn osmInetSendTo(i32 fd, int b, *u8 buf, int n, int be, int port) : int unsafe {
     let ok = osmFramePut(b + OSM_SR_TX, be, port, buf, n);
     osmWr(b + OSM_C_TXLOCK, 0);
     if ok {
-        osmKick(b, OSM_C_KICK);
+        osmKick(int(fd), b, OSM_C_KICK);
         return n;
     }
     if n <= OSM_NET_BYTES_MAX { return osmInitSendToInet(fd, buf, n, be, port); }
@@ -767,7 +770,7 @@ fn osmInetRecvFrom(i32 fd, int b, *u8 buf, int n, *u8 addr, *u32 alen) : int uns
     let got = osmFrameGet(b + OSM_SR_RX, buf, room, ref be, ref port);
     osmWr(b + OSM_C_RXLOCK, 0);
     if got < 0 { return osmInitRecvFromInet(fd, buf, n, addr, alen); }
-    osmKick(b, OSM_C_ROOM);
+    osmKick(int(fd), b, OSM_C_ROOM);
     osmPutInet(addr, alen, be, port);
     got < room ? got : room
 }
