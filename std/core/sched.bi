@@ -1607,7 +1607,16 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
         let vacant = core.atomicLoad(mem.addr(s[0].polling)) == 0 && core.atomicLoad(mem.addr(s[0].ioWaiters)) > 0;
         var polled = false;
         var found = false;
-        if vacant && now - core.atomicLoad(mem.addr(s[0].lastPoll)) >= RT_POLL_STALE_NS && core.atomicCas(mem.addr(s[0].polling), 0, 1) {
+        var woke = false;
+        if vacant && now - core.atomicLoad(mem.addr(s[0].lastPoll)) >= RT_POLL_STALE_NS && monitorWakePoller(s) {
+            // a sleeping worker takes the poller, and waits there with no
+            // limit: the monitor would look every RT_VACANT_MAX_NS for as
+            // long as the vacancy lasted. A worker that found the poller
+            // taken by the monitor's own look sleeps up to RT_IDLE_LOOK_NS,
+            // and with every worker asleep so, an idle program looked about
+            // a hundred times a second (#887)
+            woke = true;
+        } else if vacant && now - core.atomicLoad(mem.addr(s[0].lastPoll)) >= RT_POLL_STALE_NS && core.atomicCas(mem.addr(s[0].polling), 0, 1) {
             // what it readies goes to the global queue (no worker here)
             let before = core.atomicLoad(mem.addr(s[0].gLen));
             pollWait(0);
@@ -1660,6 +1669,9 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
             vacDelay = RT_POLL_STALE_NS;
         } else if polled {
             vacDelay = min(vacDelay * 2, RT_VACANT_MAX_NS);
+        } else if woke {
+            // soon back, to poll if the worker woken has not taken over
+            vacDelay = RT_POLL_STALE_NS;
         } else if !vacant {
             vacDelay = RT_POLL_STALE_NS;
         }
@@ -1669,6 +1681,21 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
         // poller will fire: no fiber runs or waits for a thread
         deep = !raw && !running && core.atomicLoad(mem.addr(s[0].gLen)) == 0;
     }
+}
+
+// monitorWakePoller wakes a sleeping worker to take the vacant poller, when
+// one sleeps unwoken and one more may run (a surplus worker would go back
+// to sleep without polling); false when there is none to wake, and the
+// monitor looks itself
+fn monitorWakePoller(*Sched s) : bool unsafe {
+    if core.atomicLoad(mem.addr(s[0].nspinning)) != 0 { return false; }
+    if activeWorkers() >= s[0].target { return false; }
+    syncLock(s[0].idle);
+    let asleep = s[0].sleepers > s[0].wakes;
+    syncUnlock(s[0].idle);
+    if !asleep { return false; }
+    wakeWorker();
+    true
 }
 
 // monitorDeep sleeps through a quiet spell, until a fiber runs
