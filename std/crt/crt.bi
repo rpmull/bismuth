@@ -3242,6 +3242,19 @@ fn pwrite(i32 fd, *u8 buf, u64 n, i64 off) : i64 unsafe {
 fn close(i32 fd) : i32 unsafe {
     if fd < 0 { return fail(9); }
     if fd <= 2 { return 0; }
+    let m = crtMaps();
+    spinLock(mem.addr(m[0].lock));
+    var held = false;
+    var sh = m[0].shared;
+    while !mem.isNull(sh) {
+        if sh[0].fd == fd {
+            sh[0].closing = true;
+            held = true;
+        }
+        sh = sh[0].next;
+    }
+    spinUnlock(mem.addr(m[0].lock));
+    if held { return 0; }
     if fs.c_close(fd) != 0 { return failOs(); }
     0
 }
@@ -3719,53 +3732,267 @@ fn __mc_progname() : **i8 unsafe {
 
 // ---------------------------------------------------------------- memory maps
 
-// mmap gives page-aligned heap memory: zeroed for an anonymous mapping,
-// a private copy of the file's bytes for a file mapping (writes to a
-// MAP_SHARED one do not reach the file). The word before the mapping
-// holds the allocation munmap frees.
+// mmap gives page-aligned heap memory: zeroed for an anonymous mapping, a
+// copy of the file's bytes for a file mapping. MAP_FIXED maps into memory
+// that an earlier mmap gave (a reservation made with PROT_NONE, say). A
+// writable MAP_SHARED file mapping keeps a snapshot of its bytes: msync
+// and munmap write the bytes that changed since back to the file, and
+// close keeps the file open until munmap. Other processes, and read() in
+// this one, see the changes only then. munmap frees an allocation when it
+// covers all of it.
+
+// CrtOwner is the heap allocation behind a mapping.
+struct CrtOwner {
+    int base;
+    int n;
+    int raw;
+}
+
+// CrtShared is a writable MAP_SHARED file mapping.
+struct CrtShared {
+    int base;
+    int n;
+    i32 fd;
+    i64 off;
+    *u8 snap;       // the bytes as the file had them at the last write-back
+    bool closing;   // close() came while it was mapped
+    *CrtShared next;
+}
+
+struct CrtMaps {
+    int lock;       // spin lock over all of it
+    *CrtOwner owners;   // open addressing by base; base 0 is an empty slot
+    int cap;        // a power of two, or 0
+    int count;
+    *CrtShared shared;
+}
+
+fn crtMaps() : *CrtMaps unsafe { core.static<CrtMaps>("crt.maps") }
+
+fn mapHome(*CrtMaps m, int base) : int unsafe { ((base >> 12) ^ (base >> 24)) & (m[0].cap - 1) }
+
+// mapSlot is base's slot, or the empty slot where it goes.
+fn mapSlot(*CrtMaps m, int base) : int unsafe {
+    var i = mapHome(m, base);
+    while m[0].owners[i].base != base && m[0].owners[i].base != 0 {
+        i = (i + 1) & (m[0].cap - 1);
+    }
+    i
+}
+
+fn mapAdd(*CrtMaps m, CrtOwner o) : bool unsafe {
+    if (m[0].count + 1) * 2 > m[0].cap {
+        let old = m[0].owners;
+        let oldCap = m[0].cap;
+        let cap = oldCap == 0 ? 64 : oldCap * 2;
+        let t = mem.cast<CrtOwner>(calloc(u64(cap), u64(sizeof(CrtOwner))));
+        if mem.isNull(t) { return false; }
+        m[0].owners = t;
+        m[0].cap = cap;
+        for i in 0..oldCap {
+            if old[i].base != 0 { m[0].owners[mapSlot(m, old[i].base)] = old[i]; }
+        }
+        if oldCap > 0 { free(mem.cast<u8>(old)); }
+    }
+    m[0].owners[mapSlot(m, o.base)] = o;
+    m[0].count += 1;
+    true
+}
+
+// mapRemove empties slot i, moving later entries of its run back.
+fn mapRemove(*CrtMaps m, int i) unsafe {
+    let mask = m[0].cap - 1;
+    var hole = i;
+    var j = (i + 1) & mask;
+    while m[0].owners[j].base != 0 {
+        let home = mapHome(m, m[0].owners[j].base);
+        let stays = hole <= j ? home > hole && home <= j : home > hole || home <= j;
+        if !stays {
+            m[0].owners[hole] = m[0].owners[j];
+            hole = j;
+        }
+        j = (j + 1) & mask;
+    }
+    m[0].owners[hole] = CrtOwner { base: 0, n: 0, raw: 0 };
+    m[0].count -= 1;
+}
+
+// mapInside tells if [a, a+n) is in one allocation that mmap gave.
+fn mapInside(*CrtMaps m, int a, int n) : bool unsafe {
+    for i in 0..m[0].cap {
+        let o = m[0].owners[i];
+        if o.base != 0 && a >= o.base && a + n <= o.base + o.n { return true; }
+    }
+    false
+}
+
+// mapWriteBack writes the bytes of s that changed to its file.
+fn mapWriteBack(*CrtShared s) unsafe {
+    let p = core.bitcast<*u8>(s[0].base);
+    let q = s[0].snap;
+    let n = s[0].n;
+    var i = 0;
+    while i < n {
+        if p[i] == q[i] {
+            i += 1;
+            continue;
+        }
+        var last = i;
+        var j = i + 1;
+        while j < n && j - last <= 64 {
+            if p[j] != q[j] { last = j; }
+            j += 1;
+        }
+        let _ = pwrite(s[0].fd, mem.offset(p, i), u64(last + 1 - i), s[0].off + i);
+        for k in i..=last { q[k] = p[k]; }
+        i = last + 1;
+    }
+}
+
+// mapRelease writes back the shared mappings that [a, a+n) overlaps and
+// forgets those it covers, closing a file that close() left open.
+fn mapRelease(*CrtMaps m, int a, int n, bool sync) unsafe {
+    var prev = mem.null<CrtShared>();
+    var s = m[0].shared;
+    while !mem.isNull(s) {
+        let next = s[0].next;
+        let lo = s[0].base;
+        let hi = lo + s[0].n;
+        if lo < a + n && a < hi {
+            mapWriteBack(s);
+            if !sync && a <= lo && hi <= a + n {
+                if mem.isNull(prev) { m[0].shared = next; } else { prev[0].next = next; }
+                let fd = s[0].fd;
+                let closing = s[0].closing;
+                free(s[0].snap);
+                free(mem.cast<u8>(s));
+                if closing && !mapHoldsFd(m, fd) { let _ = fs.c_close(fd); }
+                s = next;
+                continue;
+            }
+        }
+        prev = s;
+        s = next;
+    }
+}
+
+fn mapHoldsFd(*CrtMaps m, i32 fd) : bool unsafe {
+    var s = m[0].shared;
+    while !mem.isNull(s) {
+        if s[0].fd == fd { return true; }
+        s = s[0].next;
+    }
+    false
+}
+
 fn mmap(*u8 addr, u64 n, i32 prot, i32 flags, i32 fd, i64 off) : *u8 unsafe {
     let failed = core.bitcast<*u8>(-1);
-    if n == 0 || (flags & 16) != 0 {
+    if n == 0 {
         setErrno(22);
         return failed;
     }
-    let raw = calloc(1, n + 4096 + 16);
-    if mem.isNull(raw) {
-        setErrno(12);
-        return failed;
+    let want = core.bitcast<int>(n);
+    let anon = (flags & 32) != 0;
+    let fixed = (flags & 16) != 0;
+    let m = crtMaps();
+    var p = addr;
+    if fixed {
+        let a = core.bitcast<int>(addr);
+        spinLock(mem.addr(m[0].lock));
+        let inside = (a & 4095) == 0 && mapInside(m, a, want);
+        if inside { mapRelease(m, a, want, false); }
+        spinUnlock(mem.addr(m[0].lock));
+        if !inside {
+            setErrno(22);
+            return failed;
+        }
+        memset(p, 0, n);
+    } else {
+        let raw = calloc(1, n + 4096);
+        if mem.isNull(raw) {
+            setErrno(12);
+            return failed;
+        }
+        let a = (core.bitcast<int>(raw) + 4095) & -4096;
+        p = core.bitcast<*u8>(a);
+        spinLock(mem.addr(m[0].lock));
+        let ok = mapAdd(m, CrtOwner { base: a, n: want, raw: core.bitcast<int>(raw) });
+        spinUnlock(mem.addr(m[0].lock));
+        if !ok {
+            free(raw);
+            setErrno(12);
+            return failed;
+        }
     }
-    let a = (core.bitcast<int>(raw) + 16 + 4095) & -4096;
-    let p = core.bitcast<*u8>(a);
-    core.bitcast<*int>(a - 8)[0] = core.bitcast<int>(raw);
-    if (flags & 32) == 0 {
+    if !anon {
         let cur = fs.c_lseek(fd, 0, 1);
         if cur < 0 || fs.c_lseek(fd, off, 0) < 0 {
-            free(raw);
             let _ = failOs();
+            if !fixed { let _ = munmap(p, n); }
             return failed;
         }
         var got = 0;
-        let want = core.bitcast<int>(n);
         while got < want {
             let k = fs.sysRead(fd, mem.offset(p, got), want - got);
             if k <= 0 { break; }
             got += k;
         }
         let _ = fs.c_lseek(fd, cur, 0);
+        if (flags & 1) != 0 && (prot & 2) != 0 {
+            let snap = malloc(n);
+            let s = mem.cast<CrtShared>(calloc(1, u64(sizeof(CrtShared))));
+            if mem.isNull(snap) || mem.isNull(s) {
+                free(snap);
+                free(mem.cast<u8>(s));
+                if !fixed { let _ = munmap(p, n); }
+                setErrno(12);
+                return failed;
+            }
+            memcpy(snap, p, n);
+            s[0].base = core.bitcast<int>(p);
+            s[0].n = want;
+            s[0].fd = fd;
+            s[0].off = off;
+            s[0].snap = snap;
+            spinLock(mem.addr(m[0].lock));
+            s[0].next = m[0].shared;
+            m[0].shared = s;
+            spinUnlock(mem.addr(m[0].lock));
+        }
     }
     p
 }
 
 fn munmap(*u8 addr, u64 n) : i32 unsafe {
-    if mem.isNull(addr) { return fail(22); }
+    if mem.isNull(addr) || n == 0 { return fail(22); }
     let a = core.bitcast<int>(addr);
-    free(core.bitcast<*u8>(core.bitcast<*int>(a - 8)[0]));
+    let k = core.bitcast<int>(n);
+    let m = crtMaps();
+    var raw = 0;
+    spinLock(mem.addr(m[0].lock));
+    mapRelease(m, a, k, false);
+    if m[0].cap > 0 {
+        let i = mapSlot(m, a);
+        if m[0].owners[i].base == a && k >= m[0].owners[i].n {
+            raw = m[0].owners[i].raw;
+            mapRemove(m, i);
+        }
+    }
+    spinUnlock(mem.addr(m[0].lock));
+    if raw != 0 { free(core.bitcast<*u8>(raw)); }
     0
 }
 
 fn mprotect(*u8 addr, u64 n, i32 prot) : i32 { 0 }
 fn madvise(*u8 addr, u64 n, i32 advice) : i32 { 0 }
-fn msync(*u8 addr, u64 n, i32 flags) : i32 { 0 }
+
+fn msync(*u8 addr, u64 n, i32 flags) : i32 unsafe {
+    let m = crtMaps();
+    spinLock(mem.addr(m[0].lock));
+    mapRelease(m, core.bitcast<int>(addr), core.bitcast<int>(n), true);
+    spinUnlock(mem.addr(m[0].lock));
+    0
+}
 fn memfd_create(*i8 name, u32 flags) : i32 unsafe { fail(38) }
 
 // ---------------------------------------------------------------- process, devices

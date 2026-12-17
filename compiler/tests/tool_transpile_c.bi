@@ -36,6 +36,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCAlignasMember");
     ref s.add("TestCTwoFilesIncompletePointer");
     ref s.add("TestCTruncateAndLocks");
+    ref s.add("TestCMmapShared");
     ref s.add("TestCMsVaListAndFloatN");
     ref s.add("TestCErrorRecovery");
     ref s.add("TestCErrorRecoveryStatics");
@@ -68,6 +69,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCAlignasMember" { TestCAlignasMember(ref tt); return true; }
     if name == "TestCTwoFilesIncompletePointer" { TestCTwoFilesIncompletePointer(ref tt); return true; }
     if name == "TestCTruncateAndLocks" { TestCTruncateAndLocks(ref tt); return true; }
+    if name == "TestCMmapShared" { TestCMmapShared(ref tt); return true; }
     if name == "TestCMsVaListAndFloatN" { TestCMsVaListAndFloatN(ref tt); return true; }
     if name == "TestCErrorRecovery" { TestCErrorRecovery(ref tt); return true; }
     if name == "TestCErrorRecoveryStatics" { TestCErrorRecoveryStatics(ref tt); return true; }
@@ -1718,6 +1720,76 @@ getlk 0 unlocked 1
 flock 0
 truncate 0 size 2
 missing -1 ENOENT 1
+remove 0
+", 0);
+}
+
+// TestCMmapShared: MAP_FIXED maps a file into a PROT_NONE reservation (as
+// Mesa's disk cache maps its index), and writes to a MAP_SHARED mapping
+// reach the file at msync and munmap, after close. A write() to bytes the
+// program did not change in the mapping stays. The output is glibc's.
+const C_MMAP_SHARED = "#include <stdio.h>
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/mman.h>
+
+static int file_byte(const char *p, long at)
+\{
+    int fd = open(p, O_RDONLY);
+    unsigned char b = 0;
+    lseek(fd, at, SEEK_SET);
+    int n = (int)read(fd, &b, 1);
+    close(fd);
+    return n == 1 ? b : -1;
+\}
+
+int main(void)
+\{
+    const char *path = \"@PATH@\";
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    printf(\"open %d\\n\", fd >= 0);
+    printf(\"size %d\\n\", ftruncate(fd, 8192));
+    printf(\"write %d\\n\", (int)pwrite(fd, \"ab\", 2, 100));
+    long ps = sysconf(_SC_PAGESIZE);
+    size_t rs = 8192 + 2 * ps;
+    unsigned char *res = mmap(NULL, rs, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    printf(\"reserve %d\\n\", res != MAP_FAILED);
+    unsigned char *m = mmap(res + ps, 8192, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+    printf(\"fixed %d at %d sees [%c%c]\\n\", m != MAP_FAILED, m == res + ps, m[100], m[101]);
+    close(fd);
+    m[0] = 7;
+    m[8191] = 9;
+    printf(\"msync %d\\n\", msync(m, 8192, MS_SYNC));
+    printf(\"after msync %d %d\\n\", file_byte(path, 0), file_byte(path, 8191));
+    fd = open(path, O_RDWR);
+    pwrite(fd, \"Z\", 1, 4000);
+    close(fd);
+    m[1] = 5;
+    printf(\"munmap %d\\n\", munmap(res, rs));
+    printf(\"after munmap %d %d kept %c\\n\", file_byte(path, 1), file_byte(path, 0), file_byte(path, 4000));
+    unsigned char *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, open(path, O_RDONLY), 0);
+    p[0] = 1;
+    int second = p[1];
+    printf(\"private %d %d\\n\", second, munmap(p, 4096));
+    printf(\"unchanged %d\\n\", file_byte(path, 0));
+    printf(\"remove %d\\n\", unlink(path));
+    return 0;
+\}
+";
+
+fn TestCMmapShared(ref t.T tt) {
+    runCHeaders(ref tt, C_MMAP_SHARED, "open 1
+size 0
+write 2
+reserve 1
+fixed 1 at 1 sees [ab]
+msync 0
+after msync 7 9
+munmap 0
+after munmap 5 7 kept Z
+private 5 0
+unchanged 7
 remove 0
 ", 0);
 }
