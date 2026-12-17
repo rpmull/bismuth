@@ -50,6 +50,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCManySources");
     ref s.add("TestCTwoFilesOpaqueHandle");
     ref s.add("TestCWeakFunctions");
+    ref s.add("TestCExternFunctions");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -87,6 +88,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCManySources" { TestCManySources(ref tt); return true; }
     if name == "TestCTwoFilesOpaqueHandle" { TestCTwoFilesOpaqueHandle(ref tt); return true; }
     if name == "TestCWeakFunctions" { TestCWeakFunctions(ref tt); return true; }
+    if name == "TestCExternFunctions" { TestCExternFunctions(ref tt); return true; }
     false
 }
 
@@ -2094,4 +2096,51 @@ int main(void) \{
     return 0;
 \}
 ", "1 1 0\n1 1 3\n", 0);
+}
+
+// TestCExternFunctions: with --extern, a function that no C file defines is
+// an extern C function, and the program's export c fn defines it: called
+// directly, through a pointer, and writing through a pointer C passed.
+// Without --extern it is a stub that panics, and a note says so.
+fn TestCExternFunctions(ref t.T tt) {
+    let src = "int printf(const char *, ...);
+int glue_add(int a, int b);
+void glue_fill(unsigned char *p, unsigned long n);
+int other(void);
+int main(void) \{
+    int (*f)(int, int) = glue_add;
+    unsigned char buf[4] = \{ 0, 0, 0, 0 \};
+    glue_fill(buf, sizeof buf);
+    printf(\"%d %d %d %d\\n\", glue_add(2, 3), f(10, 20), buf[0], buf[3]);
+    return 0;
+\}
+";
+    let dir = toolutil.tempDir();
+    defer toolutil.removeAll(dir);
+    let List<(str, str)> sources = [("main.c", src)];
+    let r = transpile.translate(sources, transpile.Options { externs: ["glue_"] });
+    for e in r.errors { ref tt.errorf("translate: {e}"); }
+    if r.errors.len() > 0 { return; }
+    if !r.code.contains("extern c fn glue_add(i32 a0, i32 a1) : i32;") { ref tt.errorf("no extern glue_add:\n{r.code}"); }
+    for n in r.notes {
+        if n.contains("glue_") { ref tt.errorf("note for an extern function: {n}"); }
+    }
+    var other = false;
+    for n in r.notes { if n.contains("function other is declared but not defined") { other = true; } }
+    if other { ref tt.errorf("a note for other, which nothing uses"); }
+    toolutil.write("{dir}/glue.bi", "export c fn glue_add(i32 a, i32 b) : i32 \{ a + b \}
+
+export c fn glue_fill(*u8 p, u64 n) unsafe \{
+    for i in 0..int(n) \{ p[i] = u8(7 + i); \}
+\}
+");
+    buildRun(ref tt, dir, "import glue;\n{r.code}", "5 30 7 10\n", 0);
+
+    let v = transpile.translate([("main.c", "int printf(const char *, ...);
+int glue_v(int, ...);
+int main(void) \{ return glue_v(1, 2); \}
+")], transpile.Options { externs: ["glue_"] });
+    var refused = false;
+    for e in v.errors { if e.contains("glue_v is variadic") { refused = true; } }
+    if !refused { ref tt.errorf("a variadic extern function was not refused: {v.errors}"); }
 }

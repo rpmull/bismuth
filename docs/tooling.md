@@ -1022,10 +1022,15 @@ then rewritten into idiomatic Bismuth step by step.
 - `--short-wchar` gives a 2-byte `wchar_t`, as `cc -fshort-wchar`: it is
   passed to the preprocessor, and `L"..."` holds UTF-16 units. Windows
   code such as Wine needs it; without it `L"..."` is UTF-32.
+- `--extern PREFIX` (repeatable): a function whose name starts with
+  PREFIX and that no C file defines becomes an `extern c fn`, not a stub
+  that panics. The program defines it with an `export c fn` of the same
+  name and C types (or a linked C library does), so C glue code can call
+  Bismuth. It is an error for a variadic function.
 
 It writes `MIGRATION_REPORT.md` (`--report PATH`) with what could not be
 translated. Flags: `-o/--out FILE`, `--pkg NAME`, `-I`, `-D`, `-U`, `--cc
-CMD`, `--crt MODULE`, `--report PATH`, `--short-wchar`.
+CMD`, `--crt MODULE`, `--report PATH`, `--short-wchar`, `--extern PREFIX`.
 
 ## bic go2bi
 

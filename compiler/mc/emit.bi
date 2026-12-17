@@ -15,6 +15,7 @@ struct Emitter {
     ast.Prog prog;
     str pkg = "c";
     str crtImport = "std.crt";
+    List<str> externPrefixes = List<str>();     // --extern: undefined functions left to the linker
     int mainObj = -1;
     Map<str, bool> cabi = Map<str, bool>();      // functions called through C pointers (by Bismuth name)
     str retOut = "";
@@ -179,6 +180,15 @@ impl Emitter {
     }
 
     // ------------------------------------------------------------ names
+
+    // isExternName: whether --extern leaves function name, when no C file
+    // defines it, to an `export c fn` of the program or a linked C library
+    fn isExternName(view self, view str name) : bool {
+        for p in self.externPrefixes {
+            if name.startsWith(p) { return true; }
+        }
+        false
+    }
 
     fn uniqueTop(ref self, view str base) : str {
         var name = base;
@@ -742,8 +752,21 @@ impl Emitter {
         for o in self.prog.globals {
             let ob = self.prog.objs[o];
             if !ob.isFunction || ob.isBuiltin || ob.isDefinition || ob.linked || ob.dup || !ob.used { continue; }
-            ref self.note("function {ob.name} is declared but not defined: it panics when called");
             let c = self.prog.types[ob.ty];
+            if self.isExternName(ob.name) {
+                if c.variadic {
+                    ref self.err("function {ob.name} is variadic: --extern can't leave it to the linker");
+                } else if ob.biName != ob.name {
+                    ref self.err("function {ob.name} is extern, but its name is taken in the module");
+                } else {
+                    var List<str> eps = List<str>();
+                    for i, p in c.params { ref eps.push("{self.biType(p)} a{i}"); }
+                    let eret = self.isVoid(c.ret) ? "" : " : {self.biType(c.ret)}";
+                    ref self.w("extern c fn {ob.name}({eps.join(", ")}){eret};\n\n");
+                }
+                continue;
+            }
+            ref self.note("function {ob.name} is declared but not defined: it panics when called");
             var b = StrBuf.new();
             ref b.write("fn {ob.biName}(");
             var List<str> ps = List<str>();

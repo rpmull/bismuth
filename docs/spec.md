@@ -873,7 +873,7 @@ import c "raylib.h" as rl link "raylib";
 
 It runs the C preprocessor (`$CC`, else `cc`) at every build, with the target's type sizes and OS macros, so it needs a C compiler on every build machine. `link` takes a library name, or a shared library file of the target's kind. Static archives and object files are not supported. See [c-interop.md](c-interop.md) for the design and how it compares with other languages.
 
-A C function pointer has a type of its own, `extern c fn(i32, *u8) : i32`. A value of that type is made from an address with `core.bitcast` (from `dl` lookups, COM vtables or `core.fnAddr` of an `export c fn`) and called like a function inside `unsafe`, with the target's C calling convention:
+A C function pointer has a type of its own, `extern c fn(i32, *u8) : i32`. A value of that type is made from an address with `core.bitcast` (from `dl` lookups, COM vtables or `core.fnAddr`) and called like a function inside `unsafe`, with the target's C calling convention. `core.fnAddr` gives C a function with that convention: an `export c fn` has it, and where Bismuth's own convention is different (Win64: `windows`, `uefi` and `osmx` on amd64) a plain function with scalar parameters gets a wrapper that has it:
 
 ```bismuth
 type Strlen = extern c fn(*u8) : u64;
