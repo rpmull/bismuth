@@ -237,6 +237,8 @@ fn helpers() : List<efi.Helper> {
     ]));
     // the generic timer's virtual count
     ref hs.push(w("__bi_cpu_rdtsc", [0xd5033fdf, 0xd53be040, 0xd65f03c0]));    // isb; mrs x0, cntvct_el0; ret
+    // tpLoad(off): the word at the thread pointer (TPIDR_EL0) plus off
+    ref hs.push(w("__bi_cpu_tp_load", [0xd53bd041, 0xf8606820, 0xd65f03c0]));    // mrs x1, tpidr_el0; ldr x0, [x1, x0]; ret
     // q0..q31 (512 bytes) at x0
     ref hs.push(w("__bi_cpu_fxsave", [
         0xad000400, // stp q0, q1, [x0, #0]

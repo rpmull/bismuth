@@ -7,14 +7,12 @@
 @cname("__bi_cpu_syscall") unsafe extern c fn osmSyscall(*u64 regs);
 
 const SYS_CALL = 2;
-const SYS_TLS = 13;
 const SLOT_PROC = 2;
 const PROC_LOOKUP = 14;      // name in the IPC buffer -> the service's endpoint
 const PROC_BOOTINFO = 15;    // -> 0, fbAddr, fbSize, fbWidth, fbHeight, fbStride, fbBgr
 const PROC_SLEEP = 16;       // nanoseconds
 const PROC_SHM_CREATE = 19;  // bytes -> 0, shmId, vaddr, actualBytes
 const PROC_SHM_FREE = 21;    // shmId -> 0
-const IPCBUF_FALLBACK = 549756862464;  // 0x0000008000100000
 const BYTES_AT = 64;         // a message's bytes start here in the IPC buffer
 const BYTES_MAX = 3776;
 const RECV_SLOT_OFF = 3992;  // where a call names the slot a received capability lands in
@@ -29,15 +27,8 @@ const DESKTOP_SLOT = 14411;
 // of the number (a socket's mapped rings), and asks afresh at its next use
 fn forgetFd(int fd) { unsafe { core.osmFdTurned(fd); } }
 
-// ipcBuf is this thread's IPC buffer
-fn ipcBuf() : int unsafe {
-    var [11]u64 r = [u64(0); 11];
-    r[0] = u64(SYS_TLS);
-    r[1] = u64(2);
-    osmSyscall(mem.addr(r[0]));
-    let va = core.bitcast<int>(r[0]);
-    va != 0 ? va : IPCBUF_FALLBACK
-}
+// the thread's IPC buffer, which std's runtime keeps (no system call)
+fn ipcBuf() : int unsafe { core.osmIpcBufAddr() }
 
 // putBytes copies n bytes (at most BYTES_MAX) into the IPC buffer as a
 // message's byte payload, and returns the message length that carries it
