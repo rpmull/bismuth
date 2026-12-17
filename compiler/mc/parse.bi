@@ -58,7 +58,7 @@ fn newParser(view lex.Lexer lx) : Parser {
 // newParserWith parses another translation unit into prog (its objects
 // carry tu): one program of several C files.
 fn newParserWith(view lex.Lexer lx, ast.Prog prog, int tu) : Parser {
-    var p = Parser { toks: lx.toks, prog: prog };
+    var p = Parser { toks: lx.toks, prog: mem.take(prog) };
     let off = p.prog.files.len();
     for f in lx.files { ref p.prog.files.push(f); }
     for i in 0..p.toks.len() { p.toks[i].file += off; }

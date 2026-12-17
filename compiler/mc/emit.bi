@@ -24,6 +24,9 @@ struct Emitter {
     List<str> errors = List<str>();
     // names
     Map<str, bool> topNames = Map<str, bool>();
+    // the suffix number of the last name uniqueTop made from a base: the
+    // names before it are taken, so the next search starts there
+    Map<str, int> topNext = Map<str, int>();
     // the function being emitted
     int curFn = -1;
     int tmp = 0;
@@ -183,10 +186,18 @@ impl Emitter {
             if n.startsWith("__") { n = "c{n}"; }
             var k = 1;
             var cand = n;
-            if self.topNames.has(cand) { cand = "{n}_"; }
-            while self.topNames.has(cand) {
-                k += 1;
-                cand = "{n}_{k}";
+            if self.topNames.has(cand) {
+                // the same order as a search from n_ (k 1), n_2, n_3...,
+                // without the names it already found taken: many C files
+                // with the same static function (from a header) were
+                // quadratic
+                k = self.topNext.get(n) ?? 1;
+                cand = k == 1 ? "{n}_" : "{n}_{k}";
+                while self.topNames.has(cand) {
+                    k += 1;
+                    cand = "{n}_{k}";
+                }
+                ref self.topNext.set(n, k);
             }
             name = cand;
         }

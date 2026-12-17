@@ -47,6 +47,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCEnumLargeConstants");
     ref s.add("TestCTempNamesHygiene");
     ref s.add("TestCManyStructs");
+    ref s.add("TestCManySources");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -81,6 +82,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCEnumLargeConstants" { TestCEnumLargeConstants(ref tt); return true; }
     if name == "TestCTempNamesHygiene" { TestCTempNamesHygiene(ref tt); return true; }
     if name == "TestCManyStructs" { TestCManyStructs(ref tt); return true; }
+    if name == "TestCManySources" { TestCManySources(ref tt); return true; }
     false
 }
 
@@ -1997,4 +1999,41 @@ fn TestCManyStructs(ref t.T tt) {
     if copies < 2 * n {
         ref tt.errorf("{copies} struct type entries, want the const copies too ({2 * n})");
     }
+}
+
+// TestCManySources: many preprocessed sources with the same header become
+// one module, as for a large library. The program moved into the parser of
+// each source and back by copy, and the unique name of each copy of a static
+// function was searched from its first suffix: both quadratic in the sources.
+fn TestCManySources(ref t.T tt) {
+    // the copies of the program took about 150 s here, and now it takes about 1.5 s
+    let n = 400;
+    var hb = StrBuf.new();
+    var k = 0;
+    while k < 200 {
+        ref hb.write("struct H{k} \{ int a; long b[4]; \}; static inline int h{k}(struct H{k} *p) \{ return p->a + (int)p->b[1]; \}\n");
+        k += 1;
+    }
+    let header = hb.str();
+    var List<(str, str)> sources = List<(str, str)>();
+    var i = 0;
+    while i < n {
+        ref sources.push(("s{i}.i", "{header}int f{i}(int x) \{ struct H1 h = \{ x, \{ 0, {i} \} \}; return h1(&h); \}\n"));
+        i += 1;
+    }
+    let start = time.now();
+    let r = transpile.translate(sources, transpile.Options {});
+    let d = start.elapsed();
+    if r.errors.len() != 0 {
+        ref tt.errorf("errors: {r.errors[0]}");
+        return;
+    }
+    if d.secs() > 30.0 {
+        ref tt.errorf("{n} sources took {d.millis()}ms");
+    }
+    // each source has its own copy of the static h1: h1, h1_, h1_2 ... h1_399
+    for want in ["fn f399(", "fn h1(", "fn h1_(", "fn h1_2(", "fn h1_399("] {
+        if !r.code.contains(want) { ref tt.errorf("no {want} in the module"); }
+    }
+    if r.code.contains("fn h1_400(") { ref tt.errorf("h1_400: one copy too many"); }
 }
