@@ -1694,6 +1694,12 @@ int main(void)
     r = fcntl(fd, F_GETLK, &q);
     printf(\"getlk %d unlocked %d\\n\", r, q.l_type == F_UNLCK);
     printf(\"flock %d\\n\", flock(fd, LOCK_EX | LOCK_NB));
+    r = posix_fallocate(fd, 0, 40);
+    printf(\"fallocate %d size %ld\\n\", r, size_of(path));
+    r = posix_fallocate(fd, 0, 8);
+    printf(\"no cut %d size %ld\\n\", r, size_of(path));
+    r = posix_fallocate(fd, 0, 0);
+    printf(\"zero length EINVAL %d\\n\", r == EINVAL);
     close(fd);
     r = truncate(path, 2);
     printf(\"truncate %d size %ld\\n\", r, size_of(path));
@@ -1705,9 +1711,10 @@ int main(void)
 ";
 
 // TestCTruncateAndLocks: ftruncate cuts and grows a file (with zeros),
-// truncate works on a path, and fcntl record locks are taken at once as
-// flock's are. Mesa's disk cache sizes its index with ftruncate, and
-// stopped when it failed. The output is glibc's.
+// posix_fallocate grows it and never cuts it, truncate works on a path,
+// and fcntl record locks are taken at once as flock's are. Mesa's disk
+// cache sizes its index with posix_fallocate (then ftruncate), and
+// stopped when they failed. The output is glibc's.
 fn TestCTruncateAndLocks(ref t.T tt) {
     runCHeaders(ref tt, C_TRUNCATE_LOCKS, "open 1
 write 10
@@ -1718,6 +1725,9 @@ negative -1 EINVAL 1
 setlk 0
 getlk 0 unlocked 1
 flock 0
+fallocate 0 size 40
+no cut 0 size 40
+zero length EINVAL 1
 truncate 0 size 2
 missing -1 ENOENT 1
 remove 0

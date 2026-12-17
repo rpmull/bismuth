@@ -3282,6 +3282,22 @@ fn ftruncate(i32 fd, i64 n) : i32 unsafe {
     0
 }
 
+// posix_fallocate makes the file at least off + len bytes long, as
+// glibc's copy does on a file system with no fallocate: the new bytes are
+// zeros, and no space is held for them. It gives the error number.
+fn posix_fallocate(i32 fd, i64 off, i64 len) : i32 unsafe {
+    if off < 0 || len <= 0 { return 22; }
+    if off > i64.max - len { return 27; }
+    let cur = fs.c_lseek(fd, 0, 1);
+    let end = cur < 0 ? cur : fs.c_lseek(fd, 0, 2);
+    if cur >= 0 { let _ = fs.c_lseek(fd, cur, 0); }
+    if end < 0 || (off + len > end && fs.sysFtruncate(fd, off + len) != 0) {
+        let _ = failOs();
+        return __mc_errno()[0];
+    }
+    0
+}
+
 fn truncate(*i8 path, i64 n) : i32 unsafe {
     if n < 0 { return fail(22); }
     let fd = fs.sysOpen(cstr(path), fs.O_WRONLY, 0);

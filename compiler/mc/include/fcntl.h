@@ -57,6 +57,7 @@ int open(const char *path, int flags, ...);
 int openat(int dirfd, const char *path, int flags, ...);
 int creat(const char *path, mode_t mode);
 int fcntl(int fd, int cmd, ...);
-/* posix_fallocate gives ENOSYS (as its result); ftruncate sets a size */
-static inline int posix_fallocate(int fd, off_t off, off_t len) { (void)fd; (void)off; (void)len; return 38; }
+/* posix_fallocate makes a file at least off + len bytes long (zeros); it
+   holds no disk space for them */
+int posix_fallocate(int fd, off_t off, off_t len);
 #endif

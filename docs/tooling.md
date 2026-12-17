@@ -922,9 +922,10 @@ then rewritten into idiomatic Bismuth step by step.
   file at `msync` and `munmap`, and `close` keeps the file open until
   then), signal handlers are kept and never run, and `flock` and
   `fcntl` record locks are taken at once (`F_GETLK` reports `F_UNLCK`).
-  `ftruncate` and `truncate` set a file's size. `inotify_init` fails with
-  `ENOSYS`. `linux/types.h` and
-  `asm/ioctl.h` are there for kernel interface headers (DRM), and `elf.h`
+  `ftruncate` and `truncate` set a file's size, and `posix_fallocate`
+  makes a file longer (with zeros, and no disk space held).
+  `inotify_init` fails with `ENOSYS`. `linux/types.h` and `asm/ioctl.h`
+  are there for kernel interface headers (DRM), and `elf.h`
   has glibc's ELF types and constants.
 - `posix_memalign` and `aligned_alloc` give blocks that `free` and
   `realloc` take: every `malloc` block has a 16-byte header with its size

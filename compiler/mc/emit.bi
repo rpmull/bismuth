@@ -75,7 +75,7 @@ const CRT_FUNCS = [
     "isprint", "toupper", "tolower", "strtoimax", "strtoumax", "alloca",
     // time.h, POSIX
     "clock_getres", "nanosleep", "clock_nanosleep", "read", "write", "pread", "pwrite", "close", "lseek", "dup",
-    "dup2", "pipe", "fsync", "fdatasync", "ftruncate", "truncate", "isatty", "access", "unlink", "rmdir", "rename", "symlink",
+    "dup2", "pipe", "fsync", "fdatasync", "ftruncate", "truncate", "posix_fallocate", "isatty", "access", "unlink", "rmdir", "rename", "symlink",
     "readlink", "getcwd", "chdir", "getpid", "getppid", "gettid", "getuid", "geteuid", "getgid", "getegid",
     "sysconf", "getpagesize", "sleep", "usleep", "syscall", "gethostname", "open", "openat", "creat", "fcntl",
     "stat", "lstat", "fstat", "fstatat", "mkdir", "chmod", "fchmod", "umask", "mmap", "munmap", "mprotect",
