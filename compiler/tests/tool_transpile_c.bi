@@ -525,8 +525,31 @@ S s -1
 
 // std.crt's memfdOver: a memfd over memory its caller owns. MAP_SHARED
 // gives that memory, its size is fixed (EFBIG), closing it frees nothing,
-// and over null it is a size alone (mmap: ENXIO)
+// and over null it is a size alone (mmap: ENXIO). memfdMemory: memfds'
+// buffers from the program's functions, and back to them; memfdData
 const BI_MEMFD_OVER = "import std.crt;
+
+fn given() : *int unsafe \{ mem.cast<int>(core.static<[4]int>(\"test.given\")) \}
+
+export c fn testAlloc(i64 n) : *u8 \{
+    unsafe \{
+        let g = given();
+        g[0] += 1;
+        g[1] = int(n);
+        let raw = mem.alloc<u8>(int(n) + 4096);
+        let p = core.bitcast<*u8>((core.bitcast<int>(raw) + 4095) & -4096);
+        for i in 0..int(n) \{ p[i] = u8(0); \}
+        g[2] = core.bitcast<int>(p);
+        p
+    \}
+\}
+
+export c fn testFree(*u8 p) \{
+    unsafe \{
+        let g = given();
+        if core.bitcast<int>(p) == g[2] \{ g[3] += 1; \}
+    \}
+\}
 
 fn main() \{
     unsafe \{
@@ -549,6 +572,17 @@ fn main() \{
         let t = crt.memfdOver(mem.null<u8>(), 4096);
         let r = crt.mmap(mem.null<u8>(), u64(4096), i32(3), i32(1), t, i64(0));
         print(\"\{crt.lseek(t, i64(0), i32(2))\} \{core.bitcast<int>(r)\} \{crt.__mc_errno()[0]\} \{crt.close(t)\}\");
+        crt.memfdMemory(core.bitcast<crt.MemfdAlloc>(core.fnAddr(testAlloc)), core.bitcast<crt.MemfdFree>(core.fnAddr(testFree)));
+        let s = crt.memfd_create(core.bitcast<*i8>(0), u32(0));
+        let _ = crt.ftruncate(s, i64(5000));
+        let d = crt.mmap(mem.null<u8>(), u64(5000), i32(3), i32(1), s, i64(0));
+        d[4999] = u8(9);
+        let g = given();
+        print(\"\{g[0]\} \{g[1]\} \{core.bitcast<int>(d) == g[2]\} \{core.bitcast<int>(crt.memfdData(s)) == g[2]\}\");
+        let _ = crt.close(s);
+        let before = g[3];
+        let _ = crt.munmap(d, u64(5000));
+        print(\"\{before\} \{g[3]\}\");
     \}
 \}
 ";
@@ -561,6 +595,8 @@ fn TestCMemfdOver(ref t.T tt) {
 -1 27
 65 66 67
 4096 -1 6 0
+1 8192 true true
+0 1
 ", 0);
 }
 
