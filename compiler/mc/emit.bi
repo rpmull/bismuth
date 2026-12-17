@@ -224,12 +224,26 @@ impl Emitter {
                 }
             }
         }
-        // an incomplete struct takes the one complete struct of its tag
+        // an incomplete struct takes the one complete struct of its tag;
+        // when no file completes the tag (an opaque handle, such as
+        // Vulkan's VkDevice_T), its incomplete structs are one record, as
+        // C makes them compatible across files
+        var Map<str, int> opened = Map<str, int>();
         for r in 0..self.prog.recs.len() {
             let rec = self.prog.recs[r];
             if rec.complete || rec.tag == "" { continue; }
-            let c = byTag.get(rec.tag) ?? -1;
-            if c >= 0 { self.prog.recs[r].alias = c; }
+            if byTag.has(rec.tag) {
+                let c = byTag.get(rec.tag) ?? -1;
+                if c >= 0 { self.prog.recs[r].alias = c; }
+                continue;
+            }
+            let key = rec.isUnion ? "union {rec.tag}" : "struct {rec.tag}";
+            let first = opened.get(key);
+            if first != null {
+                self.prog.recs[r].alias = first;
+            } else {
+                ref opened.set(key, r);
+            }
         }
         for t in 0..self.prog.types.len() {
             let r = self.prog.types[t].rec;

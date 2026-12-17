@@ -48,6 +48,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCTempNamesHygiene");
     ref s.add("TestCManyStructs");
     ref s.add("TestCManySources");
+    ref s.add("TestCTwoFilesOpaqueHandle");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -83,6 +84,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCTempNamesHygiene" { TestCTempNamesHygiene(ref tt); return true; }
     if name == "TestCManyStructs" { TestCManyStructs(ref tt); return true; }
     if name == "TestCManySources" { TestCManySources(ref tt); return true; }
+    if name == "TestCTwoFilesOpaqueHandle" { TestCTwoFilesOpaqueHandle(ref tt); return true; }
     false
 }
 
@@ -2036,4 +2038,34 @@ fn TestCManySources(ref t.T tt) {
         if !r.code.contains(want) { ref tt.errorf("no {want} in the module"); }
     }
     if r.code.contains("fn h1_400(") { ref tt.errorf("h1_400: one copy too many"); }
+}
+
+// TestCTwoFilesOpaqueHandle: a struct that no file completes, used only
+// through pointers in several files (Vulkan's handles: typedef struct
+// VkDevice_T *VkDevice), is one type in the module, not one a file.
+fn TestCTwoFilesOpaqueHandle(ref t.T tt) {
+    let List<(str, str)> sources = [("a.c", "typedef struct Handle_T *Handle;
+typedef union Any_U *Any;
+int printf(const char *, ...);
+Handle make(int n);
+int value(Handle h);
+Any pick(Handle h);
+int main(void) \{
+    Handle h = make(41);
+    printf(\"%d %d\\n\", value(h), pick(h) == (Any)h);
+    return 0;
+\}
+"), ("b.c", "typedef struct Handle_T *Handle;
+typedef union Any_U *Any;
+static int cells[4];
+Handle make(int n) \{ cells[1] = n + 1; return (Handle)&cells[1]; \}
+int value(Handle h) \{ return *(int *)h; \}
+Any pick(Handle h) \{ return (Any)h; \}
+")];
+    let dir = toolutil.tempDir();
+    defer toolutil.removeAll(dir);
+    let r = transpile.translate(sources, transpile.Options {});
+    for e in r.errors { ref tt.errorf("translate: {e}"); }
+    if r.errors.len() > 0 { return; }
+    buildRun(ref tt, dir, r.code, "42 1\n", 0);
 }
