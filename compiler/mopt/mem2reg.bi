@@ -120,7 +120,15 @@ fn mem2Reg(ref ir.Func f) : bool {
     // create the placeholders up front
     for t in s.types { undef(ref f, ref s, t); }
 
-    // phi placement
+    // phi placement: the new phis of each block are put in front of it
+    // in one pass at the end, as a shift of a large block for each phi is
+    // quadratic
+    var pending = List<List<int>>();
+    var bi = 0;
+    while bi < f.numBlocks() {
+        ref pending.push(List<int>());
+        bi += 1;
+    }
     var ai = 0;
     while ai < s.allocs.len() {
         let a = s.allocs[ai];
@@ -148,7 +156,8 @@ fn mem2Reg(ref ir.Func f) : bool {
                     ref f.addArg(phi, un);
                     k += 1;
                 }
-                ref f.insertAt(y, 0, phi);
+                f.vBlock[phi] = y;
+                ref pending[y].push(phi);
                 ref s.phiOf.put(phi, ai);
                 noteDbg(ref f, s, ai, phi);
                 if !seen[y] {
@@ -158,6 +167,22 @@ fn mem2Reg(ref ir.Func f) : bool {
             }
         }
         ai += 1;
+    }
+    bi = 0;
+    while bi < pending.len() {
+        let n = pending[bi].len();
+        if n > 0 {
+            // the last phi made goes first, as with an insert at 0 for each
+            var vals = List<int>();
+            var k = n - 1;
+            while k >= 0 {
+                ref vals.push(pending[bi][k]);
+                k -= 1;
+            }
+            for v in f.bValues[bi] { ref vals.push(v); }
+            f.bValues[bi] = vals;
+        }
+        bi += 1;
     }
 
     // renaming
