@@ -4076,6 +4076,12 @@ fn msync(*u8 addr, u64 n, i32 flags) : i32 unsafe {
 // ftruncate sizes it; while it is mapped, it cannot grow past its buffer
 // (EBUSY). Each munmap inside its buffer ends one mapping; it goes when it
 // is closed and no mapping is left.
+//
+// memfdOver gives one over memory the caller owns (a shared memory
+// segment, a device's mapping): its bytes are that memory and its size is
+// fixed, and closing it leaves the memory alone. Over null it maps
+// nothing (ENXIO) but still has a size, as a token for memory that is not
+// in this process.
 
 const MEMFD_BASE = 0x40000000;
 
@@ -4088,6 +4094,7 @@ struct CrtMemfd {
     int pos;        // the offset of read and write
     int maps;
     bool closed;
+    bool borrowed;  // data is the caller's (memfdOver): never freed or moved
     *CrtMemfd next;
 }
 
@@ -4102,6 +4109,23 @@ fn memfd_create(*i8 name, u32 flags) : i32 unsafe {
     m[0].memfds = f;
     spinUnlock(mem.addr(m[0].lock));
     f[0].fd
+}
+
+// memfdOver: a memfd whose bytes are the size bytes at data, which stay
+// the caller's; data may be null. Its descriptor, or -1 with errno
+fn memfdOver(*u8 data, int size) : i32 unsafe {
+    if size < 0 { return fail(22); }
+    let fd = memfd_create(core.bitcast<*i8>(0), u32(0));
+    if fd < 0 { return fd; }
+    let m = crtMaps();
+    spinLock(mem.addr(m[0].lock));
+    let f = memfdOf(m, fd);
+    f[0].borrowed = true;
+    f[0].data = data;
+    f[0].size = size;
+    f[0].cap = mem.isNull(data) ? 0 : size;
+    spinUnlock(mem.addr(m[0].lock));
+    fd
 }
 
 fn isMemfd(i32 fd) : bool { int(fd) >= MEMFD_BASE }
@@ -4140,6 +4164,10 @@ fn memfdDrop(*CrtMaps m, *CrtMemfd f) unsafe {
 
 // memfdResize makes f n bytes long: 0, or an errno
 fn memfdResize(*CrtMemfd f, int n) : i32 unsafe {
+    if f[0].borrowed {
+        // the caller's memory: no other size
+        return n == f[0].size ? i32(0) : i32(27);
+    }
     let want = (n + 4095) & -4096;
     if want > f[0].cap {
         if f[0].maps > 0 { return 16; }

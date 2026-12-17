@@ -26,6 +26,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCAtomics");
     ref s.add("TestCLinuxDmaBufHeaders");
     ref s.add("TestCMemfdShared");
+    ref s.add("TestCMemfdOver");
     ref s.add("TestCThreads");
     ref s.add("TestCPosixFiles");
     ref s.add("TestCOverflowSignals");
@@ -66,6 +67,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCAtomics" { TestCAtomics(ref tt); return true; }
     if name == "TestCLinuxDmaBufHeaders" { TestCLinuxDmaBufHeaders(ref tt); return true; }
     if name == "TestCMemfdShared" { TestCMemfdShared(ref tt); return true; }
+    if name == "TestCMemfdOver" { TestCMemfdOver(ref tt); return true; }
     if name == "TestCThreads" { TestCThreads(ref tt); return true; }
     if name == "TestCPosixFiles" { TestCPosixFiles(ref tt); return true; }
     if name == "TestCOverflowSignals" { TestCOverflowSignals(ref tt); return true; }
@@ -518,6 +520,47 @@ fn TestCMemfdShared(ref t.T tt) {
 S s -1
 0 1048576
 0
+", 0);
+}
+
+// std.crt's memfdOver: a memfd over memory its caller owns. MAP_SHARED
+// gives that memory, its size is fixed (EFBIG), closing it frees nothing,
+// and over null it is a size alone (mmap: ENXIO)
+const BI_MEMFD_OVER = "import std.crt;
+
+fn main() \{
+    unsafe \{
+        let p = mem.alloc<u8>(8192);
+        p[0] = u8(65);
+        let fd = crt.memfdOver(p, 8192);
+        let q = crt.mmap(mem.null<u8>(), u64(8192), i32(3), i32(1), fd, i64(0));
+        q[1] = u8(66);
+        print(\"\{core.bitcast<int>(q) == core.bitcast<int>(p)\} \{p[1]\} \{crt.lseek(fd, i64(0), i32(2))\}\");
+        let grow = crt.ftruncate(fd, i64(16384));
+        print(\"\{grow\} \{crt.__mc_errno()[0]\} \{crt.ftruncate(fd, i64(8192))\}\");
+        let _ = crt.lseek(fd, i64(8190), i32(0));
+        var [4]u8 w = [u8(1), u8(2), u8(3), u8(4)];
+        let wrote = crt.write(fd, mem.addr(w[0]), u64(4));
+        print(\"\{wrote\} \{crt.__mc_errno()[0]\}\");
+        let _ = crt.munmap(q, u64(8192));
+        let _ = crt.close(fd);
+        p[2] = u8(67);
+        print(\"\{p[0]\} \{p[1]\} \{p[2]\}\");
+        let t = crt.memfdOver(mem.null<u8>(), 4096);
+        let r = crt.mmap(mem.null<u8>(), u64(4096), i32(3), i32(1), t, i64(0));
+        print(\"\{crt.lseek(t, i64(0), i32(2))\} \{core.bitcast<int>(r)\} \{crt.__mc_errno()[0]\} \{crt.close(t)\}\");
+    \}
+\}
+";
+
+fn TestCMemfdOver(ref t.T tt) {
+    let dir = toolutil.tempDir();
+    defer toolutil.removeAll(dir);
+    buildRun(ref tt, dir, BI_MEMFD_OVER, "true 66 8192
+-1 27 0
+-1 27
+65 66 67
+4096 -1 6 0
 ", 0);
 }
 
