@@ -216,6 +216,33 @@ fn main() \{ print(\"\{RED.r\} \{BAD.r\}\"); \}
     if !msg.contains("const BAD must be a compile-time constant") || msg.contains("const RED") { ref tt.errorf("got:\n{msg}"); }
 }
 
+// core.fnAddr hands C a function with C's convention: on the Win64
+// targets (windows, uefi, osmx) a plain Bismuth function gets a wrapper
+// with it; an export c fn has it already, and elsewhere the two agree.
+fn TestFnAddrCConvention(ref t.T tt) {
+    let src = "fn add(i64 a, i64 b) : i64 \{ a + b \}
+export c fn twice(i64 a) : i64 \{ a * 2 \}
+fn main() \{
+    let p = core.fnAddr(add);
+    let q = core.fnAddr(twice);
+    print(\"\{core.bitcast<u64>(p) != 0\} \{core.bitcast<u64>(q) != 0\}\");
+\}
+";
+    let dir = ch.writeFiles(tt, ["main.bi"], [src]);
+    for target in ["linux", "darwin", "windows", "uefi", "osmx"] {
+        let res = ch.compileFile("{dir}/main.bi", target, ch.noLint());
+        if res.hasErrors() {
+            ref tt.errorf("{target}: {res.diags()}");
+            continue;
+        }
+        let ir = res.irText();
+        let win = target == "windows" || target == "uefi" || target == "osmx";
+        if win != ir.contains("@cabi.add") { ref tt.errorf("{target}: wrapper for add: want {win}, got:\n{ir}"); }
+        if ir.contains("cabi.twice") { ref tt.errorf("{target}: an export c fn got a wrapper:\n{ir}"); }
+    }
+    h.cleanup(dir);
+}
+
 fn haveCC() : bool { h.lookPath(cimport.defaultCC()) != "" }
 
 // bindgen translates macros that are integer expressions of other macros,

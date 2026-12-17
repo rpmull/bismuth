@@ -142,6 +142,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestPerTargetModuleFiles");
     ref s.add("TestImportCWithoutCC");
     ref s.add("TestStructConsts");
+    ref s.add("TestFnAddrCConvention");
     ref s.add("TestBindgenGolden");
     ref s.add("TestBindgenMacroExpressions");
     ref s.add("TestShaderOutputsValidate");
@@ -261,6 +262,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestPerTargetModuleFiles" => comp_cinterop.TestPerTargetModuleFiles(ref tt),
         "TestImportCWithoutCC" => comp_cinterop.TestImportCWithoutCC(ref tt),
         "TestStructConsts" => comp_cinterop.TestStructConsts(ref tt),
+        "TestFnAddrCConvention" => comp_cinterop.TestFnAddrCConvention(ref tt),
         "TestBindgenGolden" => comp_cinterop.TestBindgenGolden(ref tt),
         "TestBindgenMacroExpressions" => comp_cinterop.TestBindgenMacroExpressions(ref tt),
         "TestShaderOutputsValidate" => comp_shader.TestShaderOutputsValidate(ref tt),

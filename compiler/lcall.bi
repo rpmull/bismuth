@@ -624,6 +624,35 @@ fn closureValue(ref lower.Lower L, str fnSym, int env0) : lower.Lval {
     owned(tmp)
 }
 
+// cAddrName names the function core.fnAddr gives C for fi. Where C's
+// convention is not Bismuth's own (Win64: windows, uefi and osmx on
+// amd64), a plain Bismuth function gets a wrapper with the C convention
+// that calls it; an export c fn already has it.
+fn cAddrName(ref lower.Lower L, int fi) : str {
+    let name = ref L.fnName(fi);
+    let os = L.c.targetOS();
+    if L.c.targetArch() != "amd64" || (os != "windows" && os != "uefi" && os != "osmx") { return name; }
+    if L.c.tr.f[L.c.fiDecl[fi]] & (ast.FN_EXPORTC | ast.FN_EXTERNC) != 0 { return name; }
+    var w = L.cThunks.get(fi);
+    if w >= 0 { return L.m.funcs[w].name; }
+    let sh = ref L.fiSig(fi);
+    // a struct result goes as Bismuth returns it: no wrapper
+    if sh.sret || sh.env { return name; }
+    let wname = ref L.unique("cabi.{L.c.tr.s[L.c.fiDecl[fi]]}");
+    w = ref L.newFunc(wname, sh.params, sh.ret);
+    L.m.funcs[w].abi = ir.ABI_C;
+    L.m.funcs[w].sig.cabi = true;
+    ref L.cThunks.put(fi, w);
+    ref L.enterFn(lower.newLfn(w, L.m.funcs[w].entry(), L.m.funcs[w].paramValues.len()));
+    var vals = List<int>();
+    for p in L.m.funcs[w].paramValues { ref vals.push(p); }
+    let v = callFi(ref L, fi, -1, vals);
+    if sh.ret == ir.VOID { lstmt.ret(ref L, -1); } else { lstmt.ret(ref L, v); }
+    ref L.finishFunc();
+    ref L.leaveFn();
+    L.m.funcs[w].name
+}
+
 // fnValue turns a plain function into a closure value via a thunk.
 fn fnValue(ref lower.Lower L, int fi) : lower.Lval {
     var th = L.thunks.get(fi);
@@ -2586,8 +2615,9 @@ fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
         return owned(tmp);
     }
     if b == "core.fnAddr" {
+        let fi = L.c.nInst[finals[0]];
         let fv = ref L.emit0(ir.OP_FUNCADDR, ir.PTR);
-        let name = ref L.fnName(L.c.nInst[finals[0]]);
+        let name = ref cAddrName(ref L, fi);
         ref L.setSym(fv, name);
         return scal(fv);
     }
