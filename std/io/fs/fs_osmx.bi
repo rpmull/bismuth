@@ -5,16 +5,9 @@
 
 const OSM_SYS_CALL = 2;
 const OSM_SLOT_VFS = 5;
-const OSM_IPCBUF_ADDR = 549756862464; // 0x0000008000100000
 
-fn osmDynIpcBuf_OSM_IPCBUF_ADDR() : int unsafe {
-    var [11]u64 r = [u64(0); 11];
-    r[0] = u64(13);
-    r[1] = u64(2);
-    osmFsSyscall(mem.addr(r[0]));
-    let va = core.bitcast<int>(r[0]);
-    va != 0 ? va : OSM_IPCBUF_ADDR
-}
+// the thread's IPC buffer, which std's runtime keeps (no system call)
+fn osmDynIpcBuf_OSM_IPCBUF_ADDR() : int unsafe { core.osmIpcBufAddr() }
 const OSM_BYTES_AT = 64;
 const OSM_BYTES_MAX = 3776;           // (480 - 8) * 8
 

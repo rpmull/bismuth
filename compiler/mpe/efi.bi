@@ -134,6 +134,9 @@ fn helpers() : List<Helper> {
     // cpuid(leaf, subleaf, *[4]u32 out): eax, ebx, ecx, edx
     ref hs.push(h("__bi_cpu_cpuid", [83, 137, 200, 137, 209, 15, 162, 65, 137, 0, 65, 137, 88, 4, 65, 137, 72, 8, 65, 137, 80, 12, 91, 195]));
     ref hs.push(h("__bi_cpu_rdtsc", [15, 49, 72, 193, 226, 32, 72, 9, 208, 195]));     // rdtsc; shl rdx, 32; or rax, rdx
+    // tpLoad(off): the word at the thread pointer (FS's base) plus off, as
+    // OSMX keeps it per thread (std's sys_osmx.bi reads its thread block so)
+    ref hs.push(h("__bi_cpu_tp_load", [100, 72, 139, 1, 195]));      // mov rax, fs:[rcx]
     // memcpy and memset for the runtime: rep movsb and rep stosb, which
     // the processor runs at its widest
     // copyBytes(dst, src, n) -> dst
