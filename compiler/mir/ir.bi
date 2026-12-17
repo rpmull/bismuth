@@ -837,6 +837,12 @@ struct Func {
     // left direct calls worth inlining
     bool punned;
     bool devirted;
+    // while deferConsts is set, a new constant is not put in the entry
+    // block's list at once (each put moves the whole block, which is
+    // quadratic when a pass makes many in a large entry block): it waits
+    // in pendConsts for flushConsts
+    bool deferConsts;
+    List<int> pendConsts;
 }
 
 fn emptyFunc(str name, view List<int> params, int ret) : Func {
@@ -851,7 +857,8 @@ fn emptyFunc(str name, view List<int> params, int ret) : Func {
         bKind: List<int>(), bValues: List<List<int>>(), bControls: List<List<int>>(), bSuccs: List<List<int>>(), bPreds: List<List<int>>(),
         bSwitchVals: List<List<int>>(), bLikely: List<int>(), bPos: List<int>(),
         dvName: List<str>(), dvType: List<int>(), dvPos: List<int>(), dvParam: List<int>(), dvSlot: List<int>(), dvRef: List<bool>(),
-        dbgVar: List<int>(), dbgVal: List<int>(), punned: false, devirted: false,
+        dbgVar: List<int>(), dbgVal: List<int>(), punned: false, devirted: false, deferConsts: false,
+        pendConsts: List<int>(),
     }
 }
 
@@ -1267,19 +1274,59 @@ impl Func {
 
     // constIntValue makes an integer constant in the entry block (Go's
     // Func.ConstInt).
+    // placeConst puts the new value v, which has no arguments, at the start
+    // of the entry block after its phis, or in pendConsts while
+    // deferConsts is set.
+    fn placeConst(ref self, int v) {
+        let e = self.entry();
+        if self.deferConsts {
+            self.vBlock[v] = e;
+            ref self.pendConsts.push(v);
+            return;
+        }
+        ref self.insertAt(e, self.numPhis(e), v);
+    }
+
+    // flushConsts ends deferConsts: the waiting values go after the entry
+    // phis in one pass, the last made first, as placeConst would have put
+    // them one at a time.
+    fn flushConsts(ref self) {
+        self.deferConsts = false;
+        let n = self.pendConsts.len();
+        if n == 0 { return; }
+        let e = self.entry();
+        let np = self.numPhis(e);
+        let old = mem.take(self.bValues[e]);
+        var vals = List<int>.withCapacity(old.len() + n);
+        var i = 0;
+        while i < np {
+            ref vals.push(old[i]);
+            i += 1;
+        }
+        var k = n - 1;
+        while k >= 0 {
+            ref vals.push(self.pendConsts[k]);
+            k -= 1;
+        }
+        while i < old.len() {
+            ref vals.push(old[i]);
+            i += 1;
+        }
+        self.bValues[e] = mem.take(vals);
+        ref self.pendConsts.clear();
+    }
+
     fn constIntValue(ref self, int t, int x) : int {
         let v = ref self.newValue0(OP_CONST, t);
         self.vAuxInt[v] = normInt(t, x);
-        let e = self.entry();
-        ref self.insertAt(e, self.numPhis(e), v);
+        ref self.placeConst(v);
         v
     }
 
     fn constFloatValue(ref self, int t, f64 x) : int {
         let v = ref self.newValue0(OP_CONST, t);
         self.vAuxFloat[v] = if t == F32 { roundF32(x) } else { x };
-        let e = self.entry();
-        ref self.insertAt(e, self.numPhis(e), v);
+        ref self.placeConst(v);
         v
     }
 

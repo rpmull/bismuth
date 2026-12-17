@@ -18,6 +18,8 @@ fn instCombine(view opt.Ctx c, ref ir.Func f) : bool {
     while sweep < 16 {
         var ch = false;
         let toFloat = floatCastSources(f);
+        // the constants the sweep makes go into the entry block at its end
+        f.deferConsts = true;
         let bs = f.blocks;
         for b in bs {
             var i = 0;
@@ -29,6 +31,7 @@ fn instCombine(view opt.Ctx c, ref ir.Func f) : bool {
                 i += 1;
             }
         }
+        ref f.flushConsts();
         if ch {
             opt.copyElim(ref f);
             changed = true;

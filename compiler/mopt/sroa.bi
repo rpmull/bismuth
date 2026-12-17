@@ -693,6 +693,7 @@ fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) 
     f.bValues[entry] = mem.take(ev);
     // the values made below go in place at the end, all at once
     var ins = opt.newInserts();
+    f.deferConsts = true;
     for w in st.accs {
         if f.vBlock[w] < 0 { continue; }
         let op = f.vOp[w];
@@ -822,6 +823,7 @@ fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) 
             opt.killValue(ref f, w);
         }
     }
+    ref f.flushConsts();
     opt.flushInserts(ref f, ref ins);
     // the old allocas and their PtrAdds die in DCE
     opt.compact(ref f);
