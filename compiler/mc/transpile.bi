@@ -21,6 +21,7 @@ struct Options {
     str crt = "std.crt";
     str report = "";
     bool shortWchar = false;            // --short-wchar: 2-byte wchar_t, as -fshort-wchar
+    List<str> externs = List<str>();    // --extern PREFIX: undefined functions left to the linker
 }
 
 // HEADERS are the bundled C headers: path, text.
@@ -172,6 +173,7 @@ fn translate(view List<(str, str)> sources, view Options o) : Result {
     }
     var e = emit.newEmitter(prog, o.pkg);
     e.crtImport = o.crt;
+    e.externPrefixes = o.externs.clone();
     r.code = ref emit.emitProgram(ref e, names);
     for x in e.errors { ref r.errors.push(x); }
     for x in e.notes { ref r.notes.push(x); }
@@ -212,6 +214,9 @@ fn cMain(view List<str> argv) : int {
         } else if a == "--crt" && i + 1 < argv.len() {
             i += 1;
             o.crt = argv[i];
+        } else if a == "--extern" && i + 1 < argv.len() {
+            i += 1;
+            ref o.externs.push(argv[i]);
         } else if a == "--report" && i + 1 < argv.len() {
             i += 1;
             o.report = argv[i];
@@ -304,6 +309,10 @@ flags:
   --cc CMD          the preprocessor's compiler (default: cc)
   --crt MODULE      the runtime module to import (default: std.crt)
   --report FILE     the migration report (default: MIGRATION_REPORT.md)
+  --extern PREFIX   a function whose name starts with PREFIX and that no
+                    file defines is an `extern c fn`, not a stub that
+                    panics: Bismuth's `export c fn` of that name, or a
+                    linked C library, defines it (repeatable)
   --short-wchar     a 2-byte wchar_t, as cc -fshort-wchar: L\"...\" holds
                     UTF-16 units (Windows code such as Wine)
 ";
