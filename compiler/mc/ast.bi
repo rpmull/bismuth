@@ -164,6 +164,7 @@ struct Obj {
     bool isDefinition = false;
     bool isInline = false;
     bool noInline = false;      // __attribute__((noinline))
+    bool isWeak = false;        // __attribute__((weak)): with no definition, its address is null
     bool isConst = false;       // const-qualified object (read-only data)
     int file = 0;
     // variables

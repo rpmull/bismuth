@@ -49,6 +49,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCManyStructs");
     ref s.add("TestCManySources");
     ref s.add("TestCTwoFilesOpaqueHandle");
+    ref s.add("TestCWeakFunctions");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -85,6 +86,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCManyStructs" { TestCManyStructs(ref tt); return true; }
     if name == "TestCManySources" { TestCManySources(ref tt); return true; }
     if name == "TestCTwoFilesOpaqueHandle" { TestCTwoFilesOpaqueHandle(ref tt); return true; }
+    if name == "TestCWeakFunctions" { TestCWeakFunctions(ref tt); return true; }
     false
 }
 
@@ -2068,4 +2070,28 @@ Any pick(Handle h) \{ return (Any)h; \}
     for e in r.errors { ref tt.errorf("translate: {e}"); }
     if r.errors.len() > 0 { return; }
     buildRun(ref tt, dir, r.code, "42 1\n", 0);
+}
+
+// TestCWeakFunctions: the address of a weak function that no file defines
+// is null, as Mesa's entry point tables need (each driver defines only some
+// of the weak vn_* functions); a weak function with a definition is that
+// definition.
+fn TestCWeakFunctions(ref t.T tt) {
+    runC(ref tt, "int printf(const char *, ...);
+void maybe(void) __attribute__((weak));
+__attribute__((weak)) int other(int);
+int strong(int) __attribute__((__weak__));
+int strong(int x) \{ return x + 1; \}
+typedef void (*fp)(void);
+struct table \{ fp a; int (*b)(int); int (*c)(int); \};
+static const struct table tab = \{ maybe, other, strong \};
+int main(void) \{
+    fp f = maybe;
+    int (*g)(int) = other;
+    printf(\"%d %d %d\\n\", f == 0, g == 0, strong == 0);
+    printf(\"%d %d %d\\n\", tab.a == 0, tab.b == 0, tab.c(2));
+    if (maybe) maybe();
+    return 0;
+\}
+", "1 1 0\n1 1 3\n", 0);
 }

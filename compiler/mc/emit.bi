@@ -24,6 +24,8 @@ struct Emitter {
     List<str> errors = List<str>();
     // names
     Map<str, bool> topNames = Map<str, bool>();
+    // functions declared weak that no file defines: their address is null
+    Map<str, bool> weakNull = Map<str, bool>();
     // the suffix number of the last name uniqueTop made from a base: the
     // names before it are taken, so the next search starts there
     Map<str, int> topNext = Map<str, int>();
@@ -370,6 +372,7 @@ impl Emitter {
                 self.prog.objs[o].isBuiltin = true;
                 continue;
             }
+            if ob.isFunction && ob.isWeak { ref self.weakNull.set(ob.name, true); }
             let ext = defs.get("extern:{ob.name}");
             if ext != null {
                 self.prog.objs[o].biName = self.prog.objs[ext].biName;
@@ -1829,6 +1832,9 @@ impl Emitter {
 
     fn fnValue(ref self, int o) : str {
         let ob = self.prog.objs[o];
+        if !ob.isDefinition && !ob.linked && !ob.isBuiltin && self.weakNull.has(ob.name) {
+            return "core.bitcast<{self.fnPtrType(ob.ty)}>(u64(0))";
+        }
         if ob.isBuiltin {
             ref self.crtValues.set(ob.name, ob.ty);
             return "core.bitcast<{self.fnPtrType(ob.ty)}>(core.fnAddr(crt_{ob.name}))";
@@ -1865,7 +1871,8 @@ impl Emitter {
         }
         let t = nd.ty;
         let v = ref self.exprV(n);
-        if self.isFnPtr(t) { return "(core.bitcast<u64>({v}) != 0)"; }
+        // a function as a condition (if (f), for a weak f) is its address
+        if self.isFnPtr(t) || self.prog.types[t].kind == ast.TY_FUNC { return "(core.bitcast<u64>({v}) != 0)"; }
         if self.prog.isPtr(t) || self.prog.types[t].kind == ast.TY_ARRAY { return "!mem.isNull({v})"; }
         if self.prog.types[t].kind == ast.TY_FLOAT { return "({v} != 0.0f32)"; }
         if self.prog.types[t].kind == ast.TY_DOUBLE { return "({v} != 0.0f64)"; }
