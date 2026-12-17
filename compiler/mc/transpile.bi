@@ -27,24 +27,79 @@ struct Options {
 fn headers() : List<(str, str)> {
     var List<(str, str)> h = List<(str, str)>();
     ref h.push(("alloca.h", core.includeStr("include/alloca.h")));
+    ref h.push(("asm/ioctl.h", core.includeStr("include/asm/ioctl.h")));
     ref h.push(("assert.h", core.includeStr("include/assert.h")));
+    ref h.push(("cpuid.h", core.includeStr("include/cpuid.h")));
     ref h.push(("ctype.h", core.includeStr("include/ctype.h")));
+    ref h.push(("dirent.h", core.includeStr("include/dirent.h")));
+    ref h.push(("dlfcn.h", core.includeStr("include/dlfcn.h")));
+    ref h.push(("elf.h", core.includeStr("include/elf.h")));
+    ref h.push(("emmintrin.h", core.includeStr("include/emmintrin.h")));
+    ref h.push(("endian.h", core.includeStr("include/endian.h")));
     ref h.push(("errno.h", core.includeStr("include/errno.h")));
+    ref h.push(("fcntl.h", core.includeStr("include/fcntl.h")));
     ref h.push(("fenv.h", core.includeStr("include/fenv.h")));
     ref h.push(("float.h", core.includeStr("include/float.h")));
+    ref h.push(("ftw.h", core.includeStr("include/ftw.h")));
+    ref h.push(("immintrin.h", core.includeStr("include/immintrin.h")));
     ref h.push(("inttypes.h", core.includeStr("include/inttypes.h")));
+    ref h.push(("libgen.h", core.includeStr("include/libgen.h")));
     ref h.push(("limits.h", core.includeStr("include/limits.h")));
+    ref h.push(("linux/ioctl.h", core.includeStr("include/linux/ioctl.h")));
+    ref h.push(("linux/types.h", core.includeStr("include/linux/types.h")));
+    ref h.push(("locale.h", core.includeStr("include/locale.h")));
     ref h.push(("malloc.h", core.includeStr("include/malloc.h")));
     ref h.push(("math.h", core.includeStr("include/math.h")));
+    ref h.push(("mmintrin.h", core.includeStr("include/mmintrin.h")));
+    ref h.push(("netinet/in.h", core.includeStr("include/netinet/in.h")));
+    ref h.push(("nmmintrin.h", core.includeStr("include/nmmintrin.h")));
+    ref h.push(("pmmintrin.h", core.includeStr("include/pmmintrin.h")));
+    ref h.push(("poll.h", core.includeStr("include/poll.h")));
+    ref h.push(("popcntintrin.h", core.includeStr("include/popcntintrin.h")));
+    ref h.push(("pthread.h", core.includeStr("include/pthread.h")));
+    ref h.push(("pwd.h", core.includeStr("include/pwd.h")));
+    ref h.push(("regex.h", core.includeStr("include/regex.h")));
+    ref h.push(("sched.h", core.includeStr("include/sched.h")));
+    ref h.push(("signal.h", core.includeStr("include/signal.h")));
+    ref h.push(("smmintrin.h", core.includeStr("include/smmintrin.h")));
+    ref h.push(("stdalign.h", core.includeStr("include/stdalign.h")));
     ref h.push(("stdarg.h", core.includeStr("include/stdarg.h")));
+    ref h.push(("stdatomic.h", core.includeStr("include/stdatomic.h")));
     ref h.push(("stdbool.h", core.includeStr("include/stdbool.h")));
     ref h.push(("stddef.h", core.includeStr("include/stddef.h")));
     ref h.push(("stdint.h", core.includeStr("include/stdint.h")));
     ref h.push(("stdio.h", core.includeStr("include/stdio.h")));
     ref h.push(("stdlib.h", core.includeStr("include/stdlib.h")));
+    ref h.push(("stdnoreturn.h", core.includeStr("include/stdnoreturn.h")));
     ref h.push(("string.h", core.includeStr("include/string.h")));
-    ref h.push(("time.h", core.includeStr("include/time.h")));
+    ref h.push(("strings.h", core.includeStr("include/strings.h")));
+    ref h.push(("sys/auxv.h", core.includeStr("include/sys/auxv.h")));
+    ref h.push(("sys/eventfd.h", core.includeStr("include/sys/eventfd.h")));
+    ref h.push(("sys/file.h", core.includeStr("include/sys/file.h")));
+    ref h.push(("sys/inotify.h", core.includeStr("include/sys/inotify.h")));
+    ref h.push(("sys/ioctl.h", core.includeStr("include/sys/ioctl.h")));
+    ref h.push(("sys/mman.h", core.includeStr("include/sys/mman.h")));
+    ref h.push(("sys/poll.h", core.includeStr("include/sys/poll.h")));
+    ref h.push(("sys/random.h", core.includeStr("include/sys/random.h")));
+    ref h.push(("sys/resource.h", core.includeStr("include/sys/resource.h")));
+    ref h.push(("sys/socket.h", core.includeStr("include/sys/socket.h")));
+    ref h.push(("sys/stat.h", core.includeStr("include/sys/stat.h")));
+    ref h.push(("sys/statvfs.h", core.includeStr("include/sys/statvfs.h")));
+    ref h.push(("sys/syscall.h", core.includeStr("include/sys/syscall.h")));
+    ref h.push(("sys/sysmacros.h", core.includeStr("include/sys/sysmacros.h")));
     ref h.push(("sys/time.h", core.includeStr("include/sys/time.h")));
+    ref h.push(("sys/types.h", core.includeStr("include/sys/types.h")));
+    ref h.push(("sys/uio.h", core.includeStr("include/sys/uio.h")));
+    ref h.push(("sys/un.h", core.includeStr("include/sys/un.h")));
+    ref h.push(("syslog.h", core.includeStr("include/syslog.h")));
+    ref h.push(("threads.h", core.includeStr("include/threads.h")));
+    ref h.push(("time.h", core.includeStr("include/time.h")));
+    ref h.push(("tmmintrin.h", core.includeStr("include/tmmintrin.h")));
+    ref h.push(("unistd.h", core.includeStr("include/unistd.h")));
+    ref h.push(("utime.h", core.includeStr("include/utime.h")));
+    ref h.push(("x86intrin.h", core.includeStr("include/x86intrin.h")));
+    ref h.push(("xmmintrin.h", core.includeStr("include/xmmintrin.h")));
+    ref h.push(("zlib.h", core.includeStr("include/zlib.h")));
     h
 }
 
@@ -52,9 +107,11 @@ fn headers() : List<(str, str)> {
 fn writeHeaders() : str ! str {
     let base = os.env("TMPDIR") ?? "/tmp";
     let dir = "{base}/bic-c2bi-{os.pid()}";
-    match fs.makeDirAll("{dir}/sys") {
-        Ok(v) => {},
-        Err(e) => { return .Err("cannot make {dir}: {e}"); },
+    for sub in ["sys", "netinet", "linux", "asm"] {
+        match fs.makeDirAll("{dir}/{sub}") {
+            Ok(v) => {},
+            Err(e) => { return .Err("cannot make {dir}/{sub}: {e}"); },
+        }
     }
     for h in headers() {
         match fs.write("{dir}/{h.0}", h.1) {
@@ -65,9 +122,19 @@ fn writeHeaders() : str ! str {
     .Ok(dir)
 }
 
+const NO_SIMD = [
+    "-U__MMX__", "-U__SSE__", "-U__SSE2__", "-U__SSE3__", "-U__SSSE3__", "-U__SSE4_1__", "-U__SSE4_2__",
+    "-U__AVX__", "-U__AVX2__", "-U__AVX512F__", "-U__F16C__", "-U__FMA__", "-U__ARM_NEON", "-U__ARM_NEON__",
+    "-U__ARM_FEATURE_CRC32",
+];
+
 // preprocess runs cc -E on one C file.
 fn preprocess(view Options o, view str incDir, view str path) : str ! str {
     var List<str> argv = [o.cc, "-E", "-nostdinc", "-I", incDir];
+    // no SIMD intrinsics (the host's, which c2bi cannot read): code takes
+    // its portable paths; __MC_C2BI__ tells code it is being transpiled
+    for f in NO_SIMD { ref argv.push(f); }
+    ref argv.push("-D__MC_C2BI__=1");
     for f in o.cflags { ref argv.push(f); }
     ref argv.push(path);
     match process.run(argv) {

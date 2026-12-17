@@ -184,8 +184,7 @@ fn becomeConstBits(ref ir.Func f, int v, int x) {
 fn constOfBits(ref ir.Func f, int t, int x) : int {
     let v = ref f.newValue0(ir.OP_CONST, t);
     setConstBits(ref f, v, x);
-    let e = f.entry();
-    ref f.insertAt(e, f.numPhis(e), v);
+    ref f.placeConst(v);
     v
 }
 

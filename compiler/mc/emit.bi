@@ -73,6 +73,34 @@ const CRT_FUNCS = [
     "fesetround", "fegetround", "__mc_errno", "time", "clock", "clock_gettime", "localtime_r", "gmtime_r",
     "mktime", "gettimeofday", "isalpha", "isdigit", "isalnum", "isspace", "isupper", "islower", "isxdigit",
     "isprint", "toupper", "tolower", "strtoimax", "strtoumax", "alloca",
+    // time.h, POSIX
+    "clock_getres", "nanosleep", "clock_nanosleep", "read", "write", "pread", "pwrite", "close", "lseek", "dup",
+    "dup2", "pipe", "fsync", "fdatasync", "ftruncate", "truncate", "posix_fallocate", "isatty", "access", "unlink", "rmdir", "rename", "symlink",
+    "readlink", "getcwd", "chdir", "getpid", "getppid", "gettid", "getuid", "geteuid", "getgid", "getegid",
+    "sysconf", "getpagesize", "sleep", "usleep", "syscall", "gethostname", "open", "openat", "creat", "fcntl",
+    "stat", "lstat", "fstat", "fstatat", "mkdir", "chmod", "fchmod", "umask", "mmap", "munmap", "mprotect",
+    "madvise", "msync", "memfd_create", "ioctl", "getrandom", "getentropy", "sched_yield", "sched_getcpu",
+    "__mc_progname", "opendir", "fdopendir", "readdir", "rewinddir", "closedir", "dirfd",
+    "regcomp", "regexec", "regfree", "regerror", "posix_memalign", "aligned_alloc", "memalign", "atexit",
+    "setenv", "unsetenv", "realpath", "open_memstream", "fdopen", "fileno", "sscanf", "fscanf", "vsscanf",
+    "vfscanf",
+    // zlib.h
+    "deflateInit2", "deflate", "deflateEnd", "deflateReset", "inflateInit2", "inflate", "inflateEnd",
+    "inflateReset", "compress2", "uncompress", "crc32", "crc32_z", "adler32", "adler32_z", "gzopen", "gzdopen",
+    "gzwrite", "gzputs", "gzputc", "gzread", "gzgetc", "gzgets", "gzeof", "gzflush", "gzclose", "gzerror",
+    // pthread.h
+    "pthread_create", "pthread_join", "pthread_detach", "pthread_exit", "pthread_self", "pthread_equal",
+    "pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize", "pthread_attr_getstacksize",
+    "pthread_attr_setdetachstate", "pthread_attr_getdetachstate", "pthread_mutex_init", "pthread_mutex_destroy",
+    "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_timedlock", "pthread_mutex_unlock",
+    "pthread_mutexattr_init", "pthread_mutexattr_destroy", "pthread_mutexattr_settype", "pthread_mutexattr_gettype",
+    "pthread_cond_init", "pthread_cond_destroy", "pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_signal",
+    "pthread_cond_broadcast", "pthread_condattr_init", "pthread_condattr_destroy", "pthread_condattr_setclock",
+    "pthread_rwlock_init", "pthread_rwlock_destroy", "pthread_rwlock_rdlock", "pthread_rwlock_tryrdlock",
+    "pthread_rwlock_wrlock", "pthread_rwlock_trywrlock", "pthread_rwlock_unlock", "pthread_once",
+    "pthread_key_create", "pthread_key_delete", "pthread_getspecific", "pthread_setspecific", "pthread_spin_init",
+    "pthread_spin_destroy", "pthread_spin_lock", "pthread_spin_trylock", "pthread_spin_unlock",
+    "pthread_setname_np", "pthread_getname_np", "pthread_setcancelstate", "pthread_getcpuclockid",
 ];
 
 const CRT_VARS = ["stdin", "stdout", "stderr"];
@@ -85,6 +113,20 @@ fn newEmitter(ast.Prog prog, str pkg) : Emitter {
     ref e.crtTypes.set("timeval", "crt.Timeval");
     ref e.crtTypes.set("timespec", "crt.Timespec");
     ref e.crtTypes.set("tm", "crt.Tm");
+    ref e.crtTypes.set("stat", "crt.Stat");
+    ref e.crtTypes.set("dirent", "crt.Dirent");
+    ref e.crtTypes.set("__mc_dir", "crt.Dir");
+    ref e.crtTypes.set("__mc_regex", "crt.RegexT");
+    ref e.crtTypes.set("__mc_regmatch", "crt.RegmatchT");
+    ref e.crtTypes.set("z_stream_s", "crt.ZStream");
+    ref e.crtTypes.set("gzFile_s", "crt.GzFile");
+    ref e.crtTypes.set("__mc_pthread_attr", "crt.PthreadAttr");
+    ref e.crtTypes.set("__mc_pthread_mutex", "crt.PthreadMutex");
+    ref e.crtTypes.set("__mc_pthread_mutexattr", "crt.PthreadMutexattr");
+    ref e.crtTypes.set("__mc_pthread_cond", "crt.PthreadCond");
+    ref e.crtTypes.set("__mc_pthread_condattr", "crt.PthreadCondattr");
+    ref e.crtTypes.set("__mc_pthread_rwlock", "crt.PthreadRwlock");
+    ref e.crtTypes.set("__mc_pthread_rwlockattr", "crt.PthreadRwlockattr");
     e
 }
 
@@ -206,6 +248,13 @@ impl Emitter {
             return;
         }
         let t = self.prog.types[ty];
+        // a struct with a tag is its tag: its size is 0 in a file where it
+        // is incomplete (struct table *t) and known in another, and those
+        // must stay one record
+        if (t.kind == ast.TY_STRUCT || t.kind == ast.TY_UNION) && self.prog.recs[t.rec].tag != "" {
+            ref b.write("{t.kind}:{self.prog.recs[t.rec].tag}");
+            return;
+        }
         ref b.write("{t.kind}.{t.size}.{t.isUnsigned}");
         if depth > 8 { return; }
         if t.kind == ast.TY_PTR || t.kind == ast.TY_ARRAY {
@@ -256,7 +305,8 @@ impl Emitter {
         for o in self.prog.globals {
             let ob = self.prog.objs[o];
             if !ob.isDefinition { continue; }
-            let key = ob.isStatic ? "{ob.tu}:{ob.name}" : ob.name;
+            // a static local never names another definition (f_x may be a function too)
+            let key = ob.isStaticLocal ? "local:{o}" : ob.isStatic ? "{ob.tu}:{ob.name}" : ob.name;
             let prev = defs.get(key);
             if prev != null {
                 // a tentative definition met again (int x; int x = 1;): one object
@@ -809,11 +859,16 @@ impl Emitter {
         n
     }
 
+    // endsInReturn: the last statement of b is a return. A block's
+    // statements of -1 (declarations with nothing to run) do not count.
     fn endsInReturn(view self, int b) : bool {
+        if b < 0 { return false; }
         let nd = self.prog.nodes[b];
         if nd.kind == ast.ND_RETURN { return true; }
-        if nd.kind == ast.ND_BLOCK && nd.kids.len() > 0 { return self.endsInReturn(nd.kids[nd.kids.len() - 1]); }
-        false
+        if nd.kind != ast.ND_BLOCK { return false; }
+        var i = nd.kids.len() - 1;
+        while i >= 0 && nd.kids[i] < 0 { i -= 1; }
+        i >= 0 && self.endsInReturn(nd.kids[i])
     }
 
     // ------------------------------------------------------------ goto analysis
@@ -1893,6 +1948,8 @@ impl Emitter {
                 }
                 let a = ref self.exprV(nd.then);
                 let b = ref self.exprV(nd.els);
+                // a block (i++ makes one) is no operand of ?: in Bismuth
+                if a.startsWith("\{") || b.startsWith("\{") { return "(if {c} \{ {a} \} else \{ {b} \})"; }
                 return "({c} ? {a} : {b})";
             },
             ast.ND_COMMA => {
@@ -2213,6 +2270,7 @@ impl Emitter {
         let name = nd.name;
         let a0 = a.len() > 0 ? a[0] : "";
         let t0 = nd.kids.len() > 0 ? self.prog.nodes[nd.kids[0]].ty : ast.T_INT;
+        if name.startsWith("atomic.") { return atomicText(name.sub(7, name.len()), a); }
         match name {
             "__builtin_clz" => "crt.clz32(u32.wrap({a0}))",
             "__builtin_ctz" => "crt.ctz32(u32.wrap({a0}))",
@@ -2227,7 +2285,12 @@ impl Emitter {
             "__builtin_bswap64" => "crt.bswap64(u64.wrap({a0}))",
             "__builtin_unreachable" => "crt.unreachable()",
             "__builtin_trap" | "__builtin_abort" => "crt.abort()",
-            "__sync_synchronize" | "__builtin_prefetch" => "\{\}",
+            "__builtin_prefetch" => "\{\}",
+            // x86 cache flushes and fences: a full fence (there is no cache to
+            // flush for another device in a transpiled program); pause: nothing
+            "__builtin_ia32_clflush" | "__builtin_ia32_clflushopt" | "__builtin_ia32_mfence" | "__builtin_ia32_lfence" |
+                "__builtin_ia32_sfence" => "crt.atomicFence()",
+            "__builtin_ia32_pause" => "\{\}",
             "__builtin_frame_address" | "__builtin_return_address" => "crt.frameAddress()",
             "__builtin_inf" | "__builtin_huge_val" => "crt.inf()",
             "__builtin_inff" | "__builtin_huge_valf" => "f32(crt.inf())",
@@ -2243,11 +2306,53 @@ impl Emitter {
             "__builtin_strcmp" => "crt.strcmp({a.join(", ")})",
             "__builtin_strlen" => "crt.strlen({a.join(", ")})",
             "__builtin_alloca" => "core.stackAlloc(core.bitcast<int>(u64.wrap({a0})))",
+            "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => {
+                let op = name == "__builtin_add_overflow" ? 0 : (name == "__builtin_sub_overflow" ? 1 : 2);
+                let ta = self.prog.types[self.prog.nodes[nd.kids[0]].ty];
+                let tb = self.prog.types[self.prog.nodes[nd.kids[1]].ty];
+                let rt = self.prog.types[self.prog.types[self.prog.nodes[nd.kids[2]].ty].base];
+                "crt.overflowOp({op}, core.bitcast<i64>({a[0]}), {ta.isUnsigned}, core.bitcast<i64>({a[1]}), {tb.isUnsigned}, {rt.size}, {rt.isUnsigned}, mem.cast<u8>({a[2]}))"
+            },
             _ => {
                 ref self.err("unsupported builtin {name}");
                 "0"
             },
         }
+    }
+}
+
+// atomicText writes an atomic builtin (the parser's "atomic.<op>" node,
+// its kids emitted as a) as a std.crt call.
+fn atomicText(view str op, view List<str> a) : str {
+    let args = a.join(", ");
+    match op {
+        "fence" => "crt.atomicFence()",
+        "lockfree" => "({a[0]} <= 8u64 ? 1u8 : 0u8)",
+        "load" => "crt.atomicLoad({args})",
+        "loadInto" => "crt.atomicLoadInto({args})",
+        "store" => "crt.atomicStore({args})",
+        "storeFrom" => "crt.atomicStoreFrom({args})",
+        "exchange" => "crt.atomicExchange({args})",
+        "exchangeInto" => "crt.atomicExchangeInto({args})",
+        "compareExchange" => "crt.atomicCompareExchange({args})",
+        "compareExchangeFrom" => "crt.atomicCompareExchangeFrom({args})",
+        "casBool" => "crt.atomicCasBool({args})",
+        "casVal" => "crt.atomicCasVal({args})",
+        _ => {
+            // fetchOp.<op> gives the value before, opFetch.<op> the value after
+            let after = op.startsWith("opFetch.");
+            let o = op.sub(op.find(".") ?? 0, op.len());
+            var code = 0;
+            match o {
+                ".add" => { code = 0; },
+                ".sub" => { code = 1; },
+                ".and" => { code = 2; },
+                ".or" => { code = 3; },
+                ".xor" => { code = 4; },
+                _ => { code = 5; },
+            }
+            "crt.atomic{after ? "OpFetch" : "FetchOp"}({a[0]}, {code}, {a[1]})"
+        },
     }
 }
 

@@ -2,7 +2,8 @@
 
 // The calls on paths (sysOpen, sysUnlink, sysMkdir, sysRmdir, sysAccess,
 // sysChmod, sysRename, sysStat, sysListDir, sysRealPath, sysSetTimes,
-// sysChown, sysSyncDir), on descriptors (sysRead, c_close, c_lseek, sysFsync) and
+// sysChown, sysSyncDir), on descriptors (sysRead, c_close, c_lseek, sysFsync,
+// sysFtruncate) and
 // the open flags are per OS: fs_unix.bi, fs_linux.bi, fs_darwin.bi and
 // fs_windows.bi. On Windows paths go to the wide (UTF-16) calls, so any
 // path works, not only those in the code page.

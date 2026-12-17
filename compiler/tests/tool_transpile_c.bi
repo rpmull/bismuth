@@ -21,6 +21,22 @@ fn register(ref t.Suite s) {
     ref s.add("TestCAllocaAndInlineHints");
     ref s.add("TestCBitfieldSharedUnit");
     ref s.add("TestCPackedEnum");
+    ref s.add("TestCAtomics");
+    ref s.add("TestCThreads");
+    ref s.add("TestCPosixFiles");
+    ref s.add("TestCOverflowSignals");
+    ref s.add("TestCDirsParser");
+    ref s.add("TestCRuntimeOffsetof");
+    ref s.add("TestCVectorTypes");
+    ref s.add("TestCSseHeaders");
+    ref s.add("TestCRegex");
+    ref s.add("TestCElfInotify");
+    ref s.add("TestCLibcExtras");
+    ref s.add("TestCZlib");
+    ref s.add("TestCAlignasMember");
+    ref s.add("TestCTwoFilesIncompletePointer");
+    ref s.add("TestCTruncateAndLocks");
+    ref s.add("TestCMmapShared");
     ref s.add("TestCMsVaListAndFloatN");
     ref s.add("TestCErrorRecovery");
     ref s.add("TestCErrorRecoveryStatics");
@@ -38,6 +54,22 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCAllocaAndInlineHints" { TestCAllocaAndInlineHints(ref tt); return true; }
     if name == "TestCBitfieldSharedUnit" { TestCBitfieldSharedUnit(ref tt); return true; }
     if name == "TestCPackedEnum" { TestCPackedEnum(ref tt); return true; }
+    if name == "TestCAtomics" { TestCAtomics(ref tt); return true; }
+    if name == "TestCThreads" { TestCThreads(ref tt); return true; }
+    if name == "TestCPosixFiles" { TestCPosixFiles(ref tt); return true; }
+    if name == "TestCOverflowSignals" { TestCOverflowSignals(ref tt); return true; }
+    if name == "TestCDirsParser" { TestCDirsParser(ref tt); return true; }
+    if name == "TestCRuntimeOffsetof" { TestCRuntimeOffsetof(ref tt); return true; }
+    if name == "TestCVectorTypes" { TestCVectorTypes(ref tt); return true; }
+    if name == "TestCSseHeaders" { TestCSseHeaders(ref tt); return true; }
+    if name == "TestCRegex" { TestCRegex(ref tt); return true; }
+    if name == "TestCElfInotify" { TestCElfInotify(ref tt); return true; }
+    if name == "TestCLibcExtras" { TestCLibcExtras(ref tt); return true; }
+    if name == "TestCZlib" { TestCZlib(ref tt); return true; }
+    if name == "TestCAlignasMember" { TestCAlignasMember(ref tt); return true; }
+    if name == "TestCTwoFilesIncompletePointer" { TestCTwoFilesIncompletePointer(ref tt); return true; }
+    if name == "TestCTruncateAndLocks" { TestCTruncateAndLocks(ref tt); return true; }
+    if name == "TestCMmapShared" { TestCMmapShared(ref tt); return true; }
     if name == "TestCMsVaListAndFloatN" { TestCMsVaListAndFloatN(ref tt); return true; }
     if name == "TestCErrorRecovery" { TestCErrorRecovery(ref tt); return true; }
     if name == "TestCErrorRecoveryStatics" { TestCErrorRecoveryStatics(ref tt); return true; }
@@ -60,6 +92,12 @@ fn TestCParse(ref t.T tt) {
     parse.parseProgram(ref p);
     if p.prog.errors.len() != 0 { ref tt.errorf("errors: {p.prog.errors}"); }
     if p.prog.recs.len() != 1 || p.prog.recs[0].size != 8 { ref tt.errorf("struct P: {p.prog.recs.len()} records"); }
+    // a call to an undeclared function is an error, as in C99 and GCC 14
+    var q = parse.newParser(lex.tokenize("int f(void) \{ return undeclared(1); \}"));
+    parse.parseProgram(ref q);
+    if q.prog.errors.len() != 1 || !q.prog.errors[0].contains("implicit declaration of function undeclared") {
+        ref tt.errorf("implicit declaration: {q.prog.errors}");
+    }
 }
 
 // runC translates src, builds the Bismuth, runs it and compares its output and exit code.
@@ -75,7 +113,12 @@ fn runCWith(ref t.T tt, view str src, view str want, int wantCode, view transpil
     let r = transpile.translate(sources, o);
     for e in r.errors { ref tt.errorf("translate: {e}"); }
     if r.errors.len() > 0 { return; }
-    toolutil.write("{dir}/main.bi", r.code);
+    buildRun(ref tt, dir, r.code, want, wantCode);
+}
+
+// buildRun compiles the Bismuth code in dir, runs it and compares its output and exit code.
+fn buildRun(ref t.T tt, view str dir, view str code, view str want, int wantCode) {
+    toolutil.write("{dir}/main.bi", code);
     var diags = "";
     var m = toolutil.compileFile("{dir}/main.bi", toolutil.hostOS(), ref diags);
     if diags != "" {
@@ -311,6 +354,567 @@ fn TestCBitfieldSharedUnit(ref t.T tt) {
     runC(ref tt, C_BITFIELD_UNIT, "4008500 16 1\n", 0);
 }
 
+// runCHeaders translates src as bic c2bi does from the command line:
+// preprocessed by cc against the bundled headers. Without a cc it skips.
+fn runCHeaders(ref t.T tt, view str src, view str want, int wantCode) {
+    let List<str> probe = ["cc", "--version"];
+    match process.run(probe, { stdin: .discard }) {
+        Ok(res) => {
+            if (res.status.code ?? -1) != 0 {
+                ref tt.skip("no cc to preprocess with");
+                return;
+            }
+        },
+        Err(e) => {
+            ref tt.skip("no cc to preprocess with");
+            return;
+        },
+    }
+    let dir = toolutil.tempDir();
+    defer toolutil.removeAll(dir);
+    toolutil.write("{dir}/main.c", src.replace("@PATH@", "{dir}/data.txt"));
+    let List<str> args = ["{dir}/main.c", "-o", "{dir}/c.bi", "--report", "{dir}/report.md"];
+    if transpile.cMain(args) != 0 {
+        ref tt.errorf("bic c2bi failed");
+        return;
+    }
+    var err = "";
+    let code = toolutil.read("{dir}/c.bi", ref err);
+    if err != "" {
+        ref tt.errorf("read c.bi: {err}");
+        return;
+    }
+    buildRun(ref tt, dir, code, want, wantCode);
+}
+
+const C_ATOMICS = "#include <stdio.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdalign.h>
+#include <endian.h>
+
+struct s \{ char c; uint8_t b; uint16_t h; uint32_t w; uint64_t q; void *p; \};
+static atomic_int counter = ATOMIC_VAR_INIT(5);
+
+int main(void) \{
+    struct s v = \{ 1, 250, 65530, 4000000000u, 1, 0 \};
+    printf(\"%d\\n\", __atomic_fetch_add(&v.b, 10, __ATOMIC_SEQ_CST));
+    printf(\"%d %d\\n\", v.b, v.c);
+    printf(\"%u\\n\", (unsigned)__atomic_add_fetch(&v.h, 10, __ATOMIC_RELAXED));
+    uint32_t e = 4000000000u;
+    bool ok = __atomic_compare_exchange_n(&v.w, &e, 7, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    printf(\"%d %u\\n\", ok, v.w);
+    e = 99;
+    ok = __atomic_compare_exchange_n(&v.w, &e, 8, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    printf(\"%d %u %u\\n\", ok, v.w, e);
+    printf(\"%lu\\n\", (unsigned long)__sync_fetch_and_or(&v.q, 6));
+    printf(\"%lu\\n\", (unsigned long)__sync_sub_and_fetch(&v.q, 1));
+    printf(\"%d\\n\", __sync_bool_compare_and_swap(&v.q, 6, 40));
+    printf(\"%lu\\n\", (unsigned long)__sync_val_compare_and_swap(&v.q, 1, 2));
+    void *old = __atomic_exchange_n(&v.p, (void *)&v, __ATOMIC_SEQ_CST);
+    printf(\"%d %d\\n\", old == 0, v.p == &v);
+    atomic_fetch_add(&counter, 3);
+    atomic_fetch_sub_explicit(&counter, 1, memory_order_relaxed);
+    printf(\"%d\\n\", atomic_load(&counter));
+    atomic_store(&counter, -2);
+    int x = atomic_exchange(&counter, 11);
+    printf(\"%d %d\\n\", x, counter);
+    int16_t sh = -5;
+    __atomic_fetch_sub(&sh, 3, __ATOMIC_SEQ_CST);
+    printf(\"%d\\n\", sh);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    __sync_synchronize();
+    atomic_flag f = ATOMIC_FLAG_INIT;
+    int f1 = atomic_flag_test_and_set(&f);
+    int f2 = atomic_flag_test_and_set(&f);
+    printf(\"%d %d\\n\", f1, f2);
+    atomic_flag_clear(&f);
+    printf(\"%d\\n\", atomic_flag_test_and_set(&f));
+    printf(\"%d %d\\n\", (int)__atomic_always_lock_free(8, 0), (int)alignof(uint64_t));
+    printf(\"%x %x\\n\", htobe32(0x11223344), le16toh(0x1234));
+    return 0;
+\}
+";
+
+// The GCC __atomic and __sync builtins and stdatomic.h, on objects of 1 to
+// 8 bytes (a byte inside a struct, a short, pointers), give what gcc's do.
+fn TestCAtomics(ref t.T tt) {
+    runCHeaders(ref tt, C_ATOMICS, "250
+4 1
+4
+1 7
+0 7 7
+1
+6
+1
+40
+1 1
+7
+-2 11
+-8
+0 1
+0
+1 8
+44332211 1234
+", 0);
+}
+
+const C_THREADS = "#include <stdio.h>
+#include <stdlib.h>
+#include <pthread.h>
+#include <threads.h>
+#include <stdatomic.h>
+#include <errno.h>
+#include <time.h>
+
+#define N 8
+#define ITERS 2000
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+static long total = 0;
+static int ready = 0;
+static atomic_long hits = 0;
+static pthread_once_t once = PTHREAD_ONCE_INIT;
+static int onceRuns = 0;
+static pthread_key_t key;
+static int dtorRuns = 0;
+static pthread_rwlock_t rw = PTHREAD_RWLOCK_INITIALIZER;
+
+static void initOnce(void) \{ onceRuns++; \}
+static void dtor(void *p) \{ __atomic_fetch_add(&dtorRuns, 1, __ATOMIC_SEQ_CST); free(p); \}
+
+static void *worker(void *arg) \{
+    long id = (long)arg;
+    pthread_once(&once, initOnce);
+    long *mine = malloc(sizeof(long));
+    *mine = id;
+    pthread_setspecific(key, mine);
+    for (int i = 0; i < ITERS; i++) \{
+        pthread_mutex_lock(&lock);
+        total += 1;
+        pthread_mutex_unlock(&lock);
+        atomic_fetch_add(&hits, 1);
+    \}
+    pthread_rwlock_rdlock(&rw);
+    pthread_rwlock_unlock(&rw);
+    pthread_mutex_lock(&lock);
+    while (!ready) pthread_cond_wait(&cv, &lock);
+    pthread_mutex_unlock(&lock);
+    long *back = pthread_getspecific(key);
+    return (void *)(*back * 10);
+\}
+
+static int c11(void *arg) \{ return *(int *)arg + 1; \}
+
+int main(void) \{
+    pthread_key_create(&key, dtor);
+    pthread_t t[N];
+    for (long i = 0; i < N; i++) pthread_create(&t[i], NULL, worker, (void *)i);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 50000000;
+    if (ts.tv_nsec >= 1000000000) \{ ts.tv_sec++; ts.tv_nsec -= 1000000000; \}
+    pthread_mutex_lock(&lock);
+    int r = pthread_cond_timedwait(&cv, &lock, &ts);
+    printf(\"timedwait: %s\\n\", r == ETIMEDOUT ? \"timed out\" : \"woke\");
+    ready = 1;
+    pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&lock);
+    long sum = 0;
+    for (int i = 0; i < N; i++) \{
+        void *res;
+        pthread_join(t[i], &res);
+        sum += (long)res;
+    \}
+    printf(\"total %ld hits %ld sum %ld once %d dtors %d\\n\", total, (long)hits, sum, onceRuns, dtorRuns);
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_t rm;
+    pthread_mutex_init(&rm, &a);
+    pthread_mutex_lock(&rm);
+    pthread_mutex_lock(&rm);
+    printf(\"trylock again: %d\\n\", pthread_mutex_trylock(&rm));
+    pthread_mutex_unlock(&rm);
+    pthread_mutex_unlock(&rm);
+    pthread_mutex_unlock(&rm);
+    printf(\"busy: %d\\n\", pthread_mutex_trylock(&lock) == 0 && pthread_mutex_trylock(&lock) == EBUSY);
+    pthread_mutex_unlock(&lock);
+    pthread_rwlock_wrlock(&rw);
+    printf(\"rw busy: %d\\n\", pthread_rwlock_tryrdlock(&rw) == EBUSY);
+    pthread_rwlock_unlock(&rw);
+    thrd_t ct;
+    int in = 41, out = 0;
+    thrd_create(&ct, c11, &in);
+    thrd_join(ct, &out);
+    mtx_t m;
+    mtx_init(&m, mtx_plain);
+    mtx_lock(&m);
+    mtx_unlock(&m);
+    mtx_destroy(&m);
+    printf(\"c11 %d self %d\\n\", out, thrd_equal(thrd_current(), thrd_current()));
+    return 0;
+\}
+";
+
+// pthreads (mutex, condition with a timeout, once, keys and their
+// destructors, read-write and recursive locks) and C11 threads.h.
+fn TestCThreads(ref t.T tt) {
+    runCHeaders(ref tt, C_THREADS, "timedwait: timed out
+total 16000 hits 16000 sum 280 once 1 dtors 8
+trylock again: 0
+busy: 1
+rw busy: 1
+c11 42 self 1
+", 0);
+}
+
+const C_POSIX_FILES = "#include <stdio.h>
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/mman.h>
+#include <sys/types.h>
+#include <sys/random.h>
+#include <sys/ioctl.h>
+#include <dlfcn.h>
+#include <locale.h>
+#include <sched.h>
+#include <netinet/in.h>
+
+int main(int argc, char **argv) \{
+    const char *path = argc > 1 ? argv[1] : \"@PATH@\";
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    printf(\"open %d\\n\", fd >= 0);
+    printf(\"write %zd\\n\", write(fd, \"hello, posix\\n\", 13));
+    close(fd);
+    struct stat st;
+    int sr = stat(path, &st);
+    printf(\"stat %d size %ld reg %d\\n\", sr, (long)st.st_size, S_ISREG(st.st_mode));
+    fd = open(path, O_RDONLY);
+    char buf[64] = \{0\};
+    printf(\"pread %zd \", pread(fd, buf, 5, 7));
+    printf(\"[%s]\\n\", buf);
+    printf(\"lseek %ld\\n\", (long)lseek(fd, 0, SEEK_END));
+    struct stat fs;
+    int fr = fstat(fd, &fs);
+    printf(\"fstat %d size %ld\\n\", fr, (long)fs.st_size);
+    char *m = mmap(NULL, 13, PROT_READ, MAP_PRIVATE, fd, 0);
+    printf(\"mmap %d [%.5s]\\n\", m != MAP_FAILED, m);
+    munmap(m, 13);
+    long *z = mmap(NULL, 1 << 16, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    printf(\"anon %d aligned %d zero %ld\\n\", z != MAP_FAILED, ((unsigned long)z & 4095) == 0, z[100]);
+    munmap(z, 1 << 16);
+    close(fd);
+    int a1 = access(path, F_OK);
+    int a2 = access(\"/nonexistent/x\", F_OK) == -1 && errno == ENOENT;
+    printf(\"access %d %d\\n\", a1, a2);
+    printf(\"unlink %d\\n\", unlink(path));
+    int ir = ioctl(0, 0x1234);
+    printf(\"ioctl %d %d\\n\", ir, errno == ENOTTY);
+    unsigned char r[16];
+    printf(\"random %zd\\n\", getrandom(r, sizeof r, 0));
+    printf(\"dlopen %d\\n\", dlopen(\"libfoo.so\", RTLD_NOW) == NULL);
+    printf(\"pagesize %ld cpus %d\\n\", sysconf(_SC_PAGESIZE), sysconf(_SC_NPROCESSORS_ONLN) > 0);
+    cpu_set_t cs;
+    sched_getaffinity(0, sizeof cs, &cs);
+    printf(\"affinity %d\\n\", CPU_COUNT(&cs) > 0);
+    printf(\"pid %d\\n\", getpid() > 0);
+    printf(\"htons %x\\n\", htons(0x1234));
+    printf(\"locale %s\\n\", setlocale(LC_ALL, \"C\"));
+    return 0;
+\}
+";
+
+// open, write, pread, lseek, stat, fstat, mmap (a file and anonymous),
+// access, unlink; ioctl and dlopen fail as documented; getrandom,
+// sysconf, sched_getaffinity, setlocale.
+fn TestCPosixFiles(ref t.T tt) {
+    runCHeaders(ref tt, C_POSIX_FILES, "open 1
+write 13
+stat 0 size 13 reg 1
+pread 5 [posix]
+lseek 13
+fstat 0 size 13
+mmap 1 [hello]
+anon 1 aligned 1 zero 0
+access 0 1
+unlink 0
+ioctl -1 1
+random 16
+dlopen 1
+pagesize 4096 cpus 1
+affinity 1
+pid 1
+htons 3412
+locale C
+", 0);
+}
+
+const C_OVERFLOW_SIGNALS = "#include <stdio.h>
+#include <stdint.h>
+#include <limits.h>
+#include <signal.h>
+#include <strings.h>
+#include <assert.h>
+#include <pthread.h>
+#include <sys/resource.h>
+
+static_assert(sizeof(int) == 4, \"int\");
+static pthread_barrier_t bar;
+static int arrived = 0;
+static void *w(void *a) \{ __atomic_fetch_add(&arrived, 1, __ATOMIC_SEQ_CST); pthread_barrier_wait(&bar); return a; \}
+
+int main(void) \{
+    int r; unsigned u; long l; unsigned long ul; int8_t c; uint16_t h;
+    int o;
+    o = __builtin_add_overflow(INT_MAX, 1, &r); printf(\"%d %d\\n\", o, r);
+    o = __builtin_add_overflow(1, 2, &r); printf(\"%d %d\\n\", o, r);
+    o = __builtin_sub_overflow(0u, 1u, &u); printf(\"%d %u\\n\", o, u);
+    o = __builtin_sub_overflow(-1, INT_MIN, &r); printf(\"%d %d\\n\", o, r);
+    o = __builtin_mul_overflow(LONG_MAX, 2L, &l); printf(\"%d %ld\\n\", o, l);
+    o = __builtin_mul_overflow(-3, 5, &l); printf(\"%d %ld\\n\", o, l);
+    o = __builtin_mul_overflow(ULONG_MAX, ULONG_MAX, &ul); printf(\"%d %lu\\n\", o, ul);
+    o = __builtin_add_overflow(-1, 0u, &u); printf(\"%d %u\\n\", o, u);
+    o = __builtin_add_overflow(100, 27, &c); printf(\"%d %d\\n\", o, c);
+    o = __builtin_add_overflow(100, 28, &c); printf(\"%d %d\\n\", o, c);
+    o = __builtin_mul_overflow(300, 300, &h); printf(\"%d %u\\n\", o, h);
+    o = __builtin_mul_overflow(LONG_MIN, -1L, &l); printf(\"%d %ld\\n\", o, l);
+    sigset_t s; sigemptyset(&s); sigaddset(&s, SIGUSR1);
+    printf(\"%d %d\\n\", sigismember(&s, SIGUSR1), sigismember(&s, SIGUSR2));
+    printf(\"%d %d\\n\", strcasecmp(\"HeLLo\", \"hello\") == 0, strncasecmp(\"abcX\", \"ABCy\", 3) == 0);
+    struct rlimit rl; getrlimit(RLIMIT_NOFILE, &rl); printf(\"%d\\n\", rl.rlim_cur > 0);
+    pthread_barrier_init(&bar, NULL, 4);
+    pthread_t t[3];
+    for (long i = 0; i < 3; i++) pthread_create(&t[i], NULL, w, (void *)i);
+    int serial = pthread_barrier_wait(&bar);
+    for (int i = 0; i < 3; i++) pthread_join(t[i], NULL);
+    printf(\"barrier %d\\n\", arrived);
+    (void)serial;
+    return 0;
+\}
+";
+
+// __builtin_{add,sub,mul}_overflow with mixed signedness and narrow
+// results; signal.h's sets, strings.h, getrlimit, static_assert and a
+// pthread barrier.
+fn TestCOverflowSignals(ref t.T tt) {
+    runCHeaders(ref tt, C_OVERFLOW_SIGNALS, "1 -2147483648
+0 3
+1 4294967295
+0 2147483647
+1 -2
+0 -15
+1 1
+1 4294967295
+0 127
+1 -128
+1 24464
+1 -9223372036854775808
+1 0
+1 1
+1
+barrier 3
+", 0);
+}
+
+const C_DIRS_PARSER = "#define _GNU_SOURCE
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <syslog.h>
+#include <sys/auxv.h>
+
+typedef int once_flag;
+typedef void *handle_t;
+typedef void *handle_t;
+struct holder \{ once_flag once_flag; handle_t h; \};
+
+static int kind(int v) \{
+    int r = 0;
+    switch (v) \{
+    case 0:
+        r += 1;
+        __attribute__((fallthrough));
+    case 1:
+        r += 10;
+        break;
+    default:
+        __attribute__((unused));
+        r = -1;
+    \}
+    return r;
+\}
+
+int main(void) \{
+    struct holder hd = \{7, 0\};
+    printf(\"%d %d %d %d\\n\", hd.once_flag, kind(0), kind(1), kind(5));
+    char dir[512];
+    snprintf(dir, sizeof dir, \"%s.d\", \"@PATH@\");
+    if (mkdir(dir, 0755) != 0) \{ printf(\"mkdir failed\\n\"); return 1; \}
+    const char *names[] = \{\"b.txt\", \"a.txt\", \"c.txt\"\};
+    for (int i = 0; i < 3; i++) \{
+        char p[600];
+        snprintf(p, sizeof p, \"%s/%s\", dir, names[i]);
+        FILE *f = fopen(p, \"w\");
+        fputs(\"x\", f);
+        fclose(f);
+    \}
+    DIR *d = opendir(dir);
+    if (!d) \{ printf(\"opendir failed\\n\"); return 1; \}
+    char seen[3][16];
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) \{
+        if (e->d_name[0] == '.') continue;
+        if (n < 3) strcpy(seen[n], e->d_name);
+        n++;
+    \}
+    closedir(d);
+    /* readdir order is not fixed: sort before printing */
+    for (int i = 0; i < n; i++)
+        for (int j = i + 1; j < n; j++)
+            if (strcmp(seen[j], seen[i]) < 0) \{ char t[16]; strcpy(t, seen[i]); strcpy(seen[i], seen[j]); strcpy(seen[j], t); \}
+    printf(\"%d\", n);
+    for (int i = 0; i < n; i++) printf(\" %s\", seen[i]);
+    printf(\"\\n\");
+    printf(\"%d\\n\", opendir(\"/no/such/dir\") == NULL && errno == ENOENT);
+    syslog(LOG_INFO, \"dropped %d\", 1);
+    printf(\"%d\\n\", getauxval(AT_PAGESZ) == 4096);
+    printf(\"%d\\n\", program_invocation_name[0] != 0);
+    return 0;
+\}
+";
+
+// TestCDirsParser: dirent.h on std.io.fs, the socket, syslog and auxv
+// stubs, libgen.h and pwd.h, a typedef name reused as a member, a repeated typedef and
+// attribute statements.
+fn TestCDirsParser(ref t.T tt) {
+    runCHeaders(ref tt, C_DIRS_PARSER, "7 11 10 -1
+3 a.txt b.txt c.txt
+1
+1
+1
+", 0);
+    runCHeaders(ref tt, C_LIBGEN_PWD, "/usr/lib/x.so|x.so|/usr/lib
+/usr/lib/|lib|/usr
+x.so|x.so|.
+/|/|/
+a/b|b|a
+/x|x|/
+1
+", 0);
+}
+
+const C_LIBGEN_PWD = "#include <stdio.h>
+#include <string.h>
+#include <libgen.h>
+#include <pwd.h>
+int main(void) \{
+    const char *in[] = \{\"/usr/lib/x.so\", \"/usr/lib/\", \"x.so\", \"/\", \"a/b\", \"/x\"\};
+    for (int i = 0; i < 6; i++) \{
+        char a[64], b[64];
+        strcpy(a, in[i]); strcpy(b, in[i]);
+        char *bn = basename(a);
+        char *dn = dirname(b);
+        printf(\"%s|%s|%s\\n\", in[i], bn, dn);
+    \}
+    printf(\"%d\\n\", getpwuid(12345) == NULL);
+    return 0;
+\}
+";
+
+const C_RUNTIME_OFFSETOF = "#include <stdio.h>
+#include <stddef.h>
+#include <stdlib.h>
+struct item \{ int a; double b; \};
+struct set \{ int n; long pad; struct item items[]; \};
+struct grid \{ char tag; int cells[4][5]; \};
+static int sum(int n, const struct item arr[n], int m, int mat[][2]) \{
+    int s = 0;
+    for (int i = 0; i < n; i++) s += arr[i].a + mat[i][0];
+    return s;
+\}
+int main(void) \{
+    int k = 3;
+    size_t sz = offsetof(struct set, items[k + 1]);
+    printf(\"%zu %zu\\n\", sz, offsetof(struct set, items[2]));
+    int i = 2, j = 3;
+    printf(\"%zu %zu\\n\", offsetof(struct grid, cells[i][j]), offsetof(struct grid, cells[1][j]));
+    struct set *s = malloc(offsetof(struct set, items[k]));
+    s->n = k;
+    for (int x = 0; x < k; x++) s->items[x].a = x + 1;
+    int mat[3][2] = \{\{10, 0\}, \{20, 0\}, \{30, 0\}\};
+    printf(\"%d\\n\", sum(k, s->items, 2, mat));
+    free(s);
+    return 0;
+\}
+";
+
+const C_CANCEL_STATVFS = "#include <stdio.h>
+#include <errno.h>
+#include <pthread.h>
+#include <sys/statvfs.h>
+int main(void) \{
+    int old = -1;
+    printf(\"%d %d\\n\", pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, &old), old);
+    struct statvfs st;
+    printf(\"%d %d\\n\", statvfs(\"/\", &st), errno == ENOSYS);
+    return 0;
+\}
+";
+
+// TestCRuntimeOffsetof: offsetof with indexes known only at run time, an
+// array parameter whose size names an earlier parameter, and the
+// pthread cancel, statvfs and utime stubs, and __auto_type. The first and
+// last programs give gcc's output.
+fn TestCRuntimeOffsetof(ref t.T tt) {
+    runCHeaders(ref tt, C_RUNTIME_OFFSETOF, "80 48
+56 36
+66
+", 0);
+    runCHeaders(ref tt, C_CANCEL_STATVFS, "0 0
+-1 1
+", 0);
+    runCHeaders(ref tt, C_AUTO_TYPE, "10 3 3.5 3 5 50 8 1099511627776
+-1 1
+", 0);
+}
+
+const C_AUTO_TYPE = "#include <stdio.h>
+#include <errno.h>
+#include <utime.h>
+#define SWAP(a, b) do \{ __auto_type _t = (a); (a) = (b); (b) = _t; \} while (0)
+struct pt \{ int x, y; \};
+int main(void) \{
+    int a = 3, b = 9;
+    SWAP(a, b);
+    const double d = 2.5;
+    __auto_type e = d;
+    e += 1.0;
+    int arr[4] = \{1, 2, 3, 4\};
+    __auto_type p = arr;
+    p += 2;
+    struct pt q = \{5, 6\};
+    __auto_type r = q;
+    r.x = 50;
+    __auto_type big = 1ul << 40;
+    for (__auto_type i = 0; i < 2; i++) a += i;
+    printf(\"%d %d %.1f %d %d %d %d %lu\\n\", a, b, e, *p, q.x, r.x, (int)sizeof(big), big);
+    int u = utime(\"/nonexistent\", NULL);
+    printf(\"%d %d\\n\", u, errno != 0);
+    return 0;
+\}
+";
+
 const C_PACKED_ENUM = "int printf(const char *fmt, ...);
 enum __attribute__((packed)) small \{ A = 0, B = 1, C = 2 \};
 enum __attribute__((packed)) clip \{ CLIP_FALSE, CLIP_TRUE, CLIP_NOT_SET \};
@@ -352,6 +956,851 @@ fn TestCPackedEnum(ref t.T tt) {
 4 4 4 1 2 4
 -1 200 -5 70000
 2 -1 300 1
+", 0);
+}
+
+const C_VECTOR_TYPES = "#include <stdio.h>
+typedef float __attribute__((vector_size(16))) v4f;
+typedef long long __attribute__((vector_size(16))) v2i;
+typedef float __attribute__((vector_size(16))) v4f_again;
+struct holder \{ char c; v4f v; \};
+static v4f make(float a) \{ v4f r = \{a, a + 1, a + 2, a + 3\}; return r; \}
+static float sum(v4f v) \{ return v[0] + v[1] + v[2] + v[3]; \}
+int main(void) \{
+    v4f a = \{1.5f\};
+    v4f b = make(2.0f);
+    b[3] = 10.0f;
+    v2i c = \{7, -8\};
+    v4f_again d = b;
+    const v4f e = b;
+    struct holder h;
+    h.v = a;
+    printf(\"%d %d %d\\n\", (int)sizeof(v4f), (int)_Alignof(v4f), (int)sizeof(struct holder));
+    printf(\"%.1f %.1f %.1f %.1f\\n\", a[0], a[1], b[2], sum(b));
+    printf(\"%lld %lld %.1f %.1f %.1f\\n\", c[0], c[1], d[3], e[1], h.v[0]);
+    return 0;
+\}
+";
+
+// TestCVectorTypes: GCC vector_size types are a struct of one array: their
+// size and alignment, brace initialisers and subscripts. The output is gcc's.
+fn TestCVectorTypes(ref t.T tt) {
+    runCHeaders(ref tt, C_VECTOR_TYPES, "16 16 32
+1.5 0.0 4.0 19.0
+7 -8 10.0 3.0 1.5
+", 0);
+}
+
+const C_SSE_HEADERS = "#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <math.h>
+#include <smmintrin.h>
+#include <nmmintrin.h>
+
+static void p4(const char *n, __m128 v) \{ float f[4]; _mm_storeu_ps(f, v); printf(\"%s %g %g %g %g\\n\", n, f[0], f[1], f[2], f[3]); \}
+static void pi(const char *n, __m128i v) \{ uint32_t u[4]; _mm_storeu_si128((__m128i *)u, v); printf(\"%s %08x %08x %08x %08x\\n\", n, u[0], u[1], u[2], u[3]); \}
+static void pd(const char *n, __m128d v) \{ double d[2]; _mm_storeu_pd(d, v); printf(\"%s %g %g\\n\", n, d[0], d[1]); \}
+
+int main(void) \{
+    float fa[4] = \{1.5f, -2.25f, 3.0f, NAN\}, fb[4] = \{0.5f, 4.0f, -1.0f, 2.0f\};
+    __m128 a = _mm_loadu_ps(fa), b = _mm_loadu_ps(fb);
+    p4(\"add\", _mm_add_ps(a, b));
+    p4(\"mul\", _mm_mul_ps(a, b));
+    p4(\"min\", _mm_min_ps(a, b));
+    p4(\"max\", _mm_max_ps(a, b));
+    p4(\"shuf\", _mm_shuffle_ps(a, b, _MM_SHUFFLE(0, 1, 2, 3)));
+    p4(\"unlo\", _mm_unpacklo_ps(a, b));
+    p4(\"unhi\", _mm_unpackhi_ps(a, b));
+    p4(\"sets\", _mm_set_ps(4, 3, 2, 1));
+    p4(\"addss\", _mm_add_ss(a, b));
+    printf(\"mask %d %d\\n\", _mm_movemask_ps(_mm_cmplt_ps(a, b)), _mm_movemask_ps(a));
+    float halves[6] = \{2.5f, 3.5f, -2.5f, 1e10f, -0.5f, 2147483647.0f\};
+    for (int i = 0; i < 6; i++) \{
+        __m128 h = _mm_load_ss(&halves[i]);
+        printf(\"cvt %d %d %lld %lld\\n\", _mm_cvtss_si32(h), _mm_cvttss_si32(h), _mm_cvtss_si64(h), _mm_cvttss_si64(h));
+    \}
+    double dd = -3.5, de = 7.25;
+    __m128d d1 = _mm_load_sd(&dd);
+    printf(\"cvtsd %d %lld %d\\n\", _mm_cvtsd_si32(d1), _mm_cvtsd_si64(d1), _mm_cvttsd_si32(d1));
+    pd(\"pd\", _mm_add_pd(_mm_set_pd(de, dd), _mm_set1_pd(1.0)));
+    float r = 2.5f, out;
+    __m128 m = _mm_load_ss(&r);
+    __m128d md = _mm_load_sd(&dd);
+    double dout;
+#define ROUND(mode) \\
+    _mm_store_ss(&out, _mm_round_ss(m, m, (mode) | _MM_FROUND_NO_EXC)); \\
+    _mm_store_sd(&dout, _mm_round_sd(md, md, (mode) | _MM_FROUND_NO_EXC)); \\
+    printf(\"round %d %g %g\\n\", (mode), out, dout);
+    ROUND(0) ROUND(1) ROUND(2) ROUND(3) ROUND(4)
+    uint32_t ia[4] = \{0x80000001u, 2, 0xffffffffu, 7\}, ib[4] = \{3, 0xfffffffeu, 1, 0x10000u\};
+    __m128i x = _mm_loadu_si128((const __m128i *)ia), y = _mm_loadu_si128((const __m128i *)ib);
+    pi(\"add32\", _mm_add_epi32(x, y));
+    pi(\"add64\", _mm_add_epi64(x, y));
+    pi(\"sub32\", _mm_sub_epi32(x, y));
+    pi(\"xor\", _mm_xor_si128(x, y));
+    pi(\"andn\", _mm_andnot_si128(x, y));
+    pi(\"mulu\", _mm_mul_epu32(x, y));
+    pi(\"mullo\", _mm_mullo_epi32(x, y));
+    pi(\"shuf\", _mm_shuffle_epi32(x, _MM_SHUFFLE(2, 3, 0, 1)));
+    pi(\"sll64\", _mm_slli_epi64(x, 5));
+    pi(\"srl64\", _mm_srli_epi64(x, 33));
+    pi(\"sra32\", _mm_srai_epi32(x, 4));
+    pi(\"srl32\", _mm_srli_epi32(x, 31));
+    pi(\"slsi\", _mm_slli_si128(x, 3));
+    pi(\"srsi\", _mm_srli_si128(x, 5));
+    pi(\"cmpgt\", _mm_cmpgt_epi32(x, y));
+    pi(\"cmpeq8\", _mm_cmpeq_epi8(x, x));
+    pi(\"min32\", _mm_min_epi32(x, y));
+    pi(\"maxu32\", _mm_max_epu32(x, y));
+    pi(\"unlo32\", _mm_unpacklo_epi32(x, y));
+    pi(\"unhi16\", _mm_unpackhi_epi16(x, y));
+    pi(\"set\", _mm_set_epi64x(0x1122334455667788ll, -2));
+    pi(\"set1\", _mm_set1_epi32(-5));
+    pi(\"pshufb\", _mm_shuffle_epi8(x, _mm_set_epi32(0x80808080, 0x0f0e0d0c, 0x03020100, 0x07060504)));
+    pi(\"abs\", _mm_abs_epi32(x));
+    pi(\"cvtps\", _mm_cvtps_epi32(_mm_setr_ps(1.5f, 2.5f, -1.5f, 1e10f)));
+    p4(\"cvtepi\", _mm_cvtepi32_ps(x));
+    printf(\"ext %d %d %d %08x\\n\", _mm_extract_epi32(x, 2), _mm_extract_epi16(x, 1), _mm_movemask_epi8(x), _mm_cvtsi128_si32(y));
+    printf(\"popc %d %lld crc %08x %08x\\n\", _mm_popcnt_u32(0xf0f0f001u), _mm_popcnt_u64(~0ull), _mm_crc32_u32(0xffffffffu, 0x12345678u), (unsigned)_mm_crc32_u64(0, 0x1122334455667788ull));
+    printf(\"testz %d %d\\n\", _mm_testz_si128(x, _mm_setzero_si128()), _mm_testz_si128(x, y));
+    unsigned int csr = _mm_getcsr();
+    _mm_setcsr(csr | _MM_FLUSH_ZERO_MASK);
+    printf(\"csr %x %x\\n\", csr & ~_MM_EXCEPT_MASK, _mm_getcsr() & _MM_FLUSH_ZERO_MASK);
+    _mm_setcsr(csr);
+    void *p = _mm_malloc(100, 64);
+    printf(\"malloc %d\\n\", ((uintptr_t)p & 63) == 0);
+    _mm_free(p);
+    _mm_mfence();
+    _mm_prefetch((const char *)fa, _MM_HINT_T0);
+    return 0;
+\}
+";
+
+// C_XMM_ONLY: xmmintrin.h gives __m128i, as GCC's does; __asm __volatile
+// is dropped; limits.h has NAME_MAX; the streaming loads and stores are
+// plain ones.
+const C_XMM_ONLY = "#include <xmmintrin.h>
+#include <smmintrin.h>
+#include <limits.h>
+#include <stdio.h>
+int main(void) \{
+    __m128i v = _mm_set_epi32(0, 0, 0, 3);
+    __asm __volatile (\"\" ::: \"memory\");
+    __m128i w;
+    _mm_stream_si128(&w, v);
+    __m128i z = _mm_stream_load_si128(&w);
+    int s;
+    _mm_stream_si32(&s, 5);
+    printf(\"%d %d %d %d\\n\", _mm_cvtsi128_si32(v), NAME_MAX, _mm_cvtsi128_si32(z), s);
+    return 0;
+\}
+";
+
+// TestCSseHeaders: the portable SSE to SSE4.2 headers (xmmintrin.h to
+// nmmintrin.h) in plain C. The output is that of gcc -msse4.2 on real SSE;
+// the MXCSR exception flags are masked, as the portable MXCSR does not set them.
+fn TestCSseHeaders(ref t.T tt) {
+    runCHeaders(ref tt, C_SSE_HEADERS, "add 2 1.75 2 nan
+mul 0.75 -9 -3 nan
+min 0.5 -2.25 -1 2
+max 1.5 4 3 2
+shuf nan 3 4 0.5
+unlo 1.5 0.5 -2.25 4
+unhi 3 -1 nan 2
+sets 1 2 3 4
+addss 2 -2.25 3 nan
+mask 2 2
+cvt 2 2 2 2
+cvt 4 3 4 3
+cvt -2 -2 -2 -2
+cvt -2147483648 -2147483648 10000000000 10000000000
+cvt 0 0 0 0
+cvt -2147483648 -2147483648 2147483648 2147483648
+cvtsd -4 -4 -3
+pd -2.5 8.25
+round 0 2 -4
+round 1 2 -4
+round 2 3 -3
+round 3 2 -3
+round 4 2 -4
+add32 80000004 00000000 00000000 00010007
+add64 80000004 00000000 00000000 00010008
+sub32 7ffffffe 00000004 fffffffe ffff0007
+xor 80000002 fffffffc fffffffe 00010007
+andn 00000002 fffffffc 00000000 00010000
+mulu 80000003 00000001 ffffffff 00000000
+mullo 80000003 fffffffc ffffffff 00070000
+shuf 00000002 80000001 00000007 ffffffff
+sll64 00000020 00000050 ffffffe0 000000ff
+srl64 00000001 00000000 00000003 00000000
+sra32 f8000000 00000000 ffffffff 00000000
+srl32 00000001 00000000 00000001 00000000
+slsi 01000000 02800000 ff000000 07ffffff
+srsi ff000000 07ffffff 00000000 00000000
+cmpgt 00000000 ffffffff 00000000 00000000
+cmpeq8 ffffffff ffffffff ffffffff ffffffff
+min32 80000001 fffffffe ffffffff 00000007
+maxu32 80000001 fffffffe ffffffff 00010000
+unlo32 80000001 00000003 00000002 fffffffe
+unhi16 0001ffff 0000ffff 00000007 00010000
+set fffffffe ffffffff 55667788 11223344
+set1 fffffffb fffffffb fffffffb fffffffb
+pshufb 00000002 80000001 00000007 00000000
+abs 7fffffff 00000002 00000001 00000007
+cvtps 00000002 00000002 fffffffe 80000000
+cvtepi -2.14748e+09 2 -1 7
+ext -1 32768 3848 00000003
+popc 13 64 crc 4dece20c 2371e39c
+testz 1 0
+csr 1f80 8000
+malloc 1
+", 0);
+    runCHeaders(ref tt, C_XMM_ONLY, "3 255 3 5\n", 0);
+}
+
+const C_REGEX = "#include <regex.h>
+#include <stdio.h>
+#include <string.h>
+
+static void t(const char *pat, int cf, const char *s) \{
+    regex_t re;
+    regmatch_t m[3] = \{\{7, 7\}, \{7, 7\}, \{7, 7\}\};
+    int rc = regcomp(&re, pat, cf);
+    if (rc != 0) \{
+        char buf[64];
+        regerror(rc, &re, buf, sizeof buf);
+        printf(\"%s: comp %d %s\\n\", pat, rc, buf);
+        return;
+    \}
+    rc = regexec(&re, s, 3, m, 0);
+    if (rc == REG_NOMATCH) printf(\"%s ~ %s: no (nsub %d)\\n\", pat, s, (int)re.re_nsub);
+    else printf(\"%s ~ %s: %d-%d %d-%d %d-%d\\n\", pat, s, m[0].rm_so, m[0].rm_eo, m[1].rm_so, m[1].rm_eo,
+                (int)re.re_nsub > 1 ? m[2].rm_so : -9, (int)re.re_nsub > 1 ? m[2].rm_eo : -9);
+    regfree(&re);
+\}
+
+int main(void) \{
+    t(\"^1\\\\.[0-9]+\", REG_EXTENDED | REG_NOSUB, \"1.25 x\");
+    t(\"^1\\\\.[0-9]+\", REG_EXTENDED | REG_NOSUB, \"2.0\");
+    t(\"([a-z]+)-([0-9]+)\", REG_EXTENDED, \"xx abc-123 yy\");
+    t(\"a\\\\(b*\\\\)c\", 0, \"zabbbc\");
+    t(\"a(b)c\", 0, \"a(b)c\");
+    t(\"[]x]+\", REG_EXTENDED, \"q]x]z\");
+    t(\"[\\\\.]\", REG_EXTENDED, \"ab\\\\c\");
+    t(\"[[:digit:]]+\", REG_EXTENDED, \"ab42\");
+    t(\"HELLO\", REG_EXTENDED | REG_ICASE, \"say hello\");
+    t(\"^b\", REG_EXTENDED | REG_NEWLINE, \"a\\nb\");
+    t(\"^b\", REG_EXTENDED, \"a\\nb\");
+    t(\"a.b\", REG_EXTENDED, \"a\\nb\");
+    t(\"*a\", 0, \"x*a\");
+    t(\"a\\\\\{2\\\\\}\", 0, \"caaa\");
+    t(\"x$y\", 0, \"x$y\");
+    return 0;
+\}
+";
+
+// TestCRegex: regex.h on std.text.regex, ERE and BRE, bracket expressions,
+// REG_ICASE, REG_NEWLINE and REG_NOSUB. The output is glibc's.
+fn TestCRegex(ref t.T tt) {
+    runCHeaders(ref tt, C_REGEX, "^1\\.[0-9]+ ~ 1.25 x: 7-7 7-7 -9--9
+^1\\.[0-9]+ ~ 2.0: no (nsub 0)
+([a-z]+)-([0-9]+) ~ xx abc-123 yy: 3-10 3-6 7-10
+a\\(b*\\)c ~ zabbbc: 1-6 2-5 -9--9
+a(b)c ~ a(b)c: 0-5 -1--1 -9--9
+[]x]+ ~ q]x]z: 1-4 -1--1 -9--9
+[\\.] ~ ab\\c: 2-3 -1--1 -9--9
+[[:digit:]]+ ~ ab42: 2-4 -1--1 -9--9
+HELLO ~ say hello: 4-9 -1--1 -9--9
+^b ~ a
+b: 2-3 -1--1 -9--9
+^b ~ a
+b: no (nsub 0)
+a.b ~ a
+b: 0-3 -1--1 -9--9
+*a ~ x*a: 1-3 -1--1 -9--9
+a\\\{2\\\} ~ caaa: 1-3 -1--1 -9--9
+x$y ~ x$y: 0-3 -1--1 -9--9
+", 0);
+}
+
+const C_ELF = "#include <sys/auxv.h>
+#include <elf.h>
+#include <sys/inotify.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(void) \{
+    Elf64_Ehdr h;
+    memset(&h, 0, sizeof h);
+    memcpy(h.e_ident, ELFMAG, SELFMAG);
+    h.e_ident[EI_CLASS] = ELFCLASS64;
+    h.e_machine = EM_X86_64;
+    printf(\"%d %d %d %d %d\\n\", (int)sizeof(Elf64_Ehdr), (int)sizeof(Elf64_Phdr), (int)sizeof(Elf64_Shdr),
+           (int)sizeof(Elf64_Sym), (int)sizeof(Elf32_Ehdr));
+    printf(\"%d %d %d\\n\", h.e_ident[1], h.e_ident[EI_CLASS], h.e_machine);
+    printf(\"%d %d\\n\", AT_HWCAP, (int)sizeof(struct inotify_event));
+    printf(\"%x %x\\n\", IN_CLOSE_WRITE | IN_MOVE, IN_ONLYDIR);
+    return 0;
+\}
+";
+
+const C_INOTIFY = "#include <sys/inotify.h>
+#include <errno.h>
+#include <stdio.h>
+int main(void) \{
+    int fd = inotify_init1(IN_NONBLOCK);
+    printf(\"%d %d\\n\", fd, errno == ENOSYS);
+    return 0;
+\}
+";
+
+const C_INTTYPES = "#include <inttypes.h>
+#include <stdio.h>
+int main(void)\{int8_t a=-5; uint64_t b=1ull<<40; int_fast16_t c=-300; printf(\"%\" PRIi8 \" %\" PRIu64 \" %\" PRIdFAST16 \" %\" PRIxMAX \" %\" PRIXLEAST32 \" %\" PRIo16 \"\\n\", a, b, c, (intmax_t)255, (uint_least32_t)0xabc, (uint16_t)8); return 0;\}
+";
+
+// TestCElfInotify: elf.h's types have glibc's sizes; inotify_init1 fails
+// with ENOSYS; inttypes.h has every PRI format. The outputs are gcc's.
+fn TestCElfInotify(ref t.T tt) {
+    runCHeaders(ref tt, C_ELF, "64 56 64 24 52
+69 2 62
+16 16
+c8 1000000
+", 0);
+    runCHeaders(ref tt, C_INOTIFY, "-1 1
+", 0);
+    runCHeaders(ref tt, C_INTTYPES, "-5 1099511627776 -300 ff ABC 10
+", 0);
+}
+
+const C_LIBC_EXTRAS = "#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <math.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/sysmacros.h>
+
+static void bye(void) \{ printf(\"atexit ran\\n\"); \}
+
+static int cmp_r(const void *a, const void *b, void *arg) \{
+    int d = *(const int *)a - *(const int *)b;
+    return *(int *)arg ? -d : d;
+\}
+static int cmp(const void *a, const void *b) \{ return *(const int *)a - *(const int *)b; \}
+
+static int counter_once(void) \{ return 41; \}
+static int counter(void) \{
+    static int once = 0;   /* a static local named like a function */
+    once++;
+    return counter_once() + once;
+\}
+
+int main(void) \{
+    atexit(bye);
+    void *p = 0;
+    int rc = posix_memalign(&p, 64, 100);
+    printf(\"memalign %d %d\\n\", rc, (int)((uintptr_t)p % 64));
+    memset(p, 7, 100);
+    p = realloc(p, 200);
+    printf(\"realloc %d\\n\", ((unsigned char *)p)[99]);
+    free(p);
+    printf(\"einval %d\\n\", posix_memalign(&p, 24, 8));
+
+    setenv(\"MC_T\", \"one\", 1);
+    setenv(\"MC_T\", \"two\", 0);
+    printf(\"env %s\\n\", getenv(\"MC_T\"));
+    unsetenv(\"MC_T\");
+    printf(\"unset %d\\n\", getenv(\"MC_T\") == 0);
+
+    char *ms = 0;
+    size_t msn = 0;
+    FILE *m = open_memstream(&ms, &msn);
+    fprintf(m, \"hello %d\", 42);
+    fflush(m);
+    printf(\"memstream [%s] %d\\n\", ms, (int)msn);
+    fprintf(m, \" more\");
+    fclose(m);
+    printf(\"memstream [%s] %d\\n\", ms, (int)msn);
+    free(ms);
+
+    int a, n;
+    unsigned u;
+    long l;
+    double d;
+    float f;
+    char w[16], set[16], c2[3] = \{0\};
+    int got = sscanf(\"  -12 0x1f 99999999999 3.5e2 2.25 word abc123 XY\", \"%d %x %ld %lf %f %15s %15[a-c]%*d %2c%n\",
+                     &a, &u, &l, &d, &f, w, set, c2, &n);
+    printf(\"sscanf %d: %d %u %ld %g %g %s %s %s %d\\n\", got, a, u, l, d, f, w, set, c2, n);
+    printf(\"sscanf2 %d %d\\n\", sscanf(\"\", \"%d\", &a), sscanf(\"x\", \"%d\", &a));
+    int ma, mi;
+    printf(\"sscanf3 %d\", sscanf(\"1.25-rc\", \"%d.%d\", &ma, &mi));
+    printf(\" %d %d\\n\", ma, mi);
+
+    char tmpl[] = \"@PATH@.XXXXXX\";
+    int fd = mkstemp(tmpl);
+    printf(\"mkstemp %d %d\\n\", fd >= 0, strlen(tmpl) == sizeof tmpl - 1 && strcmp(tmpl + strlen(tmpl) - 6, \"XXXXXX\") != 0);
+    char *rp = realpath(tmpl, 0);
+    printf(\"realpath %d\\n\", rp != 0 && rp[0] == '/');
+    free(rp);
+    FILE *wf = fopen(tmpl, \"w\");
+    fputs(\"line one\\nline two\\n3 4\\n\", wf);
+    fclose(wf);
+    FILE *rf = fopen(tmpl, \"r\");
+    char buf[64];
+    printf(\"fgets [%s]\", fgets(buf, sizeof buf, rf));
+    char *line = 0;
+    size_t cap = 0;
+    ssize_t k = getline(&line, &cap, rf);
+    printf(\"getline %d [%s]\", (int)k, line);
+    int x, y;
+    int fs = fscanf(rf, \"%d %d\", &x, &y);
+    printf(\"fscanf %d %d %d\\n\", fs, x, y);
+    rewind(rf);
+    printf(\"rewind %c\\n\", fgetc(rf));
+    fclose(rf);
+    free(line);
+    if (fd >= 0) close(fd);
+    int r1 = remove(tmpl);
+    int r2 = remove(tmpl);
+    printf(\"remove %d %d\\n\", r1, r2);
+
+    char s1[] = \"a,b,,c\";
+    char *save, *t;
+    for (t = strtok_r(s1, \",\", &save); t; t = strtok_r(0, \",\", &save)) printf(\"[%s]\", t);
+    char s2[] = \"a,b,,c\";
+    char *sp = s2;
+    while ((t = strsep(&sp, \",\"))) printf(\"<%s>\", t);
+    printf(\"\\n\");
+    char *nd = strndup(\"abcdef\", 3);
+    char cat[16];
+    char *e = stpcpy(cat, \"ab\");
+    stpcpy(e, \"cd\");
+    printf(\"%s %s %s %s %d\\n\", nd, strpbrk(\"hello\", \"ol\"), cat, (char *)memmem(\"xxabcxx\", 7, \"bc\", 2), strcasecmp(\"ABC\", \"abd\") < 0);
+    free(nd);
+
+    int arr[] = \{5, 1, 4, 2, 3\};
+    int desc = 1;
+    qsort_r(arr, 5, sizeof(int), cmp_r, &desc);
+    printf(\"qsort_r %d %d %d %d %d\\n\", arr[0], arr[1], arr[2], arr[3], arr[4]);
+    int sorted[] = \{1, 3, 5, 7, 9\}, key = 7;
+    int *hit = bsearch(&key, sorted, 5, sizeof(int), cmp);
+    printf(\"bsearch %d\\n\", hit ? (int)(hit - sorted) : -1);
+
+    printf(\"lrintf %ld %g %ld\\n\", lrintf(2.5f), rintf(3.5f), lrintf(-1.5f));
+    char *as = 0;
+    int an = asprintf(&as, \"%s-%04d\", \"id\", 7);
+    printf(\"asprintf %d %s\\n\", an, as);
+    free(as);
+    dev_t dv = makedev(226, 128);
+    printf(\"dev %u %u\\n\", major(dv), minor(dv));
+    int c1 = counter();
+    int c2b = counter();
+    printf(\"static %d %d\\n\", c1, c2b);
+    return 0;
+\}
+";
+
+// TestCLibcExtras: posix_memalign, atexit, setenv, open_memstream, the
+// scanf family, mkstemp, fgets, getline, the string.h and stdlib.h
+// extensions, the float math functions, a ternary with i++ in it, and a
+// static local named like a function. The output is glibc's.
+fn TestCLibcExtras(ref t.T tt) {
+    runCHeaders(ref tt, C_LIBC_EXTRAS, "memalign 0 0
+realloc 7
+einval 22
+env one
+unset 1
+memstream [hello 42] 8
+memstream [hello 42 more] 13
+sscanf 8: -12 31 99999999999 350 2.25 word abc XY 48
+sscanf2 -1 0
+sscanf3 2 1 25
+mkstemp 1 1
+realpath 1
+fgets [line one
+]getline 9 [line two
+]fscanf 2 3 4
+rewind l
+remove 0 -1
+[a][b][c]<a><b><><c>
+abc llo abcd bcxx 1
+qsort_r 5 4 3 2 1
+bsearch 3
+lrintf 2 4 -2
+asprintf 7 id-0007
+dev 226 128
+static 42 43
+atexit ran
+", 0);
+}
+
+const C_ZLIB = "#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zlib.h>
+
+static unsigned seed = 12345;
+static unsigned rnd(void) \{ seed = seed * 1103515245u + 12345u; return seed >> 16; \}
+
+/* Mesa's util/compress.c pattern. */
+static size_t mesa_compress(const unsigned char *in, size_t n, unsigned char *out, size_t cap)
+\{
+    z_stream strm;
+    strm.zalloc = Z_NULL;
+    strm.zfree = Z_NULL;
+    strm.opaque = Z_NULL;
+    strm.next_in = (Bytef *)in;
+    strm.avail_in = n;
+    strm.next_out = out;
+    strm.avail_out = cap;
+    int ret = deflateInit(&strm, Z_BEST_COMPRESSION);
+    if (ret != Z_OK) \{ deflateEnd(&strm); return 0; \}
+    int flush = Z_FINISH;
+    ret = deflate(&strm, flush);
+    if (ret != Z_STREAM_END) \{ deflateEnd(&strm); return 0; \}
+    size_t r = strm.total_out;
+    deflateEnd(&strm);
+    return r;
+\}
+
+static int mesa_decompress(const unsigned char *in, size_t n, unsigned char *out, size_t outn)
+\{
+    z_stream strm;
+    strm.zalloc = Z_NULL;
+    strm.zfree = Z_NULL;
+    strm.opaque = Z_NULL;
+    strm.next_in = (Bytef *)in;
+    strm.avail_in = n;
+    strm.next_out = out;
+    strm.avail_out = outn;
+    int ret = inflateInit(&strm);
+    if (ret != Z_OK) return 0;
+    ret = inflate(&strm, Z_NO_FLUSH);
+    int ok = ret == Z_STREAM_END && strm.avail_out == 0 && strm.total_out == outn;
+    inflateEnd(&strm);
+    return ok;
+\}
+
+int main(void)
+\{
+    /* checksums */
+    const char *s = \"The quick brown fox jumps over the lazy dog\";
+    unsigned long c = crc32(0, (const Bytef *)s, strlen(s));
+    unsigned long a = adler32(1, (const Bytef *)s, strlen(s));
+    unsigned long c2 = crc32(crc32(0, (const Bytef *)s, 10), (const Bytef *)s + 10, strlen(s) - 10);
+    printf(\"crc %08lx adler %08lx split %08lx null %lu %lu\\n\", c, a, c2, crc32(0, Z_NULL, 0), adler32(0, Z_NULL, 0));
+    printf(\"mesa crc %08lx\\n\", ~crc32(0, (const Bytef *)s, strlen(s)) & 0xffffffffUL);
+
+    /* Mesa round trips, text and random, within Mesa's bound */
+    for (int k = 0; k < 2; k++) \{
+        size_t n = 100000;
+        unsigned char *in = malloc(n);
+        for (size_t i = 0; i < n; i++) in[i] = k == 0 ? \"abcabcabd\"[i % 9] : (unsigned char)rnd();
+        size_t bound = n + 6 + 5 * ((n + 16383) / 16384);
+        unsigned char *z = malloc(bound);
+        size_t zn = mesa_compress(in, n, z, bound);
+        unsigned char *back = malloc(n);
+        int ok = zn > 0 && mesa_decompress(z, zn, back, n) && memcmp(in, back, n) == 0;
+        printf(\"round %d ok %d small %d\\n\", k, ok, k == 0 ? zn < 2000 : zn <= bound);
+        free(in); free(z); free(back);
+    \}
+
+    /* compress2/uncompress, and a buffer too small */
+    unsigned char buf[256], out[256];
+    uLongf bl = sizeof buf;
+    int r = compress2(buf, &bl, (const Bytef *)s, strlen(s) + 1, 6);
+    uLongf ol = sizeof out;
+    int r2 = uncompress(out, &ol, buf, bl);
+    printf(\"compress2 %d uncompress %d %lu %s\\n\", r, r2, ol, out);
+    uLongf tiny = 4;
+    printf(\"small dst %d\\n\", uncompress(out, &tiny, buf, bl));
+    buf[bl / 2] ^= 0x55; buf[bl / 2 + 1] ^= 0x55;
+    ol = sizeof out;
+    printf(\"bad data %d\\n\", uncompress(out, &ol, buf, bl) < 0);
+    printf(\"bound ok %d\\n\", compressBound(1000) >= 1000 + 6 + 5);
+
+    /* streaming inflate in small pieces */
+    bl = sizeof buf;
+    compress2(buf, &bl, (const Bytef *)s, strlen(s) + 1, 9);
+    z_stream st;
+    memset(&st, 0, sizeof st);
+    inflateInit(&st);
+    unsigned char o2[256];
+    st.next_out = o2;
+    st.avail_out = 8;
+    int ret = Z_OK;
+    size_t fed = 0;
+    while (ret == Z_OK) \{
+        if (st.avail_in == 0 && fed < bl) \{ st.next_in = buf + fed; st.avail_in = (bl - fed) > 5 ? 5 : bl - fed; fed += st.avail_in; \}
+        if (st.avail_out == 0) st.avail_out = 8;
+        ret = inflate(&st, Z_NO_FLUSH);
+    \}
+    printf(\"stream %d %lu %lu %s\\n\", ret, st.total_in, st.total_out, o2);
+    inflateEnd(&st);
+
+    /* gzip file: write, append, read back */
+    const char *path = \"@PATH@\";
+    gzFile g = gzopen(path, \"wb\");
+    gzwrite(g, \"line one\\n\", 9);
+    gzputs(g, \"line two\\n\");
+    gzflush(g, Z_SYNC_FLUSH);
+    gzclose(g);
+    g = gzopen(path, \"ab\");
+    gzputs(g, \"line three\\n\");
+    gzclose(g);
+    FILE *f = fopen(path, \"rb\");
+    int m0 = fgetc(f), m1 = fgetc(f);
+    fclose(f);
+    printf(\"magic %02x %02x\\n\", m0, m1);
+    g = gzopen(path, \"rb\");
+    char line[64];
+    while (gzgets(g, line, sizeof line)) printf(\"got %s\", line);
+    printf(\"eof %d\\n\", gzeof(g));
+    gzclose(g);
+    printf(\"version %d %s\\n\", zlibVersion()[0] == 0x31, zError(Z_DATA_ERROR));
+    return 0;
+\}
+";
+
+// TestCZlib: zlib.h on std.io.compression. The checksums, the round trips
+// (Mesa's deflate and inflate pattern), the error codes and the gzip file
+// lines are those of zlib 1.3.
+fn TestCZlib(ref t.T tt) {
+    runCHeaders(ref tt, C_ZLIB, "crc 414fa339 adler 5bdc0fda split 414fa339 null 0 1
+mesa crc beb05cc6
+round 0 ok 1 small 1
+round 1 ok 1 small 1
+compress2 0 uncompress 0 44 The quick brown fox jumps over the lazy dog
+small dst -5
+bad data 1
+bound ok 1
+stream 1 51 44 The quick brown fox jumps over the lazy dog
+magic 1f 8b
+got line one
+got line two
+got line three
+eof 1
+version 1 data error
+", 0);
+}
+
+const C_ALIGNAS_MEMBER = "#include <stdio.h>
+#include <stddef.h>
+struct lh \{ void *prev, *next; \};
+struct hdr \{ _Alignas(16) unsigned canary; unsigned size; struct hdr *parent; \};
+struct after \{ unsigned a; unsigned b; unsigned c; \};
+struct w \{ char c; _Alignas(32) struct lh l; \};
+struct w2 \{ char c; struct lh l; \};
+struct one \{ _Alignas(8) int v; \};
+int main(void)
+\{
+    struct after x = \{ 1, 2, 3 \};
+    struct hdr h = \{ 7, 8, 0 \};
+    printf(\"hdr %zu %zu %zu\\n\", sizeof(struct hdr), _Alignof(struct hdr), offsetof(struct hdr, parent));
+    printf(\"after %zu %zu %zu %u\\n\", sizeof(struct after), _Alignof(struct after), offsetof(struct after, c), x.b);
+    printf(\"w %zu %zu %zu\\n\", sizeof(struct w), _Alignof(struct w), offsetof(struct w, l));
+    printf(\"w2 %zu %zu %zu\\n\", sizeof(struct w2), _Alignof(struct w2), offsetof(struct w2, l));
+    printf(\"one %zu %zu unsigned %zu int %zu %u\\n\", sizeof(struct one), _Alignof(struct one), _Alignof(unsigned), _Alignof(int), h.canary + h.size);
+    return 0;
+\}
+";
+
+// TestCAlignasMember: _Alignas on a member aligns that member only. It
+// used to raise the alignment of the member's type itself (unsigned int
+// here), so each later struct with such a member got the wrong layout, in
+// the same file and in the files transpiled after it (Mesa's ralloc.c).
+// The output is gcc's.
+fn TestCAlignasMember(ref t.T tt) {
+    runCHeaders(ref tt, C_ALIGNAS_MEMBER, "hdr 16 16 8
+after 12 4 8 2
+w 64 32 32
+w2 24 8 8
+one 8 8 unsigned 4 int 4 15
+", 0);
+}
+
+// TestCTwoFilesIncompletePointer: struct db is the same in both files, but
+// its member points to struct table, incomplete in one file and complete
+// in the other. The two must stay one Bismuth struct, or main's &d is not
+// count's parameter type (Mesa's foz_db and mesa_cache_db).
+fn TestCTwoFilesIncompletePointer(ref t.T tt) {
+    let List<(str, str)> sources = [("a.c", "struct table;
+struct db \{ struct table *t; int n; \};
+int printf(const char *, ...);
+int count(struct db *d);
+int main(void) \{
+    struct db d = \{ 0, 41 \};
+    printf(\"%d\\n\", count(&d));
+    return 0;
+\}
+"), ("b.c", "struct table \{ long rows; \};
+struct db \{ struct table *t; int n; \};
+static struct table tb = \{ 1 \};
+int count(struct db *d) \{
+    d->t = &tb;
+    return d->n + (int)d->t->rows;
+\}
+")];
+    let dir = toolutil.tempDir();
+    defer toolutil.removeAll(dir);
+    let r = transpile.translate(sources, transpile.Options {});
+    for e in r.errors { ref tt.errorf("translate: {e}"); }
+    if r.errors.len() > 0 { return; }
+    buildRun(ref tt, dir, r.code, "42\n", 0);
+}
+
+const C_TRUNCATE_LOCKS = "#include <stdio.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/file.h>
+
+static long size_of(const char *p)
+\{
+    struct stat st;
+    if (stat(p, &st) != 0) return -1;
+    return (long)st.st_size;
+\}
+
+int main(void)
+\{
+    const char *path = \"@PATH@\";
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    printf(\"open %d\\n\", fd >= 0);
+    printf(\"write %d\\n\", (int)write(fd, \"0123456789\", 10));
+    int r = ftruncate(fd, 4);
+    printf(\"cut %d size %ld\\n\", r, size_of(path));
+    r = ftruncate(fd, 16);
+    printf(\"grow %d size %ld\\n\", r, size_of(path));
+    char buf[16];
+    lseek(fd, 0, SEEK_SET);
+    int n = (int)read(fd, buf, sizeof buf);
+    int zeros = 0;
+    for (int i = 4; i < n; i++) zeros += buf[i] == 0;
+    printf(\"read %d [%.4s] zeros %d\\n\", n, buf, zeros);
+    int bad = ftruncate(fd, -1);
+    printf(\"negative %d EINVAL %d\\n\", bad, errno == EINVAL);
+    struct flock lk = \{ .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 0 \};
+    printf(\"setlk %d\\n\", fcntl(fd, F_SETLK, &lk));
+    struct flock q = \{ .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 0 \};
+    r = fcntl(fd, F_GETLK, &q);
+    printf(\"getlk %d unlocked %d\\n\", r, q.l_type == F_UNLCK);
+    printf(\"flock %d\\n\", flock(fd, LOCK_EX | LOCK_NB));
+    r = posix_fallocate(fd, 0, 40);
+    printf(\"fallocate %d size %ld\\n\", r, size_of(path));
+    r = posix_fallocate(fd, 0, 8);
+    printf(\"no cut %d size %ld\\n\", r, size_of(path));
+    r = posix_fallocate(fd, 0, 0);
+    printf(\"zero length EINVAL %d\\n\", r == EINVAL);
+    close(fd);
+    r = truncate(path, 2);
+    printf(\"truncate %d size %ld\\n\", r, size_of(path));
+    r = truncate(\"@PATH@.none\", 0);
+    printf(\"missing %d ENOENT %d\\n\", r, errno == ENOENT);
+    printf(\"remove %d\\n\", unlink(path));
+    return 0;
+\}
+";
+
+// TestCTruncateAndLocks: ftruncate cuts and grows a file (with zeros),
+// posix_fallocate grows it and never cuts it, truncate works on a path,
+// and fcntl record locks are taken at once as flock's are. Mesa's disk
+// cache sizes its index with posix_fallocate (then ftruncate), and
+// stopped when they failed. The output is glibc's.
+fn TestCTruncateAndLocks(ref t.T tt) {
+    runCHeaders(ref tt, C_TRUNCATE_LOCKS, "open 1
+write 10
+cut 0 size 4
+grow 0 size 16
+read 16 [0123] zeros 12
+negative -1 EINVAL 1
+setlk 0
+getlk 0 unlocked 1
+flock 0
+fallocate 0 size 40
+no cut 0 size 40
+zero length EINVAL 1
+truncate 0 size 2
+missing -1 ENOENT 1
+remove 0
+", 0);
+}
+
+// TestCMmapShared: MAP_FIXED maps a file into a PROT_NONE reservation (as
+// Mesa's disk cache maps its index), and writes to a MAP_SHARED mapping
+// reach the file at msync and munmap, after close. A write() to bytes the
+// program did not change in the mapping stays. The output is glibc's.
+const C_MMAP_SHARED = "#include <stdio.h>
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/mman.h>
+
+static int file_byte(const char *p, long at)
+\{
+    int fd = open(p, O_RDONLY);
+    unsigned char b = 0;
+    lseek(fd, at, SEEK_SET);
+    int n = (int)read(fd, &b, 1);
+    close(fd);
+    return n == 1 ? b : -1;
+\}
+
+int main(void)
+\{
+    const char *path = \"@PATH@\";
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    printf(\"open %d\\n\", fd >= 0);
+    printf(\"size %d\\n\", ftruncate(fd, 8192));
+    printf(\"write %d\\n\", (int)pwrite(fd, \"ab\", 2, 100));
+    long ps = sysconf(_SC_PAGESIZE);
+    size_t rs = 8192 + 2 * ps;
+    unsigned char *res = mmap(NULL, rs, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    printf(\"reserve %d\\n\", res != MAP_FAILED);
+    unsigned char *m = mmap(res + ps, 8192, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+    printf(\"fixed %d at %d sees [%c%c]\\n\", m != MAP_FAILED, m == res + ps, m[100], m[101]);
+    close(fd);
+    m[0] = 7;
+    m[8191] = 9;
+    printf(\"msync %d\\n\", msync(m, 8192, MS_SYNC));
+    printf(\"after msync %d %d\\n\", file_byte(path, 0), file_byte(path, 8191));
+    fd = open(path, O_RDWR);
+    pwrite(fd, \"Z\", 1, 4000);
+    close(fd);
+    m[1] = 5;
+    printf(\"munmap %d\\n\", munmap(res, rs));
+    printf(\"after munmap %d %d kept %c\\n\", file_byte(path, 1), file_byte(path, 0), file_byte(path, 4000));
+    unsigned char *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, open(path, O_RDONLY), 0);
+    p[0] = 1;
+    int second = p[1];
+    printf(\"private %d %d\\n\", second, munmap(p, 4096));
+    printf(\"unchanged %d\\n\", file_byte(path, 0));
+    printf(\"remove %d\\n\", unlink(path));
+    return 0;
+\}
+";
+
+fn TestCMmapShared(ref t.T tt) {
+    runCHeaders(ref tt, C_MMAP_SHARED, "open 1
+size 0
+write 2
+reserve 1
+fixed 1 at 1 sees [ab]
+msync 0
+after msync 7 9
+munmap 0
+after munmap 5 7 kept Z
+private 5 0
+unchanged 7
+remove 0
 ", 0);
 }
 
@@ -405,7 +1854,7 @@ fn TestCMsVaListAndFloatN(ref t.T tt) {
 fn TestCErrorRecovery(ref t.T tt) {
     let src = "int before(void) \{ return 1; \}
 struct S \{ int a; \} s1 = \{ 1 \};
-int bad(void) \{ __auto_type x = 1; return x; \}
+int bad(void) \{ return nosuch(1); \}
 int after(int x) \{ if (x) \{ return x + 1; \} return 0; \}
 typedef struct \{ int b; \} T;
 T t1;";

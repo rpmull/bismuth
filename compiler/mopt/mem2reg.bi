@@ -46,7 +46,17 @@ struct M2R {
     List<int> dbgVar;
     bool hasDbg;
     List<int> cur;
+    // undo: pairs (alloca index, value before) of each change to cur, so
+    // the walk can give a block's changes back when it leaves the block
+    List<int> undo;
     analysis.DomTree dom;
+}
+
+// setCur makes v the current value of alloca ai, and logs the old one.
+fn setCur(ref M2R s, int ai, int v) {
+    ref s.undo.push(ai);
+    ref s.undo.push(s.cur[ai]);
+    s.cur[ai] = v;
 }
 
 fn undef(ref ir.Func f, ref M2R s, int t) : int {
@@ -74,7 +84,7 @@ fn mem2Reg(ref ir.Func f) : bool {
     let u = analysis.users(f);
     var s = M2R {
         allocs: List<int>(), types: List<int>(), idx: util.IntMap.new(), phiOf: util.IntMap.new(), undefs: util.IntMap.new(),
-        dbgVar: List<int>(), hasDbg: false, cur: List<int>(), dom: analysis.emptyDom(),
+        dbgVar: List<int>(), hasDbg: false, cur: List<int>(), undo: List<int>(), dom: analysis.emptyDom(),
     };
     let evs = f.bValues[f.entry()];
     for v in evs {
@@ -110,7 +120,15 @@ fn mem2Reg(ref ir.Func f) : bool {
     // create the placeholders up front
     for t in s.types { undef(ref f, ref s, t); }
 
-    // phi placement
+    // phi placement: the new phis of each block are put in front of it
+    // in one pass at the end, as a shift of a large block for each phi is
+    // quadratic
+    var pending = List<List<int>>();
+    var bi = 0;
+    while bi < f.numBlocks() {
+        ref pending.push(List<int>());
+        bi += 1;
+    }
     var ai = 0;
     while ai < s.allocs.len() {
         let a = s.allocs[ai];
@@ -138,7 +156,8 @@ fn mem2Reg(ref ir.Func f) : bool {
                     ref f.addArg(phi, un);
                     k += 1;
                 }
-                ref f.insertAt(y, 0, phi);
+                f.vBlock[phi] = y;
+                ref pending[y].push(phi);
                 ref s.phiOf.put(phi, ai);
                 noteDbg(ref f, s, ai, phi);
                 if !seen[y] {
@@ -148,6 +167,22 @@ fn mem2Reg(ref ir.Func f) : bool {
             }
         }
         ai += 1;
+    }
+    bi = 0;
+    while bi < pending.len() {
+        let n = pending[bi].len();
+        if n > 0 {
+            // the last phi made goes first, as with an insert at 0 for each
+            var vals = List<int>();
+            var k = n - 1;
+            while k >= 0 {
+                ref vals.push(pending[bi][k]);
+                k -= 1;
+            }
+            for v in f.bValues[bi] { ref vals.push(v); }
+            f.bValues[bi] = vals;
+        }
+        bi += 1;
     }
 
     // renaming
@@ -160,14 +195,53 @@ fn mem2Reg(ref ir.Func f) : bool {
     true
 }
 
-fn rename(ref ir.Func f, ref M2R s, int b) {
-    let saved = s.cur;
+// RenameFrame is a block of the walk: the length of the undo log before
+// it and its next child.
+struct RenameFrame {
+    int b;
+    int mark;
+    int next;
+}
+
+// rename walks the dominator tree with a stack of its own, not recursion:
+// the tree of a long chain of blocks is as deep as the chain, which
+// overflows the thread's stack. Leaving a block undoes its changes to cur
+// from the log: a copy of cur in each frame was depth times allocas in
+// memory (gigabytes for a large C function).
+fn rename(ref ir.Func f, ref M2R s, int root) {
+    var st = List<RenameFrame>();
+    ref st.push(RenameFrame { b: root, mark: s.undo.len(), next: 0 });
+    renameBlock(ref f, ref s, root);
+    while st.len() > 0 {
+        let top = st.len() - 1;
+        let b = st[top].b;
+        let next = st[top].next;
+        if next < s.dom.childrenOf(b).len() {
+            let c = s.dom.childrenOf(b)[next];
+            st[top].next = next + 1;
+            ref st.push(RenameFrame { b: c, mark: s.undo.len(), next: 0 });
+            renameBlock(ref f, ref s, c);
+        } else {
+            let mark = st[top].mark;
+            while s.undo.len() > mark {
+                let n = s.undo.len();
+                s.cur[s.undo[n - 2]] = s.undo[n - 1];
+                ref s.undo.truncate(n - 2);
+            }
+            let _ = ref st.pop();
+        }
+    }
+}
+
+// renameBlock gives the loads of block b their values and the phis of its
+// successors their arguments.
+fn renameBlock(ref ir.Func f, ref M2R s, int b) {
     let vs = f.bValues[b];
     for v in vs {
         let op = f.vOp[v];
         if op == ir.OP_PHI {
             let ai = s.phiOf.get(v);
-            if ai >= 0 { s.cur[ai] = v; }
+            if ai >= 0 { setCur(ref s, ai, v); }
             continue;
         }
         if op == ir.OP_LOAD {
@@ -180,7 +254,7 @@ fn rename(ref ir.Func f, ref M2R s, int b) {
         } else if op == ir.OP_STORE {
             let ai = s.idx.get(f.vArgs[v][0]);
             if ai >= 0 {
-                s.cur[ai] = f.vArgs[v][1];
+                setCur(ref s, ai, f.vArgs[v][1]);
                 noteDbg(ref f, s, ai, f.vArgs[v][1]);
                 opt.killValue(ref f, v);
             }
@@ -202,7 +276,4 @@ fn rename(ref ir.Func f, ref M2R s, int b) {
         }
         i += 1;
     }
-    let cs = s.dom.childrenOf(b);
-    for c in cs { rename(ref f, ref s, c); }
-    s.cur = saved;
 }

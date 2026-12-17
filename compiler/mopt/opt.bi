@@ -944,6 +944,87 @@ fn insertBefore2(ref ir.Func f, int u, int op, int t, int a, int b) : int {
     insertBefore(ref f, u, op, t, as)
 }
 
+// Inserts holds values made to go before other values, for a pass that
+// makes many. insertBefore finds u in its block and moves the rest of the
+// block for each value it makes, which is quadratic in a large block.
+// flushInserts puts all of them in place in one pass over each block.
+// Until then a value has its block (vBlock) but is not in its list, so a
+// pass must not look at block lists or positions before the flush.
+struct Inserts {
+    List<int> at;   // the value each one goes before
+    List<int> vals;
+}
+
+fn newInserts() : Inserts { Inserts { at: List<int>(), vals: List<int>() } }
+
+// insertLater makes a value that goes right before u (at flushInserts),
+// with u's source position. Values that go before the same u keep the
+// order in which they were made.
+fn insertLater(ref ir.Func f, ref Inserts ins, int u, int op, int t, view List<int> args) : int {
+    let v = ref f.newValue(op, t, args);
+    f.vBlock[v] = f.vBlock[u];
+    f.vPos[v] = f.vPos[u];
+    ref ins.at.push(u);
+    ref ins.vals.push(v);
+    v
+}
+
+fn insertLater1(ref ir.Func f, ref Inserts ins, int u, int op, int t, int a) : int {
+    var as = List<int>();
+    ref as.push(a);
+    insertLater(ref f, ref ins, u, op, t, as)
+}
+
+fn insertLater2(ref ir.Func f, ref Inserts ins, int u, int op, int t, int a, int b) : int {
+    var as = List<int>();
+    ref as.push(a);
+    ref as.push(b);
+    insertLater(ref f, ref ins, u, op, t, as)
+}
+
+// flushInserts puts the values of ins in their blocks. Each u must be in
+// its block's list: it may have been killed since (killValue leaves it
+// there until compact), but it may not be a value made by insertLater.
+fn flushInserts(ref ir.Func f, ref Inserts ins) {
+    let n = ins.vals.len();
+    if n == 0 { return; }
+    var first = util.IntMap.withSize(n);
+    var last = util.IntMap.withSize(n);
+    var next = util.ints(n, -1);
+    var blocks = List<int>();
+    var seen = util.IntMap.new();
+    var i = 0;
+    while i < n {
+        let u = ins.at[i];
+        let l = last.get(u);
+        if l < 0 { ref first.put(u, i); } else { next[l] = i; }
+        ref last.put(u, i);
+        let b = f.vBlock[ins.vals[i]];
+        if seen.get(b) < 0 {
+            ref seen.put(b, 1);
+            ref blocks.push(b);
+        }
+        i += 1;
+    }
+    var placed = 0;
+    for b in blocks {
+        var out = List<int>.withCapacity(f.bValues[b].len());
+        for x in f.bValues[b] {
+            var j = first.get(x);
+            while j >= 0 {
+                ref out.push(ins.vals[j]);
+                placed += 1;
+                j = next[j];
+            }
+            ref out.push(x);
+        }
+        f.bValues[b] = mem.take(out);
+    }
+    assert(placed == n, "flushInserts: a value goes before one that is in no block list");
+    ref ins.at.clear();
+    ref ins.vals.clear();
+}
+
 // compact removes values whose block is no longer theirs (detached by
 // killValue) from the block lists.
 fn compact(ref ir.Func f) {

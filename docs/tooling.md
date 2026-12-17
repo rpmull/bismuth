@@ -907,7 +907,82 @@ then rewritten into idiomatic Bismuth step by step.
   count; `va_list` is `crt.VaList`. A function called through a function
   pointer passes structs by address.
 - `std.crt` is the libc: the printf family, strings and memory, `malloc`,
-  `strtod`, math, time and `FILE`.
+  `strtod`, math, time and `FILE`, and a POSIX layer: `unistd.h`,
+  `fcntl.h`, `sys/stat.h`, `sys/mman.h`, `pthread.h`, `threads.h`,
+  `sched.h`, `dirent.h`, `sys/random.h` and others on `std.io.fs` and
+  `std.os`, for every target bic builds for (OSMX included). A call a
+  target cannot make fails with `errno` set (`ioctl` `ENOTTY`; `dup`,
+  `pipe`, `memfd_create`, `ftw`, `poll`, `eventfd` and the socket calls
+  `ENOSYS`), `readdir` gives `DT_UNKNOWN`, `syslog` drops its message,
+  `getauxval` names no CPU features, `getpwuid` finds no user,
+  `statvfs`, `utime` and `pthread_cancel` fail with `ENOSYS`, `dlopen` and
+  `dlsym` find nothing, `mmap` gives heap memory (a file mapping is a
+  copy of the file; `MAP_FIXED` maps into memory an earlier `mmap` gave;
+  a `MAP_SHARED` file mapping writes the bytes that changed back to the
+  file at `msync` and `munmap`, and `close` keeps the file open until
+  then), signal handlers are kept and never run, and `flock` and
+  `fcntl` record locks are taken at once (`F_GETLK` reports `F_UNLCK`).
+  `ftruncate` and `truncate` set a file's size, and `posix_fallocate`
+  makes a file longer (with zeros, and no disk space held).
+  `inotify_init` fails with `ENOSYS`. `linux/types.h` and `asm/ioctl.h`
+  are there for kernel interface headers (DRM), and `elf.h`
+  has glibc's ELF types and constants.
+- `posix_memalign` and `aligned_alloc` give blocks that `free` and
+  `realloc` take: every `malloc` block has a 16-byte header with its size
+  (`malloc_usable_size` gives it). `atexit` keeps 32 functions, which
+  `exit` and a return from `main` call. The scanf family reads strings
+  and streams opened for reading (not stdin). `open_memstream`, `fdopen`
+  (a stream for reading reads all of the descriptor at once), `getline`,
+  `asprintf`, `mkstemp`, `realpath`, `setenv`, `qsort_r` and the GNU
+  string functions (`strndup`, `strtok_r`, `strsep`, `stpcpy`, `memmem`
+  and others) are there. `chown`, `mknod` and `posix_fallocate` give
+  `ENOSYS`; thread affinity and priority are kept by no target.
+- `regex.h` is on `std.text.regex`: `regcomp` changes an ERE or BRE
+  pattern to that syntax. Matching is leftmost-first, not POSIX
+  leftmost-longest; a back-reference gives `REG_BADPAT`, and
+  `REG_NOTBOL` and `REG_NOTEOL` have no effect.
+- `zlib.h` is on `std.io.compression`: `deflate`, `inflate`,
+  `compress2`, `uncompress`, `crc32`, `adler32` and the `gz*` file
+  functions, with zlib's names and values. The compressed bytes can
+  differ from zlib's, but each side reads the other's. `deflate` makes
+  output only at `Z_FINISH`; `inflate` decodes when it has the whole
+  stream, and data after the stream's end is an error. A `gzFile` opened
+  for writing writes its data at `gzclose` (`gzflush` does no I/O).
+  `zalloc`, `zfree` and `opaque` are not used.
+- Each pthread is an OS thread of its own; mutexes, conditions and
+  read-write locks wait as Bismuth's task locks do, and all of them are
+  ready when zeroed. `_Thread_local` is accepted and dropped: such a
+  variable is one global for every thread (use `pthread_getspecific`).
+- `offsetof` takes indexes known only at run time (`offsetof(T,
+  a[n + 1])`). An array parameter's size may name an earlier parameter
+  (`int n, T a[n]`); a run-time size in a later dimension (`int a[n][m]`)
+  is an error, as its stride is not known until run time. `__auto_type`
+  works on a local with an initializer.
+- `_Alignas` on a struct member aligns that member only, as in GCC; the
+  member's type keeps its own alignment everywhere else.
+- A call to a function with no declaration is an error, as in C99 and
+  GCC 14 (C89's implicit `int f()` is not taken).
+- `__builtin_add_overflow`, `_sub_` and `_mul_` work on integers of up
+  to 64 bits, of any signedness.
+- The GCC `__atomic` and `__sync` builtins and `stdatomic.h` work on
+  objects of 1 to 8 bytes; every operation is sequentially consistent.
+  `_Atomic` is dropped: `++` and `op=` on an `_Atomic` object are not
+  atomic (use `atomic_fetch_add` and the others).
+- SIMD intrinsics are off: the host compiler's `__SSE2__`, `__AVX__`,
+  `__ARM_NEON` and the others are undefined when it preprocesses, so code
+  takes its portable paths, and `__MC_C2BI__` is defined.
+- GCC vector types (`__attribute__((vector_size(N)))`) are a struct with
+  one array member, of GCC's size and alignment; they take brace
+  initializers and subscripts, but not arithmetic operators.
+- `xmmintrin.h` to `nmmintrin.h` (SSE to SSE4.2), `immintrin.h`,
+  `x86intrin.h` and `popcntintrin.h` are portable C on these vector
+  types, so code that includes them without a `__SSE__` check builds for
+  every target. They give the results of real SSE, with these limits:
+  MXCSR is a variable (`_mm_setcsr` changes no rounding and sets no
+  exception flags), the AVX types are declared without functions, and
+  `cpuid.h`, `_xgetbv` and `__rdtsc` give zeros, so CPU detection finds
+  no features. `__builtin_ia32_mfence`, `_lfence`, `_sfence`, `_clflush`
+  and `_clflushopt` are a full fence; `_pause` does nothing.
 - `alloca` is `core.stackAlloc`: memory of the calling function's stack
   frame, released when it returns (on x86-64 Linux; on the other targets
   it is heap memory that is never freed). `inline` and
@@ -917,7 +992,6 @@ then rewritten into idiomatic Bismuth step by step.
   values do not fit. A packed enum (`enum __attribute__((packed)) E` or
   the attribute after the body) takes the smallest integer type that holds
   its values, and C23's `enum E : T` takes `T`.
-
 - The Microsoft x64 `va_list` (`__builtin_ms_va_list` and its
   `__builtin_ms_va_start`, `_end` and `_copy`, as Wine's and MinGW's
   headers use them) is the same `crt.VaList`: inside one translated
@@ -928,7 +1002,6 @@ then rewritten into idiomatic Bismuth step by step.
   `long double` is.
 - A typedef may be declared again, and a variable or member may take a
   typedef's name (`typedef HANDLE HMODULE;` twice, `HANDLE HDC;`).
-  `offsetof` takes a subscript computed at run time, as GCC does.
 - An error stops only the top-level declaration it is in: c2bi records
   it, skips to the end of that declaration and goes on. A function whose
   body failed stays declared and panics when called (a note says so),

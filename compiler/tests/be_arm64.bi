@@ -76,7 +76,7 @@ fn runARM64(view str n, ref t.T st) {
         "SelectForms" => be_ops.selectForms(ref st, a),
         "MulHi" => be_ops.mulHi(ref st, a),
         "CarryChains" => be_carry.chainsMatch(ref st, a),
-        _ => be_fuzz.randomPrograms(ref st, a),
+        _ => be_fuzz.randomPrograms(ref st, a, be_fuzz.fuzzN(300), -1),
     }
 }
 

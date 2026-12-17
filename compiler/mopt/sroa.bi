@@ -126,15 +126,24 @@ fn intOfSize(int n) : int {
 
 // convertTo converts x (same size as t) to type t, inserting before u.
 fn convertTo(ref ir.Func f, int x, int t, int u) : int {
+    var ins = opt.newInserts();
+    let r = convertLater(ref f, ref ins, x, t, u);
+    opt.flushInserts(ref f, ref ins);
+    r
+}
+
+// convertLater is convertTo with the values put in place by
+// opt.flushInserts.
+fn convertLater(ref ir.Func f, ref opt.Inserts ins, int x, int t, int u) : int {
     let xt = f.vType[x];
     if xt == t { return x; }
-    if xt == ir.I1 && t == ir.I8 { return opt.insertBefore1(ref f, u, ir.OP_ZEXT, t, x); }
-    if xt == ir.I8 && t == ir.I1 { return opt.insertBefore1(ref f, u, ir.OP_TRUNC, t, x); }
+    if xt == ir.I1 && t == ir.I8 { return opt.insertLater1(ref f, ref ins, u, ir.OP_ZEXT, t, x); }
+    if xt == ir.I8 && t == ir.I1 { return opt.insertLater1(ref f, ref ins, u, ir.OP_TRUNC, t, x); }
     if (xt == ir.PTR && t == ir.F64) || (xt == ir.F64 && t == ir.PTR) {
-        let mid = opt.insertBefore1(ref f, u, ir.OP_BITCAST, ir.I64, x);
-        return opt.insertBefore1(ref f, u, ir.OP_BITCAST, t, mid);
+        let mid = opt.insertLater1(ref f, ref ins, u, ir.OP_BITCAST, ir.I64, x);
+        return opt.insertLater1(ref f, ref ins, u, ir.OP_BITCAST, t, mid);
     }
-    opt.insertBefore1(ref f, u, ir.OP_BITCAST, t, x)
+    opt.insertLater1(ref f, ref ins, u, ir.OP_BITCAST, t, x)
 }
 
 // sroa splits aggregate allocas into scalars. It sets pun when it reads
@@ -622,17 +631,17 @@ fn partition(ref List<Cand> cands, bool strict) : bool {
 }
 
 // toBits converts a slice-typed value to an integer of the slice size.
-fn toBits(ref ir.Func f, int x, int u) : int {
+fn toBits(ref ir.Func f, ref opt.Inserts ins, int x, int u) : int {
     let t = f.vType[x];
-    if t == ir.I1 { return opt.insertBefore1(ref f, u, ir.OP_ZEXT, ir.I8, x); }
-    if t == ir.F32 || t == ir.F64 || t == ir.PTR { return opt.insertBefore1(ref f, u, ir.OP_BITCAST, intOfSize(ir.size(t)), x); }
+    if t == ir.I1 { return opt.insertLater1(ref f, ref ins, u, ir.OP_ZEXT, ir.I8, x); }
+    if t == ir.F32 || t == ir.F64 || t == ir.PTR { return opt.insertLater1(ref f, ref ins, u, ir.OP_BITCAST, intOfSize(ir.size(t)), x); }
     x
 }
 
 // fromBits converts an integer to type t of the same size.
-fn fromBits(ref ir.Func f, int x, int t, int u) : int {
-    if t == ir.I1 { return opt.insertBefore1(ref f, u, ir.OP_TRUNC, ir.I1, x); }
-    if t == ir.F32 || t == ir.F64 || t == ir.PTR { return opt.insertBefore1(ref f, u, ir.OP_BITCAST, t, x); }
+fn fromBits(ref ir.Func f, ref opt.Inserts ins, int x, int t, int u) : int {
+    if t == ir.I1 { return opt.insertLater1(ref f, ref ins, u, ir.OP_TRUNC, ir.I1, x); }
+    if t == ir.F32 || t == ir.F64 || t == ir.PTR { return opt.insertLater1(ref f, ref ins, u, ir.OP_BITCAST, t, x); }
     x
 }
 
@@ -643,15 +652,16 @@ fn candOf(view List<Cand> cands, view Analysis st, int p, ref int off) : int {
     ai
 }
 
-fn offPtr(ref ir.Func f, int p, int k, int u) : int {
+fn offPtr(ref ir.Func f, ref opt.Inserts ins, int p, int k, int u) : int {
     if k == 0 { return p; }
     let kc = ref f.constIntValue(ir.I64, k);
-    opt.insertBefore2(ref f, u, ir.OP_PTRADD, ir.PTR, p, kc)
+    opt.insertLater2(ref f, ref ins, u, ir.OP_PTRADD, ir.PTR, p, kc)
 }
 
 fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) : bool {
     var any = false;
     let entry = f.entry();
+    var allocas = List<int>();
     var ci = 0;
     while ci < cands.len() {
         if cands[ci].ok {
@@ -661,7 +671,8 @@ fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) 
                 let al = ref f.newValue0(ir.OP_ALLOCA, ir.PTR);
                 f.vAuxInt[al] = cands[ci].slices[si].size;
                 f.vAux2[al] = cands[ci].slices[si].size;
-                ref f.insertAt(entry, f.numPhis(entry), al);
+                f.vBlock[al] = entry;
+                ref allocas.push(al);
                 cands[ci].slices[si].alloca = al;
                 si += 1;
             }
@@ -669,6 +680,20 @@ fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) 
         ci += 1;
     }
     if !any { return false; }
+    // the new allocas go after the entry's phis, all at once, the last
+    // made first (as when each went in at that place)
+    ref allocas.reverse();
+    let np = f.numPhis(entry);
+    var ev = List<int>.withCapacity(f.bValues[entry].len() + allocas.len());
+    for i, x in f.bValues[entry] {
+        if i == np { for al in allocas { ref ev.push(al); } }
+        ref ev.push(x);
+    }
+    if np == f.bValues[entry].len() { for al in allocas { ref ev.push(al); } }
+    f.bValues[entry] = mem.take(ev);
+    // the values made below go in place at the end, all at once
+    var ins = opt.newInserts();
+    f.deferConsts = true;
     for w in st.accs {
         if f.vBlock[w] < 0 { continue; }
         let op = f.vOp[w];
@@ -680,8 +705,8 @@ fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) 
             let ss = span(cands[c], off, ir.size(wt));
             if ss.len() == 1 {
                 let s = cands[c].slices[ss[0]];
-                let ld = opt.insertBefore1(ref f, w, ir.OP_LOAD, s.t, s.alloca);
-                let cv = convertTo(ref f, ld, wt, w);
+                let ld = opt.insertLater1(ref f, ref ins, w, ir.OP_LOAD, s.t, s.alloca);
+                let cv = convertLater(ref f, ref ins, ld, wt, w);
                 ref f.becomeCopy(w, cv);
                 continue;
             }
@@ -690,17 +715,17 @@ fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) 
             var acc = -1;
             for si in ss {
                 let s = cands[c].slices[si];
-                let ld = opt.insertBefore1(ref f, w, ir.OP_LOAD, s.t, s.alloca);
-                var x = toBits(ref f, ld, w);
-                if f.vType[x] != it { x = opt.insertBefore1(ref f, w, ir.OP_ZEXT, it, x); }
+                let ld = opt.insertLater1(ref f, ref ins, w, ir.OP_LOAD, s.t, s.alloca);
+                var x = toBits(ref f, ref ins, ld, w);
+                if f.vType[x] != it { x = opt.insertLater1(ref f, ref ins, w, ir.OP_ZEXT, it, x); }
                 let sh = (s.off - off) * 8;
                 if sh > 0 {
                     let k = ref f.constIntValue(it, sh);
-                    x = opt.insertBefore2(ref f, w, ir.OP_SHL, it, x, k);
+                    x = opt.insertLater2(ref f, ref ins, w, ir.OP_SHL, it, x, k);
                 }
-                if acc < 0 { acc = x; } else { acc = opt.insertBefore2(ref f, w, ir.OP_OR, it, acc, x); }
+                if acc < 0 { acc = x; } else { acc = opt.insertLater2(ref f, ref ins, w, ir.OP_OR, it, acc, x); }
             }
-            let r = fromBits(ref f, acc, wt, w);
+            let r = fromBits(ref f, ref ins, acc, wt, w);
             ref f.becomeCopy(w, r);
         } else if op == ir.OP_STORE {
             var off = 0;
@@ -711,25 +736,25 @@ fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) 
             let ss = span(cands[c], off, ir.size(vt));
             if ss.len() == 1 {
                 let s = cands[c].slices[ss[0]];
-                let x = convertTo(ref f, val, s.t, w);
-                opt.insertBefore2(ref f, w, ir.OP_STORE, ir.VOID, s.alloca, x);
+                let x = convertLater(ref f, ref ins, val, s.t, w);
+                opt.insertLater2(ref f, ref ins, w, ir.OP_STORE, ir.VOID, s.alloca, x);
                 opt.killValue(ref f, w);
                 continue;
             }
             let it = intOfSize(ir.size(vt));
-            let bits = toBits(ref f, val, w);
+            let bits = toBits(ref f, ref ins, val, w);
             for si in ss {
                 let s = cands[c].slices[si];
                 var x = bits;
                 let sh = (s.off - off) * 8;
                 if sh > 0 {
                     let k = ref f.constIntValue(it, sh);
-                    x = opt.insertBefore2(ref f, w, ir.OP_LSHR, it, x, k);
+                    x = opt.insertLater2(ref f, ref ins, w, ir.OP_LSHR, it, x, k);
                 }
                 let pt = intOfSize(s.size);
-                if pt != it { x = opt.insertBefore1(ref f, w, ir.OP_TRUNC, pt, x); }
-                let fb = fromBits(ref f, x, s.t, w);
-                opt.insertBefore2(ref f, w, ir.OP_STORE, ir.VOID, s.alloca, fb);
+                if pt != it { x = opt.insertLater1(ref f, ref ins, w, ir.OP_TRUNC, pt, x); }
+                let fb = fromBits(ref f, ref ins, x, s.t, w);
+                opt.insertLater2(ref f, ref ins, w, ir.OP_STORE, ir.VOID, s.alloca, fb);
             }
             opt.killValue(ref f, w);
         } else if op == ir.OP_MEMSET {
@@ -749,7 +774,7 @@ fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) 
                 }
                 if s.t == ir.I1 { bits = bits & 1; }
                 let k = eval.constOfBits(ref f, s.t, bits);
-                opt.insertBefore2(ref f, w, ir.OP_STORE, ir.VOID, s.alloca, k);
+                opt.insertLater2(ref f, ref ins, w, ir.OP_STORE, ir.VOID, s.alloca, k);
             }
             opt.killValue(ref f, w);
         } else if op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE {
@@ -769,12 +794,12 @@ fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) 
                     var val = -1;
                     if sc >= 0 {
                         let src = cands[sc].slices[find(cands[sc], soff + rel)];
-                        let ld = opt.insertBefore1(ref f, w, ir.OP_LOAD, src.t, src.alloca);
-                        val = convertTo(ref f, ld, s.t, w);
+                        let ld = opt.insertLater1(ref f, ref ins, w, ir.OP_LOAD, src.t, src.alloca);
+                        val = convertLater(ref f, ref ins, ld, s.t, w);
                     } else {
                         if !s.typed { pun = true; }
-                        let p = offPtr(ref f, f.vArgs[w][1], rel, w);
-                        val = opt.insertBefore1(ref f, w, ir.OP_LOAD, s.t, p);
+                        let p = offPtr(ref f, ref ins, f.vArgs[w][1], rel, w);
+                        val = opt.insertLater1(ref f, ref ins, w, ir.OP_LOAD, s.t, p);
                     }
                     ref dsts.push(s.alloca);
                     ref vals.push(val);
@@ -785,19 +810,21 @@ fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) 
                     if s.off < soff || s.off + s.size > soff + n { continue; }
                     if !s.typed { pun = true; }
                     let rel = s.off - soff;
-                    let ld = opt.insertBefore1(ref f, w, ir.OP_LOAD, s.t, s.alloca);
-                    ref dsts.push(offPtr(ref f, f.vArgs[w][0], rel, w));
+                    let ld = opt.insertLater1(ref f, ref ins, w, ir.OP_LOAD, s.t, s.alloca);
+                    ref dsts.push(offPtr(ref f, ref ins, f.vArgs[w][0], rel, w));
                     ref vals.push(ld);
                 }
             }
             var i = 0;
             while i < dsts.len() {
-                opt.insertBefore2(ref f, w, ir.OP_STORE, ir.VOID, dsts[i], vals[i]);
+                opt.insertLater2(ref f, ref ins, w, ir.OP_STORE, ir.VOID, dsts[i], vals[i]);
                 i += 1;
             }
             opt.killValue(ref f, w);
         }
     }
+    ref f.flushConsts();
+    opt.flushInserts(ref f, ref ins);
     // the old allocas and their PtrAdds die in DCE
     opt.compact(ref f);
     opt.copyElim(ref f);

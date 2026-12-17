@@ -207,6 +207,26 @@ fn placeConsts(ref ir.Func f) : bool {
             }
         }
     }
+    // a block's index in f.blocks; the copies of each moved constant by
+    // block; the copies to go before a value and at the end of a block
+    var bIdx = util.ints(f.numBlocks(), -1);
+    for i, b in f.blocks { bIdx[b] = i; }
+    var copiesOf = List<util.IntMap>();
+    var moved = util.bools(consts.len(), false);
+    for x in consts { ref copiesOf.push(util.IntMap.new()); }
+    var before = List<List<int>>.withCapacity(nv);
+    var bi = 0;
+    while bi < nv {
+        ref before.push(List<int>());
+        bi += 1;
+    }
+    var atEnd = List<List<int>>();
+    var touched = util.bools(f.numBlocks(), false);
+    bi = 0;
+    while bi < f.numBlocks() {
+        ref atEnd.push(List<int>());
+        bi += 1;
+    }
     k = 0;
     while k < consts.len() {
         let kv = consts[k];
@@ -230,62 +250,85 @@ fn placeConsts(ref ir.Func f) : bool {
                 continue;
             }
         }
-        var copies = util.IntMap.new();
         // block order, for a deterministic numbering
         var order = List<int>();
-        for b in f.blocks {
-            if siteMap[k].get(b) >= 0 { ref order.push(b); }
-        }
+        var rest = List<int>();
         for b in siteBlocks[k] {
-            var found = false;
-            for x in order {
-                if x == b { found = true; }
+            if bIdx[b] >= 0 {
+                ref order.push(b);
+            } else {
+                ref rest.push(b);
             }
-            if !found { ref order.push(b); }
         }
+        order = order.sortBy((x, y) => bIdx[x] < bIdx[y]);
+        for b in rest { ref order.push(b); }
+        var copies = util.IntMap.new();
         for b in order {
             let first = siteMap[k].get(b);
             let nk = ref f.newValue0(ir.OP_CONST, f.vType[kv]);
             ref f.copyValueFields(nk, kv);
             f.vBlock[nk] = b;
+            // the copies go in place after the loop, all at once
             if first == 0 {
-                ref f.bValues[b].push(nk);
+                ref atEnd[b].push(nk);
             } else {
-                let i = f.index(first - 1);
-                ref f.bValues[b].insert(i, nk);
+                ref before[first - 1].push(nk);
+                touched[b] = true;
             }
             ref copies.put(b, nk);
         }
-        // rewrite uses
-        let bs = f.blocks;
-        for b in bs {
-            let vs = f.bValues[b];
-            for v in vs {
-                var j = 0;
-                while j < f.vArgs[v].len() {
-                    if f.vArgs[v][j] == kv {
-                        if f.vOp[v] == ir.OP_PHI {
-                            ref f.setArg(v, j, copies.get(f.bPreds[b][j]));
-                        } else {
-                            ref f.setArg(v, j, copies.get(b));
-                        }
-                    }
-                    j += 1;
-                }
-            }
-            var i = 0;
-            while i < f.bControls[b].len() {
-                if f.bControls[b][i] == kv {
-                    f.vUses[kv] -= 1;
-                    let cp = copies.get(b);
-                    f.bControls[b][i] = cp;
-                    f.vUses[cp] += 1;
-                }
-                i += 1;
-            }
-        }
+        copiesOf[k] = copies;
+        moved[k] = true;
         changed = true;
         k += 1;
+    }
+    if !changed { return false; }
+    // each block once: the copies before their first user, in the order
+    // they were made, and those for the end of the block after the rest
+    for b in f.blocks {
+        if !touched[b] && atEnd[b].len() == 0 { continue; }
+        let old = f.bValues[b];
+        var vals = List<int>.withCapacity(old.len());
+        for v in old {
+            if v < nv {
+                for nk in before[v] { ref vals.push(nk); }
+            }
+            ref vals.push(v);
+        }
+        for nk in atEnd[b] { ref vals.push(nk); }
+        f.bValues[b] = vals;
+    }
+    // rewrite the uses of the moved constants, in one pass
+    let bs = f.blocks;
+    for b in bs {
+        let vs = f.bValues[b];
+        for v in vs {
+            var j = 0;
+            while j < f.vArgs[v].len() {
+                let a = f.vArgs[v][j];
+                let ci = a < nv ? isConstIdx[a] : -1;
+                if ci >= 0 && moved[ci] {
+                    if f.vOp[v] == ir.OP_PHI {
+                        ref f.setArg(v, j, copiesOf[ci].get(f.bPreds[b][j]));
+                    } else {
+                        ref f.setArg(v, j, copiesOf[ci].get(b));
+                    }
+                }
+                j += 1;
+            }
+        }
+        var i = 0;
+        while i < f.bControls[b].len() {
+            let kv = f.bControls[b][i];
+            let ci = kv < nv ? isConstIdx[kv] : -1;
+            if ci >= 0 && moved[ci] {
+                f.vUses[kv] -= 1;
+                let cp = copiesOf[ci].get(b);
+                f.bControls[b][i] = cp;
+                f.vUses[cp] += 1;
+            }
+            i += 1;
+        }
     }
     if changed { opt.dce(ref f); }
     changed

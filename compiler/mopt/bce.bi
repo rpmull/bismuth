@@ -39,7 +39,8 @@ struct Fact {
 struct Prover {
     analysis.DomTree dom;
     List<bool> factsDone;
-    List<List<Fact>> facts;
+    List<List<Fact>> own;   // per block: the facts of the edge from its idom, if that edge dominates it
+    List<int> up;           // per block: the nearest strict dominator with facts of its own, or -1
     util.IntMap inprog;
     int budget;
     List<List<int>> cmpUsers;   // value -> other operands it is compared with
@@ -58,12 +59,12 @@ fn newProver(view ir.Func f) : Prover {
     let nb = f.numBlocks();
     let nv = f.numValues();
     var pr = Prover {
-        dom: analysis.dominators(f), factsDone: util.bools(nb, false), facts: List<List<Fact>>.withCapacity(nb),
+        dom: analysis.dominators(f), factsDone: util.bools(nb, false), own: List<List<Fact>>.withCapacity(nb), up: util.ints(nb, -1),
         inprog: util.IntMap.new(), budget: 0, cmpUsers: List<List<int>>.withCapacity(nv), fakeType: List<int>(), fakeAux: List<int>(),
     };
     var i = 0;
     while i < nb {
-        ref pr.facts.push(List<Fact>());
+        ref pr.own.push(List<Fact>());
         i += 1;
     }
     i = 0;
@@ -182,31 +183,45 @@ fn edgeDominates(view Prover pr, view ir.Func f, int p, int s) : bool {
     n == 1
 }
 
+// ensureFacts sets own and up for b and its dominators. The facts known
+// at b are those of the edges into b's dominators (b included) that every
+// path to them takes: own[b], then own[up[b]], own[up[up[b]]] and so on.
 fn ensureFacts(ref Prover pr, view ir.Func f, int b) {
     if pr.factsDone[b] { return; }
-    var fs = List<Fact>();
+    var todo = List<int>();
     var x = b;
-    while x != -1 {
-        let p = pr.dom.idomOf(x);
-        if p == -1 { break; }
-        var k = 0;
-        while k < f.bSuccs[p].len() {
-            let s = f.bSuccs[p][k];
-            if dominates(pr, s, b) && edgeDominates(pr, f, p, s) {
-                let ef = edgeFacts(ref pr, f, p, k);
-                for fc in ef { ref fs.push(fc); }
-            }
-            k += 1;
-        }
+    while x != -1 && !pr.factsDone[x] {
+        ref todo.push(x);
         x = pr.dom.idomOf(x);
     }
-    pr.facts[b] = mem.take(fs);
-    pr.factsDone[b] = true;
+    var i = todo.len() - 1;
+    while i >= 0 {
+        let y = todo[i];
+        let p = pr.dom.idomOf(y);
+        if p != -1 {
+            var fs = List<Fact>();
+            if edgeDominates(pr, f, p, y) {
+                var k = 0;
+                while k < f.bSuccs[p].len() {
+                    if f.bSuccs[p][k] == y {
+                        let ef = edgeFacts(ref pr, f, p, k);
+                        for fc in ef { ref fs.push(fc); }
+                    }
+                    k += 1;
+                }
+            }
+            pr.own[y] = mem.take(fs);
+            pr.up[y] = pr.own[p].len() > 0 ? p : pr.up[p];
+        }
+        pr.factsDone[y] = true;
+        i -= 1;
+    }
 }
 
-fn factsAt(ref Prover pr, view ir.Func f, int b) : List<Fact> {
+// factsFrom is the first block of b's chain of facts (b, or up[b]), or -1.
+fn factsFrom(ref Prover pr, view ir.Func f, int b) : int {
     ensureFacts(ref pr, f, b);
-    pr.facts[b]
+    pr.own[b].len() > 0 ? b : pr.up[b]
 }
 
 fn predImplies(int q, int p) : bool {
@@ -353,8 +368,11 @@ fn rangeOf(ref Prover pr, view ir.Func f, int b, int v, view List<Fact> extra, i
         narrowS(ref r, minS(a.slo, c.slo), maxS(a.shi, c.shi));
     }
     // facts against constants
-    ensureFacts(ref pr, f, b);
-    applyFacts(pr, f, ref r, v, t, pr.facts[b]);
+    var fx = factsFrom(ref pr, f, b);
+    while fx != -1 {
+        applyFacts(pr, f, ref r, v, t, pr.own[fx]);
+        fx = pr.up[fx];
+    }
     applyFacts(pr, f, ref r, v, t, extra);
     // signed non-negative ranges are also unsigned ranges and vice versa
     if r.slo >= 0 { narrowU(ref r, r.slo, r.shi); }
@@ -389,8 +407,11 @@ fn holds(ref Prover pr, view ir.Func f, int b, int p0, int x0, int y0, view List
     if f.vOp[x] == ir.OP_CONST && f.vOp[y] == ir.OP_CONST { return eval.icmpBits(p, t, eval.constBits(f, x), eval.constBits(f, y)); }
     if sameVal(pr, f, x, y) { return p == ir.PRED_EQ || p == ir.PRED_SLE || p == ir.PRED_ULE; }
     if checkFacts(pr, f, extra, p, x, y) { return true; }
-    ensureFacts(ref pr, f, b);
-    if checkFacts(pr, f, pr.facts[b], p, x, y) { return true; }
+    var fx = factsFrom(ref pr, f, b);
+    while fx != -1 {
+        if checkFacts(pr, f, pr.own[fx], p, x, y) { return true; }
+        fx = pr.up[fx];
+    }
     // relational facts from the definition of x
     if (p == ir.PRED_ULT || p == ir.PRED_ULE) && f.vOp[x] == ir.OP_UREM && sameVal(pr, f, f.vArgs[x][1], y) {
         return true; // x % y < y (y == 0 is undefined)
@@ -453,6 +474,20 @@ fn phiInduction(ref Prover pr, view ir.Func f, int b, int p, int x, int y, view 
     f.vOp[y] == ir.OP_PHI && tryInduction(ref pr, f, b, ir.swapped(p), y, x, depth)
 }
 
+// nonNegByFacts tells if a fact in fs puts x at or above a value whose
+// range is non-negative (x >= y, x > y, y <= x or y < x).
+fn nonNegByFacts(ref Prover pr, view ir.Func f, int b, int x, view List<Fact> fs, view List<Fact> extra) : bool {
+    for fc in fs {
+        if sameVal(pr, f, fc.a, x) {
+            if (fc.p == ir.PRED_SGE || fc.p == ir.PRED_SGT) && rangeOf(ref pr, f, b, fc.b, extra, 0).slo >= 0 { return true; }
+        }
+        if sameVal(pr, f, fc.b, x) {
+            if (fc.p == ir.PRED_SLE || fc.p == ir.PRED_SLT) && rangeOf(ref pr, f, b, fc.a, extra, 0).slo >= 0 { return true; }
+        }
+    }
+    false
+}
+
 // nonNeg proves x >=s 0 at b.
 fn nonNeg(ref Prover pr, view ir.Func f, int b, int x, view List<Fact> extra, int depth) : bool {
     if depth > 12 || pr.budget <= 0 { return false; }
@@ -478,21 +513,12 @@ fn nonNeg(ref Prover pr, view ir.Func f, int b, int x, view List<Fact> extra, in
         return true;
     }
     // facts x >= 0 / x > -1 / 0 <= x
-    var ex = List<Fact>();
-    for fc in extra { ref ex.push(fc); }
-    let fb = factsAt(ref pr, f, b);
-    var pass = 0;
-    while pass < 2 {
-        let fs = if pass == 0 { ex } else { fb };
-        for fc in fs {
-            if sameVal(pr, f, fc.a, x) {
-                if (fc.p == ir.PRED_SGE || fc.p == ir.PRED_SGT) && rangeOf(ref pr, f, b, fc.b, extra, 0).slo >= 0 { return true; }
-            }
-            if sameVal(pr, f, fc.b, x) {
-                if (fc.p == ir.PRED_SLE || fc.p == ir.PRED_SLT) && rangeOf(ref pr, f, b, fc.a, extra, 0).slo >= 0 { return true; }
-            }
-        }
-        pass += 1;
+    if nonNegByFacts(ref pr, f, b, x, extra, extra) { return true; }
+    var fx = factsFrom(ref pr, f, b);
+    while fx != -1 {
+        let fs = pr.own[fx];
+        if nonNegByFacts(ref pr, f, b, x, fs, extra) { return true; }
+        fx = pr.up[fx];
     }
     let op = f.vOp[x];
     // x = a + c or a * c with a, c >= 0 and small enough not to overflow
@@ -581,12 +607,13 @@ fn bcePass(view opt.Ctx c, ref ir.Func f) : bool {
     // branch conditions decided at the branching block (the compare may be
     // defined earlier, where less is known)
     let bs = f.blocks;
+    let byCond = branchesByCond(f);
     for b in bs {
         if f.bKind[b] != ir.BLOCK_IF { continue; }
         let ctl = f.bControls[b][0];
         if f.vOp[ctl] == ir.OP_CONST { continue; }
         var val = false;
-        if condKnown(pr, f, b, ctl, ref val) {
+        if condKnown(pr, f, b, ctl, byCond, ref val) {
             let k = ref f.constIntValue(ir.I1, b2i(val));
             ref f.setControl(b, k);
             changed = true;
@@ -618,40 +645,58 @@ fn bcePass(view opt.Ctx c, ref ir.Func f) : bool {
     changed
 }
 
+// stripNot is c without its Not ops; neg tells if there was an odd number.
+fn stripNot(view ir.Func f, int c, ref bool neg) : int {
+    var x = c;
+    neg = false;
+    while f.vOp[x] == ir.OP_NOT {
+        x = f.vArgs[x][0];
+        neg = !neg;
+    }
+    x
+}
+
+// branchesByCond lists, for each value, the If blocks whose control is
+// that value (under Not ops).
+fn branchesByCond(view ir.Func f) : List<List<int>> {
+    var out = List<List<int>>.withCapacity(f.numValues());
+    var i = 0;
+    while i < f.numValues() {
+        ref out.push(List<int>());
+        i += 1;
+    }
+    for p in f.blocks {
+        if f.bKind[p] != ir.BLOCK_IF { continue; }
+        var neg = false;
+        let pc = stripNot(f, f.bControls[p][0], ref neg);
+        ref out[pc].push(p);
+    }
+    out
+}
+
 // condKnown reports whether the i1 value c is decided at block b by a
 // dominating edge that branched on c (or on Not c); val is its value.
-fn condKnown(view Prover pr, view ir.Func f, int b, int c, ref bool val) : bool {
+// byCond is branchesByCond of f (an If block whose control changed since
+// is checked again). Two such edges cannot disagree: both are on every
+// path to b.
+fn condKnown(view Prover pr, view ir.Func f, int b, int c, view List<List<int>> byCond, ref bool val) : bool {
     val = false;
-    var x = b;
-    while x != -1 {
-        let p = pr.dom.idomOf(x);
-        if p == -1 { break; }
-        if f.bKind[p] == ir.BLOCK_IF && f.bSuccs[p][0] != f.bSuccs[p][1] {
-            var pc = f.bControls[p][0];
-            var neg = false;
-            while f.vOp[pc] == ir.OP_NOT {
-                pc = f.vArgs[pc][0];
-                neg = !neg;
+    var cneg = false;
+    let cc = stripNot(f, c, ref cneg);
+    if cc >= byCond.len() { return false; }
+    for p in byCond[cc] {
+        if p == b || f.bKind[p] != ir.BLOCK_IF || f.bSuccs[p][0] == f.bSuccs[p][1] || !dominates(pr, p, b) { continue; }
+        var neg = false;
+        if stripNot(f, f.bControls[p][0], ref neg) != cc { continue; }
+        var k = 0;
+        while k < f.bSuccs[p].len() {
+            let s = f.bSuccs[p][k];
+            if dominates(pr, s, b) && edgeDominates(pr, f, p, s) {
+                val = ((k == 0) != neg) != cneg;
+                return true;
             }
-            var cc = c;
-            var cneg = false;
-            while f.vOp[cc] == ir.OP_NOT {
-                cc = f.vArgs[cc][0];
-                cneg = !cneg;
-            }
-            if pc == cc {
-                var k = 0;
-                while k < f.bSuccs[p].len() {
-                    let s = f.bSuccs[p][k];
-                    if dominates(pr, s, b) && edgeDominates(pr, f, p, s) {
-                        val = ((k == 0) != neg) != cneg;
-                        return true;
-                    }
-                    k += 1;
-                }
-            }
+            k += 1;
         }
-        x = pr.dom.idomOf(x);
     }
     false
 }

@@ -19,4 +19,5 @@
 #define LLONG_MAX LONG_MAX
 #define ULLONG_MAX ULONG_MAX
 #define PATH_MAX 4096
+#define NAME_MAX 255
 #endif

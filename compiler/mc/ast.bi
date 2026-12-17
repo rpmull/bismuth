@@ -32,6 +32,7 @@ struct CType {
     bool oldStyle = false;  // f() without a prototype
     int rec = -1;           // struct or union: index into Prog.recs
     bool isEnum = false;
+    bool isVector = false;  // GCC vector_size: a struct with one array member
 }
 
 struct Member {
@@ -158,6 +159,7 @@ struct Obj {
     bool isLocal = false;
     bool isFunction = false;
     bool isStatic = false;
+    bool isStaticLocal = false;  // a static local: a global of its own, whatever its name
     bool isExtern = false;
     bool isDefinition = false;
     bool isInline = false;

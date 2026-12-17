@@ -99,9 +99,28 @@ struct DomTree {
         out
     }
 
-    fn walkPre(view self, int b, ref List<int> out) {
-        ref out.push(b);
-        for c in self.childrenOf(b) { self.walkPre(c, ref out); }
+    // walkPre uses a stack of its own, not recursion: the tree of a long
+    // chain of blocks is as deep as the chain.
+    fn walkPre(view self, int root, ref List<int> out) {
+        ref out.push(root);
+        var bs = List<int>();
+        var next = List<int>();
+        ref bs.push(root);
+        ref next.push(0);
+        while bs.len() > 0 {
+            let top = bs.len() - 1;
+            let cs = self.childrenOf(bs[top]);
+            if next[top] < cs.len() {
+                let c = cs[next[top]];
+                next[top] += 1;
+                ref out.push(c);
+                ref bs.push(c);
+                ref next.push(0);
+            } else {
+                let _ = ref bs.pop();
+                let _ = ref next.pop();
+            }
+        }
     }
 }
 

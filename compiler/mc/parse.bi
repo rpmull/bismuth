@@ -27,6 +27,8 @@ struct VarAttr {
     // __attribute__((noinline))
     bool noInline = false;
     int align = 0;
+    bool autoType = false;     // __auto_type: the type comes from the initializer
+    int vectorSize = 0;        // __attribute__((vector_size(n))): the vector's bytes
 }
 
 struct Parser {
@@ -40,6 +42,9 @@ struct Parser {
     int anon = 0;
     bool failed = false;
     List<str> lastParamNames = List<str>();
+    int paramDepth = 0;                    // > 0 while parsing a parameter list
+    Map<str, int> vectorTypes = Map<str, int>();   // vectorOf's types, by element and size
+    int innerDims = 0;                     // > 0 after an array's first dimension
     int tu = 0;
 }
 
@@ -220,6 +225,33 @@ impl Parser {
         t.text
     }
 
+    // constBefore tells whether the tokens up to the next close parses as a
+    // constant expression, and leaves the position and errors as they were.
+    fn constBefore(ref self, view str close) : bool {
+        let save = self.pos;
+        let saveFailed = self.failed;
+        let saveErrs = self.prog.errors.len();
+        let n = ref self.conditional();
+        var ok = !self.failed && self.prog.errors.len() == saveErrs && self.is(close);
+        if ok { let _ = self.eval(n, ref ok); }
+        self.pos = save;
+        self.failed = saveFailed;
+        while self.prog.errors.len() > saveErrs { ref self.prog.errors.pop(); }
+        ok
+    }
+
+    // skipTo moves to the next close at this nesting depth.
+    fn skipTo(ref self, view str close) {
+        var depth = 0;
+        while self.tok().kind != lex.TK_EOF {
+            let t = self.tok().text;
+            if depth == 0 && t == close { return; }
+            if t == "(" || t == "[" || t == "\{" { depth += 1; }
+            if t == ")" || t == "]" || t == "}" { depth -= 1; }
+            ref self.next();
+        }
+    }
+
     fn skipParens(ref self) {
         if !self.is("(") { return; }
         var depth = 0;
@@ -299,7 +331,7 @@ impl Parser {
         match t.text {
             "void" | "_Bool" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" |
                 "__signed__" | "__signed" | "struct" | "union" | "enum" | "typedef" | "static" | "extern" | "inline" |
-                "__inline" | "__inline__" | "const" | "__const" | "volatile" | "__volatile__" | "restrict" | "__restrict" |
+                "__inline" | "__inline__" | "const" | "__const" | "volatile" | "__volatile" | "__volatile__" | "restrict" | "__restrict" |
                 "__restrict__" | "register" | "auto" | "_Noreturn" | "_Thread_local" | "__thread" | "_Alignas" |
                 "__attribute__" | "__attribute" | "typeof" | "__typeof__" | "__typeof" | "__int128" | "__int128_t" |
                 "__uint128_t" | "__builtin_va_list" | "__builtin_ms_va_list" | "__extension__" | "_Atomic" | "__auto_type" |
@@ -323,6 +355,9 @@ impl Parser {
             if s == "packed" || s == "__packed__" { packed = true; }
             if s == "noinline" || s == "__noinline__" { attr.noInline = true; }
             if s == "always_inline" || s == "__always_inline__" { attr.isInline = true; }
+            if (s == "vector_size" || s == "__vector_size__") && i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
+                attr.vectorSize = int(self.toks[i + 2].ival);
+            }
             if (s == "aligned" || s == "__aligned__") && i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
                 attr.align = int(self.toks[i + 2].ival);
             }
@@ -354,7 +389,7 @@ impl Parser {
             if w == "extern" { attr.isExtern = true; ref self.next(); continue; }
             if w == "inline" || w == "__inline" || w == "__inline__" { attr.isInline = true; ref self.next(); continue; }
             if w == "const" || w == "__const" { isConst = true; ref self.next(); continue; }
-            if w == "volatile" || w == "__volatile__" || w == "restrict" || w == "__restrict" || w == "__restrict__" ||
+            if w == "volatile" || w == "__volatile" || w == "__volatile__" || w == "restrict" || w == "__restrict" || w == "__restrict__" ||
                 w == "register" || w == "auto" || w == "_Noreturn" || w == "_Thread_local" || w == "__thread" ||
                 w == "__extension__" || w == "_Atomic" {
                 ref self.next();
@@ -407,7 +442,14 @@ impl Parser {
             // the Microsoft x64 va_list (Wine, MinGW): a translated program passes
             // its variadic arguments one way whatever the C calling convention
             if w == "__builtin_va_list" || w == "__builtin_ms_va_list" { ty = ast.T_VALIST; ref self.next(); continue; }
-            if w == "__auto_type" { ref self.error("__auto_type is not supported"); return ast.T_INT; }
+            if w == "__auto_type" {
+                // GNU: the type comes from the initializer (declaration)
+                if ty >= 0 { break; }
+                attr.autoType = true;
+                ty = ast.T_INT;
+                ref self.next();
+                continue;
+            }
             let total = void_ + bool_ + char_ + short_ + int_ + long_ + float_ + double_ + signed_ + unsigned_ + i128;
             match w {
                 "void" => { void_ += 1; },
@@ -454,14 +496,43 @@ impl Parser {
                 return ast.T_INT;
             }
         }
+        if attr.vectorSize > 0 {
+            ty = ref self.vectorOf(ty, attr.vectorSize);
+            attr.vectorSize = 0;
+        }
         if isConst { ty = ref self.prog.withConst(ty); }
+        ty
+    }
+
+    // vectorOf is GCC's vector of elem, n bytes long: a struct with one
+    // array member, so that it is copied, passed and returned by value; a
+    // subscript reads the array. One type for each element type and size.
+    fn vectorOf(ref self, int elem, int n) : int {
+        let esize = self.prog.types[elem].size;
+        if esize <= 0 || n % esize != 0 || n <= 0 {
+            ref self.error("vector_size({n}) does not fit its element type");
+            return elem;
+        }
+        let key = "{elem}:{n}";
+        let known = self.vectorTypes.get(key);
+        if known != null { return known; }
+        let r = self.prog.recs.len();
+        ref self.prog.recs.push(ast.Record { tag: "", isUnion: false });
+        let at = ref self.prog.arrayOf(elem, n / esize);
+        var List<ast.Member> members = List<ast.Member>();
+        ref members.push(ast.Member { name: "mc_v", ty: at });
+        layoutRecord(ref self.prog, r, members, false, false);
+        let align = min(n, 16);
+        self.prog.recs[r].align = max(align, self.prog.recs[r].align);
+        let ty = ref self.prog.addType(ast.CType { kind: ast.TY_STRUCT, size: self.prog.recs[r].size, align: self.prog.recs[r].align, rec: r, isVector: true });
+        ref self.vectorTypes.set(key, ty);
         ty
     }
 
     fn qualifiers(ref self, ref bool isConst) {
         loop {
             if self.isWord("const") || self.isWord("__const") { isConst = true; ref self.next(); continue; }
-            if self.isWord("volatile") || self.isWord("__volatile__") || self.isWord("restrict") || self.isWord("__restrict") ||
+            if self.isWord("volatile") || self.isWord("__volatile") || self.isWord("__volatile__") || self.isWord("restrict") || self.isWord("__restrict") ||
                 self.isWord("__restrict__") || self.isWord("_Atomic") || self.isWord("__extension__") {
                 ref self.next();
                 continue;
@@ -570,15 +641,34 @@ impl Parser {
             ref self.next();
             while self.isWord("static") || self.isWord("const") || self.isWord("restrict") || self.isWord("__restrict") { ref self.next(); }
             if ref self.consume("]") {
-                let inner = ref self.typeSuffix(ty);
+                let inner = ref self.arrayInner(ty);
+                return ref self.prog.arrayOf(inner, -1);
+            }
+            // a parameter's array size may name earlier parameters (C99
+            // variably modified types); the outer array is a pointer anyway,
+            // but an inner one would need a stride known only at run time
+            if self.paramDepth > 0 && !ref self.constBefore("]") {
+                if self.innerDims > 0 {
+                    ref self.error("an array parameter with a run-time inner size is not supported");
+                }
+                ref self.skipTo("]");
+                ref self.expect("]");
+                let inner = ref self.arrayInner(ty);
                 return ref self.prog.arrayOf(inner, -1);
             }
             let n = ref self.constExpr();
             ref self.expect("]");
-            let inner = ref self.typeSuffix(ty);
+            let inner = ref self.arrayInner(ty);
             return ref self.prog.arrayOf(inner, int(n));
         }
         ty
+    }
+
+    // arrayInner parses the dimensions after an array's first one.
+    fn arrayInner(ref self, int ty) : int {
+        self.innerDims += 1;
+        defer self.innerDims -= 1;
+        ref self.typeSuffix(ty)
     }
 
     fn funcParams(ref self, int ret) : int {
@@ -595,6 +685,13 @@ impl Parser {
         var List<int> params = List<int>();
         var List<str> names = List<str>();
         var variadic = false;
+        self.paramDepth += 1;
+        let savedInner = self.innerDims;
+        self.innerDims = 0;
+        defer {
+            self.paramDepth -= 1;
+            self.innerDims = savedInner;
+        }
         loop {
             if ref self.consume("...") {
                 variadic = true;
@@ -684,7 +781,14 @@ impl Parser {
                 }
                 var c = false;
                 ref self.qualifiers(ref c);
-                if mattr.align > 0 { self.prog.types[m.ty].align = max(self.prog.types[m.ty].align, mattr.align); }
+                // _Alignas on a member aligns that member only: it gets its own
+                // copy of the type, as the type (unsigned int, a struct) is
+                // shared with every other use of it
+                if mattr.align > self.prog.types[m.ty].align {
+                    var ct = self.prog.types[m.ty];
+                    ct.align = mattr.align;
+                    m.ty = ref self.prog.addType(ct);
+                }
                 ref members.push(m);
                 if ref self.consume(";") { break; }
                 ref self.expect(",");
@@ -1328,6 +1432,11 @@ impl Parser {
         while !ref self.consume("}") {
             if self.failed { break; }
             if self.isWord("_Static_assert") { ref self.skipStaticAssert(); continue; }
+            if self.isAttrStmt() {
+                ref self.skipAttrsOnly();
+                ref self.expect(";");
+                continue;
+            }
             if self.isTypename() && !(self.peekText(1) == ":") {
                 var attr = VarAttr {};
                 let base = ref self.declspec(ref attr);
@@ -1373,6 +1482,21 @@ impl Parser {
             var name = "";
             var ty = ref self.declarator(base, ref name);
             ref self.skipAttrsOnly();
+            if attr.autoType {
+                // __auto_type x = e: x takes e's type, decayed
+                if attr.isStatic || attr.isExtern || !self.is("=") {
+                    ref self.error("__auto_type is supported only on a local with an initializer");
+                    return;
+                }
+                ref self.next();
+                let e = ref self.decay(ref self.assign());
+                let vt = ref self.prog.unqual(self.ty(e));
+                let o = ref self.newLocal(name, vt);
+                let a = ref self.prog.addNode(ast.Node { kind: ast.ND_ASSIGN, ty: vt, lhs: ref self.varNode(o), rhs: ref self.convert(e, vt) });
+                ref stmts.push(ref self.exprStmt(a));
+                if self.failed { return; }
+                continue;
+            }
             if self.prog.types[ty].kind == ast.TY_VOID { ref self.error("variable declared void"); return; }
             if attr.isStatic || attr.isExtern {
                 // a static local is a global with a hidden name
@@ -1387,7 +1511,7 @@ impl Parser {
                 }
                 let fname = self.curFn >= 0 ? self.prog.objs[self.curFn].name : "";
                 self.anon += 1;
-                let o = ref self.prog.addObj(ast.Obj { name: "{fname}_{name}", ty: ty, isStatic: true, isDefinition: true, file: self.tok().file });
+                let o = ref self.prog.addObj(ast.Obj { name: "{fname}_{name}", ty: ty, isStatic: true, isStaticLocal: true, isDefinition: true, file: self.tok().file });
                 if self.prog.types[ty].isConst { self.prog.objs[o].isConst = true; }
                 ref self.pushVar(name, VarScope { obj: o });
                 if ref self.consume("=") {
@@ -1553,7 +1677,7 @@ impl Parser {
                 },
                 "__asm__" | "asm" | "__asm" => {
                     ref self.next();
-                    while self.isWord("volatile") || self.isWord("__volatile__") || self.isWord("goto") { ref self.next(); }
+                    while self.isWord("volatile") || self.isWord("__volatile") || self.isWord("__volatile__") || self.isWord("goto") { ref self.next(); }
                     ref self.skipParens();
                     ref self.expect(";");
                     ref self.note("inline assembly dropped");
@@ -1583,9 +1707,33 @@ impl Parser {
         n
     }
 
+    // isAttrStmt: an attribute alone as a statement, such as
+    // __attribute__((fallthrough));
+    fn isAttrStmt(view self) : bool {
+        if !(self.isWord("__attribute__") || self.isWord("__attribute")) { return false; }
+        var i = self.pos + 1;
+        var depth = 0;
+        while i < self.toks.len() {
+            let t = self.toks[i];
+            if t.kind == lex.TK_PUNCT && t.text == "(" { depth += 1; }
+            if t.kind == lex.TK_PUNCT && t.text == ")" {
+                depth -= 1;
+                if depth == 0 { return i + 1 < self.toks.len() && self.toks[i + 1].text == ";"; }
+            }
+            if depth == 0 { return false; }
+            i += 1;
+        }
+        false
+    }
+
     // caseBody: the statement after a label; a declaration there (C23) is allowed too.
     fn caseBody(ref self) : int {
         if self.is("}") { return ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY }); }
+        if self.isAttrStmt() {
+            ref self.skipAttrsOnly();
+            ref self.expect(";");
+            return ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY });
+        }
         if self.isTypename() && !(self.peekText(1) == ":") {
             var attr = VarAttr {};
             let base = ref self.declspec(ref attr);
@@ -2097,6 +2245,13 @@ impl Parser {
                     base = idx;
                     ix = n;
                 }
+                if self.prog.types[self.ty(base)].isVector {
+                    // v[i] is the vector's array member, indexed
+                    let vt = self.ty(base);
+                    var mt = self.prog.recs[self.prog.types[vt].rec].members[0].ty;
+                    if self.prog.types[vt].isConst { mt = ref self.prog.withConst(mt); }
+                    base = ref self.prog.addNode(ast.Node { kind: ast.ND_MEMBER, ty: mt, lhs: base, member: 0 });
+                }
                 let bt = self.ty(base);
                 let k = self.prog.types[bt].kind;
                 if k != ast.TY_PTR && k != ast.TY_ARRAY { ref self.error("subscript of a non-pointer"); return n; }
@@ -2181,6 +2336,163 @@ impl Parser {
             if self.failed { break; }
         }
         ref self.prog.addNode(ast.Node { kind: ast.ND_BUILTIN, ty: retTy, name: name, kids: args })
+    }
+
+    // builtinArgs converts the arguments of the libc-like builtins to their
+    // parameters' types, as a call of the declared function would.
+    fn builtinArgs(ref self, int n) {
+        let name = self.prog.nodes[n].name;
+        var List<int> want = List<int>();
+        let cp = ref self.prog.pointerTo(ast.T_CHAR);
+        match name {
+            "__builtin_memcpy" | "__builtin_memmove" => { want = [ast.T_VOIDPTR, ast.T_VOIDPTR, ast.T_ULONG]; },
+            "__builtin_memset" => { want = [ast.T_VOIDPTR, ast.T_INT, ast.T_ULONG]; },
+            "__builtin_memcmp" => { want = [ast.T_VOIDPTR, ast.T_VOIDPTR, ast.T_ULONG]; },
+            "__builtin_strcmp" => { want = [cp, cp]; },
+            "__builtin_strlen" => { want = [cp]; },
+            "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => {
+                // the operands as 64 bits of their own signedness; std.crt
+                // works out the exact result and whether *res holds it
+                let ks = self.prog.nodes[n].kids.clone();
+                if ks.len() != 3 || self.kindOf(ks[2]) != ast.TY_PTR {
+                    ref self.error("{name} needs two integers and a pointer");
+                    return;
+                }
+                for i in 0..2 {
+                    let t = self.ty(ks[i]);
+                    if !self.prog.isInteger(t) || self.prog.types[t].size > 8 {
+                        ref self.error("{name}: operands must be integers of up to 64 bits");
+                        return;
+                    }
+                    ref want.push(self.prog.types[t].isUnsigned ? ast.T_ULONG : ast.T_LONG);
+                }
+                let rt = self.prog.types[self.ty(ks[2])].base;
+                if !self.prog.isInteger(rt) || self.prog.types[rt].size > 8 {
+                    ref self.error("{name}: the result must be an integer of up to 64 bits");
+                    return;
+                }
+            },
+            _ => { return; },
+        }
+        let kids = self.prog.nodes[n].kids.clone();
+        for i, k in kids {
+            if i < want.len() { self.prog.nodes[n].kids[i] = ref self.convert(k, want[i]); }
+        }
+    }
+
+    // atomicBuiltin parses a GCC __atomic_ or __sync_ builtin (the name is
+    // read) into an ND_BUILTIN that the emitter writes as a std.crt atomic
+    // call: its name is "atomic.<op>", its kids the object pointer and the
+    // values, converted to the object's type. Memory orders are dropped:
+    // every operation is sequentially consistent, which C allows.
+    fn atomicBuiltin(ref self, str name) : int {
+        let n = ref self.builtinCall(name, ast.T_VOID);
+        let args = self.prog.nodes[n].kids.clone();
+        if name == "__sync_synchronize" || name == "__atomic_thread_fence" || name == "__atomic_signal_fence" {
+            return ref self.atomicNode("fence", List<int>(), ast.T_VOID);
+        }
+        if name == "__atomic_always_lock_free" || name == "__atomic_is_lock_free" {
+            if args.len() < 1 { ref self.error("{name} needs a size"); return ref self.numNode(0, ast.T_INT); }
+            var ok = true;
+            let sz = self.eval(args[0], ref ok);
+            if ok { return ref self.numNode(sz <= 8 ? 1 : 0, ast.T_BOOL); }
+            return ref self.atomicNode("lockfree", [ref self.convert(args[0], ast.T_ULONG)], ast.T_BOOL);
+        }
+        if args.len() < 1 {
+            ref self.error("{name} needs a pointer");
+            return ref self.numNode(0, ast.T_INT);
+        }
+        var p = args[0];
+        let pk = self.kindOf(p);
+        if pk != ast.TY_PTR {
+            ref self.error("{name}: the first argument is not a pointer");
+            return ref self.numNode(0, ast.T_INT);
+        }
+        var elem = self.prog.types[self.ty(p)].base;
+        if name == "__atomic_test_and_set" || name == "__atomic_clear" {
+            // on a byte (bool or char)
+            elem = ast.T_BOOL;
+            p = ref self.convert(p, ref self.prog.pointerTo(ast.T_BOOL));
+            let one = ref self.numNode(name == "__atomic_clear" ? 0 : 1, ast.T_BOOL);
+            if name == "__atomic_clear" { return ref self.atomicNode("store", [p, one], ast.T_VOID); }
+            return ref self.atomicNode("exchange", [p, one], ast.T_BOOL);
+        }
+        let ek = self.prog.types[elem].kind;
+        if ek == ast.TY_VOID || ek == ast.TY_STRUCT || ek == ast.TY_UNION || ek == ast.TY_ARRAY || self.prog.types[elem].size > 8 {
+            ref self.error("{name}: atomics on objects of more than 8 bytes, or on records, are not supported");
+            return ref self.numNode(0, ast.T_INT);
+        }
+        let pe = ref self.prog.pointerTo(elem);
+        p = ref self.convert(p, pe);
+        // arg i converted to the object's type, or to a pointer to it
+        var List<int> a = List<int>();
+        for i in 1..args.len() { ref a.push(args[i]); }
+        match name {
+            "__atomic_load_n" => { return ref self.atomicNode("load", [p], elem); },
+            "__atomic_load" => {
+                if a.len() < 1 { ref self.error("{name} needs 3 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("loadInto", [p, ref self.convert(a[0], pe)], ast.T_VOID);
+            },
+            "__atomic_store_n" => {
+                if a.len() < 1 { ref self.error("{name} needs 3 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("store", [p, ref self.convert(a[0], elem)], ast.T_VOID);
+            },
+            "__atomic_store" => {
+                if a.len() < 1 { ref self.error("{name} needs 3 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("storeFrom", [p, ref self.convert(a[0], pe)], ast.T_VOID);
+            },
+            "__sync_lock_release" => {
+                return ref self.atomicNode("store", [p, ref self.convert(ref self.numNode(0, ast.T_INT), elem)], ast.T_VOID);
+            },
+            "__atomic_exchange_n" | "__sync_lock_test_and_set" => {
+                if a.len() < 1 { ref self.error("{name} needs a value"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("exchange", [p, ref self.convert(a[0], elem)], elem);
+            },
+            "__atomic_exchange" => {
+                if a.len() < 2 { ref self.error("{name} needs 4 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("exchangeInto", [p, ref self.convert(a[0], pe), ref self.convert(a[1], pe)], ast.T_VOID);
+            },
+            "__atomic_compare_exchange_n" => {
+                if a.len() < 2 { ref self.error("{name} needs 6 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("compareExchange", [p, ref self.convert(a[0], pe), ref self.convert(a[1], elem)], ast.T_BOOL);
+            },
+            "__atomic_compare_exchange" => {
+                if a.len() < 2 { ref self.error("{name} needs 6 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("compareExchangeFrom", [p, ref self.convert(a[0], pe), ref self.convert(a[1], pe)], ast.T_BOOL);
+            },
+            "__sync_bool_compare_and_swap" => {
+                if a.len() < 2 { ref self.error("{name} needs 3 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("casBool", [p, ref self.convert(a[0], elem), ref self.convert(a[1], elem)], ast.T_BOOL);
+            },
+            "__sync_val_compare_and_swap" => {
+                if a.len() < 2 { ref self.error("{name} needs 3 arguments"); return ref self.numNode(0, ast.T_INT); }
+                return ref self.atomicNode("casVal", [p, ref self.convert(a[0], elem), ref self.convert(a[1], elem)], elem);
+            },
+            _ => {},
+        }
+        // read-modify-write: __atomic_fetch_OP, __atomic_OP_fetch,
+        // __sync_fetch_and_OP, __sync_OP_and_fetch
+        var op = "";
+        var after = false;
+        for o in ["add", "sub", "and", "or", "xor", "nand"] {
+            if name == "__atomic_fetch_{o}" || name == "__sync_fetch_and_{o}" { op = o; }
+            if name == "__atomic_{o}_fetch" || name == "__sync_{o}_and_fetch" {
+                op = o;
+                after = true;
+            }
+        }
+        if op == "" {
+            ref self.error("unsupported builtin {name}");
+            return ref self.numNode(0, ast.T_INT);
+        }
+        if a.len() < 1 { ref self.error("{name} needs a value"); return ref self.numNode(0, ast.T_INT); }
+        // the operand as 64 bits: pointers are not scaled (GCC's rule)
+        let v = ref self.convert(a[0], ast.T_ULONG);
+        ref self.atomicNode(after ? "opFetch.{op}" : "fetchOp.{op}", [p, v], elem)
+    }
+
+    fn atomicNode(ref self, str op, List<int> kids, int ty) : int {
+        ref self.prog.addNode(ast.Node { kind: ast.ND_BUILTIN, ty: ty, name: "atomic.{op}", kids: kids })
     }
 
     fn primary(ref self) : int {
@@ -2269,6 +2581,8 @@ impl Parser {
                     ref self.expect("(");
                     let ty = ref self.typename();
                     ref self.expect(",");
+                    // the offset is a constant unless an index is not (GCC
+                    // allows offsetof(T, a[n]) with a run-time n)
                     var off = 0;
                     var dyn = -1;   // the part of the offset known only at run time
                     var cur = ty;
@@ -2298,7 +2612,8 @@ impl Parser {
                                 off += int(ix) * esz;
                             } else {
                                 let sz = ref self.numNode(i64(esz), ast.T_ULONG);
-                                let term = ref self.arith(ast.ND_MUL, ixn, sz);
+                                let cix = ref self.convert(ixn, ast.T_ULONG);
+                                let term = ref self.arith(ast.ND_MUL, cix, sz);
                                 dyn = dyn < 0 ? term : ref self.arith(ast.ND_ADD, dyn, term);
                             }
                             cur = et;
@@ -2349,7 +2664,11 @@ impl Parser {
                 },
                 _ => {},
             }
-            if name.startsWith("__builtin_") || name == "__sync_synchronize" {
+            if name.startsWith("__atomic_") || name.startsWith("__sync_") {
+                ref self.next();
+                return ref self.atomicBuiltin(name);
+            }
+            if name.startsWith("__builtin_") {
                 ref self.next();
                 let rt = builtinResult(name);
                 if rt == -2 { ref self.error("unsupported builtin {name}"); return ref self.numNode(0, ast.T_INT); }
@@ -2361,7 +2680,9 @@ impl Parser {
                     if self.prog.nodes[n].kids.len() > 0 { self.prog.nodes[n].ty = self.promote(self.ty(self.prog.nodes[n].kids[0])); }
                     return n;
                 }
-                return ref self.builtinCall(name, retTy);
+                let n = ref self.builtinCall(name, retTy);
+                ref self.builtinArgs(n);
+                return n;
             }
             ref self.next();
             let v = self.findVar(name);
@@ -2376,13 +2697,14 @@ impl Parser {
                 if v.obj >= 0 { return ref self.varNode(v.obj); }
             }
             if self.is("(") {
-                // an implicitly declared function: int f()
+                // C99 has no implicit declarations (GCC 14 refuses them too):
+                // the call is an error, and f is taken as int f() so the rest parses
                 let ft = ref self.prog.funcType(ast.T_INT);
                 self.prog.types[ft].oldStyle = true;
                 let o = ref self.prog.addObj(ast.Obj { name: name, ty: ft, isFunction: true, isExtern: true });
                 ref self.scopes[0].vars.set(name, VarScope { obj: o });
                 ref self.prog.globals.push(o);
-                ref self.note("implicit declaration of {name}");
+                ref self.error("implicit declaration of function {name}");
                 return ref self.varNode(o);
             }
             ref self.error("undefined: {name}");
@@ -2491,6 +2813,8 @@ fn builtinResult(view str name) : int {
         "__builtin_bswap32" => ast.T_UINT,
         "__builtin_bswap64" => ast.T_ULONG,
         "__builtin_unreachable" | "__builtin_trap" | "__builtin_abort" | "__sync_synchronize" | "__builtin_prefetch" => ast.T_VOID,
+        "__builtin_ia32_clflush" | "__builtin_ia32_clflushopt" | "__builtin_ia32_mfence" | "__builtin_ia32_lfence" |
+            "__builtin_ia32_sfence" | "__builtin_ia32_pause" => ast.T_VOID,
         "__builtin_frame_address" | "__builtin_return_address" | "__builtin_alloca" => ast.T_VOIDPTR,
         "__builtin_inf" | "__builtin_huge_val" | "__builtin_nan" | "__builtin_fabs" | "__builtin_isnan" => ast.T_DOUBLE,
         "__builtin_inff" | "__builtin_huge_valf" | "__builtin_nanf" | "__builtin_fabsf" => ast.T_FLOAT,

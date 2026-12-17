@@ -13,6 +13,7 @@
 @cname("symlink") extern c fn c_symlink(*u8 target, *u8 link) : i32;
 @cname("readlink") extern c fn c_readlink(*u8 path, *u8 buf, int n) : int;
 @cname("fsync") extern c fn c_fsync(i32 fd) : i32;
+@cname("ftruncate") extern c fn c_ftruncate(i32 fd, int n) : i32;
 @cname("utimensat") extern c fn c_utimensat(i32 dirfd, *u8 path, *u8 times, i32 flags) : i32;
 @cname("closedir") extern c fn c_closedir(*u8 dir) : i32;
 @cname("lseek") extern c fn c_lseek(i32 fd, int off, i32 whence) : int;
@@ -51,6 +52,9 @@ fn sysReadLink(view str path) : str? unsafe {
 }
 
 fn sysFsync(i32 fd) : i32 unsafe { c_fsync(fd) }
+
+// sysFtruncate sets the size of an open file: it is cut, or grows with zeros.
+fn sysFtruncate(i32 fd, int n) : i32 unsafe { c_ftruncate(fd, n) }
 
 fn sysSyncDir(view str path) : i32 unsafe {
     let fd = c_open(path.cstr(), O_RDONLY, 0);

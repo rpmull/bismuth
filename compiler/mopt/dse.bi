@@ -32,16 +32,19 @@ fn dsePass(view opt.Ctx c, ref ir.Func f) : bool {
                 // store of a value just loaded from the same place
                 let ld = f.vArgs[s][1];
                 if f.vOp[ld] == ir.OP_LOAD && f.vBlock[ld] == b && alias.mustEqual(f, alias.loc(f, f.vArgs[ld][0], ir.size(f.vType[ld])), l) {
+                    // back from the store to the load: f.index(ld) would
+                    // search the block from its start, for each store
                     var clean = true;
-                    var k = f.index(ld) + 1;
-                    while k < i {
+                    var k = i - 1;
+                    while k >= 0 && f.bValues[b][k] != ld {
                         let w = f.bValues[b][k];
                         if f.vBlock[w] == b && alias.writes(ai, c, f, w, l) {
                             clean = false;
                             break;
                         }
-                        k += 1;
+                        k -= 1;
                     }
+                    if k < 0 { clean = false; }
                     if clean {
                         opt.killValue(ref f, s);
                         changed = true;
@@ -65,7 +68,7 @@ fn dsePass(view opt.Ctx c, ref ir.Func f) : bool {
                 i += 1;
                 continue;
             }
-            if storeIsDead(c, f, ai, s, l) {
+            if storeIsDead(c, f, ai, s, i, l) {
                 opt.killValue(ref f, s);
                 changed = true;
             }
@@ -84,19 +87,26 @@ fn dsePass(view opt.Ctx c, ref ir.Func f) : bool {
 // fields are all set next)
 const DSE_PIECEWISE_MAX = 256;
 
-// storeIsDead scans forward from s along the unique path for an
-// overwriting store before any possible read, or for stores that between
-// them overwrite every byte of it.
-fn storeIsDead(view opt.Ctx c, view ir.Func f, view alias.Info ai, int s, view alias.Loc l) : bool {
+// the most values storeIsDead looks at after a store, in its block and
+// the blocks after it; past this the store is kept
+const DSE_SCAN_MAX = 1000;
+
+// storeIsDead scans forward from s, at index at of its block, along the
+// unique path for an overwriting store before any possible read, or for
+// stores that between them overwrite every byte of it. Its cost is in the
+// values it scans, not in the size of the block or the function: it runs
+// for each store.
+fn storeIsDead(view opt.Ctx c, view ir.Func f, view alias.Info ai, int s, int at, view alias.Loc l) : bool {
     var b = f.vBlock[s];
-    var i = f.index(s) + 1;
-    var visited = util.bools(f.numBlocks(), false);
+    var i = at + 1;
+    var visited = util.IntMap.new();
     var steps = 0;
     let piecewise = l.known && l.size > 1 && l.size <= DSE_PIECEWISE_MAX;
     var covered = util.bools(piecewise ? l.size : 0, false);
     var left = l.size;
-    while steps < 1000 {
+    while steps < DSE_SCAN_MAX {
         while i < f.bValues[b].len() {
+            if steps >= DSE_SCAN_MAX { return false; }
             steps += 1;
             let w = f.bValues[b][i];
             i += 1;
@@ -124,8 +134,8 @@ fn storeIsDead(view opt.Ctx c, view ir.Func f, view alias.Info ai, int s, view a
         if k == ir.BLOCK_RET || k == ir.BLOCK_UNREACHABLE { return f.vOp[l.base] == ir.OP_ALLOCA; }
         if k != ir.BLOCK_PLAIN { return false; }
         let n = f.bSuccs[b][0];
-        if f.bPreds[n].len() != 1 || visited[n] { return false; }
-        visited[n] = true;
+        if f.bPreds[n].len() != 1 || visited.get(n) >= 0 { return false; }
+        ref visited.put(n, 1);
         b = n;
         i = 0;
     }

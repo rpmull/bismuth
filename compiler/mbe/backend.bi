@@ -63,6 +63,12 @@ struct Options {
     // linked only when it defines a needed symbol, as an archive member is
     List<str> staticFiles;
     List<bool> staticLazy;
+    // denseLiveWords: register allocation keeps liveness as a bit per
+    // register in each block while blocks times words of registers is at
+    // most this; above it, as lists of the registers live across blocks
+    // (a function of 40000 blocks took gigabytes as bits). 0 always uses
+    // lists, for tests.
+    int denseLiveWords = 4194304;
     // library: a shared library (.so, .dll) rather than an executable
     bool library = false;
 }
@@ -368,6 +374,7 @@ fn selectChunk(ref Chunk ch, view ir.Module m, view Options opts, bool fp, view 
             ch.fb.mf.trackSpills = tracker.on;
         }
         ch.fb.mf.shareSpills = share;
+        ch.fb.mf.denseLiveWords = opts.denseLiveWords;
         let ffp = fp || ch.fb.mf.maxAlign() > 16 || ch.fb.mf.dynStack;
         var colors = List<int>();
         let used = regalloc.allocate(ref ch.fb.mf, ffp, ref colors);

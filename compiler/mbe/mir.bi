@@ -558,6 +558,8 @@ struct MFunc {
     // rewriteSpills made
     bool shareSpills;
     List<int> spillSlots;
+    // denseLiveWords: the largest liveness kept as bits (backend.Options)
+    int denseLiveWords = 4194304;
 }
 
 fn newMfunc(str name, bool arm64) : MFunc {

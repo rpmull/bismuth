@@ -136,7 +136,39 @@ fn cse(ref ir.Func f, view analysis.DomTree dom) : bool {
     s.changed
 }
 
-fn cseWalk(ref ir.Func f, view analysis.DomTree dom, ref Cse s, int b) {
+// CseFrame is a block of the walk: the slots it filled and its next child.
+struct CseFrame {
+    int b;
+    List<int> added;
+    int next;
+}
+
+// cseWalk walks the dominator tree with a stack of its own, not recursion:
+// the tree of a long chain of blocks (a long if-else chain in C) is as deep
+// as the chain, which overflows the thread's stack.
+fn cseWalk(ref ir.Func f, view analysis.DomTree dom, ref Cse s, int root) {
+    var st = List<CseFrame>();
+    let first = cseBlock(ref f, ref s, root);
+    ref st.push(CseFrame { b: root, added: first, next: 0 });
+    while st.len() > 0 {
+        let top = st.len() - 1;
+        let cs = dom.childrenOf(st[top].b);
+        let next = st[top].next;
+        if next < cs.len() {
+            let ch = cs[next];
+            st[top].next = next + 1;
+            let added = cseBlock(ref f, ref s, ch);
+            ref st.push(CseFrame { b: ch, added: added, next: 0 });
+        } else {
+            for si in st[top].added { s.vals[si] = -1; }
+            let _ = ref st.pop();
+        }
+    }
+}
+
+// cseBlock does one block: the values it makes available are in the slots
+// it returns, which leave scope when the walk leaves the block's subtree.
+fn cseBlock(ref ir.Func f, ref Cse s, int b) : List<int> {
     // the slots this block filled
     var added = List<int>();
     // identical phis in the same block
@@ -198,9 +230,7 @@ fn cseWalk(ref ir.Func f, view analysis.DomTree dom, ref Cse s, int b) {
         s.vals[si] = v;
         ref added.push(si);
     }
-    let cs = dom.childrenOf(b);
-    for ch in cs { cseWalk(ref f, dom, ref s, ch); }
-    for si in added { s.vals[si] = -1; }
+    added
 }
 
 // ---------------------------------------------------------------- load forwarding
