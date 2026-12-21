@@ -243,6 +243,37 @@ fn main() \{
     h.cleanup(dir);
 }
 
+// core.stackAlloc is the backend's StackAlloc (stack memory released at
+// return) on x86-64 Linux and OSMX, and a heap call elsewhere (#860).
+fn TestStackAllocTargets(ref t.T tt) {
+    let src = "fn f(int n) : int unsafe \{
+    let p = mem.cast<int>(core.stackAlloc(n * 8));
+    p[0] = n;
+    p[0]
+\}
+fn main() \{ print(\"\{f(3)\}\"); \}
+";
+    let dir = ch.writeFiles(tt, ["main.bi"], [src]);
+    for target in ["linux", "darwin", "windows", "uefi", "osmx"] {
+        let res = ch.compileFile("{dir}/main.bi", target, ch.noLint());
+        if res.hasErrors() {
+            ref tt.errorf("{target}: {res.diags()}");
+            continue;
+        }
+        let ir = res.irText();
+        let at = ir.find("func @main.f(") ?? -1;
+        if at < 0 {
+            ref tt.errorf("{target}: no main.f in the IR");
+            continue;
+        }
+        let rest = ir.sub(at, ir.len());
+        let body = rest.sub(0, rest.find("\n\}") ?? rest.len());
+        let stack = target == "linux" || target == "osmx";
+        if stack != body.contains(" = StackAlloc ") { ref tt.errorf("{target}: StackAlloc: want {stack}, got:\n{body}"); }
+    }
+    h.cleanup(dir);
+}
+
 fn haveCC() : bool { h.lookPath(cimport.defaultCC()) != "" }
 
 // bindgen translates macros that are integer expressions of other macros,
