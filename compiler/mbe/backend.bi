@@ -517,7 +517,15 @@ fn linkStatic(ref elf.Program p, ref pe.Extra x, view Options opts, view ir.Modu
         if me != "" { return "link: {me}"; }
         return "";
     }
-    if os == "uefi" || os == "osmx" { return "static C libraries ({ins[0].name}) are not linked into {os} binaries yet"; }
+    if os == "osmx" {
+        // OSMX: ELF objects from the sysroot's C compiler (osmx-cc -c), merged
+        // as on Linux; the image imports nothing, so every symbol they use must
+        // be defined by Bismuth (std's C functions) or by an object or archive
+        let oe = objlink.link(ref p, ins);
+        if oe != "" { return "link: {oe}"; }
+        return "";
+    }
+    if os == "uefi" { return "static C libraries ({ins[0].name}) are not linked into {os} binaries yet"; }
     if os != "" && os != "linux" { return "static C libraries ({ins[0].name}) are not linked into {os} executables"; }
     let e = objlink.link(ref p, ins);
     if e != "" { return "link: {e}"; }
