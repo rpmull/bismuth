@@ -2957,7 +2957,19 @@ fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) :
             }
             c.nRef[call] = t;
             if intrArgs(ref c, call, mod, name, 1) {
-                cexpr.check(ref c, callArg(c, call, 0), -1);
+                let x0 = callArg(c, call, 0);
+                let a = cexpr.check(ref c, x0, -1);
+                // between numbers, the bits of one width only: a wider or
+                // narrower value says which bits it means first (u64(x),
+                // u32.wrap(x)); a bare literal takes the width it is cast to
+                let lit = c.tr.kind[x0] == ast.N_INT || c.tr.kind[x0] == ast.N_FLOAT;
+                if !lit && a >= 0 && c.ty.isNumeric(t) && c.ty.isNumeric(a) {
+                    let want = types.primSize(c.ty.kindOf(c.ty.numBase(t)));
+                    let got = types.primSize(c.ty.kindOf(c.ty.numBase(a)));
+                    if want != got {
+                        ref c.errf(call, "core.bitcast<{c.ty.show(t)}> takes a value of {want * 8} bits, not a {c.ty.show(a)}: widen or narrow it first (u{want * 8}(x), u{want * 8}.wrap(x))");
+                    }
+                }
             }
             return t;
         }
