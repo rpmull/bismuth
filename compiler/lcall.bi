@@ -2310,9 +2310,9 @@ fn simdOut(ref lower.Lower L, int call, int x) : lower.Lval {
 
 // stackAllocOp lowers core.stackAlloc(n): n bytes of the calling
 // function's stack frame, released when it returns (C's alloca), where
-// the backend moves the stack pointer for it (x86-64 Linux). Elsewhere it
-// is heap memory that is never freed. The function is not inlined: the
-// memory would outlive the call.
+// the backend moves the stack pointer for it (x86-64 Linux and OSMX).
+// Elsewhere it is heap memory that is never freed. The function is not
+// inlined: the memory would outlive the call.
 fn stackAllocOp(ref lower.Lower L, int call) : lower.Lval {
     let n = fa(ref L, call, 0);
     if stackAllocTarget(L.c.targetOS(), L.c.targetArch()) {
@@ -2323,7 +2323,12 @@ fn stackAllocOp(ref lower.Lower L, int call) : lower.Lval {
     scal(heapCall(ref L, m, one1(n)))
 }
 
-fn stackAllocTarget(view str os_, view str arch) : bool { os_ == "linux" && arch == "amd64" }
+// stackAllocTarget: where the x86-64 backend's M_STACKALLOC serves it. On
+// OSMX (Microsoft x64 calls to C, as on Windows) it needs no stack probes:
+// any page of a program's stack area faults in (a fiber stack's guard page
+// is as on Linux), and nothing reads unwind tables. Windows needs both
+// (#860).
+fn stackAllocTarget(view str os_, view str arch) : bool { arch == "amd64" && (os_ == "linux" || os_ == "osmx") }
 
 // cpuOp lowers core.cpuid and core.xgetbv to a CPUID value; off x86-64
 // (arm64) they are 0.
