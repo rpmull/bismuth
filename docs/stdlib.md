@@ -2513,13 +2513,16 @@ would drop it).
 **Datagram batches**: a `Datagrams` holds up to `count` datagrams of up to
 `size` bytes (2048 by default) in buffers allocated once.
 `UdpSocket.recvBatch(ref batch, timeout)` waits for at least one datagram
-and takes as many as are waiting (`recvmmsg` on Linux, a `recvfrom` each
+and takes as many as are waiting (`recvmmsg` on Linux; on OSMX all that
+the socket's ring with netd holds, in one go; a `recvfrom` each
 elsewhere); `bytes(i)` and `from(i)` read them without copying.
 `sendBatch(batch)` sends everything the batch holds (`push(data, to)`, or
 `slot()` to write the next one in place and `commit(n, to)`), with
 `sendmmsg` on Linux, where a run of equal-sized datagrams to one address
 (the last may be shorter) goes as one UDP GSO message: the kernel cuts it
-up after one trip through the network stack. `trySendBatch(batch, from)`
+up after one trip through the network stack. On OSMX a batch goes into
+the socket's ring with netd in one go and wakes netd at most once.
+`trySendBatch(batch, from)`
 sends from datagram `from` on without waiting, as many as the socket's
 buffer takes, and returns how many went (0 when it is full), for code
 that cannot wait (std.net.quic sends each connection's round of up to 64
