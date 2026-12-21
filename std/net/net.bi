@@ -2084,7 +2084,8 @@ impl UdpSocket {
 // Datagrams holds a batch of datagrams in buffers it allocates once:
 // UdpSocket.recvBatch fills it with as many as are waiting and
 // sendBatch sends all it holds, one system call for the lot where the
-// system has one (recvmmsg and sendmmsg on Linux; one call a datagram
+// system has one (recvmmsg and sendmmsg on Linux; on OSMX the socket's
+// ring with netd, filled or emptied in one go; one call a datagram
 // elsewhere). Reused for every batch, it allocates nothing more, so a
 // packet path (a tunnel, a game server) can receive, rewrite in place and
 // send without a List per datagram.

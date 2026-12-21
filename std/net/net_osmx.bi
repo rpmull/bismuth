@@ -1136,9 +1136,71 @@ fn bindDevice(i32 fd, i32 family, str name) : void ! NetError {
     NetError.Io("bindDevice not supported on OSMX")
 }
 
-// a datagram a call: netd has no batch call yet
-fn dgRecv(i32 fd, ref Datagrams b, *SockBox sb) : int unsafe { dgRecvLoop(fd, ref b) }
-fn dgSend(i32 fd, view Datagrams b, int from, *SockBox sb) : int unsafe { dgSendLoop(fd, b, from, sb[0].family) }
+// Datagram batches go through the socket's rings in one go (ryan/osmx#310):
+// a batch takes the ring's lock once, moves every datagram that fits, and
+// wakes netd once (when it waits) for the lot, where a datagram a call
+// could wake it for each. A socket without a segment does a datagram a
+// call, through init.
+
+// dgRecv takes every datagram rx holds, up to b's capacity. An empty rx
+// says EAGAIN here (recvBatch then waits on the poller), not through init:
+// only a broken socket asks init, for its error.
+fn dgRecv(i32 fd, ref Datagrams b, *SockBox sb) : int unsafe {
+    let at = osmInetBase(fd);
+    if at == 0 || osmRd(at + OSM_C_TYPE) != OSM_SOCK_DGRAM { return dgRecvLoop(fd, ref b); }
+    let r = at + OSM_SR_RX;
+    var k = 0;
+    osmLock(at + OSM_C_RXLOCK);
+    while k < b.cap {
+        var be = 0;
+        var port = 0;
+        let got = osmFrameGet(r, dgData(b, k), b.slotSize, ref be, ref port);
+        if got < 0 { break; }
+        dgLens(b)[k] = got > b.slotSize ? b.slotSize : got;
+        osmWriteSaIpv4(dgName(b, k), osmBe(be), port);
+        dgNameLens(b)[k] = 16;
+        k += 1;
+    }
+    osmWr(at + OSM_C_RXLOCK, 0);
+    if k > 0 {
+        osmKick(int(fd), at, OSM_C_ROOM);
+        return k;
+    }
+    if (osmRd(at + OSM_C_FLAGS) & OSM_F_ERR) != 0 { return dgRecvLoop(fd, ref b); }
+    let _ = osmSetErr(EAGAIN);
+    -1
+}
+
+// dgSend puts datagrams from..b.len of b into tx as far as they fit. When
+// not even the first does (tx full, or one tx doesn't take: too big, not
+// AF_INET), that one goes alone, as sendTo sends it, for its answer.
+fn dgSend(i32 fd, view Datagrams b, int from, *SockBox sb) : int unsafe {
+    let fam = sb[0].family;
+    let at = osmInetBase(fd);
+    if at == 0 || osmRd(at + OSM_C_TYPE) != OSM_SOCK_DGRAM { return dgSendLoop(fd, b, from, fam); }
+    let t = at + OSM_SR_TX;
+    var k = from;
+    osmLock(at + OSM_C_TXLOCK);
+    while k < b.n {
+        let n = dgLens(b)[k];
+        if n > OSM_SR_DGRAM_MAX { break; }
+        let to = forFamily(addrFromRaw(dgName(b, k), dgNameLens(b)[k], true, false), fam);
+        var ip = 0;
+        var port = 0;
+        if !osmReadSaIpv4(mem.cast<u8>(mem.addr(to.bytes)), ref ip, ref port) || port == 0 { break; }
+        if !osmFramePut(t, osmBe(ip), port, dgData(b, k), n) { break; }
+        k += 1;
+    }
+    osmWr(at + OSM_C_TXLOCK, 0);
+    if k > from {
+        osmKick(int(fd), at, OSM_C_KICK);
+        return k - from;
+    }
+    if from >= b.n { return 0; }
+    let to = forFamily(addrFromRaw(dgName(b, from), dgNameLens(b)[from], true, false), fam);
+    let w = c_sendto(fd, dgData(b, from), dgLens(b)[from], MSG_NOSIGNAL, mem.cast<u8>(mem.addr(to.bytes)), to.len);
+    w < 0 ? -1 : 1
+}
 
 // no UDP GRO here
 fn udpSetGro(i32 fd, bool on) : bool { false }
