@@ -13,6 +13,7 @@ const PROC_BOOTINFO = 15;    // -> 0, fbAddr, fbSize, fbWidth, fbHeight, fbStrid
 const PROC_SLEEP = 16;       // nanoseconds
 const PROC_SHM_CREATE = 19;  // bytes -> 0, shmId, vaddr, actualBytes
 const PROC_SHM_FREE = 21;    // shmId -> 0
+const PROC_SHM_GRANT = 44;   // shmId, 0; a service's name in the IPC buffer -> 0
 const BYTES_AT = 64;         // a message's bytes start here in the IPC buffer
 const BYTES_MAX = 3776;
 const RECV_SLOT_OFF = 3992;  // where a call names the slot a received capability lands in
@@ -106,6 +107,19 @@ fn shmFree(int id) unsafe {
     let _ = callN(ref mr, SLOT_PROC, PROC_SHM_FREE, 1, id);
 }
 
+// shmGrant lets the process that registered the service name map shared
+// memory id. Since OSMX #277 a process maps another's memory only once it
+// is granted to it. True when it is granted, and on an OSMX older than
+// grants (ENOSYS), where any process could map it.
+fn shmGrant(int id, str name) : bool unsafe {
+    let len = putBytes(name.cstr(), name.len());
+    var [8]int w = [0; 8];
+    w[0] = id;
+    var [8]int mr = [0; 8];
+    let rc = call(SLOT_PROC, PROC_SHM_GRANT, w, len, ref mr);
+    rc >= 0 || rc == ENOSYS
+}
+
 // Screen is the boot framebuffer's facts
 struct Screen {
     int width;
@@ -184,6 +198,11 @@ fn openWindow(str title, int w, int h, int x, int y) : DesktopWindow? unsafe {
     if ep < 0 || w <= 0 || h <= 0 { return null; }
     let shm = shmCreate(w * h * 4);
     if shm == null { return null; }
+    // the desktop maps the surface only once it is granted to it
+    if !shmGrant(shm.id, WM_SERVICE) {
+        shmFree(shm.id);
+        return null;
+    }
     let len = putBytes(title.cstr(), title.len());
     var [8]int a = [0; 8];
     a[0] = w;
@@ -241,6 +260,10 @@ impl DesktopWindow {
         if w == self.w && h == self.h { return true; }
         let shm = shmCreate(w * h * 4);
         if shm == null { return false; }
+        if !shmGrant(shm.id, WM_SERVICE) {
+            shmFree(shm.id);
+            return false;
+        }
         var [8]int mr = [0; 8];
         if callN(ref mr, desktop(), WM_ATTACH, 4, self.id, shm.id, w, h) < 0 {
             shmFree(shm.id);
