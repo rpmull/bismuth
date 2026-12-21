@@ -837,6 +837,13 @@ struct Func {
     // left direct calls worth inlining
     bool punned;
     bool devirted;
+    // the optimizer's (opt.run): how often a pass changed this function,
+    // and for each pass the edits at which it last found nothing to do
+    // stub: this only stands in for a function taken out of the module
+    // (opt.takeFunc)
+    bool stub = false;
+    int edits = 0;
+    List<int> cleanAt = List<int>();
     // while deferConsts is set, a new constant is not put in the entry
     // block's list at once (each put moves the whole block, which is
     // quadratic when a pass makes many in a large entry block): it waits

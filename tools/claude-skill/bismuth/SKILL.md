@@ -243,6 +243,8 @@ fn main() {
   mean it (`xs.clone()`). A `T` handed to a `view T?` parameter is viewed
   in place only for `Shared`, `Weak` and `str`; a `List`, `Map` or struct
   is copied into a `T?` for the call, so take `view T` when never null.
+  The last use of a local or by-value parameter moves it, so giving a list
+  away (`Box { items: xs }` with `xs` not read after) costs no copy.
 - Two `ref` arguments of one call must not overlap (`f(ref xs, ref xs[0])`
   is an error).
 - `ref` method calls: `ref p.takeHit(3);`, `ref m.set(k, v);`. A `?` after
