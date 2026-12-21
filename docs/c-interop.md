@@ -253,8 +253,8 @@ Next:
 Issue #78 asked for programs that need no SQLite or OpenH264 shared
 library on the machine they run on, as Rust's `rusqlite` with its
 `bundled` feature and `openh264-sys2` give. bic links static C code into
-Linux, Windows (x86-64) and macOS executables itself: it has no other
-linker to call, and its ELF, PE and Mach-O writers (`compiler/melf`,
+Linux, Windows (x86-64), macOS and OSMX executables itself: it has no
+other linker to call, and its ELF, PE and Mach-O writers (`compiler/melf`,
 `compiler/mpe`, `compiler/mmacho`) were already small static linkers for
 Bismuth's own code.
 
@@ -333,6 +333,57 @@ relocation), is an error that says so. So are thread-local variables
 (`.tdata`, `.tbss`), static constructors (`.init_array`), `STT_GNU_IFUNC`
 definitions, `REL` relocations and LTO (bitcode) objects. None of SQLite,
 OpenH264's encoder or plain C libraries built with `-fPIC` need them.
+
+### C in OSMX programs
+
+`--target osmx` links ELF objects and archives (from OSMX's `osmx-cc`, or
+gcc or clang for freestanding code) with the same linker, for x86-64 and
+AArch64. What is different from Linux:
+
+- **Nothing is imported.** An OSMX image has no shared libraries, so
+  Bismuth's code or an object must define each symbol. A symbol that
+  nothing defines is an error that names it, a weak reference too.
+- **The calling convention on x86-64 is Microsoft's**, both for the
+  `extern c fn`s that Bismuth calls and for the `export c fn`s that C calls,
+  because an OSMX image is a PE image, as on UEFI. gcc and clang compile C
+  for OSMX with the System V convention, so mark each function that crosses:
+  `__attribute__((ms_abi))`, in the declaration and in the definition, and
+  on the type of a function pointer that crosses. The C code's calls to
+  itself need no mark. The linker cannot see a missing mark: the function
+  then reads its arguments from the wrong registers. AArch64 has one
+  convention and needs no mark.
+- **std defines C names of its own**: `malloc`, `calloc`, `realloc`,
+  `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`,
+  `strerror`, `strtoll`, `strtod`, `getenv`, `exit` and `abort`
+  (`std/core/sys_osmx.bi`). On x86-64 they have Microsoft's convention too,
+  so C must not call them with an ordinary declaration, and that includes
+  the `memcpy` and `memset` calls that a C compiler makes by itself. Give the
+  C side its own C library (the OSMX sysroot's musl `libc.a`) and rename
+  every symbol of that side, so that the two sets of names stay apart:
+
+  ```sh
+  objcopy --prefix-symbols=c_ codec.o c_codec.o    # Bismuth calls c_codec_open
+  objcopy --prefix-symbols=c_ libc.a c_libc.a      # and codec.o's malloc is c_malloc
+  bic build --target osmx --link-static c_codec.o --link-static c_libc.a -o app.efi app.bi
+  ```
+
+- **The thread pointer has two owners** when the C side has its own musl.
+  std reads the address of its thread block at the thread pointer + 536
+  (`OSM_TLS_SELF`), and musl has its `struct pthread` at the thread pointer
+  (just below it on AArch64). A thread that runs both needs one area that
+  holds both: read std's block address, let musl make its thread state in an
+  area with room for it (`__init_tp`), then write the address back at + 536. A thread that std or
+  musl starts later has only the state of the side that started it, so call
+  C from the threads that were set up for both. C code that uses no C
+  library needs none of this.
+- **std's heap owns `brk`.** A `malloc` on the C side must get its memory
+  from `mmap` only.
+- Thread-local variables and static constructors in the objects are
+  refused, as on Linux.
+
+`packages/orb/bi/orb_bi.c` and `build.sh` in ryan/osmx do all of this for a
+browser engine in C. `tests/static/osmx.c` and `osmx.bi` are a small example
+without a C library (`tests/rt_cinterop.bi`, `testStaticOsmx`).
 
 ### The Windows linker (`compiler/mpe/coff.bi`)
 
@@ -565,6 +616,9 @@ under node.
 
 Done:
 
+- ELF objects and archives linked into OSMX x86-64 and arm64 programs
+  ([above](#c-in-osmx-programs)); `testStaticOsmx` links them, and the
+  program was run on OSMX for both.
 - WebAssembly objects and archives, and JavaScript, linked into web
   builds (above).
 - COFF objects and archives (and import libraries, for the DLLs) linked

@@ -455,6 +455,22 @@ bare-metal code needs. [uefi.md](uefi.md) has the details;
 `tools/uefi/qemu-boot.sh prog.efi` boots one under QEMU with OVMF
 (`qemu-boot-arm64.sh`, an AArch64 one with AAVMF).
 
+## C code in OSMX programs
+
+A program for OSMX (`--target osmx`, x86-64, or AArch64 with `--arch
+arm64`) links C objects and archives as a Linux one does, with
+`@link(static: ...)` or `--link-static`:
+
+```sh
+osmx-cc -c -O2 -fPIE -o codec.o codec.c      # ryan/osmx's tools/osmx-cc
+bic build --target osmx --link-static codec.o -o app.efi app.bi
+```
+
+An OSMX image imports nothing: Bismuth's code or an object must define
+each function the C code calls. [c-interop.md](c-interop.md#c-in-osmx-programs)
+has the calling convention, the C functions std defines and the rules for
+threads.
+
 ## The web target
 
 ```sh
