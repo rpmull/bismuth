@@ -297,6 +297,39 @@ fn testStaticWindowsUndefinedCxx(ref rt.Ctx c, ref rt.T t) {
     }
 }
 
+// C objects linked into OSMX programs (#905), for x86-64 and arm64: each
+// links, and an object that calls what nothing defines fails the build,
+// which names it (an OSMX image imports nothing). The image runs on OSMX
+// only: ryan/osmx's tools/ci/smoke.sh runs it there.
+fn testStaticOsmx(ref rt.Ctx c, ref rt.T t) {
+    if c.interp {
+        ref t.skip("needs native code");
+        return;
+    }
+    let dir = rt.tempDir(ref c);
+    var ran = 0;
+    for arch in ["amd64", "arm64"] {
+        var cc = rt.lookPath(arch == "arm64" ? "aarch64-linux-gnu-gcc" : "x86_64-linux-gnu-gcc");
+        if cc == null { continue; }
+        ran += 1;
+        for undef in [false, true] {
+            let obj = "{dir}/osmx-{arch}-{undef}.o";
+            var List<str> argv = [cc, "-c", "-O2", "-ffreestanding", "-fPIE", "-fno-stack-protector", "-o", obj, "{c.tests}/static/osmx.c"];
+            if undef { ref argv.push("-DOSMXC_UNDEFINED"); }
+            let r = rt.combined(rt.cmd(argv));
+            if !r.ok() {
+                ref t.fatal("{argv.join(" ")}: {r.status()}\n{r.out}");
+                return;
+            }
+            let b = rt.combined(rt.cmd([c.bic, "build", "--no-lint", "--target", "osmx", "--arch", arch, "--link-static", obj, "-o", "{dir}/osmx-{arch}.efi", "{c.tests}/static/osmx.bi"]));
+            if !undef && !b.ok() { ref t.errorf("{arch}: bic build --target osmx --link-static: {b.status()}\n{b.out}"); }
+            if undef && b.ok() { ref t.errorf("{arch}: bic build linked a call to a function nothing defines into an OSMX program"); }
+            if undef && !b.ok() && !b.out.contains("osmxc_nowhere") { ref t.errorf("{arch}: the error does not name osmxc_nowhere:\n{b.out}"); }
+        }
+    }
+    if ran == 0 { ref t.skip("needs gcc for x86-64 or arm64 Linux"); }
+}
+
 // C built with clang --target=wasm32 -c, linked into a web build (#797):
 // an archive by @link(static: ...), an object by --link-static and
 // JavaScript by @link(js: ...) and --link-js, run under node.
