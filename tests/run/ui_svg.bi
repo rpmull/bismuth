@@ -157,6 +157,13 @@ fn main() {
     }
     print("a corner of a large image: coverage at most 1 apart {most <= 1}, nothing outside it {(area(far) - area(near)).abs() < 0.05}");
 
+    // ---- style sheets: a tag, classes, an id; comments, @-rules and other selectors left out
+    let css = raster("<svg viewBox=\"0 0 8 1\"><style type=\"text/css\"><![CDATA[ /* .a \{ fill: red \} */ @import url(x.css); @media print \{ .a \{ fill: #111111 \} rect \{ fill: #222222 \} \} rect \{ fill: #0000ff \} .a, .none \{ fill: #00ff00 \} #c.a \{ fill: #ff0000 !important; \} g .a \{ fill: #333333 \} .t \{ color: #800080 \}]]></style><rect width=\"1\" height=\"1\" fill=\"#fff\"/><rect class=\" b  a \" x=\"1\" width=\"1\" height=\"1\"/><rect id=\"c\" class=\"a\" x=\"2\" width=\"1\" height=\"1\"/><rect id=\"c\" x=\"3\" width=\"1\" height=\"1\"/><rect class=\"a\" style=\"fill: #ffffff\" x=\"4\" width=\"1\" height=\"1\"/><path d=\"M5 0h1v1h-1z\"/><g class=\"t\"><rect class=\"cur\" x=\"6\" width=\"1\" height=\"1\" style=\"fill:currentColor\"/></g></svg>", 8, 1);
+    print("style element: tag {px(css, 8, 0, 0)}, class {px(css, 8, 1, 0)}, id and class {px(css, 8, 2, 0)}, id alone {px(css, 8, 3, 0)}");
+    print("  style attribute {px(css, 8, 4, 0)}, no rule {px(css, 8, 5, 0)}, inherited colour {px(css, 8, 6, 0)}");
+    let broken = raster("<svg viewBox=\"0 0 2 2\"><rect class=\"a\" width=\"2\" height=\"2\"/><style>.a\{fill:#ff0000", 2, 2);
+    print("  a sheet that never ends: {px(broken, 2, 1, 1)}");
+
     // ---- icons in a GUI: baked into the atlas once per size, drawn texel for texel
     let gui = ui.new();
     let white = gui.loadIcon("<svg viewBox=\"0 0 8 8\"><rect width=\"8\" height=\"8\" fill=\"#ffffff\"/></svg>").expect("white");

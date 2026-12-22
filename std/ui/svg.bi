@@ -13,12 +13,13 @@
 // fill and stroke (colours: #rgb, #rrggbb, #rrggbbaa, rgb(), rgba(), the
 // basic names, none, currentColor, url(#id)), fill-rule, fill-opacity,
 // stroke-opacity, opacity, color, stroke-width, stroke-linecap,
-// stroke-linejoin, stroke-miterlimit and display: none, as attributes or
-// in a style attribute.
+// stroke-linejoin, stroke-miterlimit and display: none, as attributes, in
+// a style attribute or in a <style> element, whose rules may select by tag,
+// class and id (path, .a, #b, path.a.b, *; lists of them).
 //
 // Not supported: text, images, <use>, clip paths, masks, patterns,
-// filters, markers, dashes and CSS stylesheets (<style>); their elements
-// draw nothing. opacity is applied to each shape of a group rather than
+// filters, markers, dashes, and in <style> the other selectors and the
+// at-rules (@media); their elements draw nothing. opacity is applied to each shape of a group rather than
 // to the group as one layer, which differs only where its shapes overlap.
 //
 // Shapes are rasterized with raster.bi's exact area coverage (as glyphs
@@ -680,6 +681,7 @@ struct XmlTag {
     List<(str, str)> attrs = List<(str, str)>();
     bool end = false;
     bool empty = false;
+    List<(str, str)> css = List<(str, str)>();     // from style sheets and its style, the strongest last
 }
 
 impl XmlTag {
@@ -690,20 +692,12 @@ impl XmlTag {
         null
     }
 
-    // prop is a presentation property: from the style attribute
-    // ("fill: red; stroke: none") if it sets it, else the attribute.
+    // prop is a presentation property: as CSS sets it, else the attribute.
     fn prop(view self, view str name) : str? {
-        let style = self.attr("style");
-        if style != null {
-            for decl in style.split(";") {
-                let colon = decl.find(":");
-                if colon == null { continue; }
-                if decl.sub(0, colon).trim() == name {
-                    var v = decl.sub(colon + 1, decl.len()).trim();
-                    if v.endsWith("!important") { v = v.sub(0, v.len() - 10).trim(); }
-                    return v;
-                }
-            }
+        var k = self.css.len() - 1;
+        while k >= 0 {
+            if self.css[k].0 == name { return self.css[k].1; }
+            k -= 1;
         }
         self.attr(name)
     }
@@ -862,6 +856,159 @@ priv fn nextTag(view str s, ref int i) : XmlTag ! SvgError {
 priv fn localName(view str name) : str {
     let c = name.find(":");
     c == null ? name : name.sub(c + 1, name.len())
+}
+
+// ---------------------------------------------------------------- style sheets
+
+// SvgRule is one selector of a <style> element's rule: a tag's name ("" any),
+// an id ("" any) and classes, all of which the element must have.
+struct SvgRule {
+    str tag = "";
+    str id = "";
+    List<str> classes = List<str>();
+    int weight = 0;
+    List<(str, str)> set = List<(str, str)>();
+}
+
+impl SvgRule {
+    fn matches(view self, view str name, view str id, view List<str> classes) : bool {
+        if self.tag != "" && self.tag != name { return false; }
+        if self.id != "" && self.id != id { return false; }
+        self.classes.all(c => classes.contains(c))
+    }
+}
+
+// declarations splits "fill: red; stroke: none" into names and values.
+priv fn declarations(view str text) : List<(str, str)> {
+    var out = List<(str, str)>();
+    for decl in text.split(";") {
+        let colon = decl.find(":");
+        if colon == null { continue; }
+        var v = decl.sub(colon + 1, decl.len()).trim();
+        if v.endsWith("!important") { v = v.sub(0, v.len() - 10).trim(); }
+        ref out.push((decl.sub(0, colon).trim(), v));
+    }
+    out
+}
+
+// words is a class attribute's names.
+priv fn words(view str s) : List<str> {
+    var out = List<str>();
+    var i = 0;
+    while i < s.len() {
+        var j = i;
+        while j < s.len() && !isWs(s.byteAt(j)) { j += 1; }
+        if j > i { ref out.push(s.sub(i, j)); }
+        i = j + 1;
+    }
+    out
+}
+
+// parseSelector reads "path", ".a", "#b", "path.a.b" or "*"; null for the
+// selectors that look at other elements, at states or at attributes.
+priv fn parseSelector(view str text) : SvgRule? {
+    var r = SvgRule {};
+    if text == "" { return null; }
+    var i = text.byteAt(0) == 42 ? 1 : 0;
+    while i < text.len() {
+        let mark = text.byteAt(i);
+        var from = i;
+        if mark == 46 || mark == 35 { from += 1; } else if i > 0 { return null; }
+        var j = from;
+        while j < text.len() && isSelectorName(text.byteAt(j)) { j += 1; }
+        if j == from { return null; }
+        let name = text.sub(from, j);
+        if mark == 46 {
+            ref r.classes.push(name);
+            r.weight += 10;
+        } else if mark == 35 {
+            r.id = name;
+            r.weight += 100;
+        } else {
+            r.tag = name;
+            r.weight += 1;
+        }
+        i = j;
+    }
+    r
+}
+
+// a letter, a digit, - and _, or anything past ASCII
+priv fn isSelectorName(u8 c) : bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c >= 128
+}
+
+// without is s with what lies from each open to the next close left out.
+priv fn without(view str s, view str open, view str close) : str {
+    var b = StrBuf.new();
+    var i = 0;
+    loop {
+        let a = s.find(open, i);
+        if a == null { break; }
+        ref b.write(s.sub(i, a));
+        let e = s.find(close, a + open.len());
+        if e == null { return ref b.take(); }
+        i = e + close.len();
+    }
+    ref b.write(s.sub(i, s.len()));
+    ref b.take()
+}
+
+// parseSheet adds a style sheet's rules. An at-rule (@media, @font-face) is
+// left out with its block.
+priv fn parseSheet(view str sheet, ref List<SvgRule> rules) {
+    let css = without(sheet, "/*", "*/");
+    var i = 0;
+    loop {
+        let open = css.find("\{", i);
+        if open == null { return; }
+        let head = css.sub(i, open).trim();
+        if head.startsWith("@") {
+            let semi = css.find(";", i);
+            if semi != null && semi < open {
+                i = semi + 1;
+                continue;
+            }
+            var depth = 1;
+            i = open + 1;
+            while i < css.len() && depth > 0 {
+                if css.byteAt(i) == 123 { depth += 1; }
+                if css.byteAt(i) == 125 { depth -= 1; }
+                i += 1;
+            }
+            continue;
+        }
+        let close = css.find("\}", open) ?? css.len();
+        let set = declarations(css.sub(open + 1, close));
+        for one in head.split(",") {
+            var r = parseSelector(one.trim());
+            if r == null { continue; }
+            r.set = set;
+            ref rules.push(r);
+        }
+        if close == css.len() { return; }
+        i = close + 1;
+    }
+}
+
+// sheetRules is every rule of the document's <style> elements, the weakest
+// first and, of the same weight, in their order.
+priv fn sheetRules(view str text) : List<SvgRule> {
+    var rules = List<SvgRule>();
+    var at = 0;
+    loop {
+        let start = text.find("<style", at);
+        if start == null { break; }
+        let gt = text.find(">", start);
+        if gt == null { break; }
+        at = gt + 1;
+        if text.byteAt(gt - 1) == 47 { continue; }
+        let end = text.find("</style", at) ?? text.len();
+        parseSheet(decodeEntities(text.sub(at, end).replace("<![CDATA[", "").replace("]]>", "").replace("<!--", "").replace("-->", "")), ref rules);
+        at = end;
+    }
+    ref rules.stableSortByInPlace((a, b) => a.weight < b.weight);
+    rules
 }
 
 // ---------------------------------------------------------------- the document
@@ -1097,9 +1244,10 @@ impl Svg {
         var svg = Svg { width: 0.0, height: 0.0, viewBox: vec4(0.0, 0.0, 0.0, 0.0), shapes: List<SvgShape>(), gradients: List<SvgGradient>() };
         var seenRoot = false;
         var stack = List<SvgFrame>();
+        let rules = sheetRules(text);
         var i = 0;
         loop {
-            let t = nextTag(text, ref i)?;
+            var t = nextTag(text, ref i)?;
             if t.name == "" { break; }
             let name = localName(t.name);
             if t.end {
@@ -1109,6 +1257,15 @@ impl Svg {
                 if k >= 0 { ref stack.truncate(k); }
                 continue;
             }
+            if !rules.isEmpty() {
+                let id = t.attr("id") ?? "";
+                let classes = words(t.attr("class") ?? "");
+                for r in rules {
+                    if r.matches(name, id, classes) { ref t.css.append(r.set); }
+                }
+            }
+            let own = t.attr("style");
+            if own != null { ref t.css.append(declarations(own)); }
             let n = stack.len();
             var st = SvgStyle {};
             var hidden = false;
