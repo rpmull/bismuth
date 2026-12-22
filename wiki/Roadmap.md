@@ -93,7 +93,6 @@ renderer slices 2 and 3, #16 and #63, and precompiled shader binaries,
 | HTTP/2, cookies | not yet; HTTP/1.1 with streamed bodies both ways, SSE and protocol switches is done |
 | A glTF loader for meshes and scenes | planned in `std.gfx.model`, beside FBX, OBJ and STL, on the JSON module |
 | Ray and swept-shape queries on `collision.AabbTree`, GJK/EPA for convex 3D shapes | not yet: query the tree with a ray's bounds, then cast against each candidate |
-| Audio on macOS (`std.audio`) | `audio.open` returns `Unsupported` (the mixer and the offline backend work); an AudioQueue backend is planned. Linux (PulseAudio, ALSA) and Windows (WASAPI) are done |
 | Ogg Vorbis in `std.audio` | `decode` recognises Ogg files and returns `Unsupported`; WAV works. The decoder is a follow-up |
 | Gamepads on macOS (`std.gamepad`) | `gamepad.open` returns `Unsupported` (virtual pads work); IOKit HID is planned. Linux (evdev) and Windows (XInput) are done |
 
