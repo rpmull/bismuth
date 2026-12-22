@@ -9,7 +9,7 @@ OpenAL.
 |---|---|
 | Linux | PulseAudio (`libpulse-simple.so.0`; PipeWire's pulse server too), else ALSA (`libasound.so.2`) |
 | Windows | WASAPI, shared mode, event-driven, through COM vtable calls |
-| macOS | not yet: `open` returns `AudioError.Unsupported` (the offline backend works) |
+| macOS | CoreAudio (an AudioQueue from `AudioToolbox.framework`) |
 | everywhere | `Offline`: renders into memory, for tests and for writing files |
 
 ## Playing sounds
@@ -159,7 +159,7 @@ The Windows backend calls COM objects through their vtables with
 COM work on the mixer thread, which joins the multithreaded apartment, so
 the program's own threads may be in any apartment.
 
-`BISMUTH_AUDIO=pulse`, `alsa`, `wasapi` or `offline` picks a backend
+`BISMUTH_AUDIO=pulse`, `alsa`, `wasapi`, `coreaudio` or `offline` picks a backend
 instead of the automatic choice, and `BISMUTH_ALSA_DEVICE` names an ALSA
 device other than `default`.
 
@@ -167,6 +167,5 @@ device other than `default`.
 
 - Seeking a `Decoder` to a time (it rewinds to the start only).
 - Opus.
-- A macOS backend (AudioQueue).
 - Device selection and hotplug, capture (microphones), effects (reverb,
   filters) and 3D positioning.
