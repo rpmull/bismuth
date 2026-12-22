@@ -3,6 +3,7 @@
 // open returns an error. Neither may crash, hang or print to stderr.
 
 import std.audio;
+import std.os;
 import std.time;
 
 fn main() {
@@ -28,9 +29,10 @@ fn main() {
         },
     }
     // a backend this OS lacks is refused before anything opens
-    match audio.open({ backend: audio.BackendKind.CoreAudio }) {
-        Ok(dev) => print("CoreAudio opened"),
-        Err(e) => print("CoreAudio: refused"),
+    let other = os.OS == "macos" ? audio.BackendKind.Wasapi : audio.BackendKind.CoreAudio;
+    match audio.open({ backend: other }) {
+        Ok(dev) => print("another OS's backend opened"),
+        Err(e) => print("another OS's backend: refused"),
     }
     let off = audio.open({ backend: audio.BackendKind.Offline, rate: 44100, channels: 1, sample: audio.SampleFormat.I16 }).expect("offline");
     print("offline: {off.backend()} {off.format().rate} Hz {off.format().channels} ch {off.format().sample}");

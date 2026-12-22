@@ -22,6 +22,7 @@ const OSM_VFS_RENAME = 11;
 const OSM_VFS_GETCWD = 13;
 const OSM_VFS_CHMOD = 19;
 const OSM_VFS_TRUNCATE = 17;
+const OSM_VFS_FSYNC = 27;
 // symbolic links (OSMX's abi/sys.bi): VFS_SYMLINK takes the target's length
 // in word 0, then the target and the link's path; VFS_READLINK answers the
 // target's length and its bytes; VFS_LSTAT is VFS_STAT of a link itself
@@ -303,7 +304,19 @@ fn sysReadLink(view str path) : str? unsafe {
     core.strFromBytes(core.bitcast<*u8>(osmDynIpcBuf_OSM_IPCBUF_ADDR() + OSM_BYTES_AT), k)
 }
 
-fn sysFsync(i32 fd) : i32 { i32(0) }
+// sysFsync returns once the file's server has the file's data and metadata
+// on the disk (VFS_FSYNC: fd). A file init keeps in memory has none to
+// write, and is done at once.
+fn sysFsync(i32 fd) : i32 unsafe {
+    // init takes a descriptor it doesn't know for one of those files
+    if fd < 0 {
+        osmSetErrno(9);
+        return i32(-1);
+    }
+    var [8]int mr = [0; 8];
+    let r = osmVfsCall(OSM_VFS_FSYNC, int(fd), 0, 0, 1, ref mr);
+    i32.wrap(r < 0 ? -1 : 0)
+}
 
 // sysFtruncate sets the size of an open file (VFS_TRUNCATE: fd, size).
 fn sysFtruncate(i32 fd, int n) : i32 unsafe {
@@ -312,7 +325,15 @@ fn sysFtruncate(i32 fd, int n) : i32 unsafe {
     i32.wrap(r < 0 ? -1 : 0)
 }
 
-fn sysSyncDir(view str path) : i32 { i32(0) }
+fn sysSyncDir(view str path) : i32 unsafe {
+    let fd = sysOpen(path, i32(O_RDONLY), i32(0));
+    if fd < 0 { return i32(-1); }
+    let r = sysFsync(fd);
+    let e = core.errnoPtr()[0];
+    let _ = c_close(fd);
+    core.errnoPtr()[0] = e;
+    r
+}
 
 fn sysSetTimes(view str path, int atime, int mtime) : i32 { i32(0) }
 
