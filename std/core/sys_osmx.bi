@@ -1081,10 +1081,18 @@ fn threadStartStack(int which, *u8 arg, int stack) unsafe {
 
 // ---------------------------------------------------------------- BismuthAllocator
 
+// heapOsMap maps n bytes of zeroed memory aligned to align (a power of
+// two), and gives back what it mapped past them to align them: heapOsUnmap
+// frees only the n bytes.
 fn heapOsMap(int n, int align) : *u8 unsafe {
-    let raw = osmMmap(n + align, 3, 0x22, 0);
+    let extra = align > 4096 ? align : 0;
+    let raw = osmMmap(n + extra, 3, 0x22, 0);
     if !mem.isNull(raw) {
-        let a = (core.bitcast<int>(raw) + align - 1) & (0 - align);
+        let r = core.bitcast<int>(raw);
+        let a = (r + align - 1) & (0 - align);
+        if a > r { osmMunmap(raw, a - r); }
+        let tail = r + extra - a;
+        if tail > 0 { osmMunmap(core.bitcast<*u8>(a + n), tail); }
         return core.bitcast<*u8>(a);
     }
     let fb = efiAlloc(n + align);
