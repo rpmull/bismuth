@@ -24,6 +24,8 @@ currentColor: 0,128,255,255, with color set 0,255,0,255
 opacity: 255,255,255,64
 style attribute over fill, display none: 0,0,255,255
 markup: 255,255,255,255
+damaged: 3072 bytes
+a corner of a large image: coverage at most 1 apart true, nothing outside it true
 atlas colours before: 0
 atlas colours after: true, version true
 commands' textures: [0]

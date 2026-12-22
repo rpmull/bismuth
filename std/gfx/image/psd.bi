@@ -63,6 +63,7 @@ priv fn psdDecode(view List<u8> data) : Image ! ImageError unsafe {
     if !sizeValid(w, h, 4) { return ImageError.TooLarge; }
     let pixelCount = w * h;
     let out = mem.allocZeroed<u8>(4 * pixelCount);
+    if mem.isNull(out) { return ImageError.TooLarge; }
     if compression != 0 {
         ref r.skip(h * channelCount * 2);
         for channel in 0..4 {
@@ -146,11 +147,14 @@ priv fn pnmDecode(view List<u8> data) : Image ! ImageError unsafe {
     if h > IMAGE_MAX_DIMENSION || w > IMAGE_MAX_DIMENSION { return ImageError.TooLarge; }
     if !sizeValid(w * bytes, h, comp) { return ImageError.TooLarge; }
     let n = w * h * comp;
+    // no buffer for what the file can't hold
+    if n * bytes > r.len - r.pos { return ImageError.Corrupt("PNM: file truncated"); }
     let raw = mem.alloc<u8>(n * bytes);
+    if mem.isNull(raw) { return ImageError.TooLarge; }
     defer mem.free(raw);
     if !ref r.read(raw, n * bytes) { return ImageError.Corrupt("PNM: file truncated"); }
     if bytes == 2 {
         for i in 0..n { raw[i] = raw[i * 2 + 1]; }
     }
-    imageFromRaw(w, h, toRgba(raw, comp, w * h))
+    toRgba(w, h, raw, comp)
 }

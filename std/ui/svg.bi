@@ -1236,17 +1236,25 @@ impl Svg {
             let m = fitted.then(shape.transform);
             let polys = flattenPath(shape.path, m);
             if shape.fillAlpha > 0.0 && !isNone(shape.fill) {
-                var r = Raster.new(w, h);
-                for p in polys { addContour(ref r, p.pts, false); }
-                let cov = r.cover(shape.evenOdd);
-                self.paint(ref buf, w, h, cov, shape.fill, shape.fillAlpha, current, m, shape.bbox);
+                let box = pixelBox(polys, 0.0, w, h);
+                if box.w > 0 && box.h > 0 {
+                    var r = Raster.part(w, h, box);
+                    for p in polys { addContour(ref r, p.pts, false); }
+                    let cov = r.cover(shape.evenOdd);
+                    self.paint(ref buf, w, box, cov, shape.fill, shape.fillAlpha, current, m, shape.bbox);
+                }
             }
             let sw = shape.strokeWidth * m.det().abs().sqrt();
             if shape.strokeAlpha > 0.0 && sw > 0.0 && !isNone(shape.stroke) {
-                var r = Raster.new(w, h);
-                strokePolys(ref r, polys, sw * 0.5, shape.cap, shape.join, shape.miterLimit);
-                let cov = r.cover(false);
-                self.paint(ref buf, w, h, cov, shape.stroke, shape.strokeAlpha, current, m, shape.bbox);
+                // a mitre reaches miterLimit times the half width, a square cap's corner 1.42 times
+                let reach = sw * 0.5 * max(shape.join == SvgJoin.Miter ? shape.miterLimit : 1.0, 1.5);
+                let box = pixelBox(polys, reach, w, h);
+                if box.w > 0 && box.h > 0 {
+                    var r = Raster.part(w, h, box);
+                    strokePolys(ref r, polys, sw * 0.5, shape.cap, shape.join, shape.miterLimit);
+                    let cov = r.cover(false);
+                    self.paint(ref buf, w, box, cov, shape.stroke, shape.strokeAlpha, current, m, shape.bbox);
+                }
             }
         }
         for k in 0..w * h {
@@ -1269,9 +1277,9 @@ impl Svg {
         image.Image.fromRgba(w, h, self.rasterizeRgba(w, h, current))
     }
 
-    // paint blends a paint over buf (premultiplied RGBA, 0 to 1) where cov
-    // covers it, alpha times.
-    priv fn paint(view self, ref List<f32> buf, int w, int h, view List<f32> cov, view SvgPaint p, f32 alpha, Rgba8 current, SvgMatrix m, vec4 bbox) {
+    // paint blends a paint over buf (premultiplied RGBA, 0 to 1, w pixels a
+    // row) where cov covers the pixels of box, alpha times.
+    priv fn paint(view self, ref List<f32> buf, int w, PixelBox box, view List<f32> cov, view SvgPaint p, f32 alpha, Rgba8 current, SvgMatrix m, vec4 bbox) {
         var solid = vec4(0.0, 0.0, 0.0, 0.0);
         var grad = SvgGradient { id: "" };
         var isGrad = false;
@@ -1299,19 +1307,19 @@ impl Svg {
                     // a box of no area: SVG draws nothing with such a gradient
                     return;
                 }
-                let box = SvgMatrix { a: bw, d: bh, e: bbox.x, f: bbox.y };
-                gm = box.then(gm);
+                let unit = SvgMatrix { a: bw, d: bh, e: bbox.x, f: bbox.y };
+                gm = unit.then(gm);
             }
             inv = m.then(gm).inverse();
         }
         let dx = grad.x2 - grad.x1;
         let dy = grad.y2 - grad.y1;
         let len2 = dx * dx + dy * dy;
-        for y in 0..h {
-            for x in 0..w {
-                let k = y * w + x;
-                let c = cov[k];
+        for y in box.y..box.y + box.h {
+            for x in box.x..box.x + box.w {
+                let c = cov[(y - box.y) * box.w + x - box.x];
                 if c <= 0.0 { continue; }
+                let k = y * w + x;
                 var col = solid;
                 if isGrad {
                     let g = inv.apply(vec2(f32(x) + 0.5, f32(y) + 0.5));
@@ -1414,6 +1422,26 @@ struct SvgPoly {
     bool closed;
 }
 
+// pixelBox is the pixels within reach of the polylines, in a w x h image,
+// and one more on each side, for a line's end rounded past them.
+priv fn pixelBox(view List<SvgPoly> polys, f32 reach, int w, int h) : PixelBox {
+    var lo = vec2(f32(w), f32(h));
+    var hi = vec2(0.0, 0.0);
+    for p in polys {
+        for q in p.pts {
+            if q.x - reach < lo.x { lo.x = q.x - reach; }
+            if q.y - reach < lo.y { lo.y = q.y - reach; }
+            if q.x + reach > hi.x { hi.x = q.x + reach; }
+            if q.y + reach > hi.y { hi.y = q.y + reach; }
+        }
+    }
+    let x0 = max(int(lo.x.clampTo(0.0, f32(w))) - 1, 0);
+    let y0 = max(int(lo.y.clampTo(0.0, f32(h))) - 1, 0);
+    let x1 = min(int(hi.x.clampTo(0.0, f32(w)).ceil()) + 1, w);
+    let y1 = min(int(hi.y.clampTo(0.0, f32(h)).ceil()) + 1, h);
+    PixelBox { x: x0, y: y0, w: max(x1 - x0, 0), h: max(y1 - y0, 0) }
+}
+
 // TOLERANCE is how far, in pixels, a flattened curve may stray from it.
 const TOLERANCE = 0.05;
 
@@ -1421,6 +1449,10 @@ priv fn endPoly(ref List<SvgPoly> out, ref List<vec2> cur, bool closed) {
     if cur.len() > 0 { ref out.push(SvgPoly { pts: cur, closed: closed }); }
     cur = List<vec2>();
 }
+
+// pieces is how many lines to draw a curve with: v rounded up, lo to hi
+// (hi for a v that is no number, as a damaged file's can be).
+priv fn pieces(f32 v, int lo, int hi) : int { v < f32(hi) ? max(int(v.ceil()), lo) : hi }
 
 // flattenPath is a path through m as polylines.
 fn flattenPath(view List<PathOp> path, SvgMatrix m) : List<SvgPoly> {
@@ -1446,7 +1478,7 @@ fn flattenPath(view List<PathOp> path, SvgMatrix m) : List<SvgPoly> {
                 if op.kind == PathKind.Quad {
                     let c = m.apply(op.c1);
                     let dd = (pen - c * 2.0 + p).length;
-                    let n = clamp(int((dd / (4.0 * TOLERANCE)).sqrt().ceil()), 1, 100);
+                    let n = pieces((dd / (4.0 * TOLERANCE)).sqrt(), 1, 100);
                     for i in 1..n {
                         let t = f32(i) / f32(n);
                         let u = 1.0 - t;
@@ -1456,7 +1488,7 @@ fn flattenPath(view List<PathOp> path, SvgMatrix m) : List<SvgPoly> {
                     let c1 = m.apply(op.c1);
                     let c2 = m.apply(op.c2);
                     let dd = max((pen - c1 * 2.0 + c2).length, (c1 - c2 * 2.0 + p).length);
-                    let n = clamp(int((0.75 * dd / TOLERANCE).sqrt().ceil()), 1, 100);
+                    let n = pieces((0.75 * dd / TOLERANCE).sqrt(), 1, 100);
                     for i in 1..n {
                         let t = f32(i) / f32(n);
                         let u = 1.0 - t;
@@ -1476,8 +1508,7 @@ fn flattenPath(view List<PathOp> path, SvgMatrix m) : List<SvgPoly> {
 // most TOLERANCE (a side of a regular n-gon strays r (1 - cos(pi / n)),
 // about r (pi / n)^2 / 2), with 8 sides at least: a round join or cap.
 priv fn circlePoly(vec2 c, f32 r) : List<vec2> {
-    let f64 need = PI * (f64(r) / (2.0 * f64(TOLERANCE))).sqrt();
-    let n = clamp(int(need.ceil()), 8, 256);
+    let n = pieces(f32(PI) * (r / (2.0 * TOLERANCE)).sqrt(), 8, 256);
     var pts = List<vec2>.withCapacity(n);
     for k in 0..n {
         let (sn, cs) = sinCos(TAU * f64(k) / f64(n));

@@ -5,22 +5,43 @@
 // supersampling. Quadratic curves are flattened into lines first, finer
 // the more they bend.
 
+// drawable: whether a segment's ends are numbers a slope can be made of. A
+// damaged path can have any, and none so far out is a shape's.
+priv fn drawable(f32 x0, f32 y0, f32 x1, f32 y1) : bool { x0.abs() + y0.abs() + x1.abs() + y1.abs() < 1.0e15 }
+
+// PixelBox is a part of an image, in pixels.
+struct PixelBox {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+}
+
+// Raster takes the lines of a w x h image and keeps the cells of box, the
+// part of it they can touch: a small shape of a large image then costs what
+// its own box does, and its pixels are the ones the whole image would have.
 struct Raster {
     int w;
     int h;
+    PixelBox box;
     priv List<f32> acc;
 }
 
 impl Raster {
-    fn new(int w, int h) : Raster {
-        var acc = List<f32>.withCapacity(w * h + w + 2);
-        for i in 0..w * h + w + 2 { ref acc.push(0.0); }
-        Raster { w: w, h: h, acc: acc }
+    fn new(int w, int h) : Raster { Raster.part(w, h, PixelBox { w: w, h: h }) }
+
+    // part keeps only box, inside the image, which must hold everything
+    // drawn: what crosses the box's edges counts at them.
+    fn part(int w, int h, PixelBox box) : Raster {
+        let n = box.w * box.h + box.w + 2;
+        var acc = List<f32>.withCapacity(n);
+        for i in 0..n { ref acc.push(0.0); }
+        Raster { w: w, h: h, box: box, acc: acc }
     }
 
     // line adds the segment (x0, y0)-(x1, y1), in pixels with y down.
     fn line(ref self, f32 x0, f32 y0, f32 x1, f32 y1) {
-        if y0 == y1 { return; }
+        if y0 == y1 || !drawable(x0, y0, x1, y1) { return; }
         var f32 dir = 1.0;
         var ax = x0;
         var ay = y0;
@@ -33,25 +54,31 @@ impl Raster {
             bx = x0;
             by = y0;
         }
+        // wholly above or below; what is left has ends an int can hold
+        let top = f32(self.box.y);
+        let bottom = f32(self.box.y + self.box.h);
+        if by <= top || ay >= bottom { return; }
         let dxdy = (bx - ax) / (by - ay);
+        if dxdy.abs() > 1.0e30 { return; }       // as good as level
         var x = ax;
-        if ay < 0.0 { x -= ay * dxdy; }
-        var y = ay < 0.0 ? 0 : int(ay);
-        let yEnd = min(self.h, int(by.ceil()));
+        if ay < top { x += (top - ay) * dxdy; }
+        var y = ay < top ? self.box.y : int(ay);
+        let yEnd = int(min(by.ceil(), bottom));
+        let left = f32(self.box.x);
+        let right = f32(self.box.x + self.box.w);
         while y < yEnd {
-            let row = y * self.w;
+            let row = (y - self.box.y) * self.box.w - self.box.x;
             let dy = min(f32(y + 1), by) - max(f32(y), ay);
             let xnext = x + dxdy * dy;
             let d = dy * dir;
-            // the row's ends, kept inside the raster: x steps from row to row
+            // the row's ends, kept inside the box: x steps from row to row
             // and can round a hair past an edge the segment ends on (to -1e-8,
-            // or w + 1e-6), and a piece dropped or written a cell too far
-            // would leave the row's contributions not summing to zero, and
-            // the running sum would carry the difference into the pixels
-            // and rows after it
-            let fw = f32(self.w);
-            let xa = x.clampTo(0.0, fw);
-            let xb = xnext.clampTo(0.0, fw);
+            // or w + 1e-6; far more where the shape is huge), and a piece
+            // dropped or written a cell too far would leave the row's
+            // contributions not summing to zero, and the running sum would
+            // carry the difference into the pixels and rows after it
+            let xa = x.clampTo(left, right);
+            let xb = xnext.clampTo(left, right);
             let lo = min(xa, xb);
             let hi = max(xa, xb);
             let lof = lo.floor();
@@ -120,12 +147,12 @@ impl Raster {
         ref self.line(px, py, x1, y1);
     }
 
-    // coverage sums the cells into one byte per pixel (0 empty, 255 full).
+    // coverage sums the cells into one byte per pixel of box (0 empty, 255 full).
     // Overlapping contours count once, as nonzero filling would.
     fn coverage(view self) : List<u8> {
-        var out = List<u8>.withCapacity(self.w * self.h);
+        var out = List<u8>.withCapacity(self.box.w * self.box.h);
         var f32 sum = 0.0;
-        for i in 0..self.w * self.h {
+        for i in 0..self.box.w * self.box.h {
             sum += self.acc[i];
             let a = sum.abs().min(1.0);
             ref out.push(u8.clamp(a * 255.0 + 0.5));
@@ -137,9 +164,9 @@ impl Raster {
     // coverage) or, evenOdd, the even-odd rule: a pixel inside two
     // overlapping contours is outside again.
     fn cover(view self, bool evenOdd) : List<f32> {
-        var out = List<f32>.withCapacity(self.w * self.h);
+        var out = List<f32>.withCapacity(self.box.w * self.box.h);
         var f32 sum = 0.0;
-        for i in 0..self.w * self.h {
+        for i in 0..self.box.w * self.box.h {
             sum += self.acc[i];
             var a = sum.abs();
             if evenOdd {
@@ -159,6 +186,7 @@ impl Raster {
     // right edge (it covers none of the row), so a shape larger than the
     // raster fills it as it should.
     fn clippedLine(ref self, f32 x0, f32 y0, f32 x1, f32 y1) {
+        if !drawable(x0, y0, x1, y1) { return; }
         let fw = f32(self.w);
         if x0 >= 0.0 && x1 >= 0.0 && x0 <= fw && x1 <= fw {
             ref self.line(x0, y0, x1, y1);

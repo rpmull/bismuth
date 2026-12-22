@@ -166,6 +166,7 @@ priv fn bmpDecode(view List<u8> data) : Image ! ImageError unsafe {
     }
     if !sizeValid(w, h, 4) { return ImageError.TooLarge; }
     let out = mem.allocZeroed<u8>(w * h * 4);
+    if mem.isNull(out) { return ImageError.TooLarge; }
     var z = 0;
     if info.bpp < 16 {
         if psize == 0 || psize > 256 {
@@ -372,6 +373,7 @@ priv fn tgaDecode(view List<u8> data) : Image ! ImageError unsafe {
     if !sizeValid(w, h, comp) { return ImageError.TooLarge; }
     let n = w * h * comp;
     let px = mem.allocZeroed<u8>(n);
+    if mem.isNull(px) { return ImageError.TooLarge; }
     defer mem.free(px);
     ref r.skip(offset);
     if !indexed && !rle && !rgb16 {
@@ -436,5 +438,5 @@ priv fn tgaDecode(view List<u8> data) : Image ! ImageError unsafe {
             p[2] = t;
         }
     }
-    imageFromRaw(w, h, toRgba(px, comp, w * h))
+    toRgba(w, h, px, comp)
 }
