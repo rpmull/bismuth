@@ -1,17 +1,17 @@
-// TrueType fonts: the tables a rasterizer needs (head, hhea, maxp, hmtx,
-// loca, glyf, cmap), read straight from the file's bytes as stb_truetype
-// does. Glyph outlines come out as moves, lines and quadratic curves in
-// font units, y up; raster.bi turns them into coverage bitmaps.
+// TrueType and OpenType fonts: the tables a rasterizer needs (head, hhea,
+// maxp, hmtx, cmap, and loca and glyf or CFF), read straight from the file's
+// bytes as stb_truetype does. Glyph outlines come out as moves, lines and
+// curves in font units, y up; raster.bi turns them into coverage bitmaps.
 //
-// Not read: kerning (kern, GPOS), hinting, CFF outlines (.otf files with
-// cubic curves), variable fonts. parse checks the table directory; glyph
-// data that points outside its tables panics, as an index out of range.
+// Not read: kerning (kern, GPOS), hinting, variable fonts. parse checks the
+// table directory. Bytes past the end of the file read as 0, so a damaged
+// font draws wrong or empty glyphs and never stops the program.
 
 enum FontError {
     BadFont(str why),
 }
 
-// Font is a parsed TrueType file. Glyphs are numbered by the font (glyph
+// Font is a parsed font file. Glyphs are numbered by the font (glyph
 // indices); glyphIndex maps a Unicode code point to one, 0 when missing.
 struct Font {
     List<u8> data;
@@ -27,21 +27,26 @@ struct Font {
     priv int locaFormat;
     priv int cmap;        // the Unicode subtable used
     priv int cmapFormat;  // 4 or 12
+    priv CffFont? cff = null;     // an .otf font's glyphs, in place of loca and glyf
 }
 
-enum VtxKind { Move, Line, Quad }
+enum VtxKind { Move, Line, Quad, Cubic }
 
-// Vtx is one step of an outline: Move starts a contour at (x, y), Line
-// and Quad continue it to (x, y), Quad through the control point (cx, cy).
+// Vtx is one step of an outline: Move starts a contour at (x, y), the
+// others continue it to (x, y), Quad through the control point (cx, cy) and
+// Cubic (only in .otf fonts) through (cx, cy) and (cx2, cy2).
 struct Vtx {
     VtxKind kind;
     f32 x;
     f32 y;
     f32 cx = 0.0;
     f32 cy = 0.0;
+    f32 cx2 = 0.0;
+    f32 cy2 = 0.0;
 }
 
-// GlyphBox is a glyph's bounding box in font units (from its glyf header).
+// GlyphBox is a glyph's bounding box in font units, from its glyf header or,
+// in an .otf font, around the points of its outline.
 struct GlyphBox {
     int x0;
     int y0;
@@ -49,9 +54,38 @@ struct GlyphBox {
     int y1;
 }
 
+// The most glyphs a composite glyph is made of, with those of its parts, and
+// the most steps of its outline before no part is added; a damaged font can
+// have a glyph hold itself many times over.
+const MAX_PARTS = 1000;
+const MAX_STEPS = 100000;
+
+// boxOf is the box around an outline's points and control points.
+priv fn boxOf(view List<Vtx> outline) : GlyphBox? {
+    if outline.isEmpty() { return null; }
+    var lo = vec2(outline[0].x, outline[0].y);
+    var hi = lo;
+    for v in outline {
+        lo = lo.min(vec2(v.x, v.y));
+        hi = hi.max(vec2(v.x, v.y));
+        if v.kind == VtxKind.Quad || v.kind == VtxKind.Cubic {
+            lo = lo.min(vec2(v.cx, v.cy));
+            hi = hi.max(vec2(v.cx, v.cy));
+        }
+        if v.kind == VtxKind.Cubic {
+            lo = lo.min(vec2(v.cx2, v.cy2));
+            hi = hi.max(vec2(v.cx2, v.cy2));
+        }
+    }
+    GlyphBox { x0: unit(lo.x.floor()), y0: unit(lo.y.floor()), x1: unit(hi.x.ceil()), y1: unit(hi.y.ceil()) }
+}
+
+// unit is a coordinate as a whole number; a glyph's lie far inside the limits.
+priv fn unit(f32 v) : int { int(v.clampTo(-65536.0, 65536.0)) }
+
 impl Font {
-    // parse reads a TrueType font (a .ttf file's bytes, or the first font
-    // of a collection's).
+    // parse reads a font (the bytes of a .ttf or .otf file, or the first
+    // font of a collection's).
     fn parse(List<u8> data) : Font ! FontError {
         var f = Font {
             data: data, numGlyphs: 0, unitsPerEm: 0, ascent: 0, descent: 0, lineGap: 0,
@@ -62,8 +96,8 @@ impl Font {
         if f.tag(0) == "ttcf" { base = f.u32At(12); }
         if base + 12 > f.data.len() { return FontError.BadFont("too short"); }
         let tag = f.u32At(base);
-        if tag != 0x00010000 && tag != 0x74727565 {
-            return FontError.BadFont(tag == 0x4f54544f ? "CFF outlines (.otf) are not supported" : "not a TrueType font");
+        if tag != 0x00010000 && tag != 0x74727565 && tag != 0x4f54544f {
+            return FontError.BadFont("not a TrueType or OpenType font");
         }
         let head = f.table(base, "head");
         let hhea = f.table(base, "hhea");
@@ -72,8 +106,14 @@ impl Font {
         let loca = f.table(base, "loca");
         let glyf = f.table(base, "glyf");
         let cmap = f.table(base, "cmap");
-        if head == 0 || hhea == 0 || maxp == 0 || hmtx == 0 || loca == 0 || glyf == 0 || cmap == 0 {
-            return FontError.BadFont("missing a table (head, hhea, maxp, hmtx, loca, glyf or cmap)");
+        if head == 0 || hhea == 0 || maxp == 0 || hmtx == 0 || cmap == 0 {
+            return FontError.BadFont("missing a table (head, hhea, maxp, hmtx or cmap)");
+        }
+        if loca == 0 || glyf == 0 {
+            let cff = f.table(base, "CFF ");
+            if cff == 0 { return FontError.BadFont("no outlines (loca and glyf, or CFF)"); }
+            f.cff = f.cffParse(cff);
+            if f.cff == null { return FontError.BadFont("no glyphs in its CFF table"); }
         }
         f.unitsPerEm = f.u16At(head + 18);
         f.locaFormat = f.i16At(head + 50);
@@ -111,8 +151,8 @@ impl Font {
         f
     }
 
-    fn u8At(view self, int o) : int { int(self.data[o]) }
-    fn u16At(view self, int o) : int { (int(self.data[o]) << 8) | int(self.data[o + 1]) }
+    fn u8At(view self, int o) : int { o >= 0 && o < self.data.len() ? int(self.data[o]) : 0 }
+    fn u16At(view self, int o) : int { (self.u8At(o) << 8) | self.u8At(o + 1) }
     fn i16At(view self, int o) : int {
         let v = self.u16At(o);
         v >= 0x8000 ? v - 0x10000 : v
@@ -121,7 +161,7 @@ impl Font {
 
     priv fn tag(view self, int o) : str {
         var b = StrBuf.new();
-        for i in 0..4 { ref b.writeByte(self.data[o + i]); }
+        for i in 0..4 { ref b.writeByte(u8(self.u8At(o + i))); }
         ref b.take()
     }
 
@@ -142,7 +182,10 @@ impl Font {
 
     // scaleForPixelHeight is the scale from font units to pixels that makes
     // ascent - descent span px pixels (stb_truetype's convention).
-    fn scaleForPixelHeight(view self, f32 px) : f32 { px / f32(self.ascent - self.descent) }
+    fn scaleForPixelHeight(view self, f32 px) : f32 {
+        let span = self.ascent - self.descent;
+        px / f32(span > 0 ? span : self.unitsPerEm)
+    }
 
     // glyphIndex maps a code point to a glyph index; 0 (.notdef) when the
     // font has no glyph for it.
@@ -219,6 +262,8 @@ impl Font {
 
     // box is a glyph's bounding box, null for an empty glyph.
     fn box(view self, int glyph) : GlyphBox? {
+        let cff = self.cff;
+        if cff != null { return boxOf(self.cffOutline(cff, glyph)); }
         let g = self.glyphOffset(glyph);
         if g < 0 { return null; }
         GlyphBox { x0: self.i16At(g + 2), y0: self.i16At(g + 4), x1: self.i16At(g + 6), y1: self.i16At(g + 8) }
@@ -226,17 +271,21 @@ impl Font {
 
     // outline is a glyph's contours in font units; empty for an empty glyph.
     fn outline(view self, int glyph) : List<Vtx> {
+        let cff = self.cff;
+        if cff != null { return self.cffOutline(cff, glyph); }
         var out = List<Vtx>();
-        self.appendOutline(ref out, glyph, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0);
+        var parts = 0;
+        self.appendOutline(ref out, ref parts, glyph, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0);
         out
     }
 
     // appendOutline adds a glyph's contours, transformed by the matrix
     // (a b; c d) and offset (dx, dy) as composite glyphs place their parts:
     // x' = a*x + c*y + dx, y' = b*x + d*y + dy.
-    priv fn appendOutline(view self, ref List<Vtx> out, int glyph, f32 a, f32 b, f32 c, f32 d, f32 dx, f32 dy, int depth) {
+    priv fn appendOutline(view self, ref List<Vtx> out, ref int parts, int glyph, f32 a, f32 b, f32 c, f32 d, f32 dx, f32 dy, int depth) {
         let g = self.glyphOffset(glyph);
-        if g < 0 || depth > 8 { return; }
+        parts += 1;
+        if g < 0 || depth > 8 || parts > MAX_PARTS || out.len() > MAX_STEPS { return; }
         let contours = self.i16At(g);
         if contours >= 0 {
             self.simpleOutline(ref out, g, contours, a, b, c, d, dx, dy);
@@ -245,7 +294,7 @@ impl Font {
         // composite: parts placed by offsets and 2x2 transforms
         var p = g + 10;
         var more = true;
-        while more {
+        while more && parts <= MAX_PARTS && out.len() <= MAX_STEPS {
             let flags = self.u16At(p);
             let part = self.u16At(p + 2);
             p += 4;
@@ -292,7 +341,7 @@ impl Font {
             let nd = b * mc + d * md;
             let ndx = a * ox + c * oy + dx;
             let ndy = b * ox + d * oy + dy;
-            self.appendOutline(ref out, part, na, nb, nc, nd, ndx, ndy, depth + 1);
+            self.appendOutline(ref out, ref parts, part, na, nb, nc, nd, ndx, ndy, depth + 1);
             more = flags & 0x20 != 0;
         }
     }
@@ -308,7 +357,7 @@ impl Font {
         // flags, with repeats
         var flags = List<u8>.withCapacity(n);
         while flags.len() < n {
-            let fl = self.data[p];
+            let fl = u8(self.u8At(p));
             p += 1;
             ref flags.push(fl);
             if fl & 8 != 0 {
@@ -357,7 +406,7 @@ impl Font {
         var start = 0;
         for k in 0..contours {
             let end = self.u16At(ends + k * 2);
-            if end >= start {
+            if end >= start && end < n {
                 emitContour(ref out, flags, xs, ys, start, end);
             }
             start = end + 1;

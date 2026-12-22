@@ -358,6 +358,15 @@ License, `std/ui/fonts/`). No other face is built in: Dear ImGui's
 ProggyClean (MIT licence, Tristan Grimmer) ships with Dear ImGui, and
 `addFontFile(path, 13.0, pixel: true)` draws it as Dear ImGui does.
 
+To draw text without the GUI, read a `.ttf` or `.otf` file with
+`ui.Font.parse(bytes)`: `glyphIndex(cp)`, `advance(glyph)`, `box(glyph)` and
+`outline(glyph)` are in font units (`unitsPerEm` to the em), and
+`ui.rasterize(font, glyph, scale)` gives a glyph's coverage, one byte per
+pixel. `fit: font.fit(scale)` moves the baseline, the height of x and the
+height of H to whole pixels, so small text is sharp from top to bottom;
+widths stay as they are. A damaged font gives wrong or empty glyphs, never a
+panic. Not read: kerning, a font's own hinting instructions, variable fonts.
+
 ## webview
 
 `import std.webview;` shows a web page in the system's own web view, in a

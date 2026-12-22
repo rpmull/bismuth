@@ -147,6 +147,26 @@ impl Raster {
         ref self.line(px, py, x1, y1);
     }
 
+    // cubic adds a cubic curve from (x0, y0) through the control points
+    // (ax, ay) and (bx, by) to (x1, y1), as lines within a tenth of a pixel.
+    fn cubic(ref self, f32 x0, f32 y0, f32 ax, f32 ay, f32 bx, f32 by, f32 x1, f32 y1) {
+        let bend = max(vec2(x0 - 2.0 * ax + bx, y0 - 2.0 * ay + by).length, vec2(ax - 2.0 * bx + x1, ay - 2.0 * by + y1).length);
+        if !(bend < 1.0e6) { return; }
+        let n = 1 + int((7.5 * bend).sqrt());
+        var px = x0;
+        var py = y0;
+        for i in 1..n {
+            let t = f32(i) / f32(n);
+            let u = 1.0 - t;
+            let qx = u * u * u * x0 + 3.0 * u * u * t * ax + 3.0 * u * t * t * bx + t * t * t * x1;
+            let qy = u * u * u * y0 + 3.0 * u * u * t * ay + 3.0 * u * t * t * by + t * t * t * y1;
+            ref self.line(px, py, qx, qy);
+            px = qx;
+            py = qy;
+        }
+        ref self.line(px, py, x1, y1);
+    }
+
     // coverage sums the cells into one byte per pixel of box (0 empty, 255 full).
     // Overlapping contours count once, as nonzero filling would.
     fn coverage(view self) : List<u8> {
@@ -227,39 +247,46 @@ struct GlyphBitmap {
 // rasterize draws a glyph at a scale from font units to pixels (see
 // Font.scaleForPixelHeight). snap puts every point of the outline on a
 // whole pixel: a pixel font (a bitmap face's squares as outlines) then
-// fills whole pixels, crisp, with no grey from rounding errors.
-fn rasterize(view Font font, int glyph, f32 scale, bool snap = false) : GlyphBitmap {
-    let b = font.box(glyph);
+// fills whole pixels, crisp, with no grey from rounding errors. fit
+// (Font.fit at the same scale) makes small text sharp from top to bottom.
+fn rasterize(view Font font, int glyph, f32 scale, bool snap = false, view GlyphFit fit = GlyphFit {}) : GlyphBitmap {
+    let outline = font.outline(glyph);
+    let b = font.cff == null ? font.box(glyph) : boxOf(outline);
     if b == null { return GlyphBitmap { x0: 0, y0: 0, w: 0, h: 0, pixels: List<u8>() }; }
     // the box in pixels, y down
     var ix0 = int((f32(b.x0) * scale).floor());
-    var iy0 = int((f32(-b.y1) * scale).floor());
+    var iy0 = int((-fit.at(f32(b.y1), scale)).floor());
     var ix1 = int((f32(b.x1) * scale).ceil());
-    var iy1 = int((f32(-b.y0) * scale).ceil());
+    var iy1 = int((-fit.at(f32(b.y0), scale)).ceil());
     if snap {
         ix0 = int((f32(b.x0) * scale).round());
-        iy0 = int((f32(-b.y1) * scale).round());
+        iy0 = int((-fit.at(f32(b.y1), scale)).round());
         ix1 = int((f32(b.x1) * scale).round());
-        iy1 = int((f32(-b.y0) * scale).round());
+        iy1 = int((-fit.at(f32(b.y0), scale)).round());
     }
     let w = ix1 - ix0;
     let h = iy1 - iy0;
     if w <= 0 || h <= 0 { return GlyphBitmap { x0: ix0, y0: iy0, w: 0, h: 0, pixels: List<u8>() }; }
     var r = Raster.new(w, h);
-    let ox = f32(ix0);
-    let oy = f32(iy0);
-    var f32 px = 0.0;
-    var f32 py = 0.0;
-    for v in font.outline(glyph) {
-        let x = snapTo(v.x * scale, snap) - ox;
-        let y = snapTo(-v.y * scale, snap) - oy;
+    let origin = vec2(f32(ix0), f32(iy0));
+    let place = (f32 x, f32 y) => vec2(snapTo(x * scale, snap), snapTo(-fit.at(y, scale), snap)) - origin;
+    var pen = vec2(0.0, 0.0);
+    for v in outline {
+        let p = place(v.x, v.y);
         match v.kind {
             Move => {},
-            Line => ref r.line(px, py, x, y),
-            Quad => ref r.quad(px, py, snapTo(v.cx * scale, snap) - ox, snapTo(-v.cy * scale, snap) - oy, x, y),
+            Line => ref r.line(pen.x, pen.y, p.x, p.y),
+            Quad => {
+                let c = place(v.cx, v.cy);
+                ref r.quad(pen.x, pen.y, c.x, c.y, p.x, p.y);
+            },
+            Cubic => {
+                let c = place(v.cx, v.cy);
+                let d = place(v.cx2, v.cy2);
+                ref r.cubic(pen.x, pen.y, c.x, c.y, d.x, d.y, p.x, p.y);
+            },
         }
-        px = x;
-        py = y;
+        pen = p;
     }
     GlyphBitmap { x0: ix0, y0: iy0, w: w, h: h, pixels: r.coverage() }
 }
