@@ -366,8 +366,8 @@ struct Checker {
     util.IntMap useNoMove = util.IntMap.new();
     // ... and evaluation order (#348): the statements being checked, one
     // per block level (moveStmts), the loops around the current point
-    // (moveLoops), and for each let local the level of its block and the
-    // loops around it. A use moves only when it is the one use of its
+    // (moveLoops), and for each let local or by-value parameter the level
+    // of its block (a parameter's is the body's) and the loops around it. A use moves only when it is the one use of its
     // local in that level's statement and no loop lies between the two;
     // stmtUse and stmtCount follow the statement of each local's latest use.
     List<int> moveStmts = List<int>();
@@ -3337,6 +3337,7 @@ impl Checker {
             if self.scopeGet(self.scope, self.tr.s[p]) >= 0 { ref self.errf(p, "duplicate parameter {self.tr.s[p]}"); }
             ref self.scopePut(self.scope, self.tr.s[p], s);
             ref self.fiParams[fi].push(s);
+            if self.tr.b[p] == ast.M_VALUE { cstmt.paramMoves(ref self, s); }
             ref self.lintName(p, self.tr.s[p], "var");
             if self.tr.b[p] == ast.M_VALUE && fl & ast.FN_EXTERNC == 0 {
                 let sz = ref self.sizeOf(pt);
@@ -3407,7 +3408,9 @@ impl Checker {
             }
             return;
         }
+        ref self.moveStmts.push(body);
         cexpr.check(ref self, body, ret);
+        ref self.moveStmts.pop();
         cexpr.coerceReturn(ref self, body, ret);
     }
 

@@ -550,43 +550,41 @@ struct UseInfo {
 
 fn users(view ir.Func f) : UseInfo {
     let n = f.numValues();
-    var vStart = util.ints(n + 1, 0);
-    var cStart = util.ints(n + 1, 0);
+    // counted two places on, so that after the sums [a + 1] is where a's
+    // list starts, and once filled where it ends: a + 1's start
+    var vStart = util.ints(n + 2, 0);
+    var cStart = util.ints(n + 2, 0);
     for b in f.blocks {
         for v in f.bValues[b] {
-            for a in f.vArgs[v] { vStart[a + 1] += 1; }
+            for a in f.vArgs[v] { vStart[a + 2] += 1; }
         }
-        for c in f.bControls[b] { cStart[c + 1] += 1; }
+        for c in f.bControls[b] { cStart[c + 2] += 1; }
     }
-    var k = 0;
-    while k < n {
-        vStart[k + 1] += vStart[k];
-        cStart[k + 1] += cStart[k];
+    var k = 2;
+    while k < n + 2 {
+        vStart[k] += vStart[k - 1];
+        cStart[k] += cStart[k - 1];
         k += 1;
     }
-    var vList = util.ints(vStart[n], 0);
-    var cList = util.ints(cStart[n], 0);
-    // next free slot of each value's list
-    var vPos = util.ints(n, 0);
-    var cPos = util.ints(n, 0);
-    k = 0;
-    while k < n {
-        vPos[k] = vStart[k];
-        cPos[k] = cStart[k];
-        k += 1;
-    }
+    var vList = util.ints(vStart[n + 1], 0);
+    var cList = util.ints(cStart[n + 1], 0);
     for b in f.blocks {
         for v in f.bValues[b] {
             for a in f.vArgs[v] {
-                vList[vPos[a]] = v;
-                vPos[a] += 1;
+                let at = vStart[a + 1];
+                vList[at] = v;
+                vStart[a + 1] = at + 1;
             }
         }
         for c in f.bControls[b] {
-            cList[cPos[c]] = b;
-            cPos[c] += 1;
+            let at = cStart[c + 1];
+            cList[at] = b;
+            cStart[c + 1] = at + 1;
         }
     }
+    // the last two are the end of the last list now
+    ref vStart.truncate(n + 1);
+    ref cStart.truncate(n + 1);
     UseInfo { vStart: mem.take(vStart), vList: mem.take(vList), cStart: mem.take(cStart), cList: mem.take(cList) }
 }
 

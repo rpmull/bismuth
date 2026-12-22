@@ -161,6 +161,7 @@ fn pngDecode(view List<u8> data) : Image ! PngError unsafe {
 
     let total = hdr.w * hdr.h;
     let px = mem.alloc<Color>(total);
+    if mem.isNull(px) { return PngError.TooLarge; }
     var img = Image { w: hdr.w, h: hdr.h, pixels: List<Color>.fromRaw(px, total, total) };
     let out = mem.cast<u8>(px);
     let rp = raw.asSlice().data();

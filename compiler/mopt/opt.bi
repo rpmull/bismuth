@@ -26,6 +26,7 @@
 
 import std.os;
 import memtrim;
+import trimmer;
 import util;
 import mir.ir;
 import mir.eval;
@@ -101,6 +102,8 @@ struct Ctx {
     // last per-function stage
     bool versionLoops;
 
+    trimmer.Trimmer trimmer = trimmer.Trimmer {};
+
     // the function taken out of m.funcs (-1 for none)
     int cur;
     // the pass running and the function it runs on, for a panic's report
@@ -115,9 +118,9 @@ struct Ctx {
     Mutex<List<(int, int, str, int)>> slowRuns = Mutex<List<(int, int, str, int)>>(List<(int, int, str, int)>());
 }
 
-fn newCtx(view ir.Module m, int level, bool size) : Ctx {
+fn newCtx(ir.Module m, int level, bool size) : Ctx {
     var c = Ctx {
-        m: m, level: level, size: size, verify: false, trace: false, traceIR: false, typeBasedAlias: false, vectorize: true, punning: util.StrMap.new(),
+        m: mem.take(m), level: level, size: size, verify: false, trace: false, traceIR: false, typeBasedAlias: false, vectorize: true, punning: util.StrMap.new(),
         funcs: util.StrMap.new(), hasAttrs: false, attrIdx: util.StrMap.new(),
         aNoWrite: List<bool>(), aNoRead: List<bool>(), aNoIO: List<bool>(), aNoReturn: List<bool>(), aTerm: List<bool>(),
         hasNocap: false, nocapIdx: util.StrMap.new(), nocap: List<List<bool>>(),
@@ -184,6 +187,14 @@ impl Ctx {
         ref self.punning.put(name, 1);
     }
 
+    // takePunning records f's own mark (Func.punned), left by a pass that
+    // ran while the context could not change.
+    fn takePunning(ref self, ref ir.Func f) {
+        if !f.punned { return; }
+        f.punned = false;
+        ref self.markPunning(f.name);
+    }
+
     // paramNoCapture reports whether parameter k of the named function is
     // known not to be captured.
     fn paramNoCapture(view self, view str name, int k) : bool {
@@ -210,6 +221,7 @@ fn stub(view ir.Func f) : ir.Func {
     s.lib = f.lib;
     for x in f.noAlias { ref s.noAlias.push(x); }
     if f.blocks.len() > 0 { ref s.newBlock(ir.BLOCK_UNREACHABLE); }
+    s.stub = true;
     s
 }
 
@@ -361,8 +373,23 @@ fn dispatch(view Ctx c, ref ir.Func f, int p) : bool {
     }
 }
 
-// run applies a pass and handles verification / tracing.
+// run applies a pass and handles verification / tracing. A pass that
+// found nothing to do in f is not run again until another changes f: its
+// result would be the same.
 fn run(view Ctx c, ref ir.Func f, int p) : bool {
+    if p < f.cleanAt.len() && f.cleanAt[p] == f.edits { return false; }
+    let ch = runPass(c, ref f, p);
+    // these may split edges or add preheaders and still report no change
+    if ch || p == P_UNROLL || p == P_ROTATE || p == P_HOISTADDR {
+        f.edits += 1;
+    } else {
+        while f.cleanAt.len() < P_COUNT { ref f.cleanAt.push(-1); }
+        f.cleanAt[p] = f.edits;
+    }
+    ch
+}
+
+fn runPass(view Ctx c, ref ir.Func f, int p) : bool {
     var t0 = 0;
     if c.passNs.len() > 0 { t0 = core.nowNanos(); }
     let ch = dispatch(c, ref f, p);
@@ -646,6 +673,7 @@ fn eachFunc(ref Ctx c, int st) {
     for fi in idx { if c.m.funcs[fi].devirted { any = true; } }
     if !any { return; }
     var g = inline.graph(ref c);
+    inline.allSizes(c, ref g);
     k = 0;
     while k < idx.len() {
         let fi = idx[k];
@@ -665,10 +693,7 @@ fn eachFunc(ref Ctx c, int st) {
             }
             f.devirted = false;
             shrink(ref f);
-            if f.punned {
-                f.punned = false;
-                ref c.markPunning(f.name);
-            }
+            ref c.takePunning(ref f);
             putFunc(ref c, fi, ref f);
         }
         k += 1;
@@ -677,6 +702,7 @@ fn eachFunc(ref Ctx c, int st) {
 
 // cleanup is the cheap scalar pipeline.
 fn cleanup(view Ctx c, ref ir.Func f, bool full) {
+    f.edits += 1; // the inliner's, or attributes computed anew
     run(c, ref f, P_SIMPLIFYCFG);
     // before mem2reg: a state variable is still a stack slot, so its
     // transitions are threaded without repairing SSA
@@ -704,6 +730,7 @@ fn mainPipeline(view Ctx c, ref ir.Func f) {
     if c.level >= 3 && countInstrs(f) <= O3_BIG_FUNC { iters = 3; }
     // one round at -O1
     if c.level <= 1 { iters = 1; }
+    f.edits += 1; // the inliner's, or attributes computed anew
     var i = 0;
     while i < iters {
         var changed = false;
@@ -870,16 +897,21 @@ fn dce(ref ir.Func f) : bool {
         }
     }
     var changed = false;
-    let bs = f.blocks;
-    for b in bs {
-        let vs = f.bValues[b];
-        for v in vs {
+    // by index: a copy of every block's list costs more than the walk
+    var i = 0;
+    while i < f.blocks.len() {
+        let b = f.blocks[i];
+        var k = 0;
+        while k < f.bValues[b].len() {
+            let v = f.bValues[b][k];
             if !live[v] {
                 ref f.resetArgs(v);
                 f.vBlock[v] = -1;
                 changed = true;
             }
+            k += 1;
         }
+        i += 1;
     }
     if changed { compact(ref f); }
     changed

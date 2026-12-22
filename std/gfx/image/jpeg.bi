@@ -831,7 +831,7 @@ priv fn processFrameHeader(ref Jpeg z) : bool unsafe {
         z.comp[i].tq = jget8(ref z);
         if z.comp[i].tq > 3 { return jfail(ref z, "bad TQ"); }
     }
-    if z.imgX * z.imgY * c > int(i32.max) { return jfail(ref z, "too large"); }
+    if !sizeValid(z.imgX, z.imgY, 4) { return jfail(ref z, "too large"); }
     var hMax = 1;
     var vMax = 1;
     for i in 0..c {
@@ -856,6 +856,7 @@ priv fn processFrameHeader(ref Jpeg z) : bool unsafe {
             z.comp[i].coeffW = z.comp[i].w2 / 8;
             z.comp[i].coeff = mem.allocZeroed<i16>(z.comp[i].w2 * z.comp[i].h2);
         }
+        if mem.isNull(z.comp[i].data) || (z.progressive && mem.isNull(z.comp[i].coeff)) { return jfail(ref z, "too large"); }
     }
     true
 }
@@ -1060,7 +1061,7 @@ priv fn freeComponents(ref Jpeg z) unsafe {
 }
 
 // load_jpeg_image with req_comp 4, into Image's RGBA8 pixels
-priv fn convertJpeg(ref Jpeg z) : Image unsafe {
+priv fn convertJpeg(ref Jpeg z) : Image ! ImageError unsafe {
     let n = z.imgN;
     let w = z.imgX;
     let isRgb = n == 3 && (z.rgb == 3 || (z.app14 == 0 && !z.jfif));
@@ -1082,6 +1083,7 @@ priv fn convertJpeg(ref Jpeg z) : Image unsafe {
         line1[k] = z.comp[k].data;
     }
     let px = mem.alloc<u8>(w * z.imgY * 4);
+    if mem.isNull(px) { return ImageError.TooLarge; }
     for j in 0..z.imgY {
         let out = mem.offset(px, w * j * 4);
         for k in 0..n {

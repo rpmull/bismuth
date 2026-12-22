@@ -9,7 +9,7 @@
 // (regalloc.bi); the emitter lays out the frame and blocks and encodes
 // machine code with mx86 (emit.bi). melf links the result.
 
-import memtrim;
+import trimmer;
 import util;
 import mir.ir;
 import mir.verify;
@@ -224,16 +224,22 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
     // 8 functions a chunk keep every core busy; a batch also ends before
     // its functions pass BATCH_VALUES IR values, which bounds the selected
     // machine code held at once (about 0.5 KB an instruction) when a run of
-    // large functions comes together (#513)
+    // large functions comes together (#513). Its largest function is not
+    // counted: alone in its batch, a huge one keeps one core busy and the
+    // rest waiting
     let batch = nchunks * 8;
+    var trim = trimmer.Trimmer {};
     var start = 0;
     while start < defined.len() {
         var stop = start;
         var vals = 0;
+        var largest = 0;
         while stop < defined.len() && stop - start < batch {
             let n = m.funcs[defined[stop]].numValues();
-            if stop > start && vals + n > BATCH_VALUES { break; }
+            let big = max(largest, n);
+            if stop > start && vals + n - big > BATCH_VALUES { break; }
             vals += n;
+            largest = big;
             stop += 1;
         }
         var c = 0;
@@ -291,7 +297,7 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
         }
         start = stop;
         // the batch's machine code and the bodies emitted are free now
-        memtrim.release();
+        ref trim.step();
     }
     ref ms.asm.finish();
     if ms.asm.err != "" { panic(ms.asm.err); }

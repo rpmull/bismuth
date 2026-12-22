@@ -47,7 +47,11 @@ must become owned, through generated copy glue (string refcount
 increments, user `clone` hooks). Drops and `defer`s run at scope exit on
 every path, including early `return`, `break`, `continue` and `?`. Early
 exits from the middle of an expression jump through per-statement cleanup
-stubs. Returning a local moves it.
+stubs. Returning a local moves it, and so does the last use of a local or of
+a by-value parameter (`fn mk(List<u8> b) { new Box { bytes: b } }` hands the
+caller's buffer on when the caller gave it up too), where the move cannot be
+observed: plain data, no lambda, slice or `defer` that still reads it, and no
+loop that runs the use again (`lexpr.movable`).
 
 Generated per-type glue: `drop`, `copy`, `eq`, `hash`, `fmt` (interpolation),
 `bytes`/`frombytes` (packed structs with byte order) and `enc`/`dec` (the
@@ -415,6 +419,14 @@ Passes that matter most for library-heavy code:
   interpreter loop. In a larger cycle a function now inlines, within the
   usual budget, the calls it makes itself, but not the calls of a body it
   inlined, so no path around the cycle is followed twice.
+- **Inlining on every core** (`inline.inlineModule`). The call graph is
+  walked level by level, callees first. The functions of a level that are
+  no part of a cycle never call each other, so each inlines its calls and
+  is cleaned up as a job of its own, against the call-site counts from
+  before the level: the result does not depend on the number of cores.
+- **A pass is not run on what it left alone** (`opt.run`). A pass that
+  found nothing to do in a function is skipped there until another pass
+  changes the function; a new pass must report every change it makes.
 - **The next state stays a branch** (`cfg.picksState`). If-conversion
   leaves a diamond alone when its phi chooses between two constants and
   is what a switch branches on (`st = c ? 3 : 7` in a `match st` loop).
@@ -797,8 +809,10 @@ std's `BismuthAllocator`, a heap per thread with no lock or atomic
 operation on the common path, builds bic about a fifth faster than the
 C library's heap. bic's optimizer
 stages and backend batches run on every core (`parallel for`), and the
-main thread frees what the workers made, so after each of them
-`compiler/memtrim_*.bi` gives the freed memory back: glibc's
+main thread frees what the workers made, so after each optimizer stage, and
+once the heap has grown 48 MB over the inliner's levels and the backend's
+batches (`compiler/trimmer.bi`: a trim after each cost more time than the
+next one saved), `compiler/memtrim_*.bi` gives the freed memory back: glibc's
 `malloc_trim`, and `BismuthAllocator.trim()`, which takes the blocks the
 main thread freed back into the waiting workers' pages and gives back the
 system pages of mostly free ones. The main thread also trims its own heap

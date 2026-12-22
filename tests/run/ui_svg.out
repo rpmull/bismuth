@@ -24,6 +24,15 @@ currentColor: 0,128,255,255, with color set 0,255,0,255
 opacity: 255,255,255,64
 style attribute over fill, display none: 0,0,255,255
 markup: 255,255,255,255
+damaged: 5120 bytes
+a corner of a large image: coverage at most 1 apart true, nothing outside it true
+style element: tag 0,0,255,255, class 0,255,0,255, id and class 255,0,0,255, id alone 0,0,255,255
+  style attribute 255,255,255,255, no rule 0,0,0,255, inherited colour 128,0,128,255
+  a sheet that never ends: 255,0,0,255
+dashes: 255 255 255 0 255 255 255 0 255 255 255 0
+  odd list, offset: 255 0 0 255 255 0 0 255 255 0 0 255
+  along a corner: 255 255 0 0 / 0 0 0 255
+  none, all 0, negative, too many: 255 255 255 255 255 255 255 255 255 255 255 255, 255 255 255 255 255 255 255 255 255 255 255 255, 255 255 255 255 255 255 255 255 255 255 255 255, 255 255 255 255 255 255 255 255 255 255 255 255
 atlas colours before: 0
 atlas colours after: true, version true
 commands' textures: [0]

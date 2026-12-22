@@ -91,8 +91,8 @@ priv fn gifRaster(ref ImageReader r, ref Gif g) : void ! ImageError unsafe {
     var validBits = 0;
     for c in 0..clear {
         g.codes[c].prefix = -1;
-        g.codes[c].first = u8(c);
-        g.codes[c].suffix = u8(c);
+        g.codes[c].first = u8.wrap(c);
+        g.codes[c].suffix = u8.wrap(c);
     }
     var avail = clear + 2;
     var oldcode = -1;
@@ -163,6 +163,7 @@ priv fn gifFirstFrame(ref ImageReader r, ref Gif g) : void ! ImageError unsafe {
     let pcount = g.w * g.h;
     g.out = mem.allocZeroed<u8>(4 * pcount);
     g.history = mem.allocZeroed<u8>(pcount);
+    if mem.isNull(g.out) || mem.isNull(g.history) { return ImageError.TooLarge; }
     loop {
         let tag = ref r.get8();
         if tag == 0x2C {
