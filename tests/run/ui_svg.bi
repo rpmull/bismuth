@@ -142,6 +142,8 @@ fn main() {
     // ---- damaged files: numbers no pixel can hold, and lines that round past their shape's edge
     let List<str> bad = [
         "<svg viewBox=\"0 0 16 16\"><path d=\"M1 1C1e30 2 3e38 4 5 6Q-1e38 1e38 3 3L1e20 -1e20Z\" stroke=\"red\" stroke-width=\"1e25\"/></svg>",
+        "<svg viewBox=\"0 0 16 16\"><path transform=\"rotate(44E446)\" d=\"M1 1L5 5L1 9z\"/></svg>",
+        "<svg viewBox=\"0 0 16 16\"><path d=\"M3e38 0l3e38 0a1 1 4e40 0 1 5 5a1 1 0 1 0 -9e38 5z\"/></svg>",
         "<svg viewBox=\"0 0 16 16\"><path transform=\"scale(1e38)\" d=\"M1 1C10 2 30 4 5 6zM-1e9 -1e9L5 5 1e9 3z\" stroke=\"red\" stroke-linejoin=\"round\"/></svg>",
         "<svg viewBox=\"0 0 1e-30 1e-30\"><circle cx=\"8\" cy=\"8\" r=\"7\" stroke=\"red\"/><path d=\"m15 .0000002h-14c-.552284 0-1 .447715-1 1v13.9999998z\"/></svg>",
     ];
@@ -163,6 +165,12 @@ fn main() {
     print("  style attribute {px(css, 8, 4, 0)}, no rule {px(css, 8, 5, 0)}, inherited colour {px(css, 8, 6, 0)}");
     let broken = raster("<svg viewBox=\"0 0 2 2\"><rect class=\"a\" width=\"2\" height=\"2\"/><style>.a\{fill:#ff0000", 2, 2);
     print("  a sheet that never ends: {px(broken, 2, 1, 1)}");
+
+    // ---- dashes
+    print("dashes: {alphas(raster("<svg viewBox=\"0 0 12 1\"><path d=\"M0 .5H12\" stroke=\"#fff\" stroke-dasharray=\"3 1\"/></svg>", 12, 1), 12, 0)}");
+    print("  odd list, offset: {alphas(raster("<svg viewBox=\"0 0 12 1\"><path d=\"M0 .5H12\" stroke=\"#fff\" stroke-dasharray=\"2\" stroke-dashoffset=\"1\"/></svg>", 12, 1), 12, 0)}");
+    print("  along a corner: {alphas(raster("<svg viewBox=\"0 0 4 4\"><path d=\"M0 .5H3.5V4\" fill=\"none\" stroke=\"#fff\" stroke-dasharray=\"2,3\"/></svg>", 4, 4), 4, 0)} / {alphas(raster("<svg viewBox=\"0 0 4 4\"><path d=\"M0 .5H3.5V4\" fill=\"none\" stroke=\"#fff\" stroke-dasharray=\"2,3\"/></svg>", 4, 4), 4, 3)}");
+    print("  none, all 0, negative, too many: {alphas(raster("<svg viewBox=\"0 0 12 1\"><path d=\"M0 .5H12\" stroke=\"#fff\" stroke-dasharray=\"none\"/></svg>", 12, 1), 12, 0)}, {alphas(raster("<svg viewBox=\"0 0 12 1\"><path d=\"M0 .5H12\" stroke=\"#fff\" stroke-dasharray=\"0 0\"/></svg>", 12, 1), 12, 0)}, {alphas(raster("<svg viewBox=\"0 0 12 1\"><path d=\"M0 .5H12\" stroke=\"#fff\" stroke-dasharray=\"3 -1\"/></svg>", 12, 1), 12, 0)}, {alphas(raster("<svg viewBox=\"0 0 12 1\"><path d=\"M0 .5H12\" stroke=\"#fff\" stroke-dasharray=\"1e-9 1e-9\"/></svg>", 12, 1), 12, 0)}");
 
     // ---- icons in a GUI: baked into the atlas once per size, drawn texel for texel
     let gui = ui.new();

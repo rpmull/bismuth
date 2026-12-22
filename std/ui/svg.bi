@@ -13,12 +13,13 @@
 // fill and stroke (colours: #rgb, #rrggbb, #rrggbbaa, rgb(), rgba(), the
 // basic names, none, currentColor, url(#id)), fill-rule, fill-opacity,
 // stroke-opacity, opacity, color, stroke-width, stroke-linecap,
-// stroke-linejoin, stroke-miterlimit and display: none, as attributes, in
-// a style attribute or in a <style> element, whose rules may select by tag,
-// class and id (path, .a, #b, path.a.b, *; lists of them).
+// stroke-linejoin, stroke-miterlimit, stroke-dasharray, stroke-dashoffset
+// and display: none, as attributes, in a style attribute or in a <style>
+// element, whose rules may select by tag, class and id (path, .a, #b,
+// path.a.b, *; lists of them).
 //
 // Not supported: text, images, <use>, clip paths, masks, patterns,
-// filters, markers, dashes, and in <style> the other selectors and the
+// filters, markers, and in <style> the other selectors and the
 // at-rules (@media); their elements draw nothing. opacity is applied to each shape of a group rather than
 // to the group as one layer, which differs only where its shapes overlap.
 //
@@ -115,6 +116,8 @@ struct SvgShape {
     f32 miterLimit;
     bool evenOdd;
     vec4 bbox;              // the path's box (x0, y0, x1, y1), for objectBoundingBox gradients
+    List<f32> dashes = List<f32>();     // lengths on, off, on, ...; empty: a solid line
+    f32 dashOffset = 0.0;
 }
 
 struct SvgStop {
@@ -276,6 +279,8 @@ priv fn parseFraction(view str s) : f32? {
 // arcs come out the same on every platform
 
 priv fn sinCos(f64 x) : (f64, f64) {
+    // an angle this large keeps no part of a turn, and NaN has none
+    if !(x.abs() < 1e15) { return (0.0, 1.0); }
     let f64 q = PI * 0.5;
     var r = x - TAU * (x / TAU).floor();
     var quadrant = int((r / q).floor());
@@ -404,6 +409,10 @@ impl PathBuilder {
         var delta = atan2D(ux * vy - uy * vx, ux * vx + uy * vy);
         if !sweep && delta > 0.0 { delta -= TAU; }
         if sweep && delta < 0.0 { delta += TAU; }
+        if !(delta.abs() < 7.0) {     // NaN: an end of the arc is not finite
+            ref self.lineTo(p);
+            return;
+        }
         var n = int((delta.abs() / (PI * 0.5) - 0.000001).ceil());
         if n < 1 { n = 1; }
         let step = delta / f64(n);
@@ -1025,6 +1034,8 @@ struct SvgStyle {
     SvgCap cap = SvgCap.Butt;
     SvgJoin join = SvgJoin.Miter;
     f32 miterLimit = 4.0;
+    List<f32> dashes = List<f32>();
+    f32 dashOffset = 0.0;
     bool evenOdd = false;
     Rgba8? color = null;            // the color property, what currentColor is when set
     SvgMatrix transform = SvgMatrix {};
@@ -1094,6 +1105,10 @@ priv fn applyStyle(ref SvgStyle st, view XmlTag t) {
         let v = parseLength(ml);
         if v != null && v >= 1.0 { st.miterLimit = v; }
     }
+    let da = t.prop("stroke-dasharray");
+    if da != null { st.dashes = parseDashes(da); }
+    let off = t.prop("stroke-dashoffset");
+    if off != null { st.dashOffset = parseLength(off) ?? st.dashOffset; }
     let rule = t.prop("fill-rule");
     if rule != null {
         let r = rule.trim();
@@ -1104,6 +1119,27 @@ priv fn applyStyle(ref SvgStyle st, view XmlTag t) {
     if display != null && display.trim() == "none" { st.hidden = true; }
     let tr = t.attr("transform");
     if tr != null { st.transform = st.transform.then(parseTransform(tr)); }
+}
+
+// parseDashes reads "4 2" or "4,2,1": an odd list twice over, and none for
+// "none", a negative length or lengths that are all 0.
+priv fn parseDashes(view str text) : List<f32> {
+    var out = List<f32>();
+    var i = 0;
+    var sum = 0.0;
+    loop {
+        skipSep(text, ref i);
+        let from = i;
+        while i < text.len() && !isWs(text.byteAt(i)) && text.byteAt(i) != 44 { i += 1; }
+        if i == from { break; }
+        let v = parseLength(text.sub(from, i));
+        if v == null || !(v >= 0.0) { return List<f32>(); }
+        ref out.push(v);
+        sum += v;
+    }
+    if !(sum > 0.0) { return List<f32>(); }
+    if out.len() % 2 == 1 { ref out.append(out.clone()); }
+    out
 }
 
 // ROUND_K is how far a cubic's control points sit along the tangents to
@@ -1301,6 +1337,7 @@ impl Svg {
                         fill: resolvePaint(st.fill, st.color), stroke: resolvePaint(st.stroke, st.color),
                         fillAlpha: st.opacity * st.fillOpacity, strokeAlpha: st.opacity * st.strokeOpacity,
                         strokeWidth: st.strokeWidth, cap: st.cap, join: st.join, miterLimit: st.miterLimit,
+                        dashes: st.dashes, dashOffset: st.dashOffset,
                         evenOdd: st.evenOdd, bbox: pathBox(path),
                     });
                 }
@@ -1408,7 +1445,8 @@ impl Svg {
                 let box = pixelBox(polys, reach, w, h);
                 if box.w > 0 && box.h > 0 {
                     var r = Raster.part(w, h, box);
-                    strokePolys(ref r, polys, sw * 0.5, shape.cap, shape.join, shape.miterLimit);
+                    let lines = shape.dashes.isEmpty() ? polys : dashPolys(polys, shape.dashes, shape.dashOffset, sw / shape.strokeWidth);
+                    strokePolys(ref r, lines, sw * 0.5, shape.cap, shape.join, shape.miterLimit);
                     let cov = r.cover(false);
                     self.paint(ref buf, w, box, cov, shape.stroke, shape.strokeAlpha, current, m, shape.bbox);
                 }
@@ -1721,6 +1759,62 @@ priv fn addJoin(ref Raster r, vec2 a, vec2 p, vec2 b, f32 hw, SvgJoin join, f32 
         }
     }
     addContour(ref r, [p, p + n0, p + n1], true);
+}
+
+// DASH_PIECES is the most dashes a subpath is cut into; one that would need
+// more is drawn solid.
+const DASH_PIECES = 20000.0;
+
+// dashPolys cuts the polylines into dashes, their lengths times scale.
+priv fn dashPolys(view List<SvgPoly> polys, view List<f32> dashes, f32 offset, f32 scale) : List<SvgPoly> {
+    var out = List<SvgPoly>();
+    let n = dashes.len();
+    var total = 0.0;
+    for d in dashes { total += d * scale; }
+    for poly in polys {
+        var pts = poly.pts;
+        if poly.closed && pts.len() > 1 { ref pts.push(pts[0]); }
+        var length = 0.0;
+        for i in 1..pts.len() { length += (pts[i] - pts[i - 1]).length; }
+        if pts.isEmpty() || !(length / total * f32(n) < DASH_PIECES) {
+            ref out.push(poly);
+            continue;
+        }
+        // the dash the line starts in, and what is left of it
+        var at = offset * scale / total;
+        at = (at - at.floor()) * total;
+        if !(at >= 0.0 && at <= total) { at = 0.0; }
+        var k = 0;
+        while k < n - 1 && at >= dashes[k] * scale {
+            at -= dashes[k] * scale;
+            k += 1;
+        }
+        var left = max(dashes[k] * scale - at, 0.0);
+        var cur = List<vec2>();
+        if k % 2 == 0 { ref cur.push(pts[0]); }
+        for i in 1..pts.len() {
+            let a = pts[i - 1];
+            let b = pts[i];
+            let seg = (b - a).length;
+            var done = 0.0;
+            while seg - done > left {
+                done += left;
+                let p = a + (b - a) * (done / seg);
+                if k % 2 == 0 {
+                    ref cur.push(p);
+                    endPoly(ref out, ref cur, false);
+                } else {
+                    ref cur.push(p);
+                }
+                k = (k + 1) % n;
+                left = dashes[k] * scale;
+            }
+            left -= seg - done;
+            if k % 2 == 0 { ref cur.push(b); }
+        }
+        endPoly(ref out, ref cur, false);
+    }
+    out
 }
 
 // strokePolys adds the outline of the polylines stroked hw pixels to
