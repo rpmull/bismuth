@@ -27,7 +27,7 @@ fn describe(view ui.Font f, int cp) {
         match v.kind {
             Move => { moves += 1; },
             Line => { lines += 1; },
-            Quad => { quads += 1; },
+            Quad | Cubic => { quads += 1; },
         }
     }
     let b = f.box(g);
@@ -73,6 +73,14 @@ fn main() {
     art(ui.rasterize(f, f.glyphIndex(97), f.scaleForPixelHeight(14.0)));
     art(ui.rasterize(f, f.glyphIndex(64), f.scaleForPixelHeight(14.0)));
 
+    // fitted to the pixel rows: the same letter, sharp at its top and bottom
+    for size in [13, 16, 48] { print("fit at {size}px: {f.fit(f.scaleForPixelHeight(f32(size))).knots}"); }
+    let small = f.scaleForPixelHeight(17.0);
+    art(ui.rasterize(f, f.glyphIndex(101), small));
+    print("'e' and 'g' fitted:");
+    art(ui.rasterize(f, f.glyphIndex(101), small, fit: f.fit(small)));
+    art(ui.rasterize(f, f.glyphIndex(103), small, fit: f.fit(small)));
+
     // a raster by hand: a square from (1, 1) to (3, 3) covers four pixels
     // fully, and a triangle half of its one pixel
     var r = ui.Raster.new(4, 4);
@@ -102,7 +110,40 @@ fn main() {
     for cp in 0xa0..0x100 { ref huge.glyph(cp); }
     print("96px: {huge.glyphCount()} glyphs, atlas {huge.atlas.width}x{huge.atlas.height} {huge.atlas.checksum():x}");
 
-    // fonts that are not TrueType
+    // an .otf font: one letter per drawing operator of its glyph programs
+    // (lines, curves, flexes, subroutines, hint masks), checked with FreeType
+    let otf = fs.read("testdata/fonts/cff-ops.otf").expect("the .otf font");
+    let c = ui.Font.parse(otf).expect("parse the .otf font");
+    print("otf: units/em {c.unitsPerEm}, {c.numGlyphs} glyphs");
+    for cp in 65..65 + c.numGlyphs - 1 {
+        describe(c, cp);
+        let bm = ui.rasterize(c, c.glyphIndex(cp), 0.04);
+        print("  40px: {bm.w}x{bm.h}@{bm.x0},{bm.y0} {fnv(bm.pixels):x}");
+    }
+    art(ui.rasterize(c, c.glyphIndex(74), 0.03));
+    print("no x and H to fit to: {c.fit(0.03).knots.len()} heights");
+
+    // damaged fonts: cut anywhere, or with one byte changed, they draw
+    // something or give an error
+    var drawn = 0;
+    for source in [data, otf] {
+        for k in 0..120 {
+            var broken = List<u8>();
+            let end = k % 2 == 0 ? source.len() : source.len() * k / 120;
+            for i in 0..end { ref broken.push(source[i]); }
+            let at = (k * 7919) % max(end, 1);
+            if k % 2 == 0 { broken[at] = u8.wrap(int(broken[at]) + 1 + k * 37); }
+            match ui.Font.parse(broken) {
+                Ok(x) => {
+                    for g in 0..min(x.numGlyphs, 40) { drawn += ui.rasterize(x, g, 0.02).pixels.len() > 0 ? 1 : 0; }
+                },
+                Err(_) => {},
+            }
+        }
+    }
+    print("damaged fonts: some glyphs drawn: {drawn > 0}");
+
+    // fonts that can't be read
     var bad = List<u8>();
     print("empty: {ui.Font.parse(bad).err()}");
     for b in [0x4f, 0x54, 0x54, 0x4f, 0, 0, 0, 0, 0, 0, 0, 0] { ref bad.push(u8(b)); }

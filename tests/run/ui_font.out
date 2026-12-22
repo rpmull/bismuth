@@ -31,6 +31,37 @@ U+4E00 glyph 0: advance 676 bearing 86 box empty, 0 contours, 0 lines, 0 curves
   .#+-----..
   .-+##+#-..
   ...---....
+fit at 13px: [(-205.0, -2.0), (-10.0, 0.0), (0.0, 0.0), (510.0, 6.0), (520.0, 6.0), (720.0, 8.0), (730.0, 8.0)]
+fit at 16px: [(-205.0, -3.0), (-10.0, 0.0), (0.0, 0.0), (510.0, 7.0), (520.0, 7.0), (720.0, 9.0), (730.0, 9.0)]
+fit at 48px: [(-205.0, -8.0), (-10.0, 0.0), (0.0, 0.0), (510.0, 20.0), (520.0, 20.0), (720.0, 28.0), (730.0, 28.0)]
+  ...--...
+  .-####-.
+  -#+..+#-
+  -#----#-
+  +######-
+  -#-.....
+  -#+--+#-
+  .-####-.
+  ...--...
+'e' and 'g' fitted:
+  .-####-.
+  -#+..+#.
+  -#----#-
+  +######-
+  -#-.....
+  -#+-.+#-
+  .-####-.
+  .-###+#-
+  -#+..+#-
+  -#-..-#-
+  +#....#-
+  -#-..-#-
+  -#+--+#-
+  .-###+#-
+  --...-#-
+  -#+--+#-
+  .-####-.
+  ...--...
 square: [0, 0, 0, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 0, 0, 0]
 triangle: [128, 0]
 16px: ascent 13, line height 17, 95 glyphs baked, atlas 256x64 e4778f2385d62fab
@@ -43,9 +74,58 @@ triangle: [128, 0]
 é in the atlas at 9,42, 7x11 at 0,-10, advance 473/64 px
 32px: ascent 26, line height 33, measure "Hello, world" = 142 px, atlas 256x256
 96px: 191 glyphs, atlas 1024x1024 8253f819037f421d
+otf: units/em 1000, 17 glyphs
+U+0041 glyph 1: advance 600 bearing 0 box 100,100 to 500,600, 1 contours, 4 lines, 0 curves
+  40px: 16x20@4,-24 2e44413737339343
+U+0042 glyph 2: advance 600 bearing 0 box 100,100 to 500,600, 1 contours, 4 lines, 0 curves
+  40px: 16x20@4,-24 2e44413737339343
+U+0043 glyph 3: advance 600 bearing 0 box 0,100 to 500,600, 1 contours, 3 lines, 0 curves
+  40px: 20x20@0,-24 3d4655f19b4c9009
+U+0044 glyph 4: advance 600 bearing 0 box 100,0 to 500,400, 1 contours, 1 lines, 1 curves
+  40px: 16x16@4,-16 9fae2e044a078d7e
+U+0045 glyph 5: advance 600 bearing 0 box 100,0 to 500,400, 1 contours, 2 lines, 1 curves
+  40px: 16x16@4,-16 33ea32ac43125bd5
+U+0046 glyph 6: advance 600 bearing 0 box 100,0 to 500,600, 1 contours, 2 lines, 1 curves
+  40px: 16x24@4,-24 a502587a755e72d5
+U+0047 glyph 7: advance 600 bearing 0 box 100,0 to 300,600, 1 contours, 1 lines, 2 curves
+  40px: 8x24@4,-24 d9e03f14330faff7
+U+0048 glyph 8: advance 600 bearing 0 box 0,150 to 700,550, 1 contours, 1 lines, 2 curves
+  40px: 28x16@0,-22 b365b83dca99031
+U+0049 glyph 9: advance 600 bearing 0 box 100,100 to 450,600, 1 contours, 1 lines, 2 curves
+  40px: 14x20@4,-24 6294391031f5a020
+U+004A glyph 10: advance 600 bearing 0 box 100,-50 to 650,400, 1 contours, 1 lines, 3 curves
+  40px: 22x18@4,-16 313e409e2a7f2c66
+U+004B glyph 11: advance 600 bearing 0 box 0,-100 to 600,280, 1 contours, 2 lines, 2 curves
+  40px: 24x16@0,-12 ffd9704593fc6a0d
+U+004C glyph 12: advance 600 bearing 0 box 0,-100 to 600,280, 1 contours, 2 lines, 2 curves
+  40px: 24x16@0,-12 ebf83ba1fcd5f776
+U+004D glyph 13: advance 600 bearing 0 box 0,-100 to 600,280, 1 contours, 2 lines, 2 curves
+  40px: 24x16@0,-12 ebf83ba1fcd5f776
+U+004E glyph 14: advance 600 bearing 0 box 0,-100 to 600,280, 1 contours, 2 lines, 2 curves
+  40px: 24x16@0,-12 ebf83ba1fcd5f776
+U+004F glyph 15: advance 600 bearing 0 box 100,100 to 500,600, 1 contours, 4 lines, 0 curves
+  40px: 16x20@4,-24 2e44413737339343
+U+0050 glyph 16: advance 600 bearing 0 box 100,100 to 601,701, 2 contours, 6 lines, 0 curves
+  40px: 21x25@4,-29 50ac1bef7e60e91f
+  ....-+#####-.....
+  ..-+########+-...
+  .-###########+...
+  .+############-..
+  -##############..
+  +##############-.
+  ###############+.
+  ################.
+  ################-
+  ---++###########-
+  ........---++----
+  ................-
+  ................-
+  .................
+no x and H to fit to: 0 heights
+damaged fonts: some glyphs drawn: true
 empty: FontError.BadFont("too short")
-OTTO: FontError.BadFont("CFF outlines (.otf) are not supported")
-cut short: FontError.BadFont("missing a table (head, hhea, maxp, hmtx, loca, glyf or cmap)")
+OTTO: FontError.BadFont("missing a table (head, hhea, maxp, hmtx or cmap)")
+cut short: FontError.BadFont("missing a table (head, hhea, maxp, hmtx or cmap)")
 decode: U+0061/1 U+00E9/2 U+20AC/3 U+1F600/4 U+FFFD/1 U+0021/1
 count 6, next of 1 is 3, prev of 6 is 3, prev of 10 is 6, prev of 11 is 10
 encode: Aé€😀 (10 bytes)
