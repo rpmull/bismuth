@@ -455,6 +455,13 @@ fn checkStmt(ref checker.Checker c, int s) : bool {
     stops
 }
 
+// paramMoves lets by-value parameter s of the body about to be checked
+// move out at its last use, as a let of the body's own block does.
+fn paramMoves(ref checker.Checker c, int s) {
+    ref c.declLevel.put(s, c.moveStmts.len());
+    ref c.declLoops.put(s, c.moveLoops);
+}
+
 fn checkStmt1(ref checker.Checker c, int s) : bool {
     let k = c.tr.kind[s];
     if k == ast.N_LET {

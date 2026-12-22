@@ -1140,8 +1140,8 @@ fn countUse(ref checker.Checker c, int s0, int v) {
         ref c.stmtUse.put(s, top);
         ref c.stmtCount.put(s, 1);
     }
-    // only a let local, used in the same loops as its declaration (a use in
-    // a loop that doesn't hold the declaration runs again)
+    // only a let local or by-value parameter, used in the same loops as its
+    // declaration (a use in a loop that doesn't hold the declaration runs again)
     if v >= 0 && top >= 0 && c.declLoops.get(s) == c.moveLoops { ref c.nameUse.put(v, n); }
 }
 
@@ -2478,6 +2478,7 @@ fn checkLambda(ref checker.Checker c, int l, int want) : int {
         c.syMode[s] = mode;
         c.syMutable[s] = mode != ast.M_VIEW;
         c.nSym[p] = s;
+        if mode == ast.M_VALUE { cstmt.paramMoves(ref c, s); }
         if pname != "_" {
             ref c.scopePut(c.scope, pname, s);
         }
@@ -2510,7 +2511,9 @@ fn checkLambda(ref checker.Checker c, int l, int want) : int {
             ret = types.K_VOID;
         }
     } else {
+        ref c.moveStmts.push(body);
         let bt = check(ref c, body, c.cxRet[ctx]);
+        ref c.moveStmts.pop();
         if c.cxRet[ctx] >= 0 {
             ret = c.cxRet[ctx];
             coerceReturn(ref c, body, ret);

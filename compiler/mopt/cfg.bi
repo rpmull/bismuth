@@ -63,9 +63,11 @@ fn simplifyPhis(ref ir.Func f) : bool {
     var changed = false;
     let bs = f.blocks;
     for b in bs {
-        let vs = f.bValues[b];
-        for v in vs {
+        var k = 0;
+        while k < f.bValues[b].len() {
+            let v = f.bValues[b][k];
             if f.vOp[v] != ir.OP_PHI { break; }
+            k += 1;
             var same = -1;
             var trivial = true;
             for a in f.vArgs[v] {
@@ -90,6 +92,12 @@ fn simplifyPhis(ref ir.Func f) : bool {
 
 // fixPhiOrder moves phis to the front of b (stable).
 fn fixPhiOrder(ref ir.Func f, int b) {
+    // most blocks are in order already
+    let n = f.bValues[b].len();
+    var i = 0;
+    while i < n && f.vOp[f.bValues[b][i]] == ir.OP_PHI { i += 1; }
+    while i < n && f.vOp[f.bValues[b][i]] != ir.OP_PHI { i += 1; }
+    if i == n { return; }
     var phis = List<int>();
     var rest = List<int>();
     for v in f.bValues[b] {

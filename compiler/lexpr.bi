@@ -167,14 +167,15 @@ fn plainCopyOf(ref lower.Lower L, int t, ref List<int> path) : bool {
 
 // movable is the slot of the local that name e reads when e is that
 // local's last use (cexpr.countUse) and moving it out is unobservable:
-// a local of the innermost scope (so no loop runs between its
-// declaration and e), with a drop, not narrowed, bound, captured, sliced
+// a local or by-value parameter (which the function owns) of the innermost
+// scope (so no loop runs between its declaration and e), with a drop, not narrowed, bound, captured, sliced
 // or read by a defer. -1 otherwise.
 fn movable(ref lower.Lower L, int e) : int {
     if L.c.tr.kind[e] != ast.N_NAME || wrapConv(L, e) == -2 { return -1; }
     let s = L.c.nSym[e];
     if s < 0 || L.c.syKind[s] != checker.S_VAR || L.c.syNarrowOf[s] >= 0 { return -1; }
-    if L.c.syBinding[s] || L.c.syReduce[s] || L.c.syParElem[s] || L.c.syIsParam[s] { return -1; }
+    if L.c.syBinding[s] || L.c.syReduce[s] || L.c.syParElem[s] { return -1; }
+    if L.c.syIsParam[s] && L.c.syMode[s] != ast.M_VALUE { return -1; }
     if !cexpr.lastUseMoves(L.c, s, e) { return -1; }
     let t = L.c.tyOf(e);
     var plainPath = List<int>();

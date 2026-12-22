@@ -1,7 +1,6 @@
 // inline: function attributes, devirtualization, global DCE, global
 // read-only inference and the inliner (a port of compiler/opt/inline.go).
 
-import memtrim;
 import util;
 import mir.ir;
 import mir.analysis;
@@ -46,79 +45,17 @@ fn computeAttrs(ref opt.Ctx c) {
     }
     c.hasAttrs = true;
     c.hasNocap = false;
-    var cyclic = List<bool>();
-    var ais = List<alias.Info>();
-    for fi in fs { ref cyclic.push(hasCycle(c.m.funcs[fi])); }
-    ais = aliasInfos(c, fs);
     // Each function's own instructions are summarized once (what it does
-    // apart from calls to defined functions, and which of those it calls);
-    // the fixpoint then only follows the call edges.
-    var lw = List<bool>();
-    var lr = List<bool>();
-    var lio = List<bool>();
-    var lterm = List<bool>();
-    var callees = List<List<int>>();
-    var k = 0;
-    while k < fs.len() {
-        let fi = fs[k];
-        var nw = true;
-        var nr = true;
-        var nio = true;
-        var term = !cyclic[k];
-        var cs = List<int>();
-        for b in c.m.funcs[fi].blocks {
-            for v in c.m.funcs[fi].bValues[b] {
-                let op = c.m.funcs[fi].vOp[v];
-                if op == ir.OP_CALL {
-                    let sym = c.m.funcs[fi].vSym[v];
-                    let ca = c.attrIdx.get(sym);
-                    if ca >= 0 {
-                        ref cs.push(ca);
-                    } else {
-                        var iw = false;
-                        var ir_ = false;
-                        var iio = false;
-                        var it = false;
-                        let gi = c.funcIdx(sym);
-                        if gi >= 0 && c.m.funcs[gi].linkage == ir.LINK_IMPORT {
-                            iw = alias.libcNoWrite(sym);
-                            ir_ = alias.libcNoRead(sym);
-                            iio = alias.libcNoIO(sym);
-                            it = iio && !c.m.funcs[gi].noReturn;
-                        }
-                        nw = nw && iw;
-                        nr = nr && ir_;
-                        nio = nio && iio;
-                        term = term && it;
-                    }
-                } else if op == ir.OP_CALLIND || op == ir.OP_FENCE {
-                    nw = false;
-                    nr = false;
-                    nio = false;
-                    term = false;
-                } else if op == ir.OP_ATOMICLOAD || op == ir.OP_ATOMICSTORE || op == ir.OP_ATOMICADD || op == ir.OP_ATOMICXCHG || op == ir.OP_ATOMICCAS {
-                    nio = false;
-                } else {
-                    let wl = alias.writeLoc(c.m.funcs[fi], v);
-                    if wl.base >= 0 && !alias.nonEscapingAlloca(ais[k], c.m.funcs[fi], wl.base) { nw = false; }
-                    if op == ir.OP_LOAD || op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE {
-                        var p = c.m.funcs[fi].vArgs[v][0];
-                        if op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE { p = c.m.funcs[fi].vArgs[v][1]; }
-                        var off = 0;
-                        var known = true;
-                        let base = alias.memBase(c.m.funcs[fi], p, ref off, ref known);
-                        if !alias.nonEscapingAlloca(ais[k], c.m.funcs[fi], base) && !alias.roGlobal(c, c.m.funcs[fi], base) { nr = false; }
-                    }
-                }
-            }
-        }
-        ref lw.push(nw);
-        ref lr.push(nr);
-        ref lio.push(nio);
-        ref lterm.push(term);
-        ref callees.push(mem.take(cs));
-        k += 1;
+    // apart from calls to defined functions, and which of those it calls),
+    // on every core; the fixpoint then only follows the call edges.
+    var own = List<Effects>.withCapacity(fs.len());
+    for fi in fs { ref own.push(Effects { fi: fi }); }
+    if c.trace || c.verify || own.len() < 2 {
+        for e in ref own { ownEffects(c, c.m.funcs[e.fi], ref e); }
+    } else {
+        parallel for e in ref own { ownEffects(c, c.m.funcs[e.fi], ref e); }
     }
+    var k = 0;
     var changed = true;
     while changed {
         changed = false;
@@ -126,11 +63,11 @@ fn computeAttrs(ref opt.Ctx c) {
         while k < fs.len() {
             // attribute slots are numbered in fs order
             let a = k;
-            var nw = lw[k];
-            var nr = lr[k];
-            var nio = lio[k];
-            var term = lterm[k];
-            for ca in callees[k] {
+            var nw = own[k].noWrite;
+            var nr = own[k].noRead;
+            var nio = own[k].noIO;
+            var term = own[k].term;
+            for ca in own[k].callees {
                 nw = nw && c.aNoWrite[ca];
                 nr = nr && c.aNoRead[ca];
                 nio = nio && c.aNoIO[ca];
@@ -158,6 +95,59 @@ fn computeAttrs(ref opt.Ctx c) {
     }
     nocapture.computeNoCapture(ref c, fs);
     callslot.computeResultOnly(ref c, fs);
+}
+
+// Effects is what function fi's own instructions do (computeAttrs): the
+// attributes they leave it apart from its calls to defined functions,
+// and those (attribute slots).
+struct Effects {
+    int fi;
+    bool noWrite = true;
+    bool noRead = true;
+    bool noIO = true;
+    bool term = true;
+    List<int> callees = List<int>();
+}
+
+fn ownEffects(view opt.Ctx c, view ir.Func f, ref Effects e) {
+    let ai = alias.newInfo(c, f);
+    e.term = !hasCycle(f);
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            let op = f.vOp[v];
+            if op == ir.OP_CALL {
+                let ca = c.attrIdx.get(f.vSym[v]);
+                if ca >= 0 {
+                    ref e.callees.push(ca);
+                    continue;
+                }
+                let gi = c.funcIdx(f.vSym[v]);
+                let known = gi >= 0 && c.m.funcs[gi].linkage == ir.LINK_IMPORT;
+                let io = !known || !alias.libcNoIO(f.vSym[v]);
+                if !known || !alias.libcNoWrite(f.vSym[v]) { e.noWrite = false; }
+                if !known || !alias.libcNoRead(f.vSym[v]) { e.noRead = false; }
+                if io { e.noIO = false; }
+                if io || c.m.funcs[gi].noReturn { e.term = false; }
+            } else if op == ir.OP_CALLIND || op == ir.OP_FENCE {
+                e.noWrite = false;
+                e.noRead = false;
+                e.noIO = false;
+                e.term = false;
+            } else if op == ir.OP_ATOMICLOAD || op == ir.OP_ATOMICSTORE || op == ir.OP_ATOMICADD || op == ir.OP_ATOMICXCHG || op == ir.OP_ATOMICCAS {
+                e.noIO = false;
+            } else {
+                let wl = alias.writeLoc(f, v);
+                if wl.base >= 0 && !alias.nonEscapingAlloca(ai, f, wl.base) { e.noWrite = false; }
+                if op == ir.OP_LOAD || op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE {
+                    let p = f.vArgs[v][if op == ir.OP_LOAD { 0 } else { 1 }];
+                    var off = 0;
+                    var known = true;
+                    let base = alias.memBase(f, p, ref off, ref known);
+                    if !alias.nonEscapingAlloca(ai, f, base) && !alias.roGlobal(c, f, base) { e.noRead = false; }
+                }
+            }
+        }
+    }
 }
 
 fn hasCycle(view ir.Func f) : bool {
@@ -501,7 +491,7 @@ fn cmpConst(view ir.Func callee, int v, view util.IntMap known, view ir.Func f, 
 }
 
 fn inlinable(view ir.Func callee, view ir.Func f, int call) : bool {
-    if !opt.defined(callee) || callee.noInline || !sigCompatible(callee, f, call) { return false; }
+    if !opt.defined(callee) || callee.stub || callee.noInline || !sigCompatible(callee, f, call) { return false; }
     let s = callee.sig;
     if s.variadic || s.retStruct || s.retMem { return false; }
     for k in s.aiClass {
@@ -551,26 +541,45 @@ struct Graph {
     util.StrMap sccOf;
     util.StrMap sites;
     util.StrMap addrTaken;
-    // callee sizes by function index, plus one (0: not known); a function's
-    // entries are dropped when calls are inlined into it
-    util.IntMap sizes;
-    util.IntMap coldSizes;
+    // callee sizes by function index, plus one (0: not known), kept up to
+    // date as calls are inlined into a function (setSize)
+    List<int> sizes = List<int>();
 }
 
-// calleeSize is funcSize (withCold false) or sizeOf (true) of function
-// ci, remembered in g: layout.coldBlocks makes it costly, and inlineInto
-// asks for each call site.
-fn calleeSize(view opt.Ctx c, ref Graph g, int ci, bool withCold) : int {
-    let have = if withCold { g.coldSizes.get(ci) } else { g.sizes.get(ci) };
+// Sites is what inlining into a function changed of the call-site counts
+// (Graph.sites): jobs on different functions of a level each keep their
+// own, and the graph takes them in the level's order (addSites).
+struct Sites {
+    util.StrMap by = util.StrMap.new();
+    List<str> names = List<str>();
+
+    // kept above zero: a StrMap answers -1 for what it doesn't hold
+    fn delta(view self, view str k) : int {
+        let n = self.by.get(k);
+        if n < 0 { 0 } else { n - (1 << 40) }
+    }
+
+    fn bump(ref self, view str k, int d) {
+        if self.by.get(k) < 0 { ref self.names.push(k); }
+        ref self.by.put(k, self.delta(k) + d + (1 << 40));
+    }
+}
+
+fn addSites(ref Graph g, view Sites s) {
+    for k in s.names { ref g.sites.put(k, count(g.sites, k) + s.delta(k)); }
+}
+
+// calleeSize is funcSize of function ci, remembered in g:
+// layout.coldBlocks makes it costly, and inlineInto asks for each call site.
+fn calleeSize(view opt.Ctx c, view Graph g, int ci) : int {
+    let have = if ci < g.sizes.len() { g.sizes[ci] } else { 0 };
     if have > 0 { return have - 1; }
-    let n = sizeOf(c, c.m.funcs[ci], withCold);
-    if withCold { ref g.coldSizes.put(ci, n + 1); } else { ref g.sizes.put(ci, n + 1); }
-    n
+    funcSize(c, c.m.funcs[ci])
 }
 
-fn forgetSize(ref Graph g, int fi) {
-    if g.sizes.get(fi) > 0 { ref g.sizes.put(fi, 0); }
-    if g.coldSizes.get(fi) > 0 { ref g.coldSizes.put(fi, 0); }
+fn setSize(ref Graph g, int fi, int size) {
+    if g.sizes.len() <= fi { opt.growInts(ref g.sizes, fi + 1, 0); }
+    g.sizes[fi] = size + 1;
 }
 
 fn count(view util.StrMap m, view str k) : int {
@@ -581,10 +590,26 @@ fn count(view util.StrMap m, view str k) : int {
 
 fn bump(ref util.StrMap m, view str k, int d) { ref m.put(k, count(m, k) + d); }
 
+// SizeJob is one function's size, for allSizes.
+struct SizeJob {
+    int fi;
+    int size = 0;
+}
+
+// allSizes fills g's sizes for every defined function, on every core.
+fn allSizes(view opt.Ctx c, ref Graph g) {
+    var jobs = List<SizeJob>();
+    for fi, f in c.m.funcs {
+        if opt.defined(f) { ref jobs.push(SizeJob { fi: fi }); }
+    }
+    parallel for j in ref jobs { j.size = funcSize(c, c.m.funcs[j.fi]); }
+    for j in jobs { setSize(ref g, j.fi, j.size); }
+}
+
 // graph computes the call graph's components and call-site counts.
 fn graph(ref opt.Ctx c) : Graph {
     let sccs = callGraphSCCs(c.m);
-    var g = Graph { sccOf: util.StrMap.new(), sites: util.StrMap.new(), addrTaken: util.StrMap.new(), sizes: util.IntMap.new(), coldSizes: util.IntMap.new() };
+    var g = Graph { sccOf: util.StrMap.new(), sites: util.StrMap.new(), addrTaken: util.StrMap.new() };
     c.sccSize = util.IntMap.new();
     var i = 0;
     while i < sccs.len() {
@@ -610,51 +635,20 @@ fn graph(ref opt.Ctx c) : Graph {
     g
 }
 
-// InfoJob is one function's alias analysis, made by aliasInfos.
-struct InfoJob {
-    int fi;
-    List<alias.Info> out;
-}
-
-// aliasInfos analyzes functions fs (indexes into c.m.funcs), on every core
-// unless the passes are traced or verified; the result is the same either
-// way, in the order of fs.
-fn aliasInfos(view opt.Ctx c, view List<int> fs) : List<alias.Info> {
-    var jobs = List<InfoJob>.withCapacity(fs.len());
-    for fi in fs { ref jobs.push(InfoJob { fi: fi, out: List<alias.Info>() }); }
-    if c.trace || c.verify || jobs.len() < 2 {
-        var k = 0;
-        while k < jobs.len() {
-            ref jobs[k].out.push(alias.newInfo(c, c.m.funcs[jobs[k].fi]));
-            k += 1;
-        }
-    } else {
-        parallel for j in ref jobs {
-            ref j.out.push(alias.newInfo(c, c.m.funcs[j.fi]));
-        }
-    }
-    var ais = List<alias.Info>.withCapacity(fs.len());
-    var k = 0;
-    while k < jobs.len() {
-        ref ais.push(mem.take(jobs[k].out[0]));
-        k += 1;
-    }
-    ais
-}
-
 // inlineModule inlines calls bottom-up over the call graph according to a
 // cost model (Go's Inline).
 //
 // Inlining goes level by level: a component's level is one more than the
 // highest level of the components it calls, so no function calls another
-// of its own level outside its component. Calls are inlined in each
-// level's functions one function at a time, in the call graph's order (the
-// site counts they share change as they go), and then the functions that
-// changed are cleaned up on every core: nothing in the level reads them as
-// a callee. A small component of several functions, whose members inline
-// one another, cleans each member up as soon as calls were inlined into
-// it. In a large one (over MAX_INLINE_CYCLE functions: an interpreter and
-// all it can call back into) a member inlines only the calls it makes
+// of its own level outside its component. The functions that are a
+// component of their own (most) are done on every core, each inlining its
+// calls and then cleaned up (InlineJob): nothing in the level reads them
+// as a callee, and the call-site counts they share are those from before
+// the level, so the result does not depend on their order. The larger
+// components follow in the call graph's order. A small one, whose members
+// inline one another, cleans each member up as soon as calls were inlined
+// into it. In a large one (over MAX_INLINE_CYCLE functions: an interpreter
+// and all it can call back into) a member inlines only the calls it makes
 // itself, and may take a member that was changed before it as it stands,
 // before its cleanup.
 fn inlineModule(ref opt.Ctx c) : bool {
@@ -663,37 +657,89 @@ fn inlineModule(ref opt.Ctx c) : bool {
     let sccs = callGraphSCCs(c.m);
     let levels = sccLevels(c.m, sccs);
     var g = graph(ref c);
+    allSizes(c, ref g);
     let bud = budget(c);
     var changed = false;
     for lv in levels {
+        var alone = List<int>();
+        for k in lv {
+            if sccs[k].len() == 1 && opt.defined(c.m.funcs[sccs[k][0]]) { ref alone.push(sccs[k][0]); }
+        }
+        if inlineAlone(ref c, ref g, alone, bud) { changed = true; }
         var idx = List<int>();
         for k in lv {
+            if sccs[k].len() == 1 { continue; }
             // the members of a cycle may inline one another only in a
             // small one (MAX_INLINE_CYCLE): those are cleaned as they go,
             // for the next member to see; a larger cycle's members are
             // independent here, and cleaned with the level on every core
-            let several = sccs[k].len() > 1 && sccs[k].len() <= MAX_INLINE_CYCLE;
+            let small = sccs[k].len() <= MAX_INLINE_CYCLE;
             for fi in sccs[k] {
                 if !opt.defined(c.m.funcs[fi]) { continue; }
                 var f = opt.takeFunc(ref c, fi);
-                if inlineInto(ref c, ref f, ref g, bud) {
+                var sites = Sites {};
+                if inlineInto(c, ref f, g, ref sites, bud) {
                     changed = true;
-                    if several {
+                    if small {
                         opt.cleanup(c, ref f, false);
                         opt.shrink(ref f);
-                        forgetSize(ref g, fi);
                     } else {
                         ref idx.push(fi);
-                        // a member of a large cycle may be a callee of the
-                        // next: its size is no longer what was remembered
-                        if sccs[k].len() > 1 { forgetSize(ref g, fi); }
                     }
+                    // a member may be a callee of the next
+                    setSize(ref g, fi, funcSize(c, f));
                 }
+                addSites(ref g, sites);
+                ref c.takePunning(ref f);
                 opt.putFunc(ref c, fi, ref f);
             }
         }
         cleanupAll(ref c, idx);
-        for fi in idx { forgetSize(ref g, fi); }
+        for fi in idx { setSize(ref g, fi, funcSize(c, c.m.funcs[fi])); }
+    }
+    changed
+}
+
+// InlineJob is a function out of the module for inlineAlone.
+struct InlineJob {
+    int fi;
+    ir.Func f;
+    Sites sites = Sites {};
+    bool changed = false;
+    int size = 0;
+}
+
+fn inlineJob(view opt.Ctx c, view Graph g, view Budget bud, ref InlineJob j) {
+    j.changed = inlineInto(c, ref j.f, g, ref j.sites, bud);
+    if !j.changed { return; }
+    opt.cleanup(c, ref j.f, false);
+    opt.shrink(ref j.f);
+    j.size = funcSize(c, j.f);
+}
+
+// inlineAlone inlines into functions fs, none of which calls another, on
+// every core unless the passes are traced or verified; the result is the
+// same either way.
+fn inlineAlone(ref opt.Ctx c, ref Graph g, view List<int> fs, view Budget bud) : bool {
+    if fs.len() == 0 { return false; }
+    var jobs = List<InlineJob>.withCapacity(fs.len());
+    for fi in fs { ref jobs.push(InlineJob { fi: fi, f: opt.takeFunc(ref c, fi) }); }
+    c.cur = -1;
+    if c.trace || c.verify || jobs.len() < 2 {
+        for j in ref jobs { inlineJob(c, g, bud, ref j); }
+    } else {
+        parallel for j in ref jobs { inlineJob(c, g, bud, ref j); }
+        ref c.trimmer.step();
+    }
+    var changed = false;
+    for j in ref jobs {
+        if j.changed {
+            changed = true;
+            setSize(ref g, j.fi, j.size);
+            addSites(ref g, j.sites);
+        }
+        ref c.takePunning(ref j.f);
+        opt.putFunc(ref c, j.fi, ref j.f);
     }
     changed
 }
@@ -718,7 +764,7 @@ fn cleanupAll(ref opt.Ctx c, view List<int> fs) {
             opt.cleanup(c, ref f, false);
             opt.shrink(ref f);
         }
-        memtrim.release();
+        ref c.trimmer.step();
     }
     var k = 0;
     while k < fs.len() {
@@ -768,26 +814,21 @@ fn sccLevels(view ir.Module m, view List<List<int>> sccs) : List<List<int>> {
     out
 }
 
-// inlineIntoCur inlines eligible calls into the function being optimized
-// (taken out of the module at c.cur), after devirtualization (Go's
-// InlineInto).
-fn inlineIntoCur(ref opt.Ctx c, ref ir.Func f) : bool {
-    let cur = c.cur;
-    opt.putFunc(ref c, cur, ref f);
-    var g = graph(ref c);
-    f = opt.takeFunc(ref c, cur);
-    let bud = budget(c);
-    inlineInto(ref c, ref f, ref g, bud)
-}
-
-// inlineIntoCurWith is inlineIntoCur against g, a call graph the caller builds once for a run of
-// functions: a graph per function made a module with many devirtualized calls quadratic.
+// inlineIntoCurWith inlines eligible calls into f, taken out of the module, after devirtualization,
+// against g, a call graph the caller builds once for a run of functions: a graph per function made a
+// module with many devirtualized calls quadratic.
 fn inlineIntoCurWith(ref opt.Ctx c, ref ir.Func f, ref Graph g) : bool {
     let bud = budget(c);
-    inlineInto(ref c, ref f, ref g, bud)
+    var sites = Sites {};
+    let changed = inlineInto(c, ref f, g, ref sites, bud);
+    addSites(ref g, sites);
+    changed
 }
 
-fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool {
+// inlineInto inlines the calls in f the budget bud allows. It leaves what
+// that changes of g's call-site counts in sites, and marks f punned when
+// a callee it took is.
+fn inlineInto(view opt.Ctx c, ref ir.Func f, view Graph g, ref Sites sites, view Budget bud) : bool {
     var changed = false;
     var depth = util.IntMap.new();
     var size = funcSize(c, f);
@@ -808,7 +849,7 @@ fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool
             if ci < 0 || c.m.funcs[ci].name == f.name || !inlinable(c.m.funcs[ci], f, cv) { continue; }
             if depthOf(depth, cv) > 3 { continue; }
             let b = if size > bud.big { budget2() } else { bud };
-            var cs = calleeSize(c, ref g, ci, false);
+            var cs = calleeSize(c, g, ci);
             let cname = c.m.funcs[ci].name;
             let k = g.sccOf.get(cname);
             if k == g.sccOf.get(f.name) {
@@ -826,14 +867,14 @@ fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool
             var limit = b.normal;
             if c.m.funcs[ci].inlineHint { limit = b.hint; }
             if lf.depthOf(f.vBlock[cv]) > 0 && limit < b.loop_ { limit = b.loop_; }
-            if count(g.sites, cname) == 1 && g.addrTaken.get(cname) < 0 && c.m.funcs[ci].linkage == ir.LINK_INTERNAL && cname != c.m.entry && !selfRecursive(c.m.funcs[ci]) {
+            if count(g.sites, cname) + sites.delta(cname) == 1 && g.addrTaken.get(cname) < 0 && c.m.funcs[ci].linkage == ir.LINK_INTERNAL && cname != c.m.entry && !selfRecursive(c.m.funcs[ci]) {
                 if limit < b.single { limit = b.single; }
             }
             for a in f.vArgs[cv] {
                 let ao = f.vOp[a];
                 if ao == ir.OP_CONST || ao == ir.OP_FUNCADDR || ao == ir.OP_ALLOCA { limit += 6; }
             }
-            if c.isNoReturn(cname) && (cs > b.tiny || calleeSize(c, ref g, ci, true) > b.tiny) { continue; }
+            if c.isNoReturn(cname) && (cs > b.tiny || sizeOf(c, c.m.funcs[ci], true) > b.tiny) { continue; }
             // an @inline callee within the hint budget is inlined whatever
             // the caller's size: the SIMD helpers are written to be, and as
             // calls their vector arguments and results go through memory
@@ -847,16 +888,16 @@ fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool
             }
             let hinted = c.m.funcs[ci].inlineHint && cs <= b.hint;
             if cs > b.tiny && (cs > limit || (size + cs > b.maxCaller && !hinted)) { continue; }
-            if c.isPunning(cname) { ref c.markPunning(f.name); }
+            if c.typeBasedAlias && c.isPunning(cname) { f.punned = true; }
             let recursive = selfRecursive(c.m.funcs[ci]);
             let dcv = depthOf(depth, cv);
             let newCalls = inlineCall(ref f, cv, c.m.funcs[ci]);
             for nc in newCalls {
                 ref depth.put(nc, dcv + 1);
                 if recursive && f.vSym[nc] == cname { ref depth.put(nc, 1048576); }
-                bump(ref g.sites, f.vSym[nc], 1);
+                ref sites.bump(f.vSym[nc], 1);
             }
-            bump(ref g.sites, cname, -1);
+            ref sites.bump(cname, -1);
             size += cs;
             did = true;
             changed = true;
