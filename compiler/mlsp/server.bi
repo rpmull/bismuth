@@ -6,6 +6,7 @@
 // Go's server runs diagnostics on timers in goroutines; this one is a
 // single loop that runs due diagnostics whenever it is waiting for input.
 
+import mesp.chip;
 import version as bicversion;
 import mlsp.rpc;
 import mlsp.pos;
@@ -513,7 +514,7 @@ impl Server {
             if okt {
                 self.target = t;
             } else {
-                self.logf("unknown target {rpc.goQuote(target.str() ?? "")} (linux, windows or macos); keeping {self.targetOS()}");
+                self.logf("unknown target {rpc.goQuote(target.str() ?? "")} (linux, windows, macos or an ESP32 chip); keeping {self.targetOS()}");
             }
         }
     }
@@ -1922,6 +1923,7 @@ fn targetOS(view str name, ref bool okt) : str {
     if n == "linux" { return "linux"; }
     if n == "windows" { return "windows"; }
     if n == "macos" || n == "darwin" { return "darwin"; }
+    if chip.find(if n.endsWith("-idf") { n.sub(0, n.len() - 4) } else { n }) != null { return n; }
     okt = false;
     ""
 }
@@ -2109,6 +2111,10 @@ fn stdTarget(view str rel, view str target) : str {
     var base = rel.sub(0, rel.len() - 3);
     if base.endsWith("_amd64") || base.endsWith("_arm64") { base = base.sub(0, base.len() - 6); }
     if base.endsWith("_windows") { return "windows"; }
+    let esp = target.startsWith("esp");
+    if base.endsWith("_espidf") { return esp && target.endsWith("-idf") ? "{target}" : "esp32c3-idf"; }
+    if base.endsWith("_espbare") { return esp && !target.endsWith("-idf") ? "{target}" : "esp32c3"; }
+    if !esp && (rel.startsWith("esp/") || base.endsWith("_esp")) { return "esp32c3"; }
     if base.endsWith("_linux") { return "linux"; }
     if base.endsWith("_darwin") { return "darwin"; }
     if base.endsWith("_unix") && target == "windows" { return "linux"; }

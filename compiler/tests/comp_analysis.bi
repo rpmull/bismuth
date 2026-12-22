@@ -91,7 +91,7 @@ fn TestAnalyzeTestPrograms(ref t.T tt) {
         // a program named for another OS (name_windows.bi) is analyzed
         // there, as check-programs.sh runs it only there
         var other = false;
-        for o in ["linux", "windows", "darwin"] {
+        for o in ["linux", "windows", "darwin", "esp"] {
             if o != host && f.endsWith("_{o}.bi") { other = true; }
         }
         if other { continue; }

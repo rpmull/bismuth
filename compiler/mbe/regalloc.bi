@@ -13,6 +13,7 @@ import mx86.x86;
 import mx86.insts;
 import mbe.mir;
 import mbe.arm64_mir;
+import mesp.ops as me;
 
 // ---------------------------------------------------------------------------
 // CFG helpers
@@ -966,7 +967,8 @@ fn run(ref Irc a, ref mir.MFunc mf, view LiveInfo li) : List<int> {
             var u = List<int>();
             var df = List<int>();
             instRegs(mf, mf.bl[h].insts[k], ref u, ref df);
-            step(ref a, ref live, ref crossed, u, df, isRegMove(mf.bl[h].insts[k]), mf.bl[h].insts[k].early, mf.bl[h].insts[k].op == mir.M_CALL, w);
+            // a copy of a fixed register (RISC-V's zero) has nothing to coalesce
+            step(ref a, ref live, ref crossed, u, df, u.len() > 0 && df.len() > 0 && isRegMove(mf.bl[h].insts[k]), mf.bl[h].insts[k].early, mf.bl[h].insts[k].op == mir.M_CALL, w);
             k -= 1;
         }
         bi += 1;
@@ -1004,8 +1006,9 @@ fn run(ref Irc a, ref mir.MFunc mf, view LiveInfo li) : List<int> {
 
 // spillSize is the size of r's spill slot and of the moves to and from
 // it: 32 for a ymm vector (vmovdqu), 16 for another vector (movups), else
-// 8.
+// 8 (4 on a 32-bit target).
 fn spillSize(view mir.MFunc mf, int r) : int {
+    if mf.r32 != 0 { return 4; }
     if r < mf.ymm.len() && mf.ymm[r] { return 32; }
     if r < mf.wide.len() && mf.wide[r] { 16 } else { 8 }
 }
@@ -1459,6 +1462,10 @@ fn allocate(ref mir.MFunc mf, bool framePointer, ref List<int> colorsOut) : List
         a.wideClobbers = arm64_mir.a64CalleeSavedFPR();
         fallback0 = arm64_mir.A64_FALLBACK_GPR;
         fallback1 = arm64_mir.A64_FALLBACK_FPR;
+    } else if mf.r32 != 0 {
+        a.colors = me.colors(mf.r32);
+        fallback0 = me.scratchReg(mf.r32);
+        fallback1 = me.XT_F0 + 15;
     } else {
         var c0 = List<int>();
         for r in [x86.RAX, x86.RCX, x86.RDX, x86.RSI, x86.RDI, x86.R8, x86.R9, x86.R10, x86.R11, x86.RBX, x86.R12, x86.R13, x86.R14, x86.R15] { ref c0.push(r); }
@@ -1776,12 +1783,16 @@ fn wholeSpillSlot(view mir.MFunc mf, view mir.Opnd o, int sz, view List<bool> is
 
 // copyBytes is how much of its source a register copy moves.
 fn copyBytes(view mir.MFunc mf, view mir.Inst ins) : int {
+    if mf.r32 != 0 { return 4; }
     if mf.cls[ins.a.reg] != mir.CLS_XMM { return 8; }
     if mf.arm64 { return if ins.sz == 16 { 16 } else { 8 }; }
     if mf.avx { 32 } else { 16 }
 }
 
-fn emitterScratch(view mir.MFunc mf, int r) : bool { mf.arm64 && (r == 16 || r == 17) }
+fn emitterScratch(view mir.MFunc mf, int r) : bool {
+    if mf.r32 != 0 { return r == me.scratchReg(mf.r32); }
+    mf.arm64 && (r == 16 || r == 17)
+}
 
 // most spill slots tracked in one function (shareSpillSlots' interference
 // matrix is MAX_SPILL_SLOTS^2 bits); the rest keep their own

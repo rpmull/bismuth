@@ -629,8 +629,9 @@ fn ryuMulShift(u64 m, u64 lo, u64 hi, int j) : u64 {
 // floor(2^(bits(5^i) - 1 + 125) / 5^i) + 1 for i below RYU_INV_COUNT,
 // then 5^i scaled to 125 bits for i below RYU_POW_COUNT. They are worked
 // out on first use, in 32-bit limbs (two threads racing here write the
-// same values), along with ryuTiesAway.
+// same values), along with ryuTiesAway; an ESP32 has them in its flash.
 fn ryuTables() : *u64 unsafe {
+    if RT_SMALL { return ryuFixed(); }
     let t = mem.cast<u64>(core.static<[1336]u64>("rt.fmt.ryu"));
     let ready = core.static<int>("rt.fmt.ryuReady");
     if core.atomicLoad(ready) == 2 { return t; }

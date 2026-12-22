@@ -593,6 +593,30 @@ doesn't cover would be scalarized. [arm64.md](arm64.md) has
 the design; it writes ELF (Linux) and Mach-O (Apple Silicon), and
 Windows on Arm is what it doesn't do yet.
 
+### The ESP32 chips (`compiler/mesp`)
+
+Xtensa and rv32 are 32-bit, so they have a backend of their own after the
+optimizer, which shares `mbe`'s machine IR and register allocator:
+
+1. `legal.bi` rewrites a function's SSA to what the chip has: an `i64`
+   becomes two `i32`s, an `f64` (and an `f32` without an FPU) a pair passed
+   to std's software floats, a vector its lanes. A pointer is one 32-bit
+   value in registers and 8 bytes in memory, the upper four 0, so types keep
+   the layout the frontend gave them.
+2. `isel.bi` selects instructions, `emit.bi` writes them with `asm32.bi`
+   and the encoders `xtensa.bi` and `rv32.bi`. Xtensa code uses the windowed
+   calling convention (`call8`), rv32 ilp32: ESP-IDF's, so C and Bismuth call
+   each other directly.
+3. `rt.bi` has the runtime's own assembly: the start, the exception and
+   window vectors, the stack switch between tasks.
+4. `esp.bi` keeps what the program reaches, places it in flash and memory
+   (`chip.bi` has each chip's map) and writes the ELF file (`elf32.bi`) and
+   the flash image (`image.bi`), or with `--library` a relocatable object
+   with a section per function.
+
+std's part for the chips is in files with the suffixes `_esp` (both ways to
+use them), `_espbare`, `_espidf` and `_<chip>`.
+
 ### Targets
 
 `backend.Options.os` picks the executable format; all three share the

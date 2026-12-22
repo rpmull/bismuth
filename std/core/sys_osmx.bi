@@ -1122,3 +1122,15 @@ const MAP_PRIVATE_ANON = 34;
 const MADV_NOHUGEPAGE = 0;
 const MADV_GIVE_BACK = 4;
 const MADV_TAKE_BACK = 0;
+
+// how much print collects before it writes (a terminal's is written at
+// each print), the most worker threads, and a worker's run queue in fibers
+const OUT_CAP = 65536;
+const RT_MAXW = 512;
+const RT_RQ = 256;
+// whether tables made at run time are too large for the memory there is
+const RT_SMALL = false;
+fn ryuFixed() : *u64 unsafe { mem.null<u64>() }
+
+extern c fn strtod(*u8 s, *u8 end) : f64;
+extern c fn strtoll(*u8 s, *u8 end, i32 base) : i64;

@@ -178,7 +178,8 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v, view List<bool> toFloat) : bool
         }
     } else if op == ir.OP_UMULH {
         // the high half of x*0 and x*1 is 0
-        if isC(f, y, 0) || isC(f, y, 1) {
+        // (not of -1 * 1, signed: mesp.legal's)
+        if isC(f, y, 0) || (isC(f, y, 1) && f.vAuxInt[v] == 0) {
             ref f.becomeConst(v, 0);
             return true;
         }

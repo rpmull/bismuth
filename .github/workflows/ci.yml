@@ -61,6 +61,17 @@ jobs:
         run: cd compiler && ../bic run --no-lint unittest.bi
       - name: compiler tests
         run: ./bic run tests/runner.bi -- --bic ./bic
+      # tests/run as ESP32 code on QEMU's machines (Ubuntu's qemu-system-misc),
+      # as far as the host has them
+      - name: programs, ESP32
+        run: |
+          for a in riscv32 xtensa; do
+            if command -v "qemu-system-$a" >/dev/null; then
+              BIC_ESP=$a ./bic run tests/runner.bi -- --bic ./bic -run TestRun
+            else
+              echo "skipped: no qemu-system-$a"
+            fi
+          done
       - name: programs, native
         run: for p in "" -O0 --debug -O3 -Os --unchecked --allocator=bismuth; do bash tools/ci/check-programs.sh ./bic $p; done
       # builds examples/window everywhere; runs it under Xvfb (X11) and a

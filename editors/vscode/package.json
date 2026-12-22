@@ -78,10 +78,20 @@
             "",
             "linux",
             "windows",
-            "macos"
+            "macos",
+            "esp32",
+            "esp32s3",
+            "esp32c3",
+            "esp32c6",
+            "esp32h2",
+            "esp32-idf",
+            "esp32s3-idf",
+            "esp32c3-idf",
+            "esp32c6-idf",
+            "esp32h2-idf"
           ],
           "default": "",
-          "description": "Check programs against this OS's standard library (bic --target); empty for the machine the server runs on."
+          "description": "Check programs against this OS's or ESP32 chip's standard library (bic --target; -idf: with --library, for an ESP-IDF project); empty for the machine the server runs on."
         }
       }
     },

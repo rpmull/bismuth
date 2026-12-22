@@ -34,6 +34,8 @@ for f in samples/*.bi tests/run/*.bi; do
   picked "$f" || continue
   [ -f "${f%.bi}.$hostos.out" ] && want="${f%.bi}.$hostos.out"
   case "$f" in
+    # an ESP32's own programs: tests/runner.bi runs them, with BIC_ESP
+    *_esp.bi) continue ;;
     *_windows.bi | *_linux.bi | *_darwin.bi) [ "${f%_"$hostos".bi}" != "$f" ] || continue ;;
   esac
   dir=$(dirname "$f")

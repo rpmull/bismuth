@@ -296,7 +296,16 @@ fn fold(int op, int t, int at, int aux, view List<int> a, ref int r) : bool {
     if op == ir.OP_ADD { r = mask(t, a[0] + a[1]); return true; }
     if op == ir.OP_SUB { r = mask(t, a[0] - a[1]); return true; }
     if op == ir.OP_MUL { r = mask(t, a[0] * a[1]); return true; }
-    if op == ir.OP_UMULH { r = umulh(a[0], a[1]); return true; }
+    if op == ir.OP_UMULH {
+        if t != ir.I32 {
+            r = umulh(a[0], a[1]);
+        } else if aux == 1 {
+            r = mask(t, (signed(t, a[0]) * signed(t, a[1])) >> 32);
+        } else {
+            r = lshr(a[0] * a[1], 32);
+        }
+        return true;
+    }
     if op == ir.OP_AND { r = a[0] & a[1]; return true; }
     if op == ir.OP_OR { r = a[0] | a[1]; return true; }
     if op == ir.OP_XOR { r = a[0] ^ a[1]; return true; }

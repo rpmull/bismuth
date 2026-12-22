@@ -34,6 +34,10 @@ on Linux, Windows and macOS and checks the output byte for byte.
 | `signing.bi` | `import std.crypto`: SHA-256 checksums, a key from a password with PBKDF2, HMAC-signed tokens checked in constant time, a UUID |
 | `regex.bi` | `import std.text.regex`: named groups over log lines, `findAll`, `replaceAll` with `${name}`, `split`, a bad pattern's error |
 
+`esp-idf/` is a project for ESP-IDF, with Bismuth on an ESP32
+microcontroller: Wi-Fi, an HTTP request, a blinking LED
+([docs/esp32.md](../docs/esp32.md#in-an-esp-idf-project)). `idf.py` builds it.
+
 ## Running them
 
 ```bash

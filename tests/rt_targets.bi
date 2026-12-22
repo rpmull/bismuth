@@ -246,6 +246,52 @@ fn testWebImages(ref rt.Ctx c, ref rt.T t) {
     }
 }
 
+// testEspImages: std.esp's test program builds for each ESP32 chip as an
+// application image: its header's magic and chip, the segments, the
+// checksum and the SHA-256 of ESP-IDF's format; and samples/esp-idf with
+// --library as a relocatable 32-bit ELF object that has app_main.
+fn testEspImages(ref rt.Ctx c, ref rt.T t) {
+    let List<(str, int, int)> chips = [("esp32", 0, 94), ("esp32s3", 9, 94), ("esp32c3", 5, 243), ("esp32c6", 13, 243), ("esp32h2", 16, 243)];
+    for (name, id, machine) in chips {
+        let dir = rt.tempDir(ref c);
+        if !rt.build(c, ref t, ["--target", name], "{c.tests}/run/irq_esp.bi", "{dir}/prog") { return; }
+        let b = rt.readBytes("{dir}/prog.bin") ?? List<u8>();
+        let why = espImageFault(b, id);
+        if why != "" { ref t.errorf("{name}: prog.bin: {why}"); }
+        if !rt.build(c, ref t, ["-Os", "--library", "--target", name], "{c.tests}/../samples/esp-idf/main/app.bi", "{dir}/app.o") { return; }
+        let o = rt.readBytes("{dir}/app.o") ?? List<u8>();
+        // ELFCLASS32, ET_REL
+        if o.len() < 52 || rt_bin.le32(o, 0) != 0x464C457F || o[4] != 1 || rt_bin.le16(o, 16) != 1 || rt_bin.le16(o, 18) != machine {
+            ref t.errorf("{name}: app.o is not a relocatable object for machine {machine}");
+        } else if rt_bin.find(o, "app_main") < 0 {
+            ref t.errorf("{name}: app.o has no app_main");
+        }
+        rt.removeAll(dir);
+    }
+}
+
+// espImageFault is what is wrong with an application image, or "".
+fn espImageFault(view List<u8> b, int id) : str {
+    if b.len() < 24 || b[0] != 0xE9 { return "no image header"; }
+    if rt_bin.le16(b, 12) != id { return "for chip {rt_bin.le16(b, 12)}, not {id}"; }
+    var at = 24;
+    var sum = 0xEF;
+    for i in 0..int(b[1]) {
+        if at + 8 > b.len() { return "segment {i} is not there"; }
+        let n = rt_bin.le32(b, at + 4);
+        if i == 0 && rt_bin.le32(b, at + 8) != 0xABCD5432 { return "no application description at the start"; }
+        at += 8;
+        if at + n > b.len() { return "segment {i} is cut short"; }
+        for k in at..at + n { sum = sum ^ int(b[k]); }
+        at += n;
+    }
+    at |= 15;
+    if at + 33 != b.len() { return "{b.len()} bytes, its segments end at {at}"; }
+    if int(b[at]) != sum { return "checksum {b[at]}, not {sum}"; }
+    if crypto.sha256(b.sub(0, at + 1).toList()) != b.sub(at + 1, b.len()).toList() { return "its SHA-256 is another"; }
+    ""
+}
+
 // uefiPrograms are tests/uefi's programs for --target uefi: each one but
 // the modules they import (testio, floatcases) and floats.bi (the host's
 // half of floats_efi.bi).

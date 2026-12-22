@@ -70,6 +70,7 @@ struct Flags {
     bool gui;
     bool app;
     str entry;
+    int stack = 0;  // --stack: bytes of an ESP32 program's main stack, 0 the default
     str allocator;  // --allocator: "" for the C library's heap, "bismuth"
     app.AppFlags af;
     List<str> linkStatic;   // --link-static FILE, repeatable: C objects and archives to link in
@@ -95,7 +96,7 @@ fn boolFlag(view str n) : bool {
 }
 
 fn valueFlag(view str n) : bool {
-    n == "o" || n == "O" || n == "target" || n == "arch" || n == "entry" || n == "allocator" || n == "icon" || n == "app-name" || n == "app-id" ||
+    n == "o" || n == "O" || n == "stack" || n == "target" || n == "arch" || n == "entry" || n == "allocator" || n == "icon" || n == "app-name" || n == "app-id" ||
         n == "app-version" || n == "company" || n == "copyright" || n == "manifest" || n == "sign-identity" || n == "link-static" || n == "link-js" || n == "I"
 }
 
@@ -194,6 +195,15 @@ fn parseFlagsIn(view List<str> argv, bool anywhere, ref str err) : Flags {
             else if name == "target" { fl.target = val; }
             else if name == "arch" { fl.arch = val; }
             else if name == "entry" { fl.entry = val; }
+            else if name == "stack" {
+                let k = val.toLower().endsWith("k");
+                let n = (if k { val.sub(0, val.len() - 1) } else { val }).parseInt().or(0) * (if k { 1024 } else { 1 });
+                if n < 1024 || n > 4194304 {
+                    err = "invalid value \"{val}\" for flag -stack: bytes, or kilobytes as in 32k";
+                    return fl;
+                }
+                fl.stack = n;
+            }
             else if name == "allocator" {
                 if val != "c" && val != "bismuth" {
                     err = "invalid value \"{val}\" for flag -allocator: c (the C library's malloc) or bismuth (BismuthAllocator)";

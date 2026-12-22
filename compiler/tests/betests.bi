@@ -26,6 +26,7 @@ import tests.be_arm64;
 import tests.x86_asm;
 import tests.be_simd;
 import tests.arm64_asm;
+import tests.esp_asm;
 import tests.obj_elf;
 import tests.obj_pe;
 import tests.obj_macho;
@@ -113,6 +114,8 @@ fn register(ref t.Suite s) {
     ref s.add("TestBitmaskRoundTrip");
     ref s.add("TestFPImm8");
     ref s.add("TestAsmLabelsAndRelocs");
+    ref s.add("TestEspAsmXtensa");
+    ref s.add("TestEspAsmRiscv");
     ref s.add("TestHelloPutsExit");
     ref s.add("TestLibmAndRunpath");
     ref s.add("TestARM64HelloPutsExit");
@@ -234,6 +237,8 @@ fn run(str name, ref t.T tt) : bool {
         "TestBitmaskRoundTrip" => arm64_asm.TestBitmaskRoundTrip(ref tt),
         "TestFPImm8" => arm64_asm.TestFPImm8(ref tt),
         "TestAsmLabelsAndRelocs" => arm64_asm.TestAsmLabelsAndRelocs(ref tt),
+        "TestEspAsmXtensa" => esp_asm.TestEspAsmXtensa(ref tt),
+        "TestEspAsmRiscv" => esp_asm.TestEspAsmRiscv(ref tt),
         "TestHelloPutsExit" => obj_elf.TestHelloPutsExit(ref tt),
         "TestLibmAndRunpath" => obj_elf.TestLibmAndRunpath(ref tt),
         "TestARM64HelloPutsExit" => obj_elf.TestARM64HelloPutsExit(ref tt),

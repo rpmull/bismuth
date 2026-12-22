@@ -15,7 +15,11 @@
 // sockets). BIC_WEB=1 runs them as WebAssembly (bic run --target web,
 // under node; $BIC_NODE names it), against name.web.out where there is
 // one, skipping what the web has no way to do (sockets, processes,
-// threads, C libraries). BIC_TEST_PROGRESS=1 prints each top-level test
+// threads, C libraries). BIC_ESP=riscv32 or BIC_ESP=xtensa runs them as
+// programs for an ESP32 with that CPU, on the machine QEMU has for it
+// (qemu-system-riscv32, qemu-system-xtensa), against name.esp.out where
+// there is one, skipping what needs an operating system, files, a network
+// or megabytes of memory. BIC_TEST_PROGRESS=1 prints each top-level test
 // as it starts and its time when it ends, so a step killed for time shows
 // which test was running. The exit status is 1 when a test failed, 2 for bad arguments.
 // Temporary files go to $TMPDIR/bitests-PID-N, removed at the end.
@@ -34,7 +38,7 @@
 //   rt_debug.bi     DWARF (ELF x86-64 and arm64, Mach-O), PDB, gdb, lldb
 //   rt_gpu.bi       shaders on the CPU, in the interpreter and on Vulkan
 //                   (VK_ICD_FILENAMES can name a lavapipe ICD)
-//   rt_targets.bi   Windows, macOS, arm64 Linux and web images of every program
+//   rt_targets.bi   Windows, macOS, arm64 Linux, web and ESP32 images of every program
 //   rt_selfhost.bi  the self-hosted compiler reproducing itself
 //   rt_ts.bi        bic ts: tests/ts/*.bi against .d.ts, and through tsc
 //
@@ -117,6 +121,11 @@ fn main() {
     c.tests = "{c.root}/tests";
     c.interp = (os.env("BIC_INTERP") ?? "") != "";
     c.web = (os.env("BIC_WEB") ?? "") != "";
+    c.esp = os.env("BIC_ESP") ?? "";
+    if c.esp != "" && c.esp != "riscv32" && c.esp != "xtensa" {
+        eprint("runner: BIC_ESP is riscv32 or xtensa, not {c.esp}");
+        os.exit(2);
+    }
     let progress = !c.verbose && (os.env("BIC_TEST_PROGRESS") ?? "") != "";
     if filter != "" {
         for part in filter.split("/") {
@@ -185,7 +194,7 @@ fn tests() : List<str> {
         "TestComputeShaderGPU", "TestWorkgroupGPU", "TestSubgroupGPU", "TestCoopMatrixGPU", "TestGfxComputeGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestGfxMoreGPU", "TestGfxEngineGPU", "TestHostMemGPU", "TestUIFrameGPU", "TestUIDrawGPU",
         "TestSelfHost", "TestSelfHostExpectations",
         "TestSqliteNoLib", "TestSqliteCrossBuilds", "TestSqliteBundled",
-        "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages", "TestWebImages", "TestUefiImages", "TestUefiBoot", "TestUefiArm64Images", "TestUefiArm64Boot",
+        "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages", "TestWebImages", "TestEspImages", "TestUefiImages", "TestUefiBoot", "TestUefiArm64Images", "TestUefiArm64Boot",
         "TestTLS", "TestTLSCrossBuilds", "TestQUICInterop",
         "TestDbus", "TestX11", "TestDbusX11CrossBuilds"] {
         ref l.push(n);
@@ -252,6 +261,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestWindowPrograms" { rt_targets.testWindowPrograms(ref c, ref t); }
     else if name == "TestARM64LinuxImages" { rt_targets.testARM64LinuxImages(ref c, ref t); }
     else if name == "TestWebImages" { rt_targets.testWebImages(ref c, ref t); }
+    else if name == "TestEspImages" { rt_targets.testEspImages(ref c, ref t); }
     else if name == "TestUefiImages" { rt_targets.testUefiImages(ref c, ref t); }
     else if name == "TestUefiBoot" { rt_targets.testUefiBoot(ref c, ref t); }
     else if name == "TestUefiArm64Images" { rt_targets.testUefiArm64Images(ref c, ref t); }

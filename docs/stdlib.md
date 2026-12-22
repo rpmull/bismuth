@@ -2449,6 +2449,29 @@ runtime's hooks (`setWriteHook`, `setReadHook`, `setExitHook`,
 `cpuid`), and `HostedTable` (a heap, hooks, `argc` `argv` `envp`) and
 `hosted()` for programs that an operating system written in Bismuth starts. See [uefi.md](uefi.md).
 
+## esp
+
+`std.esp` is for the ESP32 targets: `chip()`, `resetReason()`, `mac()`,
+`restart()`, `heap()`, `setTaskStack(bytes)`, `setTime(unixNanos)`,
+`cycles()`, `spin(d)`. The devices are modules of their own; each works the
+same in a program of its own and in an ESP-IDF project:
+
+| Module | |
+|---|---|
+| `std.esp.gpio` | `output(n, on)` `input(n, Pull)` `openDrain(n, Pull)` : `Pin` (`high` `low` `write` `toggle` `isSet` `read` `release`, `watch(Edge)` : `Watch` with `wait(limit)` `count` `stop`), `strength(n, 0..3)`, `deviceOut` `deviceIn` `deviceWire` (a pin joined to a device's signal) |
+| `std.esp.uart` | `open(port, Config { tx, rx, baud, bits, stopBits, parity, buffer })` : `Uart` (`write` `writeBytes` `flush` `available` `readByte(limit)` `read(most, limit)` `readLine(limit)` `lost` `setBaud`) |
+| `std.esp.i2c` | `open(sda, scl, hz)` : `I2c` (`write` `read` `writeRead` `writeReg` `readReg` `scan` `probe`), `I2cError { NoAnswer(address), Stuck }` |
+| `std.esp.spi` | `open(Config { sck, mosi, miso, hz, mode })` : `Spi` (`transfer` `write` `read`, `device(cs)` : `Device` with `select` `release` `transfer` `write` `writeRead`) |
+| `std.esp.pwm` | `open(pin, hz)` : `Pwm` (`set(share)` `setTime(Duration)` `stop`) |
+| `std.esp.adc` | `open(pin)` : `Adc` (`read` `average(n)` `millivolts`) |
+| `std.esp.rmt` | `open(pin)` : `Rmt` (`send(List<Pulse>)`, `sendBits(bytes, zero, one)`), `Pulse { high, low }` |
+| `std.esp.leds` | WS2812 LEDs: `open(pin, count)` : `Strip` (`set` `get` `fill` `show`), `Color { r, g, b }` |
+| `std.esp.watchdog` | `start(limit)` `feed()` `stop()` |
+| `std.esp.irq` | `handle(source, handler, arg)` (unsafe), `wake()` |
+| `std.esp.regs` | the addresses of the devices, per chip |
+
+[esp32.md](esp32.md) shows each in use.
+
 ## Compiler intrinsics
 
 `mem.*` (unsafe memory: `alloc` `allocZeroed` `realloc` `free` `read` `write` `take` `drop` `copy` `move` `zero` `offset` `cast` `addr` `null` `isNull` `size` `align` `needsDrop` `forget`) and `core.*` (`fmt` `hash` `encode` `decode` `typeName` `fields` `checkIndex` atomics, `static`, `fnAddr`) are what the library is built from. `core.fields<T>()` describes a struct for code that fills one from outside data: a line `<size> <flags>` (`-`, or `v` with a vtable, `p` when packed, `l<off>` for a struct with a drop or clone hook, whose hidden live byte at `<off>` code that builds one from raw bytes sets to 1), then `<offset> <name> <type>` per field, inherited ones first; it is `""` for other types. User code rarely needs them.
@@ -2456,6 +2479,8 @@ runtime's hooks (`setWriteHook`, `setReadHook`, `setExitHook`,
 `core.bitcast<T>(x)` is x's bits as T. Between numbers of one width it is safe and means the same on the CPU and in shader code: `core.bitcast<u32>(1.0)` is `0x3f800000`, `core.bitcast<f32>(u)` turns the bits back, and `i32` works as `u32` does (in shaders: `OpBitcast`, `asuint`/`asint`/`asfloat`, `as_type`; [shaders.md](shaders.md)). It also makes C function pointers from addresses ([spec.md](spec.md)).
 
 `core.mulHi(u64 a, u64 b) : u64` is the high 64 bits of the 128-bit product `a * b` (one `MUL` on x86-64, `UMULH` on arm64); `core.mulWide(a, b) : (u64, u64)` is the whole product as `(hi, lo)`. `core.addCarry(u64 a, u64 b, u64 carry) : (u64, u64)` is `(a + b + carry, carry out)` and `core.subBorrow(u64 a, u64 b, u64 borrow) : (u64, u64)` is `(a - b - borrow, borrow out)`; the carry or borrow in must be 0 or 1, as the one out is. They are the steps of multi-precision arithmetic in 64-bit limbs, the shape of Go's `bits.Mul64`, `Add64` and `Sub64`. None of them branches, so they take the same time for every input. The backends keep carries in the flags: `mulWide` is one `MUL` on x86-64 (both halves come from RDX:RAX); `addCarry` or `subBorrow` calls whose carry feeds the next (or is added to a value, as in `hi + c`) become `ADD`/`ADC` or `SUB`/`SBB` chains (`ADDS`/`ADCS`, `SUBS`/`SBCS` on arm64), and a carry needed as a value is read out with `SETB` (`CSET`). In the IR they are adds and unsigned compares, which the interpreter runs and the optimizer folds on constants. Shader code cannot use them.
+
+`core.atomicLoad(p)` and `core.atomicStore(p, v)` (in `unsafe`) take a pointer to an integer of any width, 8 to 64 bits, and read or write it in one access of that width, in order with everything around them: for memory another thread or a device sees. `core.atomicAdd(p, n)` (which returns the old value) and `core.atomicCas(p, old, new) : bool` are for `int`.
 
 `core.stackAlloc(int n) : *u8` (in `unsafe`) is `n` bytes of the calling function's own stack frame, 16-byte aligned, released when that function returns: C's `alloca`, which `bic c2bi` translates to it. The function is never inlined. On x86-64 Linux and x86-64 OSMX the stack pointer moves down for it; on the other targets and in the interpreter it is heap memory that is never freed. Prefer an `Arena` or a fixed array in Bismuth code: this is for C that was translated.
 

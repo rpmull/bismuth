@@ -19,6 +19,7 @@ import mir.ir;
 import mx86.x86;
 import mx86.insts;
 import mbe.arm64_mir;
+import mesp.ops as me;
 
 const NOREG = -1;
 const FIRST_VIRT = 72;
@@ -299,6 +300,7 @@ fn mk0(int op, int sz) : Inst { mk(op, sz, noOp(), noOp()) }
 fn mk1(int op, int sz, view Opnd a) : Inst { mk(op, sz, a, noOp()) }
 
 fn instString(view Inst ins) : str {
+    if ins.op >= me.ME_FIRST { return me.opString(ins); }
     if ins.op >= arm64_mir.MA_FIRST { return arm64_mir.a64String(ins); }
     var s = mopName(ins.op);
     if ins.op == M_ALU { s = insts.aluName(ins.sub); } else if ins.op == M_VEX { s = insts.vexName(ins.sse); } else if ins.op == M_SSE || ins.op == M_SSEDEF || ins.op == M_SSEI || ins.op == M_SSEIDEF { s = insts.sseName(ins.sse); } else if ins.op == M_SETCC || ins.op == M_CMOV { s = "{s}{x86.condString(ins.cc)}"; }
@@ -324,6 +326,7 @@ const ROLE_USEDEF = 3;
 // operands always only use their address registers.
 fn roles(view Inst ins) : int {
     let op = ins.op;
+    if op >= me.ME_FIRST { return me.roles(ins); }
     if op >= arm64_mir.MA_FIRST { return arm64_mir.a64Roles(ins); }
     if op == M_COPY || op == M_MOV || op == M_ZERO || op == M_MOVZX || op == M_MOVSX || op == M_LEA || op == M_IMUL3 || op == M_SETCC || op == M_SSEDEF || op == M_SSEIDEF || op == M_CVTSI2S || op == M_CVTTS2SI || op == M_VEX || op == M_BITSCAN {
         return ROLE_DEF * 4 + ROLE_USE;
@@ -492,6 +495,10 @@ fn termRefs(view Term t) : List<int> {
             ref out.push(ROLE_USE);
             i += 1;
         }
+    } else if t.kind == T_BR && t.reg != NOREG {
+        // the 32-bit targets' compare and branch (mesp.isel)
+        for x in [0, ROLE_USE] { ref out.push(x); }
+        if t.t1 != NOREG { for x in [1, ROLE_USE] { ref out.push(x); } }
     }
     out
 }
@@ -547,6 +554,9 @@ struct MFunc {
     int raRounds;
     bool winCallee;
     bool arm64;
+    // r32: a 32-bit target (mesp.ops: R32_RV or R32_XT; 0 for none), whose
+    // registers spill to 4-byte slots
+    int r32 = 0;
     int sp;
     int nextInst;
     // debug information: spill slots of registers the variable tracker
@@ -579,6 +589,15 @@ fn newMfunc(str name, bool arm64) : MFunc {
         ref mf.ymm.push(false);
         i += 1;
     }
+    mf
+}
+
+// newMfunc32 is newMfunc for a 32-bit target.
+fn newMfunc32(str name, int r32) : MFunc {
+    var mf = newMfunc(name, false);
+    mf.r32 = r32;
+    mf.sp = me.spReg(r32);
+    for r in 0..32 { mf.cls[r] = if r32 == me.R32_XT && r >= me.XT_F0 { CLS_XMM } else { CLS_GPR }; }
     mf
 }
 
@@ -646,7 +665,7 @@ impl MFunc {
     }
 
     // fixedReg reports whether r is a register the allocator leaves alone.
-    fn fixedReg(view self, int r) : bool { r == self.sp || (self.arm64 && r == arm64_mir.A64_ZR) }
+    fn fixedReg(view self, int r) : bool { r == self.sp || (self.arm64 && r == arm64_mir.A64_ZR) || (self.r32 != 0 && me.fixedReg(self.r32, r)) }
 
     fn succs(view self, int h) : List<int> { self.bl[h].term.succs }
 

@@ -717,6 +717,8 @@ impl Lower {
     // markThreadedIfExported sets the threaded flag at program start when
     // the program exports C-callable functions.
     fn markThreadedIfExported(ref self) {
+        // one processor: the runtime's own exported functions add no thread
+        if self.c.targetOS() == "esp" { return; }
         let mi = self.m.funcIndex("main");
         if mi < 0 || self.m.funcs[mi].blocks.len() == 0 { return; }
         var exported = false;
@@ -896,13 +898,15 @@ impl Lower {
         let rt = ref self.scalarOf(ret);
         if rt >= 0 {
             sig.ret = rt;
+            if self.isShortSigned(ret) { sig.signed = 1; }
         } else {
             let s = ref self.sizeOf(ret);
             ref self.hfaOf(ret);
             sig.retHfaN = self.hfaN;
             sig.retHfaElem = self.hfaElem;
             sig.retHfaOff = self.hfaOff;
-            if s <= 16 {
+            // riscv32 has two registers of 4 bytes for a result
+            if s <= (self.c.targetArch() == "riscv32" ? 8 : 16) {
                 sig.retStruct = true;
                 sig.retSize = s;
                 ref self.eightClasses(ret);
@@ -920,6 +924,7 @@ impl Lower {
             let st = ref self.scalarOf(p);
             if st >= 0 {
                 ref sig.params.push(st);
+                if self.isShortSigned(p) && sig.params.len() < 63 { sig.signed |= 1 << sig.params.len(); }
                 ref sig.addArgInfo(ir.ARG_SCALAR, 0, 0, 0, 0, 0, ir.VOID, none);
                 continue;
             }
@@ -949,6 +954,17 @@ impl Lower {
             sig.aiHfaOff = List<int>();
         }
         sig
+    }
+
+    // isShortSigned reports whether t is an i8 or i16, by any name.
+    fn isShortSigned(view self, int t0) : bool {
+        var t = t0;
+        loop {
+            let k = self.c.ty.kind[t];
+            if k != types.T_RANGED && k != types.T_DISTINCT && k != types.T_CNAMED || self.c.ty.elem[t] < 0 { break; }
+            t = self.c.ty.elem[t];
+        }
+        t == types.K_I8 || t == types.K_I16
     }
 
     fn hasUnalignedOrMixed(view self, int t) : bool {
@@ -1081,9 +1097,44 @@ impl Lower {
             ref self.genEntry(mainFi);
         }
         ref self.drainQueues();
+        if self.c.targetOS() == "esp" { ref self.genRuntime(); }
         lunwind.prune(ref self);
         ref self.markThreadedIfExported();
         for l in self.c.links { ref self.m.libs.push(l); }
+    }
+
+    // genRuntime lowers what a program for an ESP32 chip has in place of a C
+    // library: std.core's exported functions that the module calls, and
+    // those the backend calls for what the chip has no instructions for,
+    // whose names start with __, and exit, where main ends.
+    fn genRuntime(ref self) {
+        var defs = util.StrMap.new();
+        for s in 0..self.c.syName.len() {
+            if self.c.syKind[s] != checker.S_FUNC || self.c.syFn[s] < 0 { continue; }
+            let fd = self.c.syFn[s];
+            let m = self.c.modOf(fd);
+            if m < 0 || !self.c.mIsStd[m] || self.c.tr.f[fd] & ast.FN_EXPORTC == 0 { continue; }
+            var n = ldebug.cNameOf(ref self, fd);
+            if n == "" { n = self.c.tr.s[fd]; }
+            ref defs.put(n, fd);
+            if n.startsWith("__") || n == "exit" { ref self.exported(fd); }
+        }
+        var i = 0;
+        loop {
+            ref self.drainQueues();
+            if i >= self.m.funcs.len() { break; }
+            while i < self.m.funcs.len() {
+                let fd = if self.m.funcs[i].linkage == ir.LINK_IMPORT { defs.get(self.m.funcs[i].name) } else { -1 };
+                if fd >= 0 { ref self.exported(fd); }
+                i += 1;
+            }
+        }
+    }
+
+    fn exported(ref self, int fd) {
+        let fi = ref self.c.instFn(fd, ref self.c.newEnv(), -1, fd);
+        ref self.c.drain();
+        ref self.fnName(fi);
     }
 
     fn drainQueues(ref self) {

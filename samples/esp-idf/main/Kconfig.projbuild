@@ -1,0 +1,8 @@
+menu "Bismuth app"
+    config APP_WIFI_SSID
+        string "Wi-Fi network"
+        default ""
+    config APP_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+endmenu
