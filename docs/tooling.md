@@ -509,7 +509,9 @@ integer multiply, a vector call) computes its vectors lane by lane
 instead, with the same results. Tasks
 (`spawn`, `await`, channels, sleeps) run on one thread, as fibers on
 JavaScript Promise Integration (Chrome 137 or later, Node 24 or later;
-without it `spawn` fails saying so); a wait lets the page run.
+without it `spawn` fails saying so); a wait lets the page run, and
+`std.gfx`'s `commit()`, which waits for the next frame, gives each task
+that can run a turn.
 
 `startThread` starts a thread: a Worker (node's `worker_threads` under
 node) running the same module on the same memory, which a program that

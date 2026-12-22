@@ -3,9 +3,10 @@
 // be holds its handle. A pass is translated here, as the native backends
 // translate theirs, into one command list (WEB_* commands) and the
 // pass's uniform data, which the runtime replays into a GPURenderPass or
-// GPUComputePass and submits at once; uniforms go through one ring buffer
-// bound with dynamic offsets, which the queue's ordering lets every pass
-// write from its start. Stages run as the WGSL bic shader made for them
+// GPUComputePass. A frame's passes and copies are submitted together, at
+// commit or before a write, a destroy or a readback that comes after them;
+// their uniforms go through one ring buffer bound with dynamic offsets.
+// Stages run as the WGSL bic shader made for them
 // (ShaderCode.wgsl); bind group g of a pipeline is its stages' descriptor
 // set g. Waits (the device, pipelines, readbacks, the next animation
 // frame at commit) suspend the program, which needs JavaScript Promise
@@ -22,6 +23,7 @@ extern c fn __bi_gpu_texture_write(i32 h, i32 x, i32 y, i32 w, i32 hh, i32 level
 extern c fn __bi_gpu_sampler(i32 minF, i32 magF, i32 mipF, i32 wu, i32 wv, i32 ww, i32 cmp, i32 aniso, f32 lodMin, f32 lodMax) : i32;
 extern c fn __bi_gpu_shader(*u8 code, i32 n) : i32;
 extern c fn __bi_gpu_pipeline(*u8 words, i32 n) : i32;
+extern c fn __bi_gpu_pipeline_ready(i32 h) : i32;
 extern c fn __bi_gpu_pass(*u8 desc, i32 nd, *u8 cmds, i32 nc, *u8 unif, i32 nu);
 extern c fn __bi_gpu_present(i32 windowed, i32 timing);
 extern c fn __bi_gpu_ms() : f64;
@@ -328,6 +330,12 @@ fn webBlendOp(BlendOp o) : u32 { match o { Add => 0, Subtract => 1, ReverseSubtr
 
 fn fbits(f32 x) : u32 { core.bitcast<u32>(x) }
 
+fn sysPipelineReady(*PipelineObj o) : bool ! GfxError unsafe {
+    let r = __bi_gpu_pipeline_ready(i32.wrap(beH(o[0].be)));
+    if r < 0 { return GfxError.Failed("WebGPU pipeline ({o[0].desc.vertex.name}, {o[0].desc.fragment.name}): {webText()}"); }
+    r != 0
+}
+
 fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     let d = o.desc;
     var w = List<u32>();
@@ -335,7 +343,7 @@ fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
         ref w.push(1);
         ref w.push(beH(s[0].shaders.get(o.vs.id)[0].be));
     } else {
-        ref w.push(0);
+        ref w.push(d.background ? 2 : 0);
         ref w.push(beH(s[0].shaders.get(o.vs.id)[0].be));
         ref w.push(beH(s[0].shaders.get(o.fs.id)[0].be));
         ref w.push(match d.primitive { Triangles => 0, TriangleStrip => 1, Lines => 2, LineStrip => 3, Points => 4 });
@@ -737,6 +745,7 @@ fn sysCommit(*DevState s) unsafe {
     let w = webState(s);
     __bi_gpu_present(w[0].windowed ? 1 : 0, s[0].timing ? 1 : 0);
     if s[0].timing { s[0].gpuMs = __bi_gpu_ms(); }
+    core.webTurn();
 }
 
 // vkCopyFormat is the byte order of memory a Vulkan device copies its

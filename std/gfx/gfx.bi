@@ -483,6 +483,7 @@ struct PipelineDesc {
     f32         depthBias = 0.0;                 // added to each fragment's depth, in the depth format's smallest steps
     f32         depthBiasSlope = 0.0;            // times the triangle's depth slope, added too (shadow casters)
     f32         depthBiasClamp = 0.0;            // the bias's largest size (or smallest, below 0); 0: no clamp
+    bool        background = false;              // on the web: made while the program goes on (pipelineReady)
 }
 
 // ComputeDesc describes a compute pipeline: a @compute stage, run by
@@ -1645,6 +1646,18 @@ impl Device {
         vo[0].refs += 1;
         fo[0].refs += 1;
         Pipeline { id: ref s[0].pipelines.add(o) }
+    }
+
+    // pipelineReady reports whether a pipeline made with
+    // PipelineDesc.background can be drawn with yet, or why it could not be
+    // made. A browser takes tens of milliseconds over one, which a frame
+    // has no room for; until it is ready, draws with it draw nothing. The
+    // other backends have made it when pipeline() returns: always true.
+    fn pipelineReady(view self, Pipeline x) : bool ! GfxError unsafe {
+        let o = self.p[0].pipelines.get(x.id);
+        if mem.isNull(o) { return GfxError.Invalid("pipelineReady: a destroyed pipeline"); }
+        if !o[0].desc.background { return true; }
+        sysPipelineReady(o)
     }
 
     // computePipeline makes a pipeline that runs a @compute stage in
