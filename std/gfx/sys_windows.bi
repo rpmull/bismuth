@@ -47,6 +47,8 @@ fn sysOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     }
 }
 
+fn sysPipelineReady(*PipelineObj o) : bool ! GfxError { true }
+
 fn sysBegin(*DevState s, ref PassRec rec) : bool unsafe {
     match s[0].backend { Vulkan => vkBegin(s, ref rec), D3D12 => d12Begin(s, ref rec), _ => d3dBegin(s, ref rec) }
 }

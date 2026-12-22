@@ -10,6 +10,7 @@ OpenAL.
 | Linux | PulseAudio (`libpulse-simple.so.0`; PipeWire's pulse server too), else ALSA (`libasound.so.2`) |
 | Windows | WASAPI, shared mode, event-driven, through COM vtable calls |
 | macOS | CoreAudio (an AudioQueue from `AudioToolbox.framework`) |
+| Web | Web Audio; silent until the page is clicked, touched or typed in |
 | everywhere | `Offline`: renders into memory, for tests and for writing files |
 
 ## Playing sounds
@@ -159,7 +160,7 @@ The Windows backend calls COM objects through their vtables with
 COM work on the mixer thread, which joins the multithreaded apartment, so
 the program's own threads may be in any apartment.
 
-`BISMUTH_AUDIO=pulse`, `alsa`, `wasapi`, `coreaudio` or `offline` picks a backend
+`BISMUTH_AUDIO=pulse`, `alsa`, `wasapi`, `coreaudio`, `webaudio` or `offline` picks a backend
 instead of the automatic choice, and `BISMUTH_ALSA_DEVICE` names an ALSA
 device other than `default`.
 

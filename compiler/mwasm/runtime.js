@@ -1232,6 +1232,53 @@ env.__bi_win_close = function () {
 };
 // @end win
 
+// @section audio
+// ---------------------------------------------------------------- audio
+// std.audio on Web Audio (audio/audio_web.bi): one device, each period an
+// AudioBuffer started at the frame the one before it ends at.
+var A = null;
+var AEVENTS = ['pointerdown', 'pointerup', 'touchend', 'keydown'];
+env.__bi_audio_open = function (rate, channels) {
+  var AC = typeof AudioContext === 'function' ? AudioContext : typeof webkitAudioContext === 'function' ? webkitAudioContext : null;
+  if (!AC || A) return 0;
+  var ctx;
+  try { ctx = new AC({ sampleRate: rate, latencyHint: 'interactive' }); } catch (e) { return 0; }
+  // a page may play once it has been clicked, touched or typed in, and a
+  // phone stops it again when the page was away
+  var wake = function () { if (ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(function () {}); };
+  AEVENTS.forEach(function (n) { addEventListener(n, wake, true); });
+  wake();
+  A = { ctx: ctx, rate: rate, channels: channels, next: 0, wake: wake };
+  return 1;
+};
+function audioNow() { return Math.ceil(A.ctx.currentTime * A.rate); }
+env.__bi_audio_waiting = function () { return Math.max(0, A.next - audioNow()); };
+env.__bi_audio_write = function (p, frames) {
+  if (A.ctx.state === 'closed') return;
+  var b = A.ctx.createBuffer(A.channels, frames, A.rate);
+  views();
+  var src = new Float32Array(memory.buffer, p, frames * A.channels);
+  for (var c = 0; c < A.channels; c++) {
+    var d = b.getChannelData(c);
+    for (var i = 0, k = c; i < frames; i++, k += A.channels) d[i] = src[k];
+  }
+  // (it ran dry, or starts: a little ahead of the clock, which moves on
+  // while this is on its way)
+  var now = audioNow();
+  if (A.next < now) A.next = now + Math.ceil(A.rate / 100);
+  var n = A.ctx.createBufferSource();
+  n.buffer = b;
+  n.connect(A.ctx.destination);
+  n.start(A.next / A.rate);
+  A.next += frames;
+};
+env.__bi_audio_close = function () {
+  AEVENTS.forEach(function (n) { removeEventListener(n, A.wake, true); });
+  A.ctx.close().catch(function () {});
+  A = null;
+};
+// @end audio
+
 // @section gpu
 // ---------------------------------------------------------------- gpu
 // std.gfx on WebGPU (gfx/sys_web.bi): objects live in a handle table, a
@@ -1262,7 +1309,7 @@ var GLIMITS = ['maxTextureDimension2D', 'maxTextureArrayLayers', 'maxBindGroups'
   'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupSizeZ', 'maxComputeWorkgroupsPerDimension'];
 function isBc(f) { return f >= 18 && f <= 21; }
 function isDepthFmt(f) { return f === 7 || f === 15 || f === 16; }
-function gput(o) { var h = G.free.length ? G.free.pop() : G.objs.length; G.objs[h] = o; o.h = h; return h; }
+function gput(o) { var h = G.free.length ? G.free.pop() : G.objs.length; G.objs[h] = o; o.id = ++G.made; return h; }
 function gget(h) { return G.objs[h]; }
 function gerr(msg) { gtext = msg; return 0; }
 function gstr(p, n) { return utf8d.decode(bytes(p, n).slice()); }
@@ -1294,8 +1341,8 @@ suspending.__bi_gpu_open = function (windowed, samples, out) {
     GLIMITS.forEach(function (k) { if (ad.limits[k] !== undefined) limits[k] = ad.limits[k]; });
     return ad.requestDevice({ requiredFeatures: feats, requiredLimits: limits }).then(function (dev) {
       G = { refs: 1, name: '', gpuMs: -1, frameT0: -1, adapter: ad, device: dev, queue: dev.queue, objs: [null], free: [], feats: new Set(feats), ctx: null,
-        format: 'bgra8unorm', samples: samples, cur: null, msaa: null, depth: null, ring: null, ringSize: 0, ringGen: 0,
-        bgs: new Map(), bgls: new Map(), nbgl: 0, empty: new Map(), mips: new Map(), lost: false };
+        format: 'bgra8unorm', samples: samples, cur: null, msaa: null, depth: null, ring: null, ringSize: 0, ringGen: 0, enc: null, unif: null, unifAt: 0,
+        made: 0, bgs: new Map(), bgls: new Map(), nbgl: 0, empty: new Map(), mips: new Map(), lost: false };
       dev.onuncapturederror = function (e) {
         var m = e.error && e.error.message ? e.error.message : String(e.error);
         emit(2, 'gfx: WebGPU: ' + m + '\n');
@@ -1334,6 +1381,7 @@ env.__bi_gpu_buffer = function (size, usage, data, n) {
 };
 env.__bi_gpu_buffer_write = function (h, off, data, n) {
   var o = gget(h);
+  gflush();
   if (off + n > o.size) {
     // a dynamic buffer outgrew itself: a bigger one takes its handle
     var sz = o.size;
@@ -1353,6 +1401,7 @@ env.__bi_gpu_buffer_write = function (h, off, data, n) {
 env.__bi_gpu_destroy = function (h) {
   var o = gget(h);
   if (!o) return;
+  if (o.buf || o.tex || o.staging) gflush();
   if (o.buf) o.buf.destroy();
   if (o.tex) o.tex.destroy();
   if (o.staging) o.staging.destroy();
@@ -1379,6 +1428,7 @@ function texCopySize(o, w, h, nlayers) {
 }
 env.__bi_gpu_texture_write = function (h, x, y, w, hh, level, layer, nlayers, rowBytes, rows, data, n) {
   var o = gget(h);
+  gflush();
   views();
   G.queue.writeTexture({ texture: o.tex, mipLevel: level, origin: { x: x, y: y, z: layer } }, memory.buffer,
     { offset: data, bytesPerRow: rowBytes, rowsPerImage: rows }, texCopySize(o, w, hh, nlayers));
@@ -1534,17 +1584,45 @@ suspending.__bi_gpu_pipeline = function (p, n) {
       depthBias: Math.round(fw[10]), depthBiasSlopeScale: fw[11], depthBiasClamp: fw[12] };
   }
   var full = Object.assign({ layout: dev.createPipelineLayout({ bindGroupLayouts: ls2.map(function (l) { return l.bgl; }) }) }, d);
-  return dev.createRenderPipelineAsync(full).then(function (pipe) {
-    return gput({ pipe: pipe, layouts: ls2, compute: false, index: w[4] ? 'uint32' : 'uint16', spec: spec2, desc: d, variants: new Map() });
-  }, function (e) { return gerr(e.message || String(e)); });
+  var made = { pipe: null, layouts: ls2, compute: false, index: w[4] ? 'uint32' : 'uint16', spec: spec2, desc: d, variants: new Map(), why: '' };
+  var done = dev.createRenderPipelineAsync(full).then(function (pipe) { made.pipe = pipe; },
+    function (e) { made.why = e.message || String(e); });
+  if (w[0] === 2) return gput(made);
+  return done.then(function () { return made.pipe ? gput(made) : gerr(made.why); });
 };
-function gring(need) {
-  if (G.ringSize >= need) return;
-  var sz = Math.max(65536, G.ringSize);
-  while (sz < need) sz *= 2;
-  if (G.ring) G.ring.destroy();
-  G.ring = G.device.createBuffer({ size: sz, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  G.ringSize = sz; G.ringGen++;
+env.__bi_gpu_pipeline_ready = function (h) {
+  var o = gget(h);
+  if (o.why) { gtext = o.why; return -1; }
+  return o.pipe ? 1 : 0;
+};
+// A frame's passes and copies go into one encoder, and their uniform data
+// one after another into the ring: gflush submits them, before anything that
+// takes effect at once (a write, a destroy) and at the end of the frame.
+function genc() { return G.enc || (G.enc = G.device.createCommandEncoder()); }
+function gflush() {
+  if (!G.enc) return;
+  if (G.unifAt > 0) G.queue.writeBuffer(G.ring, 0, G.unif, 0, G.unifAt);
+  G.queue.submit([G.enc.finish()]);
+  G.enc = null; G.unifAt = 0;
+}
+// gring gives n bytes of uniform data a place in the ring
+function gring(data, n) {
+  var len = align(n, 256);
+  if (G.unifAt + len > G.ringSize) {
+    gflush();
+    var sz = Math.max(65536, G.ringSize < 1048576 ? G.ringSize * 2 : G.ringSize);
+    while (sz < len) sz *= 2;
+    if (sz > G.ringSize) {
+      if (G.ring) G.ring.destroy();
+      G.ring = G.device.createBuffer({ size: sz, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      G.unif = new Uint8Array(sz);
+      G.ringSize = sz; G.ringGen++;
+    }
+  }
+  var at = G.unifAt;
+  G.unif.set(bytes(data, n), at);
+  G.unifAt = at + len;
+  return at;
 }
 function emptyGroup(l) {
   var bg = G.empty.get(l.id);
@@ -1559,32 +1637,42 @@ function winTarget(kind, f) {
   var cur = swapTexture(), w = cur.width, h = cur.height;
   var x = G[kind];
   if (!x || x.width !== w || x.height !== h || x.f !== f) {
-    if (x) x.tex.destroy();
+    if (x) { gflush(); x.tex.destroy(); }
     var t = G.device.createTexture({ size: { width: w, height: h }, format: kind === 'msaa' ? G.format : GFMT[f],
       sampleCount: G.samples, usage: GPUTextureUsage.RENDER_ATTACHMENT });
     x = G[kind] = { tex: t, view: t.createView(), width: w, height: h, f: f };
   }
   return x.view;
 }
-// __bi_gpu_pass records and submits a pass: d is its description, cmds its
+// __bi_gpu_pass records a pass: d is its description, cmds its
 // commands (gfx/sys_web.bi writes both), unif the uniform data its
 // commands' dynamic offsets point into.
+// the words of command j when it is one that a pipeline still being made
+// has no use for (its groups, its draws), else 0
+function needsPipeline(c, j) {
+  switch (c[j]) {
+    case 2: return 3 + 5 * c[j + 2];
+    case 3: return 3 + c[j + 2];
+    case 6: return 5;
+    case 7: return 6;
+    case 12: case 13: return 3;
+  }
+  return 0;
+}
 env.__bi_gpu_pass = function (d, nd, cmds, nc, unif, nu) {
   var dw = gwords(d, nd), df = new Float32Array(dw.buffer), dev = G.device;
-  if (nu > 0) {
-    gring(nu);
-    views(); G.queue.writeBuffer(G.ring, 0, memory.buffer, unif, align(nu, 4));
-  }
   if (G.frameT0 < 0) G.frameT0 = performance.now();
-  var enc = dev.createCommandEncoder(), pass, compute = dw[0] === 1;
+  var pass, compute = dw[0] === 1, at = 0, shown = false;
   if (compute) {
-    pass = enc.beginComputePass();
+    if (nu > 0) at = gring(unif, nu);
+    pass = genc().beginComputePass();
   } else {
     var nco = dw[1], colors = [], i = 2;
     for (var k = 0; k < nco; k++) {
       var h = dw[i] | 0, ca = { loadOp: dw[i + 3] === 1 ? 'load' : 'clear', storeOp: 'store',
         clearValue: { r: df[i + 4], g: df[i + 5], b: df[i + 6], a: df[i + 7] } };
       if (h === -1) {
+        shown = true;
         if (G.samples > 1) { ca.view = winTarget('msaa', 0); ca.resolveTarget = swapTexture().createView(); ca.storeOp = 'discard'; } else ca.view = swapTexture().createView();
       } else {
         ca.view = rtView(gget(h), dw[i + 1]);
@@ -1603,14 +1691,20 @@ env.__bi_gpu_pass = function (d, nd, cmds, nc, unif, nu) {
       if (f === 16) { da.stencilLoadOp = 'clear'; da.stencilStoreOp = 'store'; da.stencilClearValue = 0; }
       rp.depthStencilAttachment = da;
     }
-    pass = enc.beginRenderPass(rp);
+    if (nu > 0) at = gring(unif, nu);
+    pass = genc().beginRenderPass(rp);
   }
   var c = gwords(cmds, nc), cf = new Float32Array(c.buffer);
   var pipe = null, base = null, down = [], groups = [], j = 0, o;
   while (j < nc) {
+    if (pipe && !pipe.pipe) {
+      var skip = needsPipeline(c, j);
+      if (skip) { j += skip; continue; }
+    }
     switch (c[j]) {
       case 1:
         base = gget(c[j + 1]); down = []; pipe = base;
+        if (!pipe.pipe) { j += 2; break; }
         pass.setPipeline(pipe.pipe);
         for (var g = 0; g < pipe.layouts.length; g++) if (pipe.layouts[g].n === 0) pass.setBindGroup(g, emptyGroup(pipe.layouts[g]));
         j += 2; break;
@@ -1632,7 +1726,7 @@ env.__bi_gpu_pass = function (d, nd, cmds, nc, unif, nu) {
           if (vp !== pipe) { pipe = vp; pass.setPipeline(pipe.pipe); }
         }
         var l = pipe.layouts[gi], key = l.id + ':' + G.ringGen;
-        ents.forEach(function (x) { key += '|' + x[0] + ',' + x[1] + ',' + (x[2] ? x[2].h + ',' + x[2].gen : '0,0') + ',' + x[3] + ',' + x[4]; });
+        ents.forEach(function (x) { key += '|' + x[0] + ',' + x[1] + ',' + (x[2] ? x[2].id + ',' + x[2].gen : '0,0') + ',' + x[3] + ',' + x[4]; });
         var bg = G.bgs.get(key);
         if (!bg) {
           bg = dev.createBindGroup({ layout: l.bgl, entries: ents.map(function (x) {
@@ -1654,6 +1748,7 @@ env.__bi_gpu_pass = function (d, nd, cmds, nc, unif, nu) {
       }
       case 3: {
         var g3 = c[j + 1], n3 = c[j + 2];
+        for (var u3 = 0; u3 < n3; u3++) c[j + 3 + u3] += at;
         pass.setBindGroup(g3, groups[g3], c.subarray(j + 3, j + 3 + n3));
         j += 3 + n3; break;
       }
@@ -1672,13 +1767,15 @@ env.__bi_gpu_pass = function (d, nd, cmds, nc, unif, nu) {
     }
   }
   pass.end();
-  G.queue.submit([enc.finish()]);
+  // (the canvas's texture is gone once the page has painted)
+  if (shown) gflush();
 };
 // __bi_gpu_present ends a frame: what was drawn into the canvas shows
 // when the page next paints, which the program waits for
 // (timing: the frame's GPU time is the time from its first submit until
 // the queue has done its work, which a headless device waits for)
 suspending.__bi_gpu_present = function (windowed, timing) {
+  gflush();
   G.cur = null;
   var done = null;
   if (timing && G.frameT0 >= 0) {
@@ -1690,7 +1787,7 @@ suspending.__bi_gpu_present = function (windowed, timing) {
   return new Promise(function (res) { requestAnimationFrame(function () { res(); }); });
 };
 env.__bi_gpu_ms = function () { return G.gpuMs; };
-suspending.__bi_gpu_finish = function () { return G.queue.onSubmittedWorkDone(); };
+suspending.__bi_gpu_finish = function () { gflush(); return G.queue.onSubmittedWorkDone(); };
 function stagingCopy(enc, kind, w) {
   // kind 0: buffer h, offset, n; kind 1: texture h, x, y, w, h, level, layer, layers, rowBytes, rows
   var st;
@@ -1715,9 +1812,8 @@ function stagingBytes(x) {
   return out;
 }
 function readStart(kind, p, n) {
-  var w = gwords(p, n), enc = G.device.createCommandEncoder();
-  var x = stagingCopy(enc, kind, w);
-  G.queue.submit([enc.finish()]);
+  var x = stagingCopy(genc(), kind, gwords(p, n));
+  gflush();
   x.done = x.st.mapAsync(GPUMapMode.READ).then(function () { x.data = stagingBytes(x); });
   return x;
 }
@@ -1740,10 +1836,9 @@ suspending.__bi_gpu_readback_take = function (h, out) {
     function () { gtext = x.err || 'readback failed'; return -1; });
 };
 env.__bi_gpu_copy_texture = function (a, ax, ay, al, alayer, b, bx, by, bl, blayer, w, h) {
-  var enc = G.device.createCommandEncoder(), oa = gget(a);
-  enc.copyTextureToTexture({ texture: oa.tex, mipLevel: al, origin: { x: ax, y: ay, z: alayer } },
+  var oa = gget(a);
+  genc().copyTextureToTexture({ texture: oa.tex, mipLevel: al, origin: { x: ax, y: ay, z: alayer } },
     { texture: gget(b).tex, mipLevel: bl, origin: { x: bx, y: by, z: blayer } }, texCopySize(oa, w, h, 1));
-  G.queue.submit([enc.finish()]);
 };
 var MIP_WGSL = 'struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };\n' +
   '@group(0) @binding(0) var src: texture_2d<f32>;\n@group(0) @binding(1) var smp: sampler;\n' +
@@ -1761,7 +1856,7 @@ env.__bi_gpu_mipmaps = function (h) {
     G.mips.set(o.fmt, p);
   }
   if (!G.mipSampler) G.mipSampler = dev.createSampler({ minFilter: 'linear', magFilter: 'linear' });
-  var enc = dev.createCommandEncoder();
+  var enc = genc();
   for (var layer = 0; layer < o.layers; layer++) {
     for (var lv = 1; lv < o.mips; lv++) {
       var src = o.tex.createView({ dimension: '2d', baseMipLevel: lv - 1, mipLevelCount: 1, baseArrayLayer: layer, arrayLayerCount: 1 });
@@ -1771,7 +1866,6 @@ env.__bi_gpu_mipmaps = function (h) {
       pass.setPipeline(p); pass.setBindGroup(0, bg); pass.draw(3); pass.end();
     }
   }
-  G.queue.submit([enc.finish()]);
 };
 function gconfigure() {
   if (G.ctx) return true;
@@ -1853,7 +1947,13 @@ function run(module) {
     memory = new WebAssembly.Memory({ initial: BI_PAGES, maximum: 65536, shared: true });
   }
   B.module = module;
-  inst = new WebAssembly.Instance(module, importsFor(module));
+  // (a page may not make an instance of a big module while it waits: Chrome
+  // allows 8 MB)
+  if (!isNode) return WebAssembly.instantiate(module, importsFor(module)).then(start);
+  return start(new WebAssembly.Instance(module, importsFor(module)));
+}
+function start(instance) {
+  inst = instance;
   exports = inst.exports; memory = exports.memory; table = exports.__indirect_function_table;
   B.instance = inst; B.memory = memory; B.exports = exports;
   if (exports.__wasm_init_memory) exports.__wasm_init_memory();

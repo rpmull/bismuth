@@ -117,6 +117,30 @@ fn pollWait(int timeoutNs) unsafe { __bi_idle(timeoutNs); }
 
 fn pollWake() unsafe { __bi_idle_wake(); }
 
+// webTurn gives every task that can run now one turn. A call that waits for
+// the page by itself, not through webRound, calls it (std.gfx's commit,
+// which waits for the next frame): a program that never waits otherwise,
+// as a game's loop does not, would leave its tasks standing.
+fn webTurn() unsafe {
+    let s = sched();
+    if core.atomicLoad(mem.addr(s[0].started)) != 2 { return; }
+    let w = workerAt(0);
+    if !mem.isNull(w[0].cur) {
+        yield();
+        return;
+    }
+    runTimers();
+    // (those there now: one that yields again waits for the next turn)
+    var n = rqLen(w) + core.atomicLoad(mem.addr(s[0].gLen)) + (core.atomicLoad(mem.addr(w[0].runnext)) != 0 ? 1 : 0);
+    while n > 0 {
+        var f = rqGet(w);
+        if mem.isNull(f) { f = gGet(w); }
+        if mem.isNull(f) { return; }
+        runFiber(w, f);
+        n -= 1;
+    }
+}
+
 // webRound runs every task that can run now, then, if none could, waits
 // up to waitNs (-1: until woken) for a timer or the page. It is how the
 // program's one thread runs tasks: sys_web.bi's waits call it. A task
