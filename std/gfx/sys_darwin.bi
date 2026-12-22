@@ -874,6 +874,8 @@ fn mtlWriteMask(u8 m) : u64 {
     r
 }
 
+fn sysPipelineReady(*PipelineObj o) : bool ! GfxError { true }
+
 fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     let m = mtlState(s);
     let d = o.desc;

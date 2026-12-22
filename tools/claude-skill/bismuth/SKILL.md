@@ -87,6 +87,7 @@ on shared memory (the page must be served with COOP same-origin and COEP
 require-corp), and processes, sockets and `dl` are not there (C from `clang --target=wasm32 -c` links by
 `@link(static: "lib.a")`/`--link-static`, JavaScript by `@link(js: "f.js")`/
 `--link-js`, a file setting `env.NAME = function`); std.window is the page's canvas and
+std.audio is Web Audio (silent until the page is clicked or typed in), and
 std.gfx is WebGPU (`Backend.WebGPU`), running each stage's WGSL. A stage
 using subgroups, f16, cooperative matrices or storage images can't run
 there: its pipeline fails naming why.

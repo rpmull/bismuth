@@ -41,6 +41,7 @@ fn sysImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError { vkI
 fn sysSupports(*DevState s, PixelFormat f, bool target) : bool { vkSupports(s, f, target) }
 fn sysSampler(*DevState s, ref SamplerObj o) : void ! GfxError { vkSampler(s, ref o) }
 fn sysShader(*DevState s, ref ShaderObj o) : void ! GfxError { vkShader(s, ref o) }
+fn sysPipelineReady(*PipelineObj o) : bool ! GfxError { true }
 fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError { vkPipeline(s, ref o) }
 fn sysBindings(*DevState s, ref BindingsObj o) : void ! GfxError { vkBindings(s, ref o) }
 fn sysUpdate(*DevState s, *BufferObj o, Slice<u8> data) { vkUpdate(s, o, data) }

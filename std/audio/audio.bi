@@ -15,8 +15,8 @@
 // sound's rate with a 32.32 fixed-point position, so pitch and loops are
 // exact over hours of playback. A Device sits on a Backend: PulseAudio,
 // then ALSA on Linux (audio_linux.bi), WASAPI on Windows
-// (audio_windows.bi), CoreAudio on macOS (audio_darwin.bi), or the
-// offline backend, which renders into memory on demand (Device.render),
+// (audio_windows.bi), CoreAudio on macOS (audio_darwin.bi), Web
+// Audio in a browser (audio_web.bi), or the offline backend, which renders into memory on demand (Device.render),
 // for tests and for writing files.
 //
 // The mixer's mutex is held while it mixes a pass, so calls on a Device,
@@ -60,7 +60,7 @@ impl Format {
     fn frameBytes(view self) : int { self.channels * sampleBytes(self.sample) }
 }
 
-enum BackendKind { Auto, Pulse, Alsa, Wasapi, CoreAudio, Offline }
+enum BackendKind { Auto, Pulse, Alsa, Wasapi, CoreAudio, WebAudio, Offline }
 
 struct Options {
     BackendKind backend = BackendKind.Auto;
@@ -375,8 +375,8 @@ struct Device {
 
 // open opens the default output device: o.backend, or on Auto the OS's
 // first that works (PulseAudio then ALSA on Linux, WASAPI on Windows,
-// CoreAudio on macOS). BISMUTH_AUDIO=pulse|alsa|wasapi|coreaudio|offline
-// overrides Auto.
+// CoreAudio on macOS, Web Audio in a browser).
+// BISMUTH_AUDIO=pulse|alsa|wasapi|coreaudio|webaudio|offline overrides Auto.
 fn open(view Options o = Options {}) : Device ! AudioError {
     var kind = o.backend;
     if kind == BackendKind.Auto {
@@ -385,6 +385,7 @@ fn open(view Options o = Options {}) : Device ! AudioError {
         if env == "alsa" { kind = BackendKind.Alsa; }
         if env == "wasapi" { kind = BackendKind.Wasapi; }
         if env == "coreaudio" { kind = BackendKind.CoreAudio; }
+        if env == "webaudio" { kind = BackendKind.WebAudio; }
         if env == "offline" { kind = BackendKind.Offline; }
     }
     if kind == BackendKind.Offline { return openWith([offlineBackend()], o); }
