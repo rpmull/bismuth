@@ -1,3 +1,4 @@
+badcodesize.gif: ImageError.Corrupt("GIF: no clear code")
 big.gif: 61x47 crc32 32fdf5bd
 bitfields32.bmp: 11x7 crc32 bb63e402
 black.ppm: 13x9 crc32 b1d4dd3c
@@ -10,6 +11,7 @@ gray8.bmp: 29x13 crc32 db87a832
 graya16.tga: 11x7 crc32 29507517
 hand.pgm: 4x3 crc32 1b1f6dfc
 header-only.jpg: ImageError.Corrupt("JPEG: no SOF")
+huge.tga: ImageError.TooLarge
 interlace.gif: 13x9 crc32 60ce1228
 mono.bmp: 29x13 crc32 533777ac
 odd420.jpg: 37x23 crc32 f757d641

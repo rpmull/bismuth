@@ -12,7 +12,7 @@ enum ImageError {
     Unknown,                 // no decoder recognises the data
     Corrupt(str what),       // the format's decoder found the data damaged
     Unsupported(str what),   // a valid file in a variant no decoder reads
-    TooLarge,                // more pixels than a decoder takes
+    TooLarge,                // more pixels than a decoder takes, or than there is memory for
 }
 
 struct Color {
@@ -197,13 +197,16 @@ priv fn flipRows(*u8 px, int rowBytes, int h) unsafe {
     }
 }
 
-// stbi__convert_format to four components: a new buffer of count RGBA8
-// pixels from comp-component ones
-priv fn toRgba(*u8 src, int comp, int count) : *u8 unsafe {
+// stbi__convert_format to four components: the w x h image of
+// comp-component pixels
+priv fn toRgba(int w, int h, *u8 src, int comp) : Image ! ImageError unsafe {
+    if !sizeValid(w, h, 4) { return ImageError.TooLarge; }
+    let count = w * h;
     let out = mem.alloc<u8>(count * 4);
+    if mem.isNull(out) { return ImageError.TooLarge; }
     if comp == 4 {
         mem.copy(out, src, count * 4);
-        return out;
+        return imageFromRaw(w, h, out);
     }
     for i in 0..count {
         let s = mem.offset(src, i * comp);
@@ -220,5 +223,5 @@ priv fn toRgba(*u8 src, int comp, int count) : *u8 unsafe {
             d[3] = comp == 2 ? s[1] : 255;
         }
     }
-    out
+    imageFromRaw(w, h, out)
 }

@@ -13,12 +13,14 @@
 // fill and stroke (colours: #rgb, #rrggbb, #rrggbbaa, rgb(), rgba(), the
 // basic names, none, currentColor, url(#id)), fill-rule, fill-opacity,
 // stroke-opacity, opacity, color, stroke-width, stroke-linecap,
-// stroke-linejoin, stroke-miterlimit and display: none, as attributes or
-// in a style attribute.
+// stroke-linejoin, stroke-miterlimit, stroke-dasharray, stroke-dashoffset
+// and display: none, as attributes, in a style attribute or in a <style>
+// element, whose rules may select by tag, class and id (path, .a, #b,
+// path.a.b, *; lists of them).
 //
 // Not supported: text, images, <use>, clip paths, masks, patterns,
-// filters, markers, dashes and CSS stylesheets (<style>); their elements
-// draw nothing. opacity is applied to each shape of a group rather than
+// filters, markers, and in <style> the other selectors and the
+// at-rules (@media); their elements draw nothing. opacity is applied to each shape of a group rather than
 // to the group as one layer, which differs only where its shapes overlap.
 //
 // Shapes are rasterized with raster.bi's exact area coverage (as glyphs
@@ -114,6 +116,8 @@ struct SvgShape {
     f32 miterLimit;
     bool evenOdd;
     vec4 bbox;              // the path's box (x0, y0, x1, y1), for objectBoundingBox gradients
+    List<f32> dashes = List<f32>();     // lengths on, off, on, ...; empty: a solid line
+    f32 dashOffset = 0.0;
 }
 
 struct SvgStop {
@@ -275,6 +279,8 @@ priv fn parseFraction(view str s) : f32? {
 // arcs come out the same on every platform
 
 priv fn sinCos(f64 x) : (f64, f64) {
+    // an angle this large keeps no part of a turn, and NaN has none
+    if !(x.abs() < 1e15) { return (0.0, 1.0); }
     let f64 q = PI * 0.5;
     var r = x - TAU * (x / TAU).floor();
     var quadrant = int((r / q).floor());
@@ -403,6 +409,10 @@ impl PathBuilder {
         var delta = atan2D(ux * vy - uy * vx, ux * vx + uy * vy);
         if !sweep && delta > 0.0 { delta -= TAU; }
         if sweep && delta < 0.0 { delta += TAU; }
+        if !(delta.abs() < 7.0) {     // NaN: an end of the arc is not finite
+            ref self.lineTo(p);
+            return;
+        }
         var n = int((delta.abs() / (PI * 0.5) - 0.000001).ceil());
         if n < 1 { n = 1; }
         let step = delta / f64(n);
@@ -680,6 +690,7 @@ struct XmlTag {
     List<(str, str)> attrs = List<(str, str)>();
     bool end = false;
     bool empty = false;
+    List<(str, str)> css = List<(str, str)>();     // from style sheets and its style, the strongest last
 }
 
 impl XmlTag {
@@ -690,20 +701,12 @@ impl XmlTag {
         null
     }
 
-    // prop is a presentation property: from the style attribute
-    // ("fill: red; stroke: none") if it sets it, else the attribute.
+    // prop is a presentation property: as CSS sets it, else the attribute.
     fn prop(view self, view str name) : str? {
-        let style = self.attr("style");
-        if style != null {
-            for decl in style.split(";") {
-                let colon = decl.find(":");
-                if colon == null { continue; }
-                if decl.sub(0, colon).trim() == name {
-                    var v = decl.sub(colon + 1, decl.len()).trim();
-                    if v.endsWith("!important") { v = v.sub(0, v.len() - 10).trim(); }
-                    return v;
-                }
-            }
+        var k = self.css.len() - 1;
+        while k >= 0 {
+            if self.css[k].0 == name { return self.css[k].1; }
+            k -= 1;
         }
         self.attr(name)
     }
@@ -864,6 +867,159 @@ priv fn localName(view str name) : str {
     c == null ? name : name.sub(c + 1, name.len())
 }
 
+// ---------------------------------------------------------------- style sheets
+
+// SvgRule is one selector of a <style> element's rule: a tag's name ("" any),
+// an id ("" any) and classes, all of which the element must have.
+struct SvgRule {
+    str tag = "";
+    str id = "";
+    List<str> classes = List<str>();
+    int weight = 0;
+    List<(str, str)> set = List<(str, str)>();
+}
+
+impl SvgRule {
+    fn matches(view self, view str name, view str id, view List<str> classes) : bool {
+        if self.tag != "" && self.tag != name { return false; }
+        if self.id != "" && self.id != id { return false; }
+        self.classes.all(c => classes.contains(c))
+    }
+}
+
+// declarations splits "fill: red; stroke: none" into names and values.
+priv fn declarations(view str text) : List<(str, str)> {
+    var out = List<(str, str)>();
+    for decl in text.split(";") {
+        let colon = decl.find(":");
+        if colon == null { continue; }
+        var v = decl.sub(colon + 1, decl.len()).trim();
+        if v.endsWith("!important") { v = v.sub(0, v.len() - 10).trim(); }
+        ref out.push((decl.sub(0, colon).trim(), v));
+    }
+    out
+}
+
+// words is a class attribute's names.
+priv fn words(view str s) : List<str> {
+    var out = List<str>();
+    var i = 0;
+    while i < s.len() {
+        var j = i;
+        while j < s.len() && !isWs(s.byteAt(j)) { j += 1; }
+        if j > i { ref out.push(s.sub(i, j)); }
+        i = j + 1;
+    }
+    out
+}
+
+// parseSelector reads "path", ".a", "#b", "path.a.b" or "*"; null for the
+// selectors that look at other elements, at states or at attributes.
+priv fn parseSelector(view str text) : SvgRule? {
+    var r = SvgRule {};
+    if text == "" { return null; }
+    var i = text.byteAt(0) == 42 ? 1 : 0;
+    while i < text.len() {
+        let mark = text.byteAt(i);
+        var from = i;
+        if mark == 46 || mark == 35 { from += 1; } else if i > 0 { return null; }
+        var j = from;
+        while j < text.len() && isSelectorName(text.byteAt(j)) { j += 1; }
+        if j == from { return null; }
+        let name = text.sub(from, j);
+        if mark == 46 {
+            ref r.classes.push(name);
+            r.weight += 10;
+        } else if mark == 35 {
+            r.id = name;
+            r.weight += 100;
+        } else {
+            r.tag = name;
+            r.weight += 1;
+        }
+        i = j;
+    }
+    r
+}
+
+// a letter, a digit, - and _, or anything past ASCII
+priv fn isSelectorName(u8 c) : bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c >= 128
+}
+
+// without is s with what lies from each open to the next close left out.
+priv fn without(view str s, view str open, view str close) : str {
+    var b = StrBuf.new();
+    var i = 0;
+    loop {
+        let a = s.find(open, i);
+        if a == null { break; }
+        ref b.write(s.sub(i, a));
+        let e = s.find(close, a + open.len());
+        if e == null { return ref b.take(); }
+        i = e + close.len();
+    }
+    ref b.write(s.sub(i, s.len()));
+    ref b.take()
+}
+
+// parseSheet adds a style sheet's rules. An at-rule (@media, @font-face) is
+// left out with its block.
+priv fn parseSheet(view str sheet, ref List<SvgRule> rules) {
+    let css = without(sheet, "/*", "*/");
+    var i = 0;
+    loop {
+        let open = css.find("\{", i);
+        if open == null { return; }
+        let head = css.sub(i, open).trim();
+        if head.startsWith("@") {
+            let semi = css.find(";", i);
+            if semi != null && semi < open {
+                i = semi + 1;
+                continue;
+            }
+            var depth = 1;
+            i = open + 1;
+            while i < css.len() && depth > 0 {
+                if css.byteAt(i) == 123 { depth += 1; }
+                if css.byteAt(i) == 125 { depth -= 1; }
+                i += 1;
+            }
+            continue;
+        }
+        let close = css.find("\}", open) ?? css.len();
+        let set = declarations(css.sub(open + 1, close));
+        for one in head.split(",") {
+            var r = parseSelector(one.trim());
+            if r == null { continue; }
+            r.set = set;
+            ref rules.push(r);
+        }
+        if close == css.len() { return; }
+        i = close + 1;
+    }
+}
+
+// sheetRules is every rule of the document's <style> elements, the weakest
+// first and, of the same weight, in their order.
+priv fn sheetRules(view str text) : List<SvgRule> {
+    var rules = List<SvgRule>();
+    var at = 0;
+    loop {
+        let start = text.find("<style", at);
+        if start == null { break; }
+        let gt = text.find(">", start);
+        if gt == null { break; }
+        at = gt + 1;
+        if text.byteAt(gt - 1) == 47 { continue; }
+        let end = text.find("</style", at) ?? text.len();
+        parseSheet(decodeEntities(text.sub(at, end).replace("<![CDATA[", "").replace("]]>", "").replace("<!--", "").replace("-->", "")), ref rules);
+        at = end;
+    }
+    ref rules.stableSortByInPlace((a, b) => a.weight < b.weight);
+    rules
+}
+
 // ---------------------------------------------------------------- the document
 
 // SvgStyle is the inherited state while parsing: presentation properties
@@ -878,6 +1034,8 @@ struct SvgStyle {
     SvgCap cap = SvgCap.Butt;
     SvgJoin join = SvgJoin.Miter;
     f32 miterLimit = 4.0;
+    List<f32> dashes = List<f32>();
+    f32 dashOffset = 0.0;
     bool evenOdd = false;
     Rgba8? color = null;            // the color property, what currentColor is when set
     SvgMatrix transform = SvgMatrix {};
@@ -947,6 +1105,10 @@ priv fn applyStyle(ref SvgStyle st, view XmlTag t) {
         let v = parseLength(ml);
         if v != null && v >= 1.0 { st.miterLimit = v; }
     }
+    let da = t.prop("stroke-dasharray");
+    if da != null { st.dashes = parseDashes(da); }
+    let off = t.prop("stroke-dashoffset");
+    if off != null { st.dashOffset = parseLength(off) ?? st.dashOffset; }
     let rule = t.prop("fill-rule");
     if rule != null {
         let r = rule.trim();
@@ -957,6 +1119,27 @@ priv fn applyStyle(ref SvgStyle st, view XmlTag t) {
     if display != null && display.trim() == "none" { st.hidden = true; }
     let tr = t.attr("transform");
     if tr != null { st.transform = st.transform.then(parseTransform(tr)); }
+}
+
+// parseDashes reads "4 2" or "4,2,1": an odd list twice over, and none for
+// "none", a negative length or lengths that are all 0.
+priv fn parseDashes(view str text) : List<f32> {
+    var out = List<f32>();
+    var i = 0;
+    var sum = 0.0;
+    loop {
+        skipSep(text, ref i);
+        let from = i;
+        while i < text.len() && !isWs(text.byteAt(i)) && text.byteAt(i) != 44 { i += 1; }
+        if i == from { break; }
+        let v = parseLength(text.sub(from, i));
+        if v == null || !(v >= 0.0) { return List<f32>(); }
+        ref out.push(v);
+        sum += v;
+    }
+    if !(sum > 0.0) { return List<f32>(); }
+    if out.len() % 2 == 1 { ref out.append(out.clone()); }
+    out
 }
 
 // ROUND_K is how far a cubic's control points sit along the tangents to
@@ -1097,9 +1280,10 @@ impl Svg {
         var svg = Svg { width: 0.0, height: 0.0, viewBox: vec4(0.0, 0.0, 0.0, 0.0), shapes: List<SvgShape>(), gradients: List<SvgGradient>() };
         var seenRoot = false;
         var stack = List<SvgFrame>();
+        let rules = sheetRules(text);
         var i = 0;
         loop {
-            let t = nextTag(text, ref i)?;
+            var t = nextTag(text, ref i)?;
             if t.name == "" { break; }
             let name = localName(t.name);
             if t.end {
@@ -1109,6 +1293,15 @@ impl Svg {
                 if k >= 0 { ref stack.truncate(k); }
                 continue;
             }
+            if !rules.isEmpty() {
+                let id = t.attr("id") ?? "";
+                let classes = words(t.attr("class") ?? "");
+                for r in rules {
+                    if r.matches(name, id, classes) { ref t.css.append(r.set); }
+                }
+            }
+            let own = t.attr("style");
+            if own != null { ref t.css.append(declarations(own)); }
             let n = stack.len();
             var st = SvgStyle {};
             var hidden = false;
@@ -1144,6 +1337,7 @@ impl Svg {
                         fill: resolvePaint(st.fill, st.color), stroke: resolvePaint(st.stroke, st.color),
                         fillAlpha: st.opacity * st.fillOpacity, strokeAlpha: st.opacity * st.strokeOpacity,
                         strokeWidth: st.strokeWidth, cap: st.cap, join: st.join, miterLimit: st.miterLimit,
+                        dashes: st.dashes, dashOffset: st.dashOffset,
                         evenOdd: st.evenOdd, bbox: pathBox(path),
                     });
                 }
@@ -1236,17 +1430,26 @@ impl Svg {
             let m = fitted.then(shape.transform);
             let polys = flattenPath(shape.path, m);
             if shape.fillAlpha > 0.0 && !isNone(shape.fill) {
-                var r = Raster.new(w, h);
-                for p in polys { addContour(ref r, p.pts, false); }
-                let cov = r.cover(shape.evenOdd);
-                self.paint(ref buf, w, h, cov, shape.fill, shape.fillAlpha, current, m, shape.bbox);
+                let box = pixelBox(polys, 0.0, w, h);
+                if box.w > 0 && box.h > 0 {
+                    var r = Raster.part(w, h, box);
+                    for p in polys { addContour(ref r, p.pts, false); }
+                    let cov = r.cover(shape.evenOdd);
+                    self.paint(ref buf, w, box, cov, shape.fill, shape.fillAlpha, current, m, shape.bbox);
+                }
             }
             let sw = shape.strokeWidth * m.det().abs().sqrt();
             if shape.strokeAlpha > 0.0 && sw > 0.0 && !isNone(shape.stroke) {
-                var r = Raster.new(w, h);
-                strokePolys(ref r, polys, sw * 0.5, shape.cap, shape.join, shape.miterLimit);
-                let cov = r.cover(false);
-                self.paint(ref buf, w, h, cov, shape.stroke, shape.strokeAlpha, current, m, shape.bbox);
+                // a mitre reaches miterLimit times the half width, a square cap's corner 1.42 times
+                let reach = sw * 0.5 * max(shape.join == SvgJoin.Miter ? shape.miterLimit : 1.0, 1.5);
+                let box = pixelBox(polys, reach, w, h);
+                if box.w > 0 && box.h > 0 {
+                    var r = Raster.part(w, h, box);
+                    let lines = shape.dashes.isEmpty() ? polys : dashPolys(polys, shape.dashes, shape.dashOffset, sw / shape.strokeWidth);
+                    strokePolys(ref r, lines, sw * 0.5, shape.cap, shape.join, shape.miterLimit);
+                    let cov = r.cover(false);
+                    self.paint(ref buf, w, box, cov, shape.stroke, shape.strokeAlpha, current, m, shape.bbox);
+                }
             }
         }
         for k in 0..w * h {
@@ -1269,9 +1472,9 @@ impl Svg {
         image.Image.fromRgba(w, h, self.rasterizeRgba(w, h, current))
     }
 
-    // paint blends a paint over buf (premultiplied RGBA, 0 to 1) where cov
-    // covers it, alpha times.
-    priv fn paint(view self, ref List<f32> buf, int w, int h, view List<f32> cov, view SvgPaint p, f32 alpha, Rgba8 current, SvgMatrix m, vec4 bbox) {
+    // paint blends a paint over buf (premultiplied RGBA, 0 to 1, w pixels a
+    // row) where cov covers the pixels of box, alpha times.
+    priv fn paint(view self, ref List<f32> buf, int w, PixelBox box, view List<f32> cov, view SvgPaint p, f32 alpha, Rgba8 current, SvgMatrix m, vec4 bbox) {
         var solid = vec4(0.0, 0.0, 0.0, 0.0);
         var grad = SvgGradient { id: "" };
         var isGrad = false;
@@ -1299,19 +1502,19 @@ impl Svg {
                     // a box of no area: SVG draws nothing with such a gradient
                     return;
                 }
-                let box = SvgMatrix { a: bw, d: bh, e: bbox.x, f: bbox.y };
-                gm = box.then(gm);
+                let unit = SvgMatrix { a: bw, d: bh, e: bbox.x, f: bbox.y };
+                gm = unit.then(gm);
             }
             inv = m.then(gm).inverse();
         }
         let dx = grad.x2 - grad.x1;
         let dy = grad.y2 - grad.y1;
         let len2 = dx * dx + dy * dy;
-        for y in 0..h {
-            for x in 0..w {
-                let k = y * w + x;
-                let c = cov[k];
+        for y in box.y..box.y + box.h {
+            for x in box.x..box.x + box.w {
+                let c = cov[(y - box.y) * box.w + x - box.x];
                 if c <= 0.0 { continue; }
+                let k = y * w + x;
                 var col = solid;
                 if isGrad {
                     let g = inv.apply(vec2(f32(x) + 0.5, f32(y) + 0.5));
@@ -1414,6 +1617,26 @@ struct SvgPoly {
     bool closed;
 }
 
+// pixelBox is the pixels within reach of the polylines, in a w x h image,
+// and one more on each side, for a line's end rounded past them.
+priv fn pixelBox(view List<SvgPoly> polys, f32 reach, int w, int h) : PixelBox {
+    var lo = vec2(f32(w), f32(h));
+    var hi = vec2(0.0, 0.0);
+    for p in polys {
+        for q in p.pts {
+            if q.x - reach < lo.x { lo.x = q.x - reach; }
+            if q.y - reach < lo.y { lo.y = q.y - reach; }
+            if q.x + reach > hi.x { hi.x = q.x + reach; }
+            if q.y + reach > hi.y { hi.y = q.y + reach; }
+        }
+    }
+    let x0 = max(int(lo.x.clampTo(0.0, f32(w))) - 1, 0);
+    let y0 = max(int(lo.y.clampTo(0.0, f32(h))) - 1, 0);
+    let x1 = min(int(hi.x.clampTo(0.0, f32(w)).ceil()) + 1, w);
+    let y1 = min(int(hi.y.clampTo(0.0, f32(h)).ceil()) + 1, h);
+    PixelBox { x: x0, y: y0, w: max(x1 - x0, 0), h: max(y1 - y0, 0) }
+}
+
 // TOLERANCE is how far, in pixels, a flattened curve may stray from it.
 const TOLERANCE = 0.05;
 
@@ -1421,6 +1644,10 @@ priv fn endPoly(ref List<SvgPoly> out, ref List<vec2> cur, bool closed) {
     if cur.len() > 0 { ref out.push(SvgPoly { pts: cur, closed: closed }); }
     cur = List<vec2>();
 }
+
+// pieces is how many lines to draw a curve with: v rounded up, lo to hi
+// (hi for a v that is no number, as a damaged file's can be).
+priv fn pieces(f32 v, int lo, int hi) : int { v < f32(hi) ? max(int(v.ceil()), lo) : hi }
 
 // flattenPath is a path through m as polylines.
 fn flattenPath(view List<PathOp> path, SvgMatrix m) : List<SvgPoly> {
@@ -1446,7 +1673,7 @@ fn flattenPath(view List<PathOp> path, SvgMatrix m) : List<SvgPoly> {
                 if op.kind == PathKind.Quad {
                     let c = m.apply(op.c1);
                     let dd = (pen - c * 2.0 + p).length;
-                    let n = clamp(int((dd / (4.0 * TOLERANCE)).sqrt().ceil()), 1, 100);
+                    let n = pieces((dd / (4.0 * TOLERANCE)).sqrt(), 1, 100);
                     for i in 1..n {
                         let t = f32(i) / f32(n);
                         let u = 1.0 - t;
@@ -1456,7 +1683,7 @@ fn flattenPath(view List<PathOp> path, SvgMatrix m) : List<SvgPoly> {
                     let c1 = m.apply(op.c1);
                     let c2 = m.apply(op.c2);
                     let dd = max((pen - c1 * 2.0 + c2).length, (c1 - c2 * 2.0 + p).length);
-                    let n = clamp(int((0.75 * dd / TOLERANCE).sqrt().ceil()), 1, 100);
+                    let n = pieces((0.75 * dd / TOLERANCE).sqrt(), 1, 100);
                     for i in 1..n {
                         let t = f32(i) / f32(n);
                         let u = 1.0 - t;
@@ -1476,8 +1703,7 @@ fn flattenPath(view List<PathOp> path, SvgMatrix m) : List<SvgPoly> {
 // most TOLERANCE (a side of a regular n-gon strays r (1 - cos(pi / n)),
 // about r (pi / n)^2 / 2), with 8 sides at least: a round join or cap.
 priv fn circlePoly(vec2 c, f32 r) : List<vec2> {
-    let f64 need = PI * (f64(r) / (2.0 * f64(TOLERANCE))).sqrt();
-    let n = clamp(int(need.ceil()), 8, 256);
+    let n = pieces(f32(PI) * (r / (2.0 * TOLERANCE)).sqrt(), 8, 256);
     var pts = List<vec2>.withCapacity(n);
     for k in 0..n {
         let (sn, cs) = sinCos(TAU * f64(k) / f64(n));
@@ -1533,6 +1759,62 @@ priv fn addJoin(ref Raster r, vec2 a, vec2 p, vec2 b, f32 hw, SvgJoin join, f32 
         }
     }
     addContour(ref r, [p, p + n0, p + n1], true);
+}
+
+// DASH_PIECES is the most dashes a subpath is cut into; one that would need
+// more is drawn solid.
+const DASH_PIECES = 20000.0;
+
+// dashPolys cuts the polylines into dashes, their lengths times scale.
+priv fn dashPolys(view List<SvgPoly> polys, view List<f32> dashes, f32 offset, f32 scale) : List<SvgPoly> {
+    var out = List<SvgPoly>();
+    let n = dashes.len();
+    var total = 0.0;
+    for d in dashes { total += d * scale; }
+    for poly in polys {
+        var pts = poly.pts;
+        if poly.closed && pts.len() > 1 { ref pts.push(pts[0]); }
+        var length = 0.0;
+        for i in 1..pts.len() { length += (pts[i] - pts[i - 1]).length; }
+        if pts.isEmpty() || !(length / total * f32(n) < DASH_PIECES) {
+            ref out.push(poly);
+            continue;
+        }
+        // the dash the line starts in, and what is left of it
+        var at = offset * scale / total;
+        at = (at - at.floor()) * total;
+        if !(at >= 0.0 && at <= total) { at = 0.0; }
+        var k = 0;
+        while k < n - 1 && at >= dashes[k] * scale {
+            at -= dashes[k] * scale;
+            k += 1;
+        }
+        var left = max(dashes[k] * scale - at, 0.0);
+        var cur = List<vec2>();
+        if k % 2 == 0 { ref cur.push(pts[0]); }
+        for i in 1..pts.len() {
+            let a = pts[i - 1];
+            let b = pts[i];
+            let seg = (b - a).length;
+            var done = 0.0;
+            while seg - done > left {
+                done += left;
+                let p = a + (b - a) * (done / seg);
+                if k % 2 == 0 {
+                    ref cur.push(p);
+                    endPoly(ref out, ref cur, false);
+                } else {
+                    ref cur.push(p);
+                }
+                k = (k + 1) % n;
+                left = dashes[k] * scale;
+            }
+            left -= seg - done;
+            if k % 2 == 0 { ref cur.push(b); }
+        }
+        endPoly(ref out, ref cur, false);
+    }
+    out
 }
 
 // strokePolys adds the outline of the polylines stroked hw pixels to
