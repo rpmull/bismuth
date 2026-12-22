@@ -10,11 +10,13 @@ import std.encoding.json;
 fn register(ref t.Suite s) {
     ref s.add("TestTargetSetting");
     ref s.add("TestTargetStd");
+    ref s.add("TestTargetEsp");
 }
 
 fn run(str name, ref t.T tt) : bool {
     if name == "TestTargetSetting" { TestTargetSetting(ref tt); return true; }
     if name == "TestTargetStd" { TestTargetStd(ref tt); return true; }
+    if name == "TestTargetEsp" { TestTargetEsp(ref tt); return true; }
     false
 }
 
@@ -41,6 +43,9 @@ fn TestTargetSetting(ref t.T tt) {
         ["\{\"target\":\"windows\"\}", "windows"],
         ["\{\"bismuth\":\{\"target\":\"macos\"\}\}", "darwin"],
         ["\{\"target\":\"plan9\"\}", "darwin"],
+        ["\{\"target\":\"esp32c3\"\}", "esp32c3"],
+        ["\{\"target\":\"ESP32S3-idf\"\}", "esp32s3-idf"],
+        ["\{\"target\":\"esp32x9\"\}", "esp32s3-idf"],
         ["\{\"target\":\"\"\}", want],
     ];
     for c in cases {
@@ -52,6 +57,31 @@ fn TestTargetSetting(ref t.T tt) {
             Err(e) => { ref tt.errorf("{c[0]}: {e.message()}"); },
         }
     }
+}
+
+// A program for an ESP32 chip is checked with that chip's std: std.esp's
+// devices, and in an ESP-IDF project (-idf) std.net too.
+fn TestTargetEsp(ref t.T tt) {
+    let dir = toolutil.tempDir();
+    let head = "import std.esp.gpio;\nimport std.esp.watchdog;\n";
+    let body = "\{ let led = gpio.output(2); led.toggle(); watchdog.start(5.s); \}\n";
+    let cases = [
+        ["esp32", "{head}fn main() {body}", ""],
+        ["esp32c6", "{head}fn main() {body}", ""],
+        ["esp32c3-idf", "{head}import std.net.http;\n@cname(\"app_main\") export c fn appMain() {body}async fn get() : str \{ let r = await http.get(\"http://a\"); r.isOk() ? \"y\" : \"n\" \}\n", ""],
+        ["linux", "{head}fn main() {body}", "error"],
+    ];
+    for c in cases {
+        var s = newServer();
+        s.target = c[0];
+        let a = ref s.analyzeText("{dir}/main.bi", c[1], true, false);
+        var errors = "";
+        for i in 0..a.dMsg.len() {
+            if !a.dWarn[i] { errors = "{errors} {a.dFile[i]}:{a.dLine[i]}: {a.dMsg[i]}"; }
+        }
+        if (errors == "") != (c[2] == "") { ref tt.errorf("{c[0]}: errors [{errors}]"); }
+    }
+    toolutil.removeAll(dir);
 }
 
 // Programs are checked against the target's std: os.pid() resolves through

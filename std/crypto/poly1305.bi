@@ -182,6 +182,7 @@ const POLY_WIDE_MIN = 36;
 // ymm registers: on x86-64 (POLY_WIDE, poly1305_amd64.bi) where the CPU
 // has them (u64x4.native, asked once), unless useAvx2 turned them off.
 fn polyWide() : bool unsafe {
+    if core.smallMemory() { return false; } // known here, polyBlocks4 is left out
     let cell = mem.cast<int>(core.static<[1]int>("crypto.poly1305.wide"));
     var w = core.atomicLoad(cell);
     if w == 0 {

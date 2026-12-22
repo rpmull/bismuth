@@ -2895,12 +2895,24 @@ fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) :
                 _ => 2,
             };
             if !intrArgs(ref c, call, mod, name, n) { return types.K_VOID; }
-            intrPtrArg(ref c, call, 0, types.K_I64);
+            // a load or store may be of any integer (a device's registers are
+            // u32); the rest take 64 bits
+            let x0 = callArg(c, call, 0);
+            let pt = cexpr.check(ref c, x0, ref c.ty.mkPtr(types.K_I64));
+            var et = types.K_I64;
+            if pt >= 0 && c.ty.kind[pt] == types.T_PTR && c.ty.isInt(c.ty.elem[pt]) && (name == "atomicLoad" || name == "atomicStore") {
+                et = c.ty.elem[pt];
+            } else {
+                cexpr.coerce(ref c, x0, ref c.ty.mkPtr(types.K_I64), false);
+            }
             var k = 1;
             while k < n {
-                intrIntArg(ref c, call, k);
+                let x = callArg(c, call, k);
+                cexpr.check(ref c, x, et);
+                cexpr.coerce(ref c, x, et, false);
                 k += 1;
             }
+            if name == "atomicLoad" { return et; }
             if name == "atomicStore" { return types.K_VOID; }
             if name == "atomicCas" { return types.K_BOOL; }
             return types.K_I64;

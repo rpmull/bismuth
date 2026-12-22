@@ -158,6 +158,14 @@ fn geFromBytes(*u8 s) : GeP3? unsafe {
     GeP3 { x: x, y: y, z: z, t: feMul(x, y) }
 }
 
+fn geBase() : GeP3 unsafe {
+    var [32]u8 by = [0x66; 32];
+    by[0] = 0x58;
+    let base = geFromBytes(mem.cast<u8>(mem.addr(by)));    // y = 4/5, x positive
+    if base == null { panic("ed25519: the base point does not decode"); }
+    base
+}
+
 // geBaseTable is 32 rows of 8 cached points: row i holds 1..8 times
 // 256^i B. Built on first use; two threads racing here both write the
 // same values.
@@ -165,12 +173,7 @@ fn geBaseTable() : *GeCached unsafe {
     let t = mem.cast<GeCached>(core.static<[256]GeCached>("crypto.ed25519.base"));
     let ready = mem.cast<int>(core.static<[1]int>("crypto.ed25519.baseReady"));
     if core.atomicLoad(ready) != 0 { return t; }
-    var [32]u8 by = [0x66; 32];
-    let bp = mem.cast<u8>(mem.addr(by));
-    by[0] = 0x58;
-    let base = geFromBytes(bp);    // y = 4/5, x positive
-    if base == null { panic("ed25519: the base point does not decode"); }
-    var row = base;
+    var row = geBase();
     for i in 0..32 {
         var p = row;
         for j in 0..8 {
@@ -201,8 +204,10 @@ fn scalarDigits(*u8 a, *i64 e) unsafe {
 }
 
 // geScalarMultBase is a * B for a 32-byte little-endian scalar a below
-// 2^255, in constant time.
+// 2^255, in constant time (without the table, 40 KB, where memory is
+// small).
 fn geScalarMultBase(*u8 a) : GeP3 unsafe {
+    if core.smallMemory() { return geScalarMult(a, geBase()); }
     let table = geBaseTable();
     var [64]i64 e;
     let ep = mem.cast<i64>(mem.addr(e));

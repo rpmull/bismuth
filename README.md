@@ -96,6 +96,9 @@ Any of them builds for the others with `--target linux|windows|macos`
 (and `--arch amd64|arm64` for Linux and macOS). `--target uefi` builds an
 x86-64 or AArch64 (`--arch arm64`) EFI application that firmware boots with no operating system under
 it, for boot loaders and kernels ([docs/uefi.md](docs/uefi.md)).
+`--target esp32|esp32s3|esp32c3|esp32c6|esp32h2` builds for those
+microcontrollers: a program that has the chip to itself, or an object for an
+ESP-IDF project ([docs/esp32.md](docs/esp32.md)).
 Every release is tested on Linux and Windows by building and running each
 sample and test program there. macOS executables are checked
 structurally, and have not yet run on a Mac in CI.
@@ -112,6 +115,7 @@ bic build --allocator=bismuth server.bi   # every allocation to BismuthAllocator
 bic build --target windows game.bi   # cross build: linux, windows or macos
 bic build --gui --target windows game.bi   # a Windows GUI program (no console window)
 bic build --target uefi kernel.bi   # kernel.efi: an EFI application, no OS under it
+bic run --target esp32c3 blink.bi   # flash an ESP32 board and show what it prints
 bic build --app --icon icon.png game.bi    # macOS: game.app; Windows: GUI .exe with the icon
 bic check file.bi           # type-check only
 bic ir file.bi              # print the optimized IR

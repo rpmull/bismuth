@@ -198,8 +198,10 @@ fn p256BaseTable() : *P256Point unsafe {
 }
 
 // p256ScalarBaseMult is k G for a scalar k below 2^256: 64 additions of
-// table entries, in constant time.
+// table entries, in constant time (without the table, 115 KB, where memory
+// is small).
 fn p256ScalarBaseMult(view U256 k) : P256Point unsafe {
+    if core.smallMemory() { return p256ScalarMult(k, p256Generator()); }
     let table = p256BaseTable();
     var acc = p256Identity();
     for i in 0..64 {

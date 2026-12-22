@@ -14,6 +14,7 @@ const CRC_FOLD_MIN = 64;
 // crcFoldOn reports whether CRC-32 folds with carry-less multiplication:
 // asked of the CPU once, kept in a static word (0 not asked, 1 no, 2 yes).
 fn crcFoldOn() : bool unsafe {
+    if core.smallMemory() { return false; } // known here, crc32Fold is left out
     let cell = mem.cast<int>(core.static<[1]int>("deflate.crc.fold"));
     var w = core.atomicLoad(cell);
     if w == 0 {

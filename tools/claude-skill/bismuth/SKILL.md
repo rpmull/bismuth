@@ -1,6 +1,6 @@
 ---
 name: bismuth
-description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen, transpile, c2bi, go2bi, rs2bi, --target web for WebAssembly), build EFI applications and kernels (--target uefi, std.uefi), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16, cooperative matrices, core.bitcast, @precise), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
+description: The Bismuth programming language (.bi files) and its compiler bic. Use whenever you read, write, review, debug or explain Bismuth code or any .bi file, run bic (build, run, check, fmt, ts, shader, bindgen, transpile, c2bi, go2bi, rs2bi, --target web for WebAssembly), program ESP32 microcontrollers (--target esp32, esp32s3, esp32c3, esp32c6, esp32h2; std.esp; ESP-IDF projects), build EFI applications and kernels (--target uefi, std.uefi), write GPU shaders (@vertex, @fragment, @compute: workgroup memory, subgroups, f16, cooperative matrices, core.bitcast, @precise), or the user mentions Bismuth. Bismuth looks like Rust, C#, Go and Swift but differs in ways that break code written from memory of them (types before names, ref at call sites, T ! E results without Ok/Err, escaped braces in strings, f32 float literals), so load this before writing any.
 ---
 
 # Bismuth
@@ -47,6 +47,7 @@ specific and usually say what to write instead.
 | `var loop = -1;`, `var self = false;`, a variable named `ref`, `view`, `match`, `type`, `in` or `new` | These are keywords and can't name a variable or parameter: pick another name (`lb`, `isSelf`, `kind`) |
 | `[other.N]int xs` with `N` a constant of another module | An array size must be a constant of the same file (or a literal): `const N = 4;` here, and `comptime assert other.N <= N;` to keep two in step |
 | `core.fnAddr(mod.f)` | `core.fnAddr` takes a bare function name of this module: put a helper beside `f`, `fn fAddr() : *u8 { core.fnAddr(f) }`, and call `mod.fAddr()` |
+| `let r = [0x3B].asSlice();` | An array literal has no `asSlice()`: give it a type first (`let List<u8> r = [0x3B];`), or pass the literal where a `List<u8>` parameter is expected |
 | `st().count += 1;` through a call returning `*T` | A call's result can't be assigned through: bind it first, `var p = st(); p.count += 1;` |
 
 ## Commands
@@ -59,6 +60,8 @@ bic build --target windows main.bi   # cross: linux, windows or macos; --arch ar
 bic build --target web main.bi # main.html + main.js + main.wasm (-o x.js: no page); serve over HTTP
 bic build --target uefi k.bi   # k.efi: x86-64 EFI application, no OS or C library (docs/uefi.md); --arch arm64: AArch64
 bic build --target osmx main.bi  # an OSMX program (std runs there; std.os.osmx for its own IPC); --arch arm64 for the Pi
+bic run --target esp32c3 main.bi  # flash an ESP32 board (espflash) and show its output; build writes main.elf + main.bin
+bic build --library --target esp32s3 -o app.o app.bi   # an object for an ESP-IDF project (Wi-Fi, sockets, files)
 bic run --target web main.bi   # run the WebAssembly under node (24+ for tasks)
 bic check main.bi              # type-check only, fastest feedback; use it constantly
 bic ir main.bi                 # print the optimized IR
@@ -107,6 +110,34 @@ With `--arch arm64` (`BOOTAA64.EFI`) the x86 helpers keep their names
 there is no COM1, and `std.uefi` adds the system registers (`currentEl()`,
 `unsafe { uefi.writeVbar(v) }`, `readSctlr`, `writeTtbr0`, `hvc`/`smc` for
 PSCI, `tlbiAll`) and `mmioRead32(p)`/`mmioWrite32(p, v)` for devices.
+
+With `--target esp32|esp32s3|esp32c3|esp32c6|esp32h2` (docs/esp32.md) the
+program has the chip to itself: tasks (one core, cooperative, 6 KB stacks:
+`esp.setTaskStack(32.kb)` before TLS or public-key crypto), `print` to the
+serial port, no files, sockets or Wi-Fi (those need `--library` and an
+ESP-IDF project: `@cname("app_main") export c fn appMain()`). A few hundred
+KB of heap: prefer `i32`/`f32` in tight loops and `-Os`. `std.esp` has `chip`
+`heap` `resetReason` `restart` `setTime` `spin`; devices are
+`std.esp.gpio` `.uart` `.i2c` `.spi` `.pwm` `.adc` `.rmt` `.leds`
+`.watchdog` `.irq`:
+
+```bismuth
+import std.esp.gpio;
+import std.esp.i2c;
+import std.esp.uart;
+
+fn main() : void ! i2c.I2cError {
+    let led = gpio.output(4);
+    var button = gpio.input(9, .Up).watch(.Falling);      // edges by interrupt
+    let port = uart.open(1, uart.Config { tx: 6, rx: 7, baud: 9600 });
+    let bus = i2c.open(8, 18, 400000);                     // SDA, SCL
+    loop {
+        if ref button.wait(1.s) { led.toggle(); }         // other tasks run meanwhile
+        let raw = bus.writeRead(0x68, [0x3B], 6)?;        // List<u8>
+        port.write("{raw:hex} {port.readLine(100.ms) ?? "-"}\n");
+    }
+}
+```
 
 ## Program shape
 
@@ -727,6 +758,7 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 | `std.sync`, `std.stream` | more task coordination, stream utilities |
 | `std.actions` | subscribable actions: an `Action<T>` field with `subscribe` `unsubscribe` `emit` |
 | `std.io.compression.*` | `deflate` `zlib` `gzip` `lz4` |
+| `std.esp`, `std.esp.*` | ESP32 chips: pins, serial ports, I2C, SPI, PWM, ADC, LEDs, watchdog (above, docs/esp32.md) |
 | `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.audio`, `std.gamepad`, `std.noise`, `std.collision` | windows and input (OSMX: a shared-memory surface the program draws, `NATIVE_OSMX` and `w.present()`), GPU rendering (Vulkan, D3D11/12, Metal, WebGPU), images (`Image.load`: PNG, JPEG, BMP, TGA, PSD, GIF, PNM, HDR), 3D models, immediate-mode GUI, audio, gamepads, noise, collision |
 | `std.interop.dl`, `std.interop.com`, `std.interop.winrt`, `std.interop.objc` | C libraries at run time, COM (calling and implementing), WinRT, Objective-C |
 

@@ -455,6 +455,17 @@ bare-metal code needs. [uefi.md](uefi.md) has the details;
 `tools/uefi/qemu-boot.sh prog.efi` boots one under QEMU with OVMF
 (`qemu-boot-arm64.sh`, an AArch64 one with AAVMF).
 
+## The ESP32 targets
+
+`bic build --target esp32c3 prog.bi` (`esp32`, `esp32s3`, `esp32c6`,
+`esp32h2`) compiles for a microcontroller of the ESP32 family: `prog.elf`,
+and `prog.bin`, the image its bootloader starts. `bic run` with such a
+target has `espflash` write the program to the board on USB and shows what
+it prints. `--stack 32k` sets the size of the main stack (16k without it).
+With `--library` bic writes `prog.o` instead, an object for an ESP-IDF
+project to link, where std has Wi-Fi's sockets and the project's files.
+`std.esp` has the chip's devices. [esp32.md](esp32.md) has all of it.
+
 ## C code in OSMX programs
 
 A program for OSMX (`--target osmx`, x86-64, or AArch64 with `--arch
@@ -582,6 +593,8 @@ does anyway.
 `BIC_WEB=1 bic run tests/runner.bi -- --bic ./bic -run TestRun` runs
 `tests/run`'s programs this way (a `name.web.out` holds the output where
 the web's differs), skipping those that need what a page lacks.
+`BIC_ESP=riscv32` and `BIC_ESP=xtensa` run them as ESP32 code on QEMU's
+machines ([esp32.md](esp32.md#tests)).
 
 ## bic shader
 
@@ -782,7 +795,9 @@ Settings (`initializationOptions` or the `bismuth` section of
 `lint: false` silences the naming-convention warnings, like `bic --no-lint`.
 `target` (`linux`, `windows` or `macos`) checks programs against that OS's
 standard library and C headers, like `bic --target`; without it they are
-checked for the machine the server runs on, as `bic` builds by default.
+checked for the machine the server runs on, as `bic` builds by default. An
+ESP32 chip (`esp32c3`) is for programs that have the chip to themselves,
+`esp32c3-idf` for code in an ESP-IDF project (`--library`).
 
 Flags: `bils --log FILE` (or `--log -` for stderr) logs each analysis and
 its time; `--delay 500ms` changes the diagnostics delay.

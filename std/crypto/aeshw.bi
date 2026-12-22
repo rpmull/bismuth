@@ -18,6 +18,7 @@
 // asked of the CPU once, kept in a static word (0 not asked yet, 1 no, 2
 // yes).
 fn aesHwOn() : bool unsafe {
+    if core.smallMemory() { return false; } // known here, the code for them is left out
     let cell = mem.cast<int>(core.static<[1]int>("crypto.aes.hw"));
     var w = core.atomicLoad(cell);
     if w == 0 {

@@ -243,14 +243,14 @@ fn stdoutWrite(view str s) unsafe {
     let n = core.strLen(s);
     if o[0].len + n > o[0].cap {
         flushLocked(o);
-        if n > 65536 {
+        if n > OUT_CAP {
             writeAll(1, core.strData(s), n);
             unlockStdout(locked);
             return;
         }
         if o[0].cap == 0 {
-            o[0].data = malloc(65536);
-            o[0].cap = 65536;
+            o[0].data = malloc(OUT_CAP);
+            o[0].cap = OUT_CAP;
         }
     }
     memcpy(mem.offset(o[0].data, o[0].len), core.strData(s), n);
@@ -740,6 +740,7 @@ fn caseSmall() : *i32 unsafe { mem.cast<i32>(core.static<[4096]i32>("rt.caseSmal
 // caseRun maps the code point c by the runs of one direction: the last run
 // starting at or before c, if c is in it.
 fn caseRun(int c, bool upper) : int unsafe {
+    if RT_SMALL { return caseRunText(c, upper); }
     let t = caseTables();
     if c < 2048 {
         let m = int(caseSmall()[(upper ? 2048 : 0) + c]);
@@ -765,6 +766,10 @@ fn caseRunIn(*int t, int c, bool upper) : int unsafe {
 // caseChar writes the code point c mapped in full: by its special
 // mapping if it has one, else by its runs.
 fn caseChar(ref StrBuf b, int c, bool upper) unsafe {
+    if RT_SMALL {
+        caseCharText(ref b, c, upper);
+        return;
+    }
     let t = caseTables();
     if c < 2048 {
         let m = int(caseSmall()[(upper ? 2048 : 0) + c]);
@@ -788,6 +793,43 @@ fn caseChar(ref StrBuf b, int c, bool upper) unsafe {
     }
     ref b.writeChar(char(u32(caseRun(c, upper))));
 }
+
+// caseRunText and caseCharText are caseRun and caseChar without the
+// tables, searching unicode.bi's text itself, for a small memory
+// (RT_SMALL).
+fn caseRunText(int c, bool upper) : int {
+    let runs = upper ? UPPER_RUNS : LOWER_RUNS;
+    var lo = 0;
+    var hi = runs.len / 19;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if hexField(runs, mid * 19) <= c { lo = mid + 1; } else { hi = mid; }
+    }
+    if lo == 0 { return c; }
+    let r = 19 * (lo - 1);
+    if c > hexField(runs, r + 6) || (c - hexField(runs, r)) % hexDigit(runs, r + 12) != 0 { return c; }
+    let delta = hexField(runs, r + 13);
+    c + (delta >= 0x800000 ? delta - 0x1000000 : delta)
+}
+
+fn caseCharText(ref StrBuf b, int c, bool upper) {
+    let sp = upper ? UPPER_SPECIAL : LOWER_SPECIAL;
+    var lo = 0;
+    var hi = sp.len / 25;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let x = hexField(sp, mid * 25);
+        if x == c {
+            for q in 0..hexDigit(sp, mid * 25 + 6) { ref b.writeChar(char(u32(hexField(sp, mid * 25 + 7 + 6 * q)))); }
+            return;
+        }
+        if x < c { lo = mid + 1; } else { hi = mid; }
+    }
+    ref b.writeChar(char(u32(caseRunText(c, upper))));
+}
+
+// smallMemory tells std's other modules of RT_SMALL.
+fn smallMemory() : bool { RT_SMALL }
 
 // utf8Len is the length of the well-formed UTF-8 character at s[i] (a
 // byte 0x80 or more), or 0 if there is none there.

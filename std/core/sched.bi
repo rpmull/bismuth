@@ -20,8 +20,6 @@
 // The per-OS pieces (switching stacks, the poller, threads) are in
 // sched_unix.bi, sched_linux.bi, sched_darwin.bi and sched_windows.bi.
 
-const RT_MAXW = 512;            // worker threads at most, blocked ones included
-const RT_RQ = 256;              // a worker's run queue, in fibers
 const RT_STACK = 1048576;       // a fiber's reserved stack
 const RT_FREE_STACKS = 1024;    // idle fibers kept with their stacks
 const RT_HANDOFF_NS = 10000000; // a task holding its thread this long is handed off

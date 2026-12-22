@@ -214,6 +214,7 @@ fn chachaXorTail8(*u32 s, *u8 src, *u8 dst, int n) unsafe {
 // the CPU has them (u32x8.native, asked once), unless useAvx2 turned them
 // off.
 fn chachaWide() : bool unsafe {
+    if core.smallMemory() { return false; } // known here, chachaPoly8 is left out
     let cell = mem.cast<int>(core.static<[1]int>("crypto.chacha.wide"));
     var w = core.atomicLoad(cell);
     if w == 0 {
@@ -287,6 +288,7 @@ fn chachaPoly4(*u32 s, u32 ctr, *u8 src, *u8 dst, int groups, *u64 poly, int lag
 // pshufb: the CPU has SSSE3 (x86-64 only: arm64's rotates are rev32 and
 // shl + sri either way; asked once) and useSsse3 has not turned it off.
 fn chachaBytes() : bool unsafe {
+    if core.smallMemory() { return false; }
     let cell = mem.cast<int>(core.static<[1]int>("crypto.chacha.bytes"));
     var w = core.atomicLoad(cell);
     if w == 0 {

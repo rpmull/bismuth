@@ -124,6 +124,10 @@ struct Checker {
     // arch is the target CPU, amd64 (also for "") or arm64: it picks the
     // std files written for one (sched_darwin_arm64.bi)
     str arch = "";
+    // chip is the ESP32 chip --target names, for target esp
+    str chip = "";
+    // library is a --library build
+    bool library = false;
     bool noLint;
     bool noChecks;
     bool debug;
@@ -517,6 +521,15 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
     ref c.initUniverse();
     c.prelude = ref c.newScope(c.universe);
     c
+}
+
+// isChipSuffix reports whether name_suf.bi is one of the ESP32 chips'
+// files.
+fn isChipSuffix(view str suf) : bool {
+    for x in ["esp", "espidf", "espbare", "esp32", "esp32s3", "esp32c3", "esp32c6", "esp32h2", "qemurv32", "qemuxtensa"] {
+        if suf == x { return true; }
+    }
+    false
 }
 
 impl Checker {
@@ -1144,7 +1157,7 @@ impl Checker {
     // {module}_web.bi) leaves out every name_linux.bi and name_unix.bi.
     fn wantsFileIn(view self, view str n, view List<str> names, bool webWhole) : bool {
         var base = n.sub(0, n.len() - 3);
-        for a in ["amd64", "arm64", "wasm32"] {
+        for a in ["amd64", "arm64", "wasm32", "xtensa", "riscv32"] {
             let suf = "_{a}";
             if base.len() > suf.len() && base.sub(base.len() - suf.len(), base.len()) == suf {
                 if a != self.targetArch() { return false; }
@@ -1152,6 +1165,19 @@ impl Checker {
             }
         }
         let t = self.targetOS();
+        let cut = base.rfind("_");
+        if cut != null {
+            let suf = base.sub(cut + 1, base.len());
+            let stem = base.sub(0, cut);
+            if isChipSuffix(suf) {
+                if t != "esp" { return false; }
+                // name_esp32c3.bi is for that chip, name_espidf.bi and
+                // name_espbare.bi for a library and for a program of its own
+                return suf == "esp" || suf == self.chip || suf == (if self.library { "espidf" } else { "espbare" });
+            }
+            // the UEFI runtime's arithmetic needs no firmware
+            if t == "esp" && suf == "uefi" { return stem == "flt" || stem == "math"; }
+        }
         for o in ["linux", "windows", "darwin", "unix", "web", "uefi", "osmx", "osmium"] {
             let suf = "_{o}";
             if base.len() > suf.len() && base.sub(base.len() - suf.len(), base.len()) == suf {
@@ -1193,11 +1219,12 @@ impl Checker {
             ref cands.push("{base}.bi");
             ref cands.push("{base}_{self.targetOS()}.bi");
             if self.targetOS() == "web" { ref cands.push("{base}_linux.bi"); }
+            if self.targetOS() == "esp" { cands = ["{base}.bi", "{base}_{self.chip}.bi", "{base}_{self.targetArch()}.bi", "{base}_esp.bi"]; }
             if self.targetOS() == "osmx" {
                 ref cands.push("{base}_osmium.bi");
                 ref cands.push("{base}_uefi.bi");
             }
-            if self.targetOS() != "windows" && self.targetOS() != "uefi" && self.targetOS() != "osmx" { ref cands.push("{base}_unix.bi"); }
+            if self.targetOS() != "windows" && self.targetOS() != "uefi" && self.targetOS() != "esp" && self.targetOS() != "osmx" { ref cands.push("{base}_unix.bi"); }
             for cand in cands {
                 if path == "" && self.userExists(cand) {
                     path = cand;

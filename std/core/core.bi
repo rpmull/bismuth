@@ -85,10 +85,8 @@ extern c fn memcmp(*u8 a, *u8 b, int n) : i32;
 extern c fn strlen(*u8 s) : int;
 extern c fn exit(i32 code) : never;
 extern c fn abort() : never;
-extern c fn strtod(*u8 s, *u8 end) : f64;
-extern c fn strtoll(*u8 s, *u8 end, i32 base) : i64;
 extern c fn getenv(*u8 name) : *u8;
-// write, read, isatty, errnoPtr and the threads, locks and clocks are
+// strtod, strtoll, write, read, isatty, errnoPtr and the threads, locks and clocks are
 // per OS: sys_unix.bi, sys_linux.bi, sys_darwin.bi and sys_windows.bi.
 
 // ---------------------------------------------------------------- runtime

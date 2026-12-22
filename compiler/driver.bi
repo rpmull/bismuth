@@ -37,6 +37,8 @@ import mir.print as irp;
 import mopt.opt;
 import mbe.backend;
 import mwasm.web;
+import mesp.esp;
+import mesp.chip;
 import std.io.fs;
 import std.os;
 import std.os.process;
@@ -74,10 +76,14 @@ flags (before or after the file; for run, what follows the file is the program's
   -Os          optimize for size; -Og: for debugging (cleanups only, no inlining)
   -g           debug information (DWARF; a .pdb beside Windows executables)
                and frame pointers
-  --target os  linux, windows, macos, web, uefi or osmx (default: this machine's);
+  --target os  linux, windows, macos, web, uefi, osmx, or an ESP32 chip:
+               esp32, esp32s3, esp32c3, esp32c6 or esp32h2 (default: this
+               machine's);
                web writes NAME.wasm, NAME.js (the loader and runtime) and
                NAME.html, and run runs it under node (docs/tooling.md);
-               uefi writes NAME.efi, an EFI application (docs/uefi.md)
+               uefi writes NAME.efi, an EFI application (docs/uefi.md); a chip
+               writes NAME.bin, the image to flash, and NAME.elf, or with
+               --library NAME.o for an ESP-IDF project (docs/esp32.md)
   --arch cpu   amd64 (x86-64) or arm64 (AArch64: Linux, macOS, UEFI and
                OSMX); the default is arm64 on arm64 Linux, Apple Silicon
                and arm64 OSMX building for this machine, and amd64
@@ -87,6 +93,7 @@ flags (before or after the file; for run, what follows the file is the program's
   --allocator a  c (the C library's malloc, the default) or bismuth
                (BismuthAllocator, for threaded programs): what every
                allocation calls, unless a struct is marked @allocator
+  --stack n    an ESP32 program's main stack, in bytes or as 32k (default 16k)
   --no-lint    silence naming-convention warnings
   --gui        Windows: a GUI program, started without a console window
   --link-static file   link a C object (.o) or archive (.a) into the program,
@@ -185,7 +192,10 @@ fn parseTarget(view str s, ref str err) : str {
     if t == "web" || t == "wasm" || t == "wasm32" || t == "browser" { return "web"; }
     if t == "uefi" || t == "efi" { return "uefi"; }
     if t == "osmx" || t == "osmium" { return "osmx"; }
-    err = "unknown target \"{s}\" (linux, windows, macos, web, uefi or osmx)";
+    if chip.find(t) != null { return "esp"; }
+    if t == "esp" { err = "--target esp: name the chip: esp32, esp32s3, esp32c3, esp32c6 or esp32h2"; } else {
+        err = "unknown target \"{s}\" (linux, windows, macos, web, uefi, osmx, or a chip: esp32, esp32s3, esp32c3, esp32c6 or esp32h2)";
+    }
     ""
 }
 
@@ -195,15 +205,21 @@ fn targetName(view str t) : str {
     if t == "web" { return "web"; }
     if t == "uefi" { return "UEFI"; }
     if t == "osmx" { return "OSMX"; }
+    if t == "esp" { return "ESP32"; }
     "Linux"
 }
 
-fn parseArch(view str s, view str target, ref str err) : str {
+// chipArch is the ESP32 chip's own architecture, for target esp.
+fn parseArch(view str s, view str target, view str chipArch, ref str err) : str {
     let a = s.toLower();
     if target == "web" {
         if a == "" || a == "wasm32" || a == "wasm" { return "wasm32"; }
         err = "--target web builds wasm32 (not {s})";
         return "";
+    }
+    if target == "esp" {
+        if a != "" && a != chipArch { err = "--arch {s}: the chip --target names has {chipArch} code"; }
+        return chipArch;
     }
     if a == "" {
         // arm64 code for this machine; x86-64 for any other
@@ -222,7 +238,7 @@ fn parseArch(view str s, view str target, ref str err) : str {
     ""
 }
 
-fn archName(view str a) : str { if a == "arm64" || a == "wasm32" { a } else { "x86-64" } }
+fn archName(view str a) : str { if a == "arm64" || a == "wasm32" || a == "xtensa" || a == "riscv32" { a } else { "x86-64" } }
 
 fn canRun(view str target, view str arch) : bool {
     if hostOS() != target { return false; }
@@ -298,6 +314,77 @@ fn forwardStops(Chan<int> sigs, process.Child ch) {
         if sig == signal.INT { continue; }
         match ch.terminate() { Ok(_) => {}, Err(_) => {} }
     }
+}
+
+// espBuild compiles and links m for the chip c: NAME.elf, for espflash and
+// debuggers, and NAME.bin, the application image esptool writes; with
+// --library NAME.o, for an ESP-IDF project to link.
+fn espBuild(ref ir.Module m, view chip.Chip c, view drvlib.Profile prof, view drvlib.Flags fl, view str file, bool run) : int {
+    let name = exeName(file, "linux");
+    var o = esp.Options { chip: c, level: prof.level, name: name, version: fl.af.version, object: fl.library, stack: fl.stack };
+    o.dump = (os.env("BIC_MIR") ?? "") != "";
+    let r = esp.compile(ref m, o);
+    if r.err != "" {
+        ew("codegen: {r.err}\n");
+        return 1;
+    }
+    if fl.library {
+        let out = if fl.out == "" { "{name}.o" } else { fl.out };
+        return putFile(out, r.elf);
+    }
+    var base = fl.out;
+    if base.endsWith(".elf") || base.endsWith(".bin") { base = base.sub(0, base.len() - 4); }
+    if base == "" { base = name; }
+    if run { return espRun(c, r.elf, name); }
+    if putFile("{base}.elf", r.elf) != 0 { return 1; }
+    if r.image.len() > 0 && putFile("{base}.bin", r.image) != 0 { return 1; }
+    if !c.flat { print("{base}.bin: {r.image.len()} bytes of flash; {r.iram + r.data + r.bss} bytes of memory ({r.iram} code, {r.data + r.bss} variables), {r.ram} left for the heap"); }
+    0
+}
+
+// espMissing is a note on the std modules with errors: they have a part per
+// operating system, and none for a chip.
+fn espMissing(view checker.Checker c, view str title) : str {
+    var mods = List<str>();
+    for i in 0..c.dMsg.len() {
+        let f = c.dFile[i];
+        if c.dWarn[i] || !f.startsWith("std/") || f.startsWith("std/core/") { continue; }
+        let m = f.sub(0, f.rfind("/") ?? 3).replace("/", ".");
+        if !mods.contains(m) { ref mods.push(m); }
+    }
+    if mods.len() == 0 { return ""; }
+    "note: {mods.join(", ")} need{if mods.len() == 1 { "s" } else { "" }} an operating system: no part of std for the {title} has what this program uses of {if mods.len() == 1 { "it" } else { "them" }} (docs/esp32.md)\n"
+}
+
+fn putFile(view str path, view List<u8> data) : int {
+    if fs.writeBytes(path, data).isErr() {
+        ew("bic: open {path}: cannot write\n");
+        return 1;
+    }
+    0
+}
+
+// espRun runs a program built for one of QEMU's machines (the tests'), or
+// has espflash write it to the board on USB and show what it prints.
+fn espRun(view chip.Chip c, view List<u8> elf, view str name) : int {
+    var dir = "";
+    osys.mkdirTemp("", "bic-run-{osys.pid()}-", ref dir);
+    let exe = "{dir}/{name}.elf";
+    if putFile(exe, elf) != 0 { return 1; }
+    let List<str> argv = if !c.flat {
+        ["espflash", "flash", "--monitor", "--chip", c.name, exe]
+    } else if c.name == "qemurv32" {
+        ["qemu-system-riscv32", "-M", "virt", "-m", "128M", "-bios", "none", "-nographic", "-monitor", "none", "-serial", "stdio", "-device", "loader,file={exe},cpu-num=0"]
+    } else {
+        ["qemu-system-xtensa", "-M", "sim", "-cpu", "de233_fpu", "-m", "128M", "-semihosting", "-nographic", "-monitor", "none", "-serial", "stdio", "-device", "loader,file={exe},cpu-num=0"]
+    };
+    var code = 1;
+    match process.start(argv, process.Options {}) {
+        Ok(ch) => { code = waitCode(ch); },
+        Err(_) => { ew(if c.flat { "bic: {argv[0]} is not installed\n" } else { "bic: bic run --target {c.name} writes the program to a board with espflash, which is not installed (cargo install espflash); bic build writes the .bin for esptool (docs/esp32.md)\n" }); },
+    }
+    removeRunDir(dir);
+    code
 }
 
 // waitCode waits for the program bic run started: its exit code, 255 when
@@ -421,15 +508,18 @@ fn main() {
     if err != "" { die(err); }
     let target = parseTarget(fl.target, ref err);
     if err != "" { die(err); }
-    let arch = parseArch(fl.arch, target, ref err);
+    let board = if target == "esp" { chip.find(fl.target) } else { null };
+    let arch = parseArch(fl.arch, target, if board != null { chip.archOf(board) } else { "" }, ref err);
     if err != "" { die(err); }
+    if board != null && fl.linkStatic.len() > 0 { die("--link-static: a program for a chip takes no C objects; build --library, and link both in an ESP-IDF project (docs/esp32.md)"); }
+    if board != null && fl.allocator != "" { die("--allocator={fl.allocator}: a chip has too little memory for it"); }
     let aerr = app.check(fl.af, cmd, target, hostOS());
     if aerr != "" { die(aerr); }
     var gui = fl.gui;
     if fl.app && target == "windows" { gui = true; }
     let file = fl.args[0];
     let tty = isTTY();
-    let interpret = cmd == "run" && (fl.interp || (!canRun(target, arch) && target != "web"));
+    let interpret = cmd == "run" && (fl.interp || (!canRun(target, arch) && target != "web" && board == null));
     if interpret && !fl.interp && tty {
         ew("bic: {hostOS()}/{osys.hostArch()} can't run {targetName(target)} {archName(arch)} code; interpreting {file}\n");
     }
@@ -443,6 +533,10 @@ fn main() {
     // compile (Go's compiler.CompileFile)
     var c = checker.newChecker(ast.newAst(), stdDir(), stdOS);
     c.arch = stdArch;
+    if board != null {
+        c.chip = board.name;
+        c.library = fl.library;
+    }
     if c.stdDir == "" {
         var paths = List<str>();
         var srcs = List<str>();
@@ -509,6 +603,7 @@ fn main() {
     }
     let msg = c.formatDiagsColor(tty);
     if msg != "" { ew(msg); }
+    if c.hasErrors() && board != null { ew(espMissing(c, board.title)); }
     if c.hasErrors() {
         ew("{c.errorCount()} error(s)\n");
         os.exit(1);
@@ -522,7 +617,7 @@ fn main() {
     oc.og = prof.og;
     // SIMD vectors are lowered for x86-64 (SSE2, AVX2), arm64 (NEON) and
     // wasm32 (simd128: functions it cannot lower run as scalars)
-    oc.vectorize = true;
+    oc.vectorize = target != "esp";
     // BIC_VERIFY=1 checks the IR after every optimizer pass (slow: for
     // working on the optimizer)
     if (os.env("BIC_VERIFY") ?? "") != "" { oc.verify = true; }
@@ -548,6 +643,7 @@ fn main() {
             scalarize.scalarizeWide(ref m);
             os.exit(interp.runInterp(m, runArgv(file, progArgs)));
         }
+        if board != null { os.exit(espBuild(ref m, board, prof, fl, file, true)); }
         if target == "web" { os.exit(runWeb(ref m, file, fl.out, progArgs, drvlib.Statics { files: fl.linkStatic, srcDir: dirName(file) }, fl.linkJs)); }
         var exe = fl.out;
         var tmpDir = "";
@@ -627,6 +723,7 @@ fn main() {
         removeRunDir(tmpDir);
         os.exit(code);
     }
+    if board != null && cmd == "build" { os.exit(espBuild(ref m, board, prof, fl, file, false)); }
     if cmd == "build" && target == "web" {
         if fl.library { die("--target web builds a program (the module exports its export fns too): drop --library"); }
         let out = if fl.out == "" { "{exeName(file, "linux")}.html" } else { fl.out };

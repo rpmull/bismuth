@@ -19,6 +19,7 @@ import parser;
 import util;
 import lower;
 import sbuild;
+import mesp.chip;
 import ccall;
 import std.io.fs;
 
@@ -606,8 +607,16 @@ fn analyze(str path, str src, view AnalyzeOptions o) : Analysis {
 // newAnalysisChecker is a checker set up as o says, with the editor's
 // open files as overlays.
 fn newAnalysisChecker(view AnalyzeOptions o) : checker.Checker {
-    var c = checker.newChecker(ast.newAst(), o.stdDir, o.target);
+    // an ESP32 chip, "-idf" after it for code in an ESP-IDF project
+    let idf = o.target.endsWith("-idf");
+    let board = chip.find(if idf { o.target.sub(0, o.target.len() - 4) } else { o.target });
+    var c = checker.newChecker(ast.newAst(), o.stdDir, if board != null { "esp" } else { o.target });
     c.arch = o.arch;
+    if board != null {
+        c.arch = chip.archOf(board);
+        c.chip = board.name;
+        c.library = idf;
+    }
     if o.stdDir == "" { ref c.useEmbeddedStd(o.embPaths, o.embSrcs); }
     c.noLint = o.noLint;
     c.soft = true;

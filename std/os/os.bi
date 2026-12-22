@@ -27,6 +27,8 @@ fn args() : List<str> unsafe {
         ref out.push(core.strFromBytes(p, core.strlen(p)));
         i += 1;
     }
+    // an ESP32's program has no command line
+    if OS == "esp32" { ref out.push("main"); }
     out
 }
 

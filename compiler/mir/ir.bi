@@ -169,7 +169,8 @@ const OP_FENCE = 57;
 const OP_PHI = 58;
 const OP_COPY = 59;
 // UMulH is the high 64 bits of the unsigned 128-bit product of two i64s
-// (core.mulHi): MUL on x86-64, UMULH on arm64
+// (core.mulHi): MUL on x86-64, UMULH on arm64. mesp.legal also makes it of
+// two i32s, the high 32 bits of their product (signed if AuxInt is 1)
 const OP_UMULH = 60;
 // vector construction and lane access: VBuild packs its scalar arguments
 // (one per lane, in lane order), VSplat copies its scalar to every lane,
@@ -211,7 +212,14 @@ const OP_BSWAP = 69;
 // The lowering makes it only for the targets whose backend moves the
 // stack pointer for it (lcall.stackAllocOp).
 const OP_STACKALLOC = 70;
-const OP_COUNT = 71;
+// PairLo and PairHi are the low and high 32 bits of an I64 parameter or
+// call result, and Pair an I64 made of two I32s, low word first, for a
+// call's argument or a returned value. Only mesp.legal makes them: on the
+// 32-bit ESP32 chips every other I64 is two I32 values.
+const OP_PAIRLO = 71;
+const OP_PAIRHI = 72;
+const OP_PAIR = 73;
+const OP_COUNT = 74;
 
 // the VShuffle masks: lanes (a0 b0 a1 b1), (a2 b2 a3 b3), (a0 a1 b0 b1)
 // and (a2 a3 b2 b3), the 4x4 transpose's interleaves; of an I32X8, the low
@@ -521,6 +529,9 @@ fn opName(int o) : str {
         68 => "Ctz",
         69 => "Bswap",
         70 => "StackAlloc",
+        71 => "PairLo",
+        72 => "PairHi",
+        73 => "Pair",
         _ => "Op({o})",
     }
 }
@@ -679,6 +690,9 @@ struct Sig {
     int retHfaElem;
     List<int> retHfaOff;
     bool retMem;
+    // the i8 and i16 values that are signed: bit 0 the result, bit i + 1
+    // params[i]. The 32-bit ABIs want these extended by their sign.
+    int signed = 0;
 }
 
 fn newSig(view List<int> params, int ret) : Sig {

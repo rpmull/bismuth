@@ -2633,7 +2633,7 @@ fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
     }
     if b == "core.atomicLoad" {
         let a0 = fa(ref L, call, 0);
-        return scal(ref L.emit1(ir.OP_ATOMICLOAD, ir.I64, a0));
+        return scal(ref L.emit1(ir.OP_ATOMICLOAD, ref L.scalarOf(L.c.finalType(call)), a0));
     }
     if b == "core.atomicStore" {
         let a0 = fa(ref L, call, 0);
