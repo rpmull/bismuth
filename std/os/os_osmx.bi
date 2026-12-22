@@ -21,35 +21,40 @@ const OSM_VFS_CHDIR = 12;
 const OSM_VFS_GETCWD = 13;
 
 struct OsmEnvStore {
-    bool loaded;
     List<str> keys;
     List<str> vals;
 }
 
+// The first caller reads the environment the loader passed; a caller that comes in meanwhile waits
+// for the full lists (two threads that both start with a read would else see an empty environment).
 fn osmEnvStore() : *OsmEnvStore unsafe {
     let s = core.static<OsmEnvStore>("os.osmx.env");
-    if !s[0].loaded {
-        s[0].loaded = true;
-        s[0].keys = List<str>();
-        s[0].vals = List<str>();
-        let t = core.bitcast<*int>(OSM_OS_START_ADDR);
-        if !mem.isNull(mem.cast<u8>(t)) && t[0] == 3544425623529736514 {
-            let envp = core.bitcast<*int>(t[11]);
-            if !mem.isNull(mem.cast<u8>(envp)) {
-                var i = 0;
-                while envp[i] != 0 {
-                    let p = core.bitcast<*u8>(envp[i]);
-                    let entry = core.strFromBytes(p, core.strlen(p));
-                    let eq = entry.find("=");
-                    if eq != null {
-                        ref s[0].keys.push(entry.sub(0, eq));
-                        ref s[0].vals.push(entry.sub(eq + 1, entry.len()));
-                    }
-                    i += 1;
+    let ready = core.static<int>("os.osmx.env.ready");      // 0 unread, 1 being read, 2 read
+    if core.atomicLoad(ready) == 2 { return s; }
+    if !core.atomicCas(ready, 0, 1) {
+        while core.atomicLoad(ready) != 2 { yieldNow(); }
+        return s;
+    }
+    s[0].keys = List<str>();
+    s[0].vals = List<str>();
+    let t = core.bitcast<*int>(OSM_OS_START_ADDR);
+    if !mem.isNull(mem.cast<u8>(t)) && t[0] == 3544425623529736514 {
+        let envp = core.bitcast<*int>(t[11]);
+        if !mem.isNull(mem.cast<u8>(envp)) {
+            var i = 0;
+            while envp[i] != 0 {
+                let p = core.bitcast<*u8>(envp[i]);
+                let entry = core.strFromBytes(p, core.strlen(p));
+                let eq = entry.find("=");
+                if eq != null {
+                    ref s[0].keys.push(entry.sub(0, eq));
+                    ref s[0].vals.push(entry.sub(eq + 1, entry.len()));
                 }
+                i += 1;
             }
         }
     }
+    core.atomicStore(ready, 2);
     s
 }
 
