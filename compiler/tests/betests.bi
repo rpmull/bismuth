@@ -13,6 +13,7 @@ import tests.be_ops;
 import tests.be_fold;
 import tests.be_div;
 import tests.be_falsedep;
+import tests.be_interp;
 import tests.be_slots;
 import tests.be_carry;
 import tests.be_fuzz;
@@ -39,6 +40,7 @@ import tests.comp_stdfamily;
 fn register(ref t.Suite s) {
     ref s.add("TestReturnCode");
     ref s.add("TestPartialWritesBreakDependency");
+    ref s.add("TestInterpreterDispatch");
     ref s.add("TestSlotsShareDisjoint");
     ref s.add("TestSlotsLoops");
     ref s.add("TestSlotsKeepOwn");
@@ -193,6 +195,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestRotates" => be_fold.TestRotates(ref tt),
         "TestDivByConst" => be_div.TestDivByConst(ref tt),
         "TestPartialWritesBreakDependency" => be_falsedep.TestPartialWritesBreakDependency(ref tt),
+        "TestInterpreterDispatch" => be_interp.TestInterpreterDispatch(ref tt),
         "TestSlotsShareDisjoint" => be_slots.TestSlotsShareDisjoint(ref tt),
         "TestSlotsLoops" => be_slots.TestSlotsLoops(ref tt),
         "TestSlotsKeepOwn" => be_slots.TestSlotsKeepOwn(ref tt),
