@@ -471,10 +471,15 @@ struct Term {
     int t1;
     int t2;
     List<int> uses;
+    // T_SWITCH: reg is 0 from this bit on (64: not known)
+    int zero;
+    // T_SWITCH: the block whose jump table this one uses too (-1: its own;
+    // see dispatch.bi)
+    int table;
 }
 
 fn newTerm(int kind) : Term {
-    Term { pos: 0, kind: kind, cond: cond1(0), succs: List<int>(), reg: NOREG, sz: 0, vals: List<int>(), t1: NOREG, t2: NOREG, uses: List<int>() }
+    Term { pos: 0, kind: kind, cond: cond1(0), succs: List<int>(), reg: NOREG, sz: 0, vals: List<int>(), t1: NOREG, t2: NOREG, uses: List<int>(), zero: 64, table: -1 }
 }
 
 fn jmpTerm(int s) : Term {

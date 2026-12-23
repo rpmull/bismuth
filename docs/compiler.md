@@ -523,6 +523,17 @@ to a spilled register, and an operand that could be the slot itself,
 take a temporary only when the register is read again before the next
 call or the end of the block.
 
+An address in the frame (an `Alloca` plus a constant) has no register
+between its uses, nor has the address of a field that only goes to calls:
+the addition is done at each use (`isel.inFrame`, `isel.forCalls`), which
+costs what a move or a reload would. LICM takes such addresses out of a
+loop by the hundred where the loop is an interpreter's.
+
+A switch of 32 cases or more that many blocks jump back to gets a copy at
+the end of each of them (`mbe/dispatch.bi`, at `-O2` and `-O3`, after
+register allocation), so that every arm of an interpreter has an indirect
+jump for itself, as with computed gotos in C; all copies use one table.
+
 Stack slots are shared (`mbe/slots.bi`, at `-O2`, `-O3` and `-Os`, for
 both architectures): lowering gives every local and temporary its own
 `Alloca`, and allocas whose contents are never needed at the same time

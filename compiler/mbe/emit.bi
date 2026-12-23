@@ -22,6 +22,7 @@ struct Emitter {
     List<int> labels;
     List<int> tabLabel;
     List<List<int>> tabTargets;
+    util.IntMap tabOf; // Term.table -> its label
     bool win;
     int falign;
     List<int> xmmReg;
@@ -31,7 +32,7 @@ struct Emitter {
 
 fn newEmitter(bool fp, bool win, int falign) : Emitter {
     Emitter {
-        fp: fp, saved: List<int>(), frame: 0, realign: 0, npush: 0, labels: List<int>(), tabLabel: List<int>(), tabTargets: List<List<int>>(),
+        fp: fp, saved: List<int>(), frame: 0, realign: 0, npush: 0, labels: List<int>(), tabLabel: List<int>(), tabTargets: List<List<int>>(), tabOf: util.IntMap.new(),
         win: win, falign: falign, xmmReg: List<int>(), xmmSlot: List<int>(), dbg: debug.noFnDebug(),
     }
 }
@@ -614,8 +615,13 @@ fn switchTerm(ref Emitter e, ref asm.Asm a, view mir.MFunc mf, view mir.Term t) 
     let hi = cv[n - 1];
     let span = hi - lo;
     if n >= 4 && eval.ult(span, 3 * n) && eval.ult(span, 65536) {
-        // jump table on the sign-extended value
-        if sz == 1 || sz == 2 {
+        // jump table on the sign-extended value, which the register of one
+        // zero-extended from fewer bits has already; a byte with most of
+        // the 256 cases has all of them in the table, and no check
+        let direct = lo == 0 && t.zero < sz * 8;
+        let full = direct && t.zero <= 8 && span >= 128 && span < 256;
+        if direct {
+        } else if sz == 1 || sz == 2 {
             ref a.movsx(8, t1, sz, x86.R(x));
         } else if sz == 4 {
             ref a.movsxd(t1, x86.R(x));
@@ -630,14 +636,19 @@ fn switchTerm(ref Emitter e, ref asm.Asm a, view mir.MFunc mf, view mir.Term t) 
                 ref a.alu(insts.SUB, 8, x86.R(t1), x86.R(t2));
             }
         }
-        ref a.alu(insts.CMP, 8, x86.R(t1), x86.Imm(span));
-        ref a.jcc(x86.COND_A, def);
-        let tl = ref a.newLabel();
+        if !full {
+            ref a.alu(insts.CMP, 8, x86.R(if direct { x } else { t1 }), x86.Imm(span));
+            ref a.jcc(x86.COND_A, def);
+        }
+        let shared = if t.table >= 0 { e.tabOf.get(t.table) } else { -1 };
+        let tl = if shared >= 0 { shared } else { ref a.newLabel() };
         ref a.lea(8, t2, x86.ripLabel(tl, 0));
-        ref a.movsxd(t1, x86.M(x86.sib(t2, t1, 4, 0)));
+        ref a.movsxd(t1, x86.M(x86.sib(t2, if direct { x } else { t1 }, 4, 0)));
         ref a.alu(insts.ADD, 8, x86.R(t1), x86.R(t2));
         ref a.jmpInd(x86.R(t1));
-        var targets = util.ints(span + 1, def);
+        if shared >= 0 { return; }
+        if t.table >= 0 { ref e.tabOf.put(t.table, tl); }
+        var targets = util.ints(if full { 256 } else { span + 1 }, def);
         i = 0;
         while i < n {
             targets[cv[i] - lo] = cl[i];

@@ -367,6 +367,49 @@ struct AddrMatch {
     List<int> cUser;
 }
 
+// inFrame reports whether v is the address of an alloca plus a constant:
+// one instruction from the stack pointer, wherever it is needed. No
+// register holds it from one use to the next (nor a spill slot: a loop
+// LICM moved hundreds of them out of loaded each before its use).
+fn inFrame(view ir.Func f, int v) : bool {
+    var p = v;
+    var n = 0;
+    while f.vOp[p] == ir.OP_PTRADD && n < 4 {
+        let o = f.vArgs[p][1];
+        if f.vOp[o] != ir.OP_CONST || f.constInt(o) < 0 || f.constInt(o) > 65535 { return false; }
+        p = f.vArgs[p][0];
+        n += 1;
+    }
+    n > 0 && f.vOp[p] == ir.OP_ALLOCA
+}
+
+// forCalls reports whether v is an address plus a constant that is only an
+// argument of calls (and the address of loads, stores and copies). An
+// argument needs its own register at the call, so the addition costs what
+// a move of a finished v would, and v holds no register before it.
+fn forCalls(view FB fb, view ir.Func f, int v) : bool {
+    if f.vOp[v] != ir.OP_PTRADD { return false; }
+    let o = f.vArgs[v][1];
+    if f.vOp[o] != ir.OP_CONST || f.constInt(o) < 0 || f.constInt(o) > 4095 { return false; }
+    // of a register: a global's address is worth keeping
+    let p = f.vArgs[v][0];
+    if f.vOp[p] == ir.OP_GLOBALADDR { return false; }
+    var i = 0;
+    while i < fb.usersV[v].len() {
+        let u = fb.usersV[v][i];
+        let x = fb.usersX[v][i];
+        i += 1;
+        if u < 0 { return false; }
+        let op = f.vOp[u];
+        if op == ir.OP_CALL || (op == ir.OP_CALLIND && x > 0) || ((op == ir.OP_LOAD || op == ir.OP_STORE) && x == 0) || ((op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE) && x < 2) ||
+            (op == ir.OP_MEMSET && x == 0) {
+            continue;
+        }
+        return false;
+    }
+    i > 0
+}
+
 fn isInternalGlobal(view FB fb, view ir.Func f, int v) : bool {
     if f.vOp[v] != ir.OP_GLOBALADDR { return false; }
     let l = fb.globalLink.get(f.vSym[v]);
@@ -545,6 +588,7 @@ fn analyzeAddrs(ref FB fb, view ir.Func f) {
             // A global address with several uses that cannot all be folded
             // as RIP-relative operands is computed once into a register.
             if f.vOp[v] == ir.OP_GLOBALADDR && fb.nuses[v] > 1 && count[v] < nusers[v] { fb.absorb[v] = false; }
+            if nusers[v] > 0 && (inFrame(f, v) || forCalls(fb, f, v)) { fb.absorb[v] = true; }
         }
     }
 }
@@ -1172,6 +1216,11 @@ fn terminator(ref FB fb, view ir.Func f, int b) {
         fb.mf.noSpill[t2] = true;
         t.reg = r;
         t.sz = sz;
+        if fb.arm64 {
+            t.zero = arm64_isel.zeroFrom(f, c);
+        } else if f.vOp[c] == ir.OP_ZEXT && f.vType[c] == ir.I32 && ir.size(f.vType[f.vArgs[c][0]]) < 4 {
+            t.zero = 8 * ir.size(f.vType[f.vArgs[c][0]]); // a movzx
+        }
         t.t1 = t1;
         t.t2 = t2;
         fb.mf.bl[mb].term = mem.take(t);

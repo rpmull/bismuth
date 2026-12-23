@@ -5,8 +5,9 @@
 // requestClose reports Close, and maximized the client area starts at the
 // work area's top (the frame hangs off the monitor) with no resize band;
 // a window opened maximized (Options.maximized) fills the work area;
-// setBorderColor's colour is the one DWM reads back where it takes it
-// (Windows 11), and refused where it doesn't. Run
+// setBorderColor's colour is the one DWM reads back, where it can read it
+// (earlier builds of Windows 11; it is documented for writing only,
+// and build 26300 takes the colour and refuses to read it). Run
 // by tools/ci/check-gui.sh in the desktop session; output in
 // titlebar_windows.out.
 import std.window;
@@ -15,11 +16,11 @@ import std.window;
 @link("user32") extern c fn ClientToScreen(*u8 hwnd, *[2]i32 pt) : i32;
 @link("dwmapi") extern c fn DwmGetWindowAttribute(*u8 hwnd, u32 attr, *u32 value, u32 size) : i32;
 
-// borderColor is DWMWA_BORDER_COLOR as DWM reads it back, or 0xffffffff
-// where it can't (before Windows 11).
-fn borderColor(window.Window w) : u32 unsafe {
+// borderColor is DWMWA_BORDER_COLOR as DWM reads it back, or null where it
+// can't.
+fn borderColor(window.Window w) : u32? unsafe {
     var u32 v = 0;
-    if DwmGetWindowAttribute(w.native().window, 34, mem.addr(v), 4) < 0 { return 0xFFFFFFFF; }
+    if DwmGetWindowAttribute(w.native().window, 34, mem.addr(v), 4) < 0 { return null; }
     v
 }
 
@@ -65,7 +66,8 @@ fn main() {
     print("hits: caption {w.titleBarHit(200.0, 16.0)}, menus {w.titleBarHit(60.0, 16.0)}, buttons {w.titleBarHit(280.0, 16.0)} {w.titleBarHit(330.0, 16.0)} {w.titleBarHit(380.0, 16.0)}, top edge {w.titleBarHit(200.0, 0.0)}, body {w.titleBarHit(200.0, 150.0)}");
     print("WM_NCHITTEST: caption {nchit(w, 200, 16)}, menus {nchit(w, 60, 16)}, buttons {nchit(w, 280, 16)} {nchit(w, 330, 16)} {nchit(w, 380, 16)}, top edge {nchit(w, 200, 0)}, body {nchit(w, 200, 150)}");
     let took = w.setBorderColor(window.BorderColor.Rgb(36, 36, 36));
-    print("border colour: taken where DWM reads it back {took == (borderColor(w) == 0x242424)}");
+    let back = borderColor(w);
+    print("border colour: taken where DWM reads it back {back == null || took == (back == 0x242424)}");
     print("requestClose:");
     w.requestClose();
     pump(w);

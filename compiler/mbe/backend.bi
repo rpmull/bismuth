@@ -22,6 +22,7 @@ import mpe.coff;
 import mpe.rsrc;
 import mmacho.macho;
 import mmacho.machobj;
+import mbe.dispatch;
 import mbe.mir;
 import mbe.isel;
 import mbe.regalloc;
@@ -384,6 +385,7 @@ fn selectChunk(ref Chunk ch, view ir.Module m, view Options opts, bool fp, view 
         let ffp = fp || ch.fb.mf.maxAlign() > 16 || ch.fb.mf.dynStack;
         var colors = List<int>();
         let used = regalloc.allocate(ref ch.fb.mf, ffp, ref colors);
+        if ch.fb.mf.shareSpills && !opts.size { dispatch.duplicate(ref ch.fb.mf); }
         if tracker.on { tracker.colors = colors; }
         ref ch.out.push(Selected { mf: mem.take(ch.fb.mf), used: used, ffp: ffp, tracker: tracker });
     }
