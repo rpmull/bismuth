@@ -17,7 +17,7 @@ import mbe.mir;
 
 // the cases a switch needs, the most instructions its block may have, and
 // the most one copy may have with the blocks on the way
-const MIN_CASES = 32;
+const MIN_CASES = 16;
 const MAX_HEAD = 8;
 const MAX_COPY = 12;
 

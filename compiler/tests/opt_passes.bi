@@ -57,6 +57,25 @@ fn TestSROAStructCopies(ref t.T t) {
     h.sameBehaviour(ref t, before, m, "f", [4294967295, 0]);
 }
 
+// A union of an i64 and i32s, its copy, and a store to the copy's upper
+// half: each stays one 8-byte value, its parts taken with a truncation
+// and at most one shift, never put together from halves.
+fn TestSROAWholeWords(ref t.T t) {
+    let m = h.runPasses(ref t, SROA_WHOLE_WORDS, ["sroa", "instcombine", "dce"]);
+    if t.failed() { return; }
+    let f = m.funcs[0];
+    let n = opt.countOps(f, [ir.OP_ALLOCA, ir.OP_LOAD, ir.OP_STORE, ir.OP_MEMCPY]);
+    // the store to a part is the only one that joins two values
+    let joined = opt.countOps(f, [ir.OP_OR]);
+    if n != 0 || joined > 1 {
+        ref t.errorf("{n} memory ops, {joined} joined words:\n{h.funcText(m, f)}");
+        return;
+    }
+    let before = parse.parseModule(SROA_WHOLE_WORDS);
+    if !h.sameBehaviour(ref t, before, m, "f", [81985529216486895, 7]) { return; }
+    h.sameBehaviour(ref t, before, m, "f", [-2, -1]);
+}
+
 fn TestSROAEscapingStructKept(ref t.T t) {
     let m = h.runPasses(ref t, SROA_ESCAPING, ["sroa", "mem2reg"]);
     if t.failed() { return; }
@@ -1026,7 +1045,7 @@ fn TestInlineInLargeCycle(ref t.T t) {
 }
 
 fn register(ref t.Suite s) {
-    for n in ["TestMem2RegDiamond", "TestMem2RegLoop", "TestSROAStructCopies", "TestSROAEscapingStructKept",
+    for n in ["TestMem2RegDiamond", "TestMem2RegLoop", "TestSROAStructCopies", "TestSROAWholeWords", "TestSROAEscapingStructKept",
         "TestSCCPFoldsThroughBranches", "TestSCCPLoopInvariantPhi", "TestInstCombineRules", "TestInstCombineICmpCanonical", "TestUMulHFolds",
         "TestArithExhaustiveI8", "TestSignedDivByPow2", "TestGVNCSEAndLoadForwarding", "TestGVNNoForwardAcrossClobber",
         "TestGVNMemcpyForwarding", "TestDSE", "TestLICMAndRotate", "TestLICMNoHoistAcrossStore", "TestUnrollConstantTrip",
@@ -1047,6 +1066,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestMem2RegDiamond" => TestMem2RegDiamond(ref tt),
         "TestMem2RegLoop" => TestMem2RegLoop(ref tt),
         "TestSROAStructCopies" => TestSROAStructCopies(ref tt),
+        "TestSROAWholeWords" => TestSROAWholeWords(ref tt),
         "TestSROAEscapingStructKept" => TestSROAEscapingStructKept(ref tt),
         "TestSCCPFoldsThroughBranches" => TestSCCPFoldsThroughBranches(ref tt),
         "TestSCCPLoopInvariantPhi" => TestSCCPLoopInvariantPhi(ref tt),
@@ -1174,6 +1194,28 @@ b0:
   v22:i64 = Add v17 v20
   v23:i64 = Add v22 v21
   Ret v23
+\}";
+
+const SROA_WHOLE_WORDS = "func @f(i64, i32) i64 export \{
+b0:
+  v0:i64 = Param [0]
+  v1:i32 = Param [1]
+  v2:ptr = Alloca [8, 8]
+  v3:ptr = Alloca [8, 8]
+  v4:i64 = Const [4]
+  v5:i64 = Const [8]
+  v6:void = Store v2 v0
+  v7:i32 = Load v2
+  v8:ptr = PtrAdd v2 v4
+  v9:i32 = Load v8
+  v10:void = Memcpy v3 v2 v5
+  v11:ptr = PtrAdd v3 v4
+  v12:void = Store v11 v1
+  v13:i64 = Load v3
+  v14:i32 = Mul v7 v9
+  v15:i64 = ZExt v14
+  v16:i64 = Add v13 v15
+  Ret v16
 \}";
 
 const SROA_ESCAPING = "import func @use(ptr) void
