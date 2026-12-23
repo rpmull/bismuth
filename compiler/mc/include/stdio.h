@@ -36,6 +36,7 @@ int fseek(FILE *f, long off, int whence);
 long ftell(FILE *f);
 int ferror(FILE *f);
 int feof(FILE *f);
+void clearerr(FILE *f);
 void perror(const char *s);
 FILE *fdopen(int fd, const char *mode);
 int fileno(FILE *f);
