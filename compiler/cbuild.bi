@@ -1,5 +1,5 @@
 // cbuild: the static C libraries bic builds itself. `@link(static:
-// "sqlite3")` names a recipe here rather than a file: bic compiles the
+// "sqlite3")` names a recipe here (a path names a file): bic compiles the
 // recipe's sources (vendored under third_party/) with the build machine's
 // C compiler, once per source tree, flags, compiler and target, keeps the
 // objects in a cache and links them in like an archive's members (objlink
@@ -14,7 +14,7 @@
 // root (a checkout, or a project that vendors them); and last the current
 // user's install's, which may be another version's than this bic.
 // bic_cxxrt.c, bic's own part of the OpenH264 recipe, is compiled from the
-// copy embedded in bic (CXXRT_SOURCE) rather than the one found there, so
+// copy embedded in bic (CXXRT_SOURCE), so
 // an older install's (without the Windows pieces, #469, #523) is never
 // built in; the directory's copy only marks it. The cache is $BIC_CACHE, else
 // $XDG_CACHE_HOME/bic, ~/.cache/bic, ~/Library/Caches/bic on macOS or
@@ -90,7 +90,7 @@ fn recipe(view str name) : Recipe {
 }
 
 // isRecipe reports whether a static library name is a recipe's (a bare
-// name) rather than a file's.
+// name, where a file's has a slash, a backslash or a dot).
 fn isRecipe(view str s) : bool { !s.contains("/") && !s.contains("\\") && !s.contains(".") }
 
 // thirdPartyDirs are the directories searched for a recipe's sources.
@@ -450,8 +450,8 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
             var argv = if isCxx { cxx.clone() } else { cc.clone() };
             if win {
                 // COFF objects against the UCRT (ucrtbase.dll, as the
-                // Bismuth runtime), with its own printf rather than
-                // mingw's (libmingwex, which bic does not link), keeping
+                // Bismuth runtime), with its own printf because
+                // mingw's is in libmingwex, which bic does not link, keeping
                 // the unwind tables (.pdata, .xdata) for the exception
                 // directory; no debug information (zig cc's default)
                 for f in ["-c", "-fno-lto", "-g0", "-D__MSVCRT_VERSION__=0xE00", "-D__USE_MINGW_ANSI_STDIO=0"] { ref argv.push(f); }
@@ -506,7 +506,7 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
 }
 
 // embeddedSource reports whether recipe name's source src is compiled
-// from the copy embedded in bic rather than the third_party directory's.
+// from the copy embedded in bic (the others come from the third_party directory).
 fn embeddedSource(view str name, view str src) : bool { name == "openh264" && src == CXXRT_NAME }
 
 // objName is the cached object of source i.

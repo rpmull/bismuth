@@ -10,7 +10,7 @@ const MSG_NOSIGNAL = 0;
 const AI_ADDR_OFF = 32;
 
 // sockInit: macOS has no MSG_NOSIGNAL; a write to a closed peer must
-// return an error rather than raise SIGPIPE.
+// return an error and raise no SIGPIPE.
 fn sockInit(i32 fd) unsafe {
     if fd < 0 { return; }
     var i32 one = 1;

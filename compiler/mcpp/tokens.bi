@@ -344,7 +344,7 @@ fn handleDirective(ref LexerState st, int line, ref LexResult res) {
         if st.aliases.has(nm) { ref st.aliases.remove(nm); }
         return;
     }
-    // #pragma, #error, #line, etc. — ignore silently (pragma once is handled).
+    // #pragma, #error, #line, etc. are ignored silently (pragma once is handled).
 }
 
 fn readString(ref LexerState st) : str {

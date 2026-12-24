@@ -1,7 +1,7 @@
 // std.os.unix on Linux: process groups and sessions, signals, users,
 // uname, resource limits, file system space, load, ioctl and its request
 // codes, and interface ioctls on the loopback device. Values that differ
-// between machines are checked, not printed.
+// between machines are only checked.
 
 import std.os;
 import std.os.unix;

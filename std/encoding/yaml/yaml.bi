@@ -92,7 +92,7 @@ struct Event {
     str tag = "";           // the resolved tag ("tag:yaml.org,2002:str", "!local"), "" for none
     str value = "";         // Scalar: the text
     ScalarStyle style = ScalarStyle.Any;
-    bool flow = false;      // SequenceStart, MappingStart: [ ] or { } rather than block style
+    bool flow = false;      // SequenceStart, MappingStart: in [ ] or { } (false: block style)
     bool implicit = true;   // DocumentStart/End: no --- / ... ; Scalar: plain with no tag
     bool quotedImplicit = false;   // Scalar: quoted (or block) with no tag
     str version = "";       // DocumentStart: the %YAML version, if given

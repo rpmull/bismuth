@@ -287,7 +287,7 @@ fn api() : *Api ! SqlError unsafe {
     }
 }
 
-// useBundled makes the program use the SQLite linked into it rather than
+// useBundled makes the program use the SQLite linked into it and not
 // load the system's library, and links that SQLite in: calling it anywhere
 // in a program is what makes bic build and link third_party/sqlite (on
 // Linux, macOS and Windows; without the call the system's SQLite is loaded,

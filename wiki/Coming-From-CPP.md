@@ -4,17 +4,17 @@ If you write C++, most of Bismuth will look familiar: braces, semicolons,
 value types, templates-style generics, operator overloading, destructors.
 The part that usually looks strange is that **there are no classes**.
 Instead of `class`, Bismuth has a `struct` for the data and a separate
-`impl` block for the functions that work on it. This page explains that
-split, then maps every part of a C++ class (constructors, `this`, `const`
-methods, access control, destructors, copy constructors, operators,
-inheritance, virtual functions, templates) onto what Bismuth uses instead.
+`impl` block for the functions that work on it. This is a guide to that
+split, and to what Bismuth uses for every part of a C++ class:
+constructors, `this`, `const` methods, access control, destructors, copy
+constructors, operators, inheritance, virtual functions and templates.
 
 Every Bismuth program on this page runs with `bic run` and prints the
 output shown.
 
 - [The short version](#the-short-version)
 - [A class, side by side](#a-class-side-by-side)
-- [Why the split?](#why-the-split)
+- [Reasons for the split](#reasons-for-the-split)
 - [Constructors](#constructors)
 - [`this`, `const` methods and the receiver](#this-const-methods-and-the-receiver)
 - [Static members](#static-members)
@@ -24,7 +24,7 @@ output shown.
 - [Inheritance and virtual functions](#inheritance-and-virtual-functions)
 - [Templates](#templates)
 - [More `impl` tricks](#more-impl-tricks)
-- [Things that will surprise you](#things-that-will-surprise-you)
+- [Surprises](#surprises)
 - [Cheat sheet](#cheat-sheet)
 
 ## The short version
@@ -39,7 +39,7 @@ output shown.
 | constructor | a struct literal `Player { name: "ann" }`, with field defaults, or a static `fn new(...)` |
 | `~Player()` | `fn drop(ref self)` |
 | copy constructor | `fn clone(view self) : Player` |
-| `private:` | `priv`, which means private to the **file** (module), not to the type |
+| `private:` | `priv`, which means private to the **file** (module); other code in the same file can still use the member |
 | `operator+` | `fn opAdd(self, Player o) : Player` |
 | `class Spinner : public Component` + `virtual` | `struct Spinner : Component` + `virtual fn`; overriding needs no keyword and is checked |
 | `template<typename T>` | `fn f<T>(T x)` / `struct Box<T>`, with `impl<T> Box<T>` |
@@ -133,7 +133,7 @@ What changed:
 - **Types come first** in fields and parameters (`int hp`, `str name`), as
   in C++, but the return type follows the parameters after `:`.
 
-## Why the split?
+## Reasons for the split
 
 In C++, a class bundles several separate ideas: a memory layout, a set of
 functions, access rules, construction and destruction, and (with
@@ -204,7 +204,7 @@ Weapon { name: "great axe", damage: 60, range: 1.5, twoHanded: true }
 
 **Don't confuse `new T { }` with C++ `new`.** In Bismuth, writing `new`
 before a struct literal allocates the object on the heap and gives you a
-reference-counted handle to it (`Shared<T>`), roughly a `std::shared_ptr<T>`
+reference-counted handle to it (`Shared<T>`), like a `std::shared_ptr<T>`
 made with `std::make_shared`. You only need it for objects that several
 places share. See [Memory management](Memory-Management.md#7-sharing-one-object-new-and-shared).
 
@@ -251,9 +251,9 @@ Two differences from C++ that catch people out:
 - **`self.` is never implied.** Inside a method, `x` on its own is an error
   (`undefined: x`); write `self.x`. There's no member name lookup.
 - **The call site says `ref`.** In C++ you can't tell from `p.takeHit(5)`
-  whether `p` changes; in Bismuth a changing call is written
+  whether `p` changes. In Bismuth a changing call is written
   `ref p.takeHit(5);`, and leaving out `ref` is a compile error. The same
-  goes for free functions: `heal(ref p, 10)`.
+  applies to free functions: `heal(ref p, 10)`.
 
 ## Static members
 
@@ -274,9 +274,9 @@ and pass by `ref`.
 
 ## Access control
 
-Bismuth's access control is **per file**, not per class. Everything is
-public by default, and `priv` hides a field or function from other
-modules (other `.bi` files):
+C++ controls access per class. Bismuth controls it **per file**.
+Everything is public by default, and `priv` hides a field or function from
+other modules (other `.bi` files):
 
 ```bismuth
 // bank.bi
@@ -431,11 +431,10 @@ total $38.49, more than price: true, equal: false
 
 ## Inheritance and virtual functions
 
-Bismuth has single inheritance and `virtual`, without the rest of the
-class machinery: no constructors to chain, no `protected`, no multiple or
-virtual inheritance, no slicing by accident. It is shaped for the
-component systems game engines use: a base with shared fields and hooks,
-and scripts that fill the hooks in.
+Bismuth has single inheritance and `virtual`. It has no constructors to
+chain, no `protected`, no multiple or virtual inheritance, and no slicing
+by accident. It is designed for the component systems game engines use, in
+which a base has shared fields and hooks and scripts fill the hooks in.
 
 ### Base structs and virtual methods
 
@@ -485,8 +484,8 @@ What changes:
 
 - **No `override` keyword, but the same checks.** A method with the name of
   a base's virtual method replaces it, and must take and return exactly
-  what it does; one with the name of a base's *non*-virtual method is an
-  error rather than silent hiding.
+  what it does. One with the name of a base's *non*-virtual method is an
+  error, where C++ would silently hide the base's method.
 - **Destructors are virtual by themselves.** The last `Shared<Component>`
   to go drops the whole `Spinner`; each level's `drop` runs, the most
   derived first.
@@ -498,15 +497,16 @@ What changes:
   nothing is sliced without you asking for it.
 - **Calls are devirtualized for you.** The whole program is compiled at
   once, so a virtual call is direct whenever no struct that could be
-  behind the receiver replaces the method: C++'s `final`, inferred.
+  behind the receiver replaces the method. The effect is that of C++'s
+  `final`, without having to write it.
 
 [Inheritance and components](Inheritance-and-Components.md) walks through
 a whole scene of components, with the error messages you'll meet.
 
-A family of structs isn't always the best fit. In C++ you'd also reach for
-a base class for two separate reasons, and Bismuth has a tool for each,
-plus a third for when you want per-object behavior without a type per
-behavior.
+A family of structs isn't always the best fit. In C++ you'd also use a base
+class for a fixed set of kinds, or for code that works on many types, and
+Bismuth has a separate tool for each. It has another for when you want
+per-object behavior without a type per behavior.
 
 ### A fixed set of kinds: an enum with data
 
@@ -640,8 +640,8 @@ fn main() {
 ryan at (1.0, 0.0, 2.0)
 ```
 
-You write `p.t.move(...)` rather than `p.move(...)`: there's no automatic
-forwarding, so where a method comes from is always visible.
+There's no automatic forwarding, so you have to write `p.t.move(...)`, and
+`p.move(...)` doesn't compile. Where a method comes from is always visible.
 
 ## Templates
 
@@ -678,12 +678,12 @@ popped second, 1 left
 ```
 
 - `impl<T> Stack<T>` gives the methods for every `Stack<T>`.
-- A constraint after `:` (`T: Ord`) checks the type up front, giving a
-  clear error at the call site instead of deep inside the body. The
-  available constraints are a fixed set: `Int`, `Float`, `Num`, `Ord`
-  (numbers, `char`, `str`, and any type that defines `opCmp`), `Eq`,
-  `Hash`, `Vec` and `Copy` (no `drop` needed), or a struct name, which
-  accepts that struct and the structs extending it.
+- A constraint after `:` (`T: Ord`) checks the type up front, so a wrong
+  type gives a clear error at the call site. Without one, the error is
+  reported inside the body. The available constraints are a fixed set:
+  `Int`, `Float`, `Num`, `Ord` (numbers, `char`, `str`, and any type that
+  defines `opCmp`), `Eq`, `Hash`, `Vec` and `Copy` (no `drop` needed), or a
+  struct name, which accepts that struct and the structs extending it.
 - There are no user-defined concepts or interfaces, no specialization,
   no variadic templates and no non-type template parameters yet.
 
@@ -727,11 +727,11 @@ You can also add methods to a type from another module, with
 `impl bank.Account { ... }` in your own file. Adding methods never changes
 the type's size or layout.
 
-## Things that will surprise you
+## Surprises
 
 - **`int` is 64-bit** (`i64`), and **`float` is 32-bit** (`f32`). Write
   `i32` or `f64` when you mean those. `char` is a Unicode scalar value (4
-  bytes), not a byte; a byte is `u8` (also called `byte`).
+  bytes). For a byte, use `u8` (also called `byte`).
 - **No implicit conversions**, not even `int` to `float`, or between
   integer sizes: write `f32(n)`, `i32(x)`. Narrowing conversions are
   checked (`u8(300)` is an error; `u8.wrap(300)` wraps).
@@ -753,7 +753,8 @@ the type's size or layout.
 - **References can't be stored.** `ref` and `view` exist only as
   parameters, so they can never dangle. For shared objects use
   `new T { }`; see [Memory management](Memory-Management.md).
-- **Strings are joined with interpolation, not `+`**: `"{a}{b}"`.
+- **Strings are joined with interpolation**: `"{a}{b}"`. `+` doesn't join
+  strings.
 - **The ternary, `match` and blocks are expressions.** A block's last
   expression without a `;` is its value, so a function body can be
   `{ a + b }` with no `return`.
@@ -782,7 +783,7 @@ the type's size or layout.
 | `template<typename T> T f(T)` | `fn f<T>(T x) : T` |
 | `class D : public B`, `virtual` + `override` | `struct D : B`, `virtual fn` in `B`, the same `fn` in `D` |
 | `B::f()` / `dynamic_cast<D*>(b)` | `super.f()` / `b as D` (a `Shared<D>?`), `b is D` |
-| `namespace game { ... }` | a module (file); see [How imports work](Standard-Library.md#how-imports-work) |
+| `namespace game { ... }` | a module (file); see [Imports](Standard-Library.md#imports) |
 | `#include "x.h"` | `import x;` |
 | `std::cout << x << "\n";` | `print("{x}");` |
 | `throw` / `try` / `catch` | `return Err;` / `?` / `match` or `.or(...)` |

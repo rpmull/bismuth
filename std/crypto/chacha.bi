@@ -313,7 +313,7 @@ fn useSsse3(bool on) : bool unsafe {
 // chachaPoly4Shifts is chachaPoly4 with SSE2's rotates: two word
 // shuffles for 16, two shifts and an or for the rest. Like chachaPoly8 it
 // runs the core.simd* intrinsics and transposes the words back into
-// blocks itself, rather than through u32x4's methods and a helper, so
+// blocks itself, without u32x4's methods or a helper, so
 // that its speed does not hang on how well those inline (#537).
 @noinline
 fn chachaPoly4Shifts(*u32 s, u32 ctr, *u8 src, *u8 dst, int groups, *u64 poly, int lag) unsafe {
@@ -521,7 +521,7 @@ fn chachaPoly4Shifts(*u32 s, u32 ctr, *u8 src, *u8 dst, int groups, *u64 poly, i
 
 // chachaPoly4Bytes is chachaPoly4Shifts with SSSE3's pshufb for the
 // rotates by 8 and 16 (byte i of each lane takes byte i - 1 or i - 2 of
-// the lane, mod 4). It repeats chachaPoly4Shifts rather than share an
+// the lane, mod 4). It repeats chachaPoly4Shifts and shares no
 // inlined body: the body is past the inliner's bound.
 @noinline
 fn chachaPoly4Bytes(*u32 s, u32 ctr, *u8 src, *u8 dst, int groups, *u64 poly, int lag) unsafe {
@@ -748,7 +748,7 @@ fn chachaXor8(*u32 s, u32 ctr, *u8 src, *u8 dst, int groups) unsafe {
 // the groups before it wrote (sealing); with lead = mn, a group may read
 // any of src's blocks the groups before it have not overwritten (group g
 // writes dst's bytes 512g..512g+511 after its rounds, which read src's).
-// It runs the core.simd* intrinsics rather than u32x8's methods: inlining
+// It runs the core.simd* intrinsics without u32x8's methods: inlining
 // a function's worth of those would pass the inliner's bound on a
 // caller's size.
 @noinline
@@ -1131,7 +1131,7 @@ fn hchachaRaw(*u8 key, *u8 nonce, *u8 out) unsafe {
 // ChaCha20 is the cipher as a stream: each xor continues where the last
 // one stopped. It takes a 12-byte nonce (RFC 8439, a 32-bit block
 // counter) or a 24-byte one (XChaCha20). Running the counter past 2^32
-// blocks (256 GiB) panics rather than repeat the keystream.
+// blocks (256 GiB) panics, as the keystream would repeat.
 struct ChaCha20 {
     priv [16]u32 st;    // constants, key, block counter, nonce
     priv [64]u8 ks;     // the current keystream block

@@ -203,7 +203,7 @@ struct RenameFrame {
     int next;
 }
 
-// rename walks the dominator tree with a stack of its own, not recursion:
+// rename walks the dominator tree with a stack of its own and no recursion:
 // the tree of a long chain of blocks is as deep as the chain, which
 // overflows the thread's stack. Leaving a block undoes its changes to cur
 // from the log: a copy of cur in each frame was depth times allocas in

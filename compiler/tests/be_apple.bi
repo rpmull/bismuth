@@ -38,7 +38,7 @@ fn cstrBytes(view str s) : List<u8> {
 }
 
 // appleProgram is main calling printf (variadic), stat$INODE64 and
-// bic_fiber_enter: compiled, not run.
+// bic_fiber_enter. It is only compiled.
 fn appleProgram() : ir.Module {
     var m = h.newMod();
     ref m.importFn("stat$INODE64", h.csig([ir.PTR, ir.PTR], ir.I32), "");

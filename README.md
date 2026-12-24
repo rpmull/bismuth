@@ -162,7 +162,7 @@ reference counts stay non-atomic until a program starts a second thread.
 Tasks run M:N on a few threads, as goroutines do, so a server can keep a
 task per connection for tens of thousands of connections.
 
-[`samples/`](samples/) has twenty-five small programs to compile, one language area
+[`samples/`](samples/) has 27 small programs to compile, one language area
 each, with their expected output.
 
 ## Layout
@@ -232,7 +232,7 @@ what is not yet (hot reload, HTTP/2, a Windows CA store for TLS, gamepads on mac
 | [#26](https://git.philab.io/ryan/bismuth/issues/26) | run the macOS builds (executables, std, window and Metal, `.app` bundles, install) once the macOS runner is back |
 | [#12](https://git.philab.io/ryan/bismuth/issues/12) | debug information: done for ELF and Mach-O (DWARF lines, functions, variables) and Windows (PDB); left: inlined frames, scopes, CFI, and running it in lldb on a Mac and Visual Studio on Windows |
 | [#16](https://git.philab.io/ryan/bismuth/issues/16) | renderer slice 2: **done**: `std gfx` draws (buffers, images, samplers, pipelines from Bismuth shaders, bindings, per-thread encoders) on Vulkan, Direct3D 12, Direct3D 11 and Metal, with headless devices, `examples/triangle` and `examples/sprites`, and benchmarks against bgfx ([docs/graphics.md](docs/graphics.md), [bench/gfx/RESULTS.md](bench/gfx/RESULTS.md)) |
-| [#63](https://git.philab.io/ryan/bismuth/issues/63) | renderer slice 3: **done**: compute passes and storage buffers, mipmaps, MSAA, sampled depth images, sorted passes, translating a pass's encoders in parallel, GPU timestamps; next ([#89](https://git.philab.io/ryan/bismuth/issues/89)): the benchmarks against bgfx on more machines |
+| [#63](https://git.philab.io/ryan/bismuth/issues/63) | renderer slice 3: **done**: compute passes and storage buffers, mipmaps, MSAA, sampled depth images, sorted passes, translating a pass's encoders in parallel, GPU timestamps; next ([#89](https://git.philab.io/ryan/bismuth/issues/89)): the benchmarks against bgfx on the macbook |
 | [#17](https://git.philab.io/ryan/bismuth/issues/17) | shaders in Bismuth, compiled to SPIR-V, MSL and HLSL: **done** ([docs/shaders.md](docs/shaders.md)); next: `match` and `ref` parameters in shaders, more texture kinds |
-| [#18](https://git.philab.io/ryan/bismuth/issues/18) | native Wayland for `std window`: done (xdg-shell, libdecor or server-side decorations, xkbcommon text, Vulkan surface; variadic C function pointers); left: HiDPI scale, preedit text, a GNOME run |
-| [#21](https://git.philab.io/ryan/bismuth/issues/21) | `std ui`, an immediate-mode GUI: the context, layout, widgets, theming, TrueType text, drawing on the GPU through `std gfx` (`examples/ui`) and a CPU renderer are in ([wiki](wiki/User-Interfaces.md)); next: IME, clipboard, accessibility |
+| [#18](https://git.philab.io/ryan/bismuth/issues/18) | native Wayland for `std window`: done (xdg-shell, libdecor or server-side decorations, xkbcommon text, Vulkan surface; variadic C function pointers); left: fractional scale, a GNOME run |
+| [#21](https://git.philab.io/ryan/bismuth/issues/21) | `std ui`, an immediate-mode GUI: the context, layout, widgets, theming, TrueType text, drawing on the GPU through `std gfx` (`examples/ui`) and a CPU renderer are in ([wiki](wiki/User-Interfaces.md)); next: kerning |

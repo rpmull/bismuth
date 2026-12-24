@@ -403,7 +403,7 @@ struct NodeMembers {
 }
 
 // parseDocument parses text, as parse does, into a Document. The document
-// keeps text (a str is shared, not copied) and reads its strings from it.
+// keeps text (a str is shared without a copy) and reads its strings from it.
 fn parseDocument(view str text) : Document ! JsonError unsafe {
     var b = Builder {
         r: Reader.raw(core.strData(text), core.strLen(text)),

@@ -70,7 +70,7 @@ struct Options {
     // (a function of 40000 blocks took gigabytes as bits). 0 always uses
     // lists, for tests.
     int denseLiveWords = 4194304;
-    // library: a shared library (.so, .dll) rather than an executable
+    // library: a shared library (.so, .dll); false: an executable
     bool library = false;
 }
 

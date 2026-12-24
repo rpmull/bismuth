@@ -314,7 +314,7 @@ fn aliasedField(ref TextGen g, int v, int f) : str {
     blk
 }
 
-// element i of array field f of an aliased block v (MSL: one element converted, not the array)
+// element i of array field f of an aliased block v (MSL: converts that element only)
 fn aliasedElem(ref TextGen g, int v, int f, view str i) : str {
     let vt = g.h.vT[v];
     let fd = g.h.tFields[vt][f];

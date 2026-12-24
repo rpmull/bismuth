@@ -333,7 +333,7 @@ fn liveness(ref mir.MFunc mf) : LiveInfo {
 }
 
 // sparseLiveness is liveness as sorted lists of registers. Its size is
-// the number of (block, live register) pairs, not blocks times registers:
+// the number of (block, live register) pairs, so it stays small when
 // a long chain of blocks has few registers live across each.
 fn sparseLiveness(ref mir.MFunc mf) : LiveInfo {
     let n = mf.cls.len();

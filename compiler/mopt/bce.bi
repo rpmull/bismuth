@@ -741,7 +741,7 @@ fn condKnown(view Prover pr, view ir.Func f, int b, int c, view List<List<int>> 
 // Checks of versioned loops are marked (VERSIONED in the compare's Aux2)
 // so the slow loop is not versioned again; loops whose checks the prover
 // removes are never versioned. Versioning runs in the last per-function
-// stage (Ctx.versionLoops), not at -Os.
+// stage (Ctx.versionLoops), and never at -Os.
 
 const VERSIONED = 1;
 const VER_MAX_LOOP = 64;

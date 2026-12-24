@@ -59,7 +59,7 @@ fn readDocument<T>(ref Reader r) : T ! JsonError unsafe {
     if r.ok() { ref r.finish(); }
     let p = okAt(res);
     if !r.ok() || mem.isNull(p) { return r.error(); }
-    // move the value out of the result rather than copy it
+    // move the value out of the result without a copy
     let v = mem.read(p, 0);
     mem.forget(mem.take(res));
     v

@@ -2,7 +2,7 @@
 // by the connection's reader (or the writer that ends a key exchange):
 // many connections finishing their key exchange, authentication and exec
 // at once; writers on several channels waiting out frequent rekeys; global
-// requests; a cancelled acceptForwarded ending at once rather than at the
+// requests; a cancelled acceptForwarded ending at once, before the
 // next 50 ms check; cancel-tcpip-forward closing the server's listener;
 // and the server's authentication timeout ending a connection that never
 // authenticates.

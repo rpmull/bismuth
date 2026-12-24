@@ -272,7 +272,7 @@ fn expr(int arch, view dbg.Loc l) : List<u8> {
         ref b.sleb(l.off);
         if l.kind == dbg.LOC_DEREF { ref b.u8(DW_OP_DEREF); }
     } else if l.kind == dbg.LOC_CONST {
-        // the value's bytes (a float constant is its bits, not a number)
+        // the value's bytes (for a float constant, its bits)
         var n = l.size;
         if n <= 0 || n > 8 { n = 8; }
         ref b.u8(DW_OP_IMPLICIT_VALUE);

@@ -142,7 +142,7 @@ impl State {
     fn openPopup(ref self, view str strId) { ref self.openPopupRef(PopupRef { id: self.id(strId) }); }
 
     // openPopupAt opens popup strId under anchor (above it when there is
-    // no room below) rather than at the mouse: a completion list under a
+    // no room below), wherever the mouse is: a completion list under a
     // text area's caret (AreaInfo.caretRect). keyboard starts the arrow
     // keys on its first item, so Enter picks it.
     fn openPopupAt(ref self, view str strId, Rect anchor, bool keyboard = true) {
@@ -525,7 +525,7 @@ impl State {
         ref self.beginFloat(self.popupLevel() - 1, p, name, window.AccessRole.Tooltip);
     }
 
-    // beginTooltipAt is a tooltip beside anchor rather than the mouse: under
+    // beginTooltipAt is a tooltip beside anchor, wherever the mouse is: under
     // it, or over it where there is no room below, so it never covers it.
     fn beginTooltipAt(ref self, Rect anchor) {
         ref self.savedItems.push(SavedItem { rect: self.lastItem, id: self.lastId, hovered: self.lastHovered });

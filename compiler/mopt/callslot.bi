@@ -376,7 +376,7 @@ fn tryIntoElement(view opt.Ctx c, ref ir.Func f, int call, int m) : bool {
 // computeResultOnly records, for each of the defined functions fs that
 // resultOnly holds for, the parameter it writes through and the ranges of
 // the others it reads (c.res*), for intoElement: per-function passes see
-// only the module's attributes, not other functions' bodies.
+// only the module's attributes and cannot read other functions' bodies.
 fn computeResultOnly(ref opt.Ctx c, view List<int> fs) {
     c.resIdx = util.StrMap.new();
     c.resParam = List<int>();

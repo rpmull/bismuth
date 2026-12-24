@@ -2,7 +2,7 @@
 // attribute list, jobs, the registry's RegGetValueW and RegOpenCurrentUser,
 // desktops, input, DPI, display configuration, SetupAPI, known folders, the
 // recycle bin, OS threads, MMCSS, power throttling and SRW locks. Values
-// that differ between machines are checked, not printed. The program runs
+// that differ between machines are only checked. The program runs
 // itself (args[0]) as the child it starts.
 
 import std.os;

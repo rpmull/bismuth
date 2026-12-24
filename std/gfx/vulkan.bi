@@ -1880,7 +1880,7 @@ fn vkDoomAlloc(*Vk v, VkAlloc a) unsafe {
 // when host is set, else device-local.
 // vkMakeReadback is a host buffer the GPU copies into for the CPU to read:
 // HOST_CACHED where the device has such memory, so reading it back is a
-// cached memcpy rather than uncached loads.
+// memcpy from cached memory.
 fn vkMakeReadback(*Vk v, int size) : VkMem ! GfxError unsafe { vkMakeBufferFlags(v, size, 2, true, 14) }   // TRANSFER_DST
 
 fn vkMakeBuffer(*Vk v, int size, u32 usage, bool host) : VkMem ! GfxError unsafe { vkMakeBufferFlags(v, size, usage, host, 6) }

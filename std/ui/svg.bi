@@ -20,8 +20,8 @@
 //
 // Not supported: text, images, <use>, clip paths, masks, patterns,
 // filters, markers, and in <style> the other selectors and the
-// at-rules (@media); their elements draw nothing. opacity is applied to each shape of a group rather than
-// to the group as one layer, which differs only where its shapes overlap.
+// at-rules (@media); their elements draw nothing. opacity is applied to each shape of a group. Applied
+// to the group as one layer, it would differ only where its shapes overlap.
 //
 // Shapes are rasterized with raster.bi's exact area coverage (as glyphs
 // are): curves flattened to within a twentieth of a pixel, then each pixel

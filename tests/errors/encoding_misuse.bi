@@ -1,5 +1,5 @@
 // Reading a record moves the reader, so the call is marked with ref; a
-// field is a view to parse or copy, not a str; and a TOML value is
+// field is a view to parse or copy, never a str; and a TOML value is
 // checked for its type before it is used as one.
 // error: read mutates r: mark the call with ref
 // error: type mismatch: expected str, got

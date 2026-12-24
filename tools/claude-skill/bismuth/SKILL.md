@@ -13,9 +13,9 @@ Linux, PE on Windows, Mach-O on macOS, cross-compiling with `--target`;
 No garbage collector: values live on the stack or inline, heap objects are
 reference counted, and there are arenas for bulk data.
 
-Write Bismuth from this guide, not from Rust or C# habits. When unsure,
-write a small file and run `bic check` on it: the compiler's errors are
-specific and usually say what to write instead.
+Write Bismuth from this guide. Rust and C# habits break Bismuth code in the
+ways listed below. When unsure, write a small file and run `bic check` on
+it: the compiler's errors are specific and usually say what to write instead.
 
 ## The rules that trip people up
 
@@ -614,8 +614,8 @@ fn main() {
 Copies of a `Shared<T>` share one object: `a == b` and `a.ptrEq(b)` are
 true for handles to the same object. A `Shared<T>` passes where a
 `view T` or `view T?` is expected, and a `Shared<T>` place as `ref T`
-(`bump(ref w.h)`), so helpers take `ref T`/`view T?`, not the handle (one taking
-a `Shared<T>` by value that it only reads, never reassigns, returns or captures, costs no
+(`bump(ref w.h)`), so helpers take `ref T`/`view T?` and leave the handle to
+the caller (one taking a `Shared<T>` by value that it only reads, never reassigns, returns or captures, costs no
 count updates: the caller lends it). A view into an object behind a handle
 (`g(w.q.items[0], ref w)`, `for s in w.q.items`) that the call or body
 could free through another handle to it reads a copy; a `for` over a `Map`
@@ -685,7 +685,8 @@ fn main() : void ! str {
   `send`/`recv`, `std.sync` waits such as `Semaphore.acquire`), as a
   dropped Rust future: the code after the wait never runs, defers and drops
   do, and the task it awaits is cancelled too. So release with `defer`
-  (`sem.acquire(); defer sem.release();`), not by a call after the work;
+  (`sem.acquire(); defer sem.release();`), since a cancelled task may
+  never reach a call after the work;
   a `loop { sleep(1.s); poll(); }` ends by itself. `task.cancelled()` says it ended so (awaiting it then panics). Socket
   waits return `Cancelled` errors instead, for `?` to carry out. An
   `unsafe` body gets no such stops: it runs on, each call of a safe
@@ -828,8 +829,8 @@ fn main() {
   `VK_EXT_external_memory_host`; elsewhere `GfxError.Unavailable`): start
   and length multiples of `dev.hostImport().alignment`, kept mapped and
   unchanged until `destroyBuffer` returns, read-only to shaders unless
-  `writable: true`. RADV imports only anonymous writable memory, not file
-  mappings, and Intel's driver no read-only pages (`GfxError.Failed`: read
+  `writable: true`. RADV imports only anonymous writable memory and refuses file
+  mappings, and Intel's driver refuses read-only pages (`GfxError.Failed`: read
   the file into anonymous memory and import that). `hostImport().span(offset, size)` is the aligned range
   around unaligned bytes; `BindingsDesc.storageOffsets`/`storageSizes`
   bind part of a storage buffer (limits: `dev.storageLimits()`).

@@ -237,7 +237,7 @@ struct Connection {
     }
 
     // sendDatagramWait is sendDatagram waiting for room in the send queue
-    // (at most timeout; 0.s: no limit) rather than dropping older
+    // (at most timeout; 0.s: no limit) and drops no older
     // datagrams.
     async fn sendDatagramWait(view self, view List<u8> data, Duration timeout = 0.s) : void ! QuicError unsafe {
         self.sendParts(mem.null<u8>(), 0, data.asSlice().data(), data.len(), deadlineOf(timeout), true)

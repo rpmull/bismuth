@@ -92,7 +92,7 @@ struct Program {
     str entry;
     str interp;
 
-    // library: a shared object (bic build --library) rather than a program:
+    // library: a shared object (bic build --library), with
     // no interpreter and no _start; entry is the library's init function,
     // run from DT_INIT_ARRAY, and fini (if any) its exit function, run from
     // DT_FINI_ARRAY

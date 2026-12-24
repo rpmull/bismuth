@@ -94,7 +94,7 @@ takes a `MutSlice` (`asMutSlice()`, and `MutSlice<T>` parameters).
 
 `sort` is an introsort and `sortBy` takes a "less than" lambda:
 `players.sortBy((a, b) => a.hp < b.hp)`. Both are specialized on the lambda
-you pass, which is why sorting 5M ints is 4.6× faster than C's `qsort`
+you pass, so sorting 5M ints is 4.6× faster than with C's `qsort`
 ([Performance](Performance.md)).
 
 ### `Map<K, V>`
@@ -269,7 +269,7 @@ Bismuth has no `default(T)`; `firstOrNull` is the `T?` form.
 | Aggregates | `count` `count(pred)` `any` `any(pred)` `all` `contains` `sequenceEqual` `sum` `sum(f)` `min` `max` `minBy` `maxBy` (`T?`, null when empty) `average` `average(f)` (`f64?`) `aggregate(seed, f)` `aggregate(f)` `joinStr(sep)` `each(f)` |
 | Collecting | `toList` `toSet` `toSortedSet` `toMap(key)` `toMap(key, value)` `toLookup(key)` (a `MultiMap`) |
 
-### How it's fast
+### Performance
 
 A `Query` is a struct wrapping an iterator; each lazy operator wraps it in
 another struct and returns immediately. Since std is compiled with your

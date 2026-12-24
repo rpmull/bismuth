@@ -1,19 +1,18 @@
 # Design patterns
 
-Many familiar patterns come from working around a language: builders
-stand in for named arguments, visitors stand in for `match`, and
+Many familiar patterns come from working around a language. A builder
+replaces named arguments, a visitor replaces `match`, and
 dependency-injection containers often hide globals. Bismuth's rules make
-some of these unnecessary and change others, so this page collects the
-patterns that work best in it, and then applies them to three kinds of
-program: **game engines**, **servers and their clients**, and **GUI
-applications**.
+some of these unnecessary and change others. This page has the patterns
+that work best in Bismuth and applies them to three kinds of program:
+**game engines**, **servers and their clients**, and **GUI applications**.
 
-The rules that shape everything below:
+These rules of the language decide which patterns fit:
 
 - **Values copy.** Assignment and arguments copy unless you write `ref` or
   `view`, and a mutating call says `ref` where it happens.
-- **No tracing GC, no exceptions.** Memory has owners; failure is a value
-  (`T ! E`, `T?`) the compiler makes you handle.
+- **No tracing GC, no exceptions.** Memory has owners, and a failure is a
+  value (`T ! E`, `T?`) that the compiler makes you handle.
 - **One base struct, no interfaces.** Polymorphism comes from enums,
   generics, `virtual fn` hooks and function-typed fields.
 - **Tasks can't share mutable state by accident.** The compiler rejects
@@ -53,15 +52,16 @@ The rules that shape everything below:
 
 ### 1. Data first: plain structs, and functions over them
 
-Start with the data. A struct is its fields; equality, hashing, copying
-and printing are generated, and there are no getters or setters. Behavior
-is methods with an explicit receiver (`self`, `view self` or `ref self`)
-or plain functions, which is often better: a function that takes
-`view World` and `ref List<Event>` says exactly what it reads and writes.
+Start with the data. A struct declares its fields, and equality, hashing,
+copying and printing are generated. There are no getters or setters. Write
+behavior as methods with an explicit receiver (`self`, `view self` or
+`ref self`) or as plain functions. Plain functions are often better,
+because a function that takes `view World` and `ref List<Event>` says
+exactly what it reads and writes.
 
-Construction needs no constructors. Give fields defaults, and a literal
-fills in only what differs; when there is real work to do, write a static
-function, by convention `new`:
+There are no constructors. Give fields defaults, and a literal fills in
+only what differs. When there is real work to do, write a static function,
+by convention `new`:
 
 ```bismuth
 struct ServerConfig {
@@ -76,7 +76,7 @@ impl ServerConfig {
 }
 
 fn main() {
-    let prod = ServerConfig { verbose: true };     // the builder pattern, without the builder
+    let prod = ServerConfig { verbose: true };     // replaces a builder
     let test = ServerConfig.forTests();
     print("{prod.addr} {prod.maxClients} | {test.addr} {test.maxClients}");
 }
@@ -97,7 +97,7 @@ compiler warns when a copied parameter is over 64 bytes.
 ### 2. Make wrong states unrepresentable
 
 Put invariants in the types, so they are checked once, where a value
-enters, instead of everywhere it is used:
+enters:
 
 | Instead of | Write |
 |---|---|
@@ -107,15 +107,15 @@ enters, instead of everywhere it is used:
 | a status code plus fields that only some codes use | `enum Reply { Ok(Score s), NotFound, Throttled(Duration retryIn) }` |
 | a `bool` flag pair where only three of four combinations are legal | an enum with three variants |
 
-An enum with data is the most useful of these: each variant carries only
-the fields that make sense for it, and `match` won't compile until every
-variant is handled, so adding a variant shows you every place to update.
+In an enum with data, each variant carries only the fields that make sense
+for it. `match` won't compile until every variant is handled, so adding a
+variant shows you every place to update.
 
 ### 3. Enums and `match`: states, messages and commands
 
 A **state machine** is an enum of states and a function from the current
-state and an input to the next state. It is a pure function, so it is
-trivial to test, and the compiler checks that every state is handled:
+state and an input to the next state. The function is pure, so it is easy
+to test, and the compiler checks that every state is handled:
 
 ```bismuth
 enum Door { Open, Closed, Locked(int code) }
@@ -163,8 +163,9 @@ The same shape covers **messages and commands**: put everything that can
 happen to some state in one enum, and handle it in one function,
 `fn update(ref State s, Msg m)`. Messages are values, so they can be
 queued, logged, sent over a channel or a socket, replayed in a test, and
-undone. The [game engine](#game-engines), [actor](#one-owner-many-senders-actors)
-and [GUI](#gui-applications) examples below are all built this way.
+undone. The [game engine](#game-engines),
+[actor](#actors-one-task-owns-the-state) and [GUI](#gui-applications)
+examples are all built this way.
 
 ### 4. Errors as values, one enum per layer
 
@@ -259,10 +260,10 @@ function field.
 
 ### 7. Resources: `drop` and `defer`
 
-Cleanup that belongs to a **type** goes in `drop(ref self)`, which runs
+Put cleanup that belongs to a **type** in `drop(ref self)`, which runs
 when the value goes out of scope (for a `Shared` object, when the last
-handle goes). Cleanup that belongs to a **scope** goes in `defer`, which
-runs on every way out: the end of the block, `return`, `break` and `?`.
+handle goes). Use `defer` to clean up at the end of a **scope**. It runs
+on every way out: the end of the block, `return`, `break` and `?`.
 
 ```bismuth
 import std.db.sqlite;
@@ -306,7 +307,7 @@ refused: hp can't be -5
 player 1: 70 hp
 ```
 
-The transaction is a guard: its `drop` rolls back, so an error anywhere
+The transaction is a guard whose `drop` rolls back, so an error anywhere
 between `begin` and `commit` leaves the database as it was. The second
 `setHp` writes -5, then returns its error before `commit`; dropping `tx`
 undoes the write, and the player still has 70 hp. `defer db.close()`
@@ -332,7 +333,7 @@ while running {
 }
 ```
 
-### 9. Concurrency: share by sending
+### 9. Concurrency
 
 | Work | Pattern |
 |---|---|
@@ -360,14 +361,15 @@ audience:
 - **edge** modules that do I/O (HTTP handlers, the window loop, file
   loading) and translate between the outside world and the domain.
 
-`priv` on a field or function hides it outside its module, which is how a
-module keeps its invariants: a `Pool` whose `slots` are `priv` can only be
+`priv` on a field or function hides it outside its module, so the module
+can keep its invariants. A `Pool` whose `slots` are `priv` can only be
 changed through methods that keep the generations right.
 
 ## Game engines
 
-An engine is a loop that turns input and time into state, and state into
-pictures and sound. The patterns that matter most:
+An engine runs a loop that updates its state from input and time, then
+draws the picture and plays the sound for that state. It uses these
+patterns:
 
 1. **A fixed time step.** Simulate in steps of a fixed `dt` and render as
    often as the display allows. Accumulate real elapsed time and run as many
@@ -375,15 +377,15 @@ pictures and sound. The patterns that matter most:
    replays and tests rely on.
 2. **Input as commands.** Turn `std.window` and `std.gamepad` events into
    a small enum of what the player asked for (`Jump`, `Fire`, `Pause`).
-   The game reacts to commands, not keys, so rebinding, AI players,
-   replays and scripted tests all feed the same enum.
+   The game reacts only to commands, so rebinding, AI players, replays
+   and scripted tests all feed the same enum.
 3. **Entities in lists, referred to by handles.** Keep entities (or each
    component type) in a `List` and refer to them by generational
    handles. The data stays contiguous, so `parallel for` can work through it.
 4. **Systems are functions.** `fn move(ref World w, f32 dt)`,
    `fn damage(view World w, ref List<Event> out)`: each says in its
    signature what it reads and writes.
-5. **Events, queued.** Systems don't call each other; they push events
+5. **Events, queued.** Systems never call each other. They push events
    (`Hit`, `Died`, `Spawned`) that are handled in one place, in order,
    after the systems run. Handling an event may queue more.
 6. **Modes as a state machine.** Title, playing, paused and game over are
@@ -399,8 +401,8 @@ pictures and sound. The patterns that matter most:
 ### A complete engine loop
 
 This program puts patterns 1 to 6 together. Input is scripted, so it runs
-anywhere; [below](#in-a-window) is how the same loop gets real input. A
-step of a quarter of a second keeps the numbers readable.
+anywhere. The version [in a window](#in-a-window) gets real input. A step
+of a quarter of a second keeps the numbers readable.
 
 ```bismuth
 // The skeleton of a game: a fixed-step loop, entities behind generational
@@ -566,16 +568,16 @@ bat's handle is live: false
 ghost reuses slot 0 at generation 1; slime's old handle is live: false
 ```
 
-Things to notice:
+In this program:
 
 - `World` is the only owner of entities. Everything else holds a
-  `Handle`, which is two ints and copies for free. `live` makes a stale
+  `Handle`, which is two ints and cheap to copy. `live` makes a stale
   handle harmless: `slime`'s handle no longer reaches slot 0, though the
   ghost lives there now.
 - `move` runs as a `parallel for` because each iteration writes only its
   own element. `lava` only reads the world, and says so with `view`.
-- No system calls another. `lava` reports hits; `handle` decides what
-  they mean, and a hit that kills queues a `Died` that is handled in the
+- No system calls another. `lava` reports hits and `handle` decides what
+  they mean. A hit that kills queues a `Died`, which is handled in the
   same pass.
 - The mode machine is the same pure `next` function as the
   [door](#3-enums-and-match-states-messages-and-commands). Pausing stops
@@ -590,7 +592,8 @@ struct while that is fast enough. Profile before splitting it; see
 
 The same loop with real time and real input, using
 [`std.window`](Graphics-and-Windows.md) and [`std.gfx`](Graphics-and-Windows.md#gfx).
-Keys become `Command`s in one function, so nothing else knows about keys:
+Keys become `Command`s in one function, so the rest of the game never
+sees a key:
 
 ```bismuth
 fn commandFor(window.Key k) : Command? {
@@ -627,13 +630,13 @@ while running {
 }
 ```
 
-`render` takes the world by `view`: drawing never changes the game. The
+`render` takes the world by `view`, so drawing never changes the game. The
 leftover fraction `acc / dt` lets it interpolate between the last two
 steps for smooth motion at any frame rate.
 
 ## Servers and clients
 
-The patterns that matter most:
+Servers and their clients use these patterns:
 
 1. **One protocol module** that both sides import: the request and reply
    structs, packed structs for game state, and the error codes. When
@@ -779,7 +782,7 @@ refused, 404: no score for alex
   with `from`, and keeps refusals as their own variant, so callers can
   tell "the server said no" from "the server is down".
 
-### One owner, many senders: actors
+### Actors: one task owns the state
 
 When state is bigger than a lock should guard, or changes must happen in
 order, give it to one task. Other tasks send it commands, an enum, over
@@ -852,12 +855,12 @@ bob left
 In a server, each connection's task sends `Command`s into the room's
 inbox and the room broadcasts what it produces. Bounded channels
 (`Chan<T>(capacity)`) give backpressure: a sender blocks when the owner
-falls behind, instead of queueing without limit.
+falls behind, so the queue can't grow without limit.
 
 ### Game servers
 
-- **Authoritative server.** Clients send inputs (`Command`s), not
-  positions; the server runs the same fixed-step simulation as the
+- **Authoritative server.** Clients send inputs (`Command`s) and never
+  positions. The server runs the same fixed-step simulation as the
   [engine](#a-complete-engine-loop) and sends back state. The simulation
   lives in a module that both sides import, so a client can predict its own
   movement with the server's own code.
@@ -901,14 +904,14 @@ reconnects in a loop like this one, and pushes what it receives into a
 
 [`std.ui`](User-Interfaces.md) is immediate-mode: the interface is a
 function that runs every frame and reads your state directly. There are no
-widget objects to keep in sync, so the patterns are about how your **state**
-is shaped:
+widget objects to keep in sync, so these patterns are about how your
+**state** is shaped:
 
 1. **Model, messages, update.** The application's state is one struct
    (the model). The frame function draws it and returns what the user
    asked for as messages, an enum. `update(ref Model, Msg)` is the only
-   code that changes the model. This is the Elm architecture, and
-   immediate mode fits it naturally.
+   code that changes the model. This is the Elm architecture, which suits
+   an immediate-mode interface.
 2. **Undo by snapshots.** Structs copy, so a snapshot of the document is
    `let before = doc;`. An undo stack is a `List<Doc>`; there is no command
    class per action and no inverse operation to get wrong.
@@ -1044,10 +1047,10 @@ redo: circle:3 square:1 star:1 (undo 4, redo 0)
 
 Snapshots copy the whole document, which is fine for most editors: a
 `List` of a thousand small structs copies in microseconds. For a large
-document, keep the snapshots coarse (one per finished drag, not one per
-frame of it), or cap the history at a fixed number of steps.
+document, keep the snapshots coarse (one for a whole drag), or cap the
+history at a fixed number of steps.
 
-### The frame: widgets in, messages out
+### The frame function
 
 The frame function reads the editor by `view` and returns messages. It
 never changes the document itself, so every change goes through `update`
@@ -1123,10 +1126,10 @@ if job.done() {
 }
 ```
 
-Keep the task in a scope that lives as long as the work (the window
-loop's, not one frame's): a task that is never awaited is cancelled when
-the scope that spawned it ends. `job.cancel()` stops it early, for a
-Cancel button.
+Keep the task in a scope that lives as long as the work, such as the
+window loop's. A task that is never awaited is cancelled when the scope
+that spawned it ends, so one spawned in a single frame's scope would stop
+with that frame. `job.cancel()` stops it early, for a Cancel button.
 
 ### Testing the interface
 

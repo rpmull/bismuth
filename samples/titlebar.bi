@@ -34,8 +34,8 @@ fn hit(ui.Rect r) : window.HitRect {
     window.HitRect { x: int(r.x), y: int(r.y), width: int(r.w), height: int(r.h) }
 }
 
-// windowButton draws one caption button, its glyph drawn rather than
-// taken from a font so it stays crisp at any scale; true when clicked
+// windowButton draws one caption button, its glyph drawn here and
+// not taken from a font, so it stays crisp at any scale; true when clicked
 fn windowButton(ui.Ui gui, str id, ui.Rect r, Button b, bool maximized) : bool {
     let it = gui.interact(id, r);
     var glyph = ui.hex(0xd8dbe6);
