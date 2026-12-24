@@ -973,7 +973,7 @@ then rewritten into idiomatic Bismuth step by step.
   (a stream for reading reads all of the descriptor at once), `getline`,
   `asprintf`, `mkstemp`, `realpath`, `setenv`, `qsort_r` and the GNU
   string functions (`strndup`, `strtok_r`, `strsep`, `stpcpy`, `memmem`
-  and others) are there. `chown`, `mknod` and `posix_fallocate` give
+  and others) are there. `chown` and `mknod` give
   `ENOSYS`; thread affinity and priority are kept by no target.
 - `regex.h` is on `std.text.regex`: `regcomp` changes an ERE or BRE
   pattern to that syntax. Matching is leftmost-first, where POSIX

@@ -1055,9 +1055,7 @@ How they run (#16, `bench/gfx`):
   (`Options.timing`, `Stats.gpuMs`), bgfx's from its frame timer. On
   lavapipe the queries add about 11 µs to a frame's CPU time;
   `gfxbench --no-gpu-time` leaves them out.
-- Not measured yet: d6, razer and the macbook (no bgfx built there, and
-  the macOS runner is down, #26), and slice 3's sorted and parallel cases
-  against bgfx on torus (#89).
+- Not measured yet: the macbook and Metal (the macOS runner is down, #26).
 
 ## 5. GUI: immediate mode first
 
@@ -1220,7 +1218,7 @@ installed (lavapipe will do) and skips elsewhere.
 | `bic build --gui` (PE GUI subsystem) | **done** |
 | `objc_msgSend_stret` on x86-64 | no compiler change: SysV passes the hidden result pointer first, which is that entry point's convention (`objc.sendStret`) |
 | C-callable functions taking or returning structs by value on Windows (`lowerParamsWin64`) | **done** (#20): for D3D12 debug callbacks, ImGui-style C callbacks and `qsort`-style APIs with struct values |
-| Variadic C function pointer types (`extern c fn(*u8, u32, ...)`) | **done** (#18): SysV x86-64 (AL holds the vector register count), Win64 (variadic floats also in integer registers) and AAPCS64 Linux; Apple arm64 (variadics on the stack) waits for a Mach-O arm64 target |
+| Variadic C function pointer types (`extern c fn(*u8, u32, ...)`) | **done** (#18): SysV x86-64 (AL holds the vector register count), Win64 (variadic floats also in integer registers), AAPCS64 Linux and Apple arm64 (variadics on the stack) |
 | `.app` bundles with `Info.plist`, icon, signing; Windows `.rsrc` (manifest with DPI awareness, icon, version) | **done** (#19): `bic build --app`, `--icon`, `--app-*`; the bundle signature is checked structurally here and by `codesign --verify` once a Mac runs CI (#26) |
 | Shaders in Bismuth: SPIR-V, MSL and HLSL emitters, a shader subset checker | **done** (#17): [shaders.md](shaders.md) |
 | MSVC C++ methods returning structs (COM) pass the result pointer after `this` | **done** (#20): COM method pointer types, `extern com fn(*u8) : D3D12_CPU_DESCRIPTOR_HANDLE`, for D3D12's `GetDesc` and `GetCPUDescriptorHandleForHeapStart` |
@@ -1259,19 +1257,18 @@ logged on.
    translating a pass's encoders in parallel (Vulkan secondary command
    buffers, D3D12 command lists, Metal parallel render encoders), GPU
    timestamps in the benchmarks, and Metal's pipeline archive (§2,
-   "Slice 3"). Left for #89: running the benchmarks against bgfx on d6,
-   razer and the macbook, and again on torus for the sorted and parallel
-   cases; the lavapipe crash seen with Mesa 26.
+   "Slice 3"). Left for #89: running the benchmarks against bgfx on the
+   macbook, and the clear-only frame on Vulkan, which is slower than
+   bgfx's on torus and d6.
 3. `std ui` (#21): the context, layout, widgets, TrueType text, the
    CPU renderer and drawing through `gfx` (`ui.gpu`, `std/ui/gpu.bi`)
    are in (§5), and so are `std window`'s text input on X11, Win32 and
-   Cocoa, IME composition (Wayland, Win32, Cocoa), the clipboard and
-   cursor shapes, which std.ui uses through `bindWindow`; next are
-   kerning and an accessibility tree.
+   Cocoa, IME composition (Wayland, X11, Win32, Cocoa), the clipboard,
+   cursor shapes and the accessibility tree, which std.ui uses through
+   `bindWindow`; next is kerning.
 
 Native Wayland (#18), `.app` bundles with Windows resources (#19),
 struct-valued C callbacks on Windows (#20) and Bismuth shaders (#17, see
-[shaders.md](shaders.md)) are in. What remains for Wayland is HiDPI
-(buffer scale and fractional scale), preedit text and `xkb_compose`,
-clipboard and cursor shapes, and a run on GNOME with libdecor's GTK
-plugin.
+[shaders.md](shaders.md)) are in. What remains for Wayland is
+fractional scale (`wp_fractional_scale_v1`) and a run on GNOME with
+libdecor's GTK plugin.

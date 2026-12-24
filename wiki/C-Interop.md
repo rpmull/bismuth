@@ -233,8 +233,8 @@ from `core.fnAddr` of an `export c fn`.
 A variadic C function takes a type that ends in `...`. The extra arguments
 get C's default promotions (`f32` becomes `f64`, small integers become
 `i32`, a `str` becomes its `const char*`), and bic passes them the way the
-target's C convention wants variadic arguments (SysV x86-64, Win64 and
-arm64 Linux; not Apple arm64, which bic doesn't target yet). That's how
+target's C convention wants variadic arguments (SysV x86-64, Win64,
+arm64 Linux and Apple arm64). That's how
 `std.window` calls Wayland's `wl_proxy_marshal_flags`:
 
 ```bismuth
