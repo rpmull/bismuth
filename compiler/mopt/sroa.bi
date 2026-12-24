@@ -43,6 +43,8 @@ struct Cand {
     List<int> eLo;
     List<int> eHi;
     List<Slice> slices;
+    // 8-byte words by offset: WORD_WHOLE or WORD_SPLIT (findWords)
+    util.IntMap words;
     // some memset writes it
     bool filled;
 }
@@ -51,7 +53,7 @@ fn newCand(int a) : Cand {
     Cand {
         a: a, ok: false, dead: false, align: 8, accOff: List<int>(), accSize: List<int>(), accT: List<int>(), bounds: util.IntMap.new(),
         rLo: List<int>(), rHi: List<int>(), lOther: List<int>(), lMy: List<int>(), lOth: List<int>(), lN: List<int>(),
-        eLo: List<int>(), eHi: List<int>(), slices: List<Slice>(), filled: false,
+        eLo: List<int>(), eHi: List<int>(), slices: List<Slice>(), words: util.IntMap.new(), filled: false,
     }
 }
 
@@ -69,6 +71,7 @@ fn resetCand(ref Cand c) {
     c.eHi = List<int>();
     c.slices = List<Slice>();
     c.bounds = util.IntMap.new();
+    c.words = util.IntMap.new();
     c.filled = false;
 }
 
@@ -304,8 +307,6 @@ fn analyze(view ir.Func f, view analysis.UseInfo u, ref List<Cand> cands, ref An
             ref cands[pa].accOff.push(off);
             ref cands[pa].accSize.push(sz);
             ref cands[pa].accT.push(t);
-            addBound(ref cands[pa], off);
-            addBound(ref cands[pa], off + sz);
         } else if op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE || op == ir.OP_MEMSET {
             let n = f.constInt(f.vArgs[w][2]);
             let d = ptrOf(st, f.vArgs[w][0]);
@@ -351,6 +352,102 @@ fn analyze(view ir.Func f, view analysis.UseInfo u, ref List<Cand> cands, ref An
                     ref cands[s].eHi.push(soff + n);
                 }
             }
+        }
+    }
+    findWords(ref cands);
+    for c in ref cands {
+        if !c.ok { continue; }
+        var k = 0;
+        while k < c.accOff.len() {
+            let off = c.accOff[k];
+            let word = off - off % 8;
+            if c.words.get(word) == WORD_WHOLE {
+                addBound(ref c, word);
+                addBound(ref c, word + 8);
+            } else {
+                addBound(ref c, off);
+                addBound(ref c, off + c.accSize[k]);
+            }
+            k += 1;
+        }
+    }
+}
+
+const WORD_WHOLE = 1;
+const WORD_SPLIT = 2;
+
+fn splitWord(ref Cand c, int off) { ref c.words.put(off - off % 8, WORD_SPLIT); }
+
+// findWords marks the aligned 8-byte words that stay one slice though some
+// accesses read or write only a part of them, as those of a union of a
+// pointer and an i32 do: one access takes all 8 bytes, and every other one
+// is an integer inside the word. A part is then a shift and a truncation
+// of the word's register. In two slices each access to all of it would put
+// the halves together, and a copy to memory would write them one by one,
+// for the next load of 8 bytes to wait for both. Words that are copied to
+// each other are alike.
+fn findWords(ref List<Cand> cands) {
+    for c in ref cands {
+        if !c.ok { continue; }
+        var k = 0;
+        while k < c.accOff.len() {
+            let off = c.accOff[k];
+            let n = c.accSize[k];
+            let t = c.accT[k];
+            if n == 8 && off % 8 == 0 {
+                if c.words.get(off) != WORD_SPLIT { ref c.words.put(off, WORD_WHOLE); }
+            } else if off % 8 + n > 8 || (t != ir.I8 && t != ir.I16 && t != ir.I32) {
+                splitWord(ref c, off);
+                splitWord(ref c, off + n - 1);
+            }
+            k += 1;
+        }
+        k = 0;
+        while k < c.rLo.len() {
+            if c.rLo[k] % 8 != 0 { splitWord(ref c, c.rLo[k]); }
+            if c.rHi[k] % 8 != 0 { splitWord(ref c, c.rHi[k]); }
+            k += 1;
+        }
+    }
+    var changed = true;
+    while changed {
+        changed = false;
+        var ci = 0;
+        while ci < cands.len() {
+            var li = 0;
+            while cands[ci].ok && li < cands[ci].lOther.len() {
+                let o = cands[ci].lOther[li];
+                let my = cands[ci].lMy[li];
+                let end = my + cands[ci].lN[li];
+                let by = cands[ci].lOth[li] - my;
+                li += 1;
+                if !cands[o].ok { continue; }
+                var w = my - my % 8;
+                while w < end {
+                    let mine = cands[ci].words.get(w);
+                    if by % 8 != 0 {
+                        if mine != WORD_SPLIT {
+                            ref cands[ci].words.put(w, WORD_SPLIT);
+                            changed = true;
+                        }
+                    } else if mine >= 0 {
+                        let other = cands[o].words.get(w + by);
+                        // without an access of its own the word is one
+                        // slice only where it is aligned
+                        let to = if other < 0 && cands[o].align < 8 { WORD_SPLIT } else { max(mine, other) };
+                        if other != to {
+                            ref cands[o].words.put(w + by, to);
+                            changed = true;
+                        }
+                        if mine != to {
+                            ref cands[ci].words.put(w, to);
+                            changed = true;
+                        }
+                    }
+                    w += 8;
+                }
+            }
+            ci += 1;
         }
     }
 }
@@ -575,6 +672,11 @@ fn partition(ref List<Cand> cands, bool strict) : bool {
                 typed = false;
             }
             if st == ir.I1 && !onlyExactI1(cands[ci], a) { st = ir.I8; }
+            // (a whole word has no bound inside)
+            if b - a < 8 && cands[ci].words.get(a - a % 8) == WORD_WHOLE {
+                failCand(ref cands[ci], ref failed);
+                break;
+            }
             ref cands[ci].slices.push(Slice { off: a, size: b - a, t: st, alloca: -1, typed: typed });
         }
         if cands[ci].ok && cands[ci].slices.len() > SROA_MAX_SLICES { failCand(ref cands[ci], ref failed); }
@@ -628,6 +730,13 @@ fn partition(ref List<Cand> cands, bool strict) : bool {
         ci += 1;
     }
     !failed
+}
+
+// around returns the slice that holds [off, off+n) and more (-1 for none).
+fn around(view Cand c, int off, int n) : int {
+    let i = lowerBound(c, off + 1) - 1;
+    if i >= 0 && c.slices[i].size > n && off + n <= c.slices[i].off + c.slices[i].size { return i; }
+    -1
 }
 
 // toBits converts a slice-typed value to an integer of the slice size.
@@ -702,6 +811,19 @@ fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) 
             let c = candOf(cands, st, f.vArgs[w][0], ref off);
             if c < 0 { continue; }
             let wt = f.vType[w];
+            let part = around(cands[c], off, ir.size(wt));
+            if part >= 0 {
+                let s = cands[c].slices[part];
+                let ld = opt.insertLater1(ref f, ref ins, w, ir.OP_LOAD, s.t, s.alloca);
+                var x = toBits(ref f, ref ins, ld, w);
+                if off > s.off {
+                    let k = ref f.constIntValue(ir.I64, (off - s.off) * 8);
+                    x = opt.insertLater2(ref f, ref ins, w, ir.OP_LSHR, ir.I64, x, k);
+                }
+                x = opt.insertLater1(ref f, ref ins, w, ir.OP_TRUNC, wt, x);
+                ref f.becomeCopy(w, x);
+                continue;
+            }
             let ss = span(cands[c], off, ir.size(wt));
             if ss.len() == 1 {
                 let s = cands[c].slices[ss[0]];
@@ -733,6 +855,25 @@ fn rewrite(ref ir.Func f, ref List<Cand> cands, view Analysis st, ref bool pun) 
             if c < 0 { continue; }
             let val = f.vArgs[w][1];
             let vt = f.vType[val];
+            let part = around(cands[c], off, ir.size(vt));
+            if part >= 0 {
+                let s = cands[c].slices[part];
+                let sh = (off - s.off) * 8;
+                let ld = opt.insertLater1(ref f, ref ins, w, ir.OP_LOAD, s.t, s.alloca);
+                let old = toBits(ref f, ref ins, ld, w);
+                let keep = ref f.constIntValue(ir.I64, ~(((1 << (ir.size(vt) * 8)) - 1) << sh));
+                let rest = opt.insertLater2(ref f, ref ins, w, ir.OP_AND, ir.I64, old, keep);
+                var x = opt.insertLater1(ref f, ref ins, w, ir.OP_ZEXT, ir.I64, val);
+                if sh > 0 {
+                    let k = ref f.constIntValue(ir.I64, sh);
+                    x = opt.insertLater2(ref f, ref ins, w, ir.OP_SHL, ir.I64, x, k);
+                }
+                x = opt.insertLater2(ref f, ref ins, w, ir.OP_OR, ir.I64, rest, x);
+                let fb = fromBits(ref f, ref ins, x, s.t, w);
+                opt.insertLater2(ref f, ref ins, w, ir.OP_STORE, ir.VOID, s.alloca, fb);
+                opt.killValue(ref f, w);
+                continue;
+            }
             let ss = span(cands[c], off, ir.size(vt));
             if ss.len() == 1 {
                 let s = cands[c].slices[ss[0]];

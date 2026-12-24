@@ -17,7 +17,7 @@ struct R {
     int id;
 }
 
-// hooks written in an impl rather than the struct body
+// hooks written in an impl, outside the struct body
 impl R {
     fn drop(ref self) { print("drop R {self.id}"); }
 }

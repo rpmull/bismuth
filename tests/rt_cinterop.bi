@@ -267,7 +267,7 @@ fn testStaticNotPIC(ref rt.Ctx c, ref rt.T t) {
 }
 
 // A COFF object calling C++ functions nothing defines (_Z...): the
-// Windows link fails and names each with what needs it, rather than
+// Windows link fails and names each with what needs it. It avoids
 // importing them from ucrtbase.dll, where the program would not find them
 // when it starts.
 fn testStaticWindowsUndefinedCxx(ref rt.Ctx c, ref rt.T t) {

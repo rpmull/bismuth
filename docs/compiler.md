@@ -84,7 +84,7 @@ are read-only globals with relocations (RELRO in ELF): the base's vtable,
 the exact drop glue (`dropx`) and one function per slot. Owned values
 always hold their exact type's vtable: struct literals and wire decoding
 store it, and `copyInto` stores the destination type's, so a copy made
-from an extending struct is a value of the base and nothing else. Only
+from an extending struct is a plain value of the base. Only
 places reached by address can hold an extending struct, and only those
 dispatch:
 
@@ -248,7 +248,7 @@ lanes back into the vector and the four lane phis of a loop-carried
 struct into one vector phi, which leaves chains of operations in vector
 registers. The module has a text printer and parser, a verifier, dominator
 and loop analyses, and an interpreter (`bic run --interp`, vectors
-included) that serves as the oracle for optimizer tests.
+included) that is the oracle for optimizer tests.
 `mir/scalarize.bi` turns vectors back into scalars for a backend without
 SIMD lowering, and `i32x8`s and `VOp`s for the interpreter (a `VOp`
 becomes i32 arithmetic on the words that hold its lanes, i64 arithmetic
@@ -296,7 +296,7 @@ of a build and names the pass that broke a function (the passes then run
 on one thread, so it is slow: for finding a miscompile, not for everyday
 builds).
 
-Passes that matter most for library-heavy code:
+Passes that library-heavy code depends on:
 
 - **Closure specialization** (`specialize.bi`). A lambda is passed as a
   pointer to its function address and environment. A function that only
@@ -335,7 +335,7 @@ Passes that matter most for library-heavy code:
   first and the last index: the loop is versioned into a copy without
   them, entered when the test passes, and the original, which panics at
   the same iteration as before (matmul: 339 → 264 ms; at `-O1` and
-  up, in the last per-function stage, not at `-Os`).
+  up except `-Os`, in the last per-function stage).
 - **Private arguments.** The frontend marks the result slot and the owned
   copies of aggregate arguments `NoAlias`: nothing else the function
   receives points into them, so a function that doesn't let their
@@ -397,7 +397,7 @@ Passes that matter most for library-heavy code:
   instruction (about 22% fewer cycles on an x86-64 laptop).
 - **State threading** (`statethread.bi`, in the cleanup of every level
   from `-O1`). A state machine written as `loop { match st { ... } }`
-  sends every transition through one switch: an indirect jump that
+  sends every transition through one switch, an indirect jump that
   predicts badly. `bic c2bi` writes a C function this way when it has
   `goto`s Bismuth has no form for (QuickJS's interpreter is one loop of
   1,243 states), and lexers and protocol code are written so by hand. The
@@ -435,8 +435,8 @@ Passes that matter most for library-heavy code:
   leaves a diamond alone when its phi chooses between two constants and
   is what a switch branches on (`st = c ? 3 : 7` in a `match st` loop).
   As a branch the choice is predicted, and corrected, before the
-  dispatch's indirect jump; as a select it is only found wrong once that
-  jump resolves (the generated state machine: 116 ms with selects, 107 ms
+  dispatch's indirect jump. With a select, a wrong guess is only found once
+  that jump resolves (the generated state machine: 116 ms with selects, 107 ms
   with branches).
 - **One live value for a byte and its extension** (`combine.widenCompares`,
   the `widencmp` pass, at the end of the last stage). The combiner
@@ -514,8 +514,8 @@ code after it pays no transition. Registers are assigned by
 iterated register coalescing (George & Appel) with loop-depth-weighted
 spill costs. A register that does not get one lives in a stack slot,
 stored after each definition. At `-O2`, `-O3` and `-Os` it is loaded once
-for the uses of a stretch of code with no call and no join in it, not
-before each use: the temporary of its definition or first use there
+for all the uses in a stretch of code with no call and no join in it:
+the temporary of its definition or first use there
 stays its register to the end of the block and through the blocks that
 follow that block alone, until a call (a float live across a call has no
 register to stay in, x86-64 having no callee-saved xmm register, and a
@@ -526,6 +526,17 @@ temporaries that stay in one block, or one for each use. A copy from or
 to a spilled register, and an operand that could be the slot itself,
 take a temporary only when the register is read again before the next
 call or the end of the block.
+
+An address in the frame (an `Alloca` plus a constant) has no register
+between its uses, nor has the address of a field that only goes to calls:
+the addition is done at each use (`isel.inFrame`, `isel.forCalls`), which
+costs what a move or a reload would. LICM takes such addresses out of a
+loop by the hundred where the loop is an interpreter's.
+
+A switch of 32 cases or more that many blocks jump back to gets a copy at
+the end of each of them (`mbe/dispatch.bi`, at `-O2` and `-O3`, after
+register allocation), so that every arm of an interpreter has an indirect
+jump for itself, as with computed gotos in C; all copies use one table.
 
 Stack slots are shared (`mbe/slots.bi`, at `-O2`, `-O3` and `-Os`, for
 both architectures): lowering gives every local and temporary its own
@@ -595,7 +606,7 @@ pairs of `i32x4`s first (`mir/halve.bi`), and every `VOp` is one NEON
 instruction or a short sequence; a function with a vector value it
 doesn't cover would be scalarized. [arm64.md](arm64.md) has
 the design; it writes ELF (Linux) and Mach-O (Apple Silicon), and
-Windows on Arm is what it doesn't do yet.
+does not support Windows on Arm yet.
 
 ### The ESP32 chips (`compiler/mesp`)
 
@@ -747,9 +758,9 @@ selection. Without it each rotate was a copy, two shifts and an or, and in
 a local measurement the program took about 1.3 times as long as gcc's.
 
 † Float-heavy benchmarks added later, measured in a local
-`QUICK=1 RUNS=5` run on a different, noisier x86-64 Linux machine (4
-cores), not on the runner, so they compare with each other but not with
-the rows above. In that run n-body took 402 / 302 / 263 ms and
+`QUICK=1 RUNS=5` run on a different x86-64 Linux machine (4
+cores), noisier than the runner, so they compare with each other and
+cannot be compared with the rows above. In that run n-body took 402 / 302 / 263 ms and
 mandelbrot 351 / 331 / 333 ms. Their outputs match bit for bit across
 bic, C and Rust, because each twin does its float operations in the same
 order.
@@ -825,8 +836,8 @@ The benchmarks:
 | `selfbuild` | bic built at each level, compiling the compiler at `-O1` (its output is the hash of the bic it wrote) | none |
 
 The machine it runs on is shared and has no hardware counters, so it
-times: a few percent of noise is normal, which is why a check needs both
-the minimum and the median to be worse. `GATE=0` only reports, `OUT=`
+times: a few percent of noise is normal, so a check fails only when both
+the minimum and the median are worse. `GATE=0` only reports, `OUT=`
 writes the numbers as a table, `KEEP=` keeps the built programs, and
 naming benchmarks after the bic runs only those.
 
@@ -893,8 +904,8 @@ Why:
   slower at `-Og` than at `-O2`, and 1.9 times slower at `-O0` than
   `gcc -O0`. Bismuth's library vectors, collections and operator methods
   depend on inlining far more than C does. A frame that takes 5 ms at
-  `-O2` would take 65 ms at `-O0`, so a game wouldn't be playable, and
-  that is why `-O0` can't be the default as it is in gcc.
+  `-O2` would take 65 ms at `-O0`, which is not playable, so `-O0`
+  can't be the default as it is in gcc.
 - **`-O3` doesn't pay, so `--release` is `-O2`.** Compared with `-O2`, `-O3`
   compiles 2.7 times as slowly over the samples (up to 1.3 s for
   `collections.bi`), makes 20% larger executables and runs no faster. The
@@ -906,7 +917,7 @@ Why:
   drops overflow checks, every profile keeps them. `--unchecked` gains
   nothing measurable on these benchmarks, and Bismuth's integer
   arithmetic wraps anyway, so there are no overflow checks to drop.
-  Dropping checks is a separate, explicit decision.
+  Checks are dropped only when `--unchecked` is given.
 
 ### Survey
 
@@ -1116,7 +1127,7 @@ Not implemented yet:
   every time (the ssh reader, the SFTP server) call `core.yieldIfLong()`
   per message, which yields once the task has run 2 ms. `parallel for`
   runs on a pool of its own (`Pool` in `std/core/task.bi`, as many threads
-  as the scheduler has workers), not on the scheduler's workers, with the
+  as the scheduler has workers), separate from the scheduler's workers, with the
   thread that reached it taking jobs too. A `parallel for` of n jobs wakes
   at most n - 1 pool threads (one ticket each; a thread that claims no job
   goes back to sleep and is not waited for), and a thread that ran a job

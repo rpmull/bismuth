@@ -1051,7 +1051,7 @@ export c fn bicWlRepeatInfo(*u8 data, *u8 kb, i32 rate, i32 delay) unsafe {
 
 // wlText reports the text a key types, through the keymap and compose
 // sequences (dead keys, Multi_key: compose_linux.bi), when Text events are
-// on; control characters (Enter, Backspace, Escape) are keys, not text.
+// on; control characters (Enter, Backspace, Escape) come only as keys.
 // (With an input method the compositor sends it the keys instead, and
 // its text comes through zwp_text_input_v3.)
 fn wlText(*State s, int code) unsafe {

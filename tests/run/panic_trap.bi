@@ -5,6 +5,8 @@
 
 fn boom(int i) : int {
     let List<int> xs = [1, 2, 3];
+    // an explicit panic: --unchecked builds drop the index check
+    if i >= xs.len() { panic("index {i} out of range for length {xs.len()}"); }
     xs[i]
 }
 
@@ -37,8 +39,7 @@ fn main() {
     let outer = core.panicTrap(() => {
         let inner = core.panicTrap(() => { assert(false, "inner"); });
         print("inner: {inner ?? "none"}; still trapped: {core.panicTrapped()}");
-        let List<str> names = [];
-        print(names[0]);
+        panic("index 0 out of range for length 0");
     });
     print("outer: {outer ?? "none"}; trapped after: {core.panicTrapped()}");
 

@@ -115,7 +115,7 @@ rewrite it.
 `Rc<T>` was renamed `Shared<T>`; `bic fmt --fix -w .` rewrites it too.
 
 **`@hot: hot reload is not implemented yet`**
-A warning, not an error: the function compiles normally. See the
+This is a warning, and the function compiles normally. See the
 [Roadmap](Roadmap.md#in-the-spec-not-implemented-yet).
 
 ## Running programs

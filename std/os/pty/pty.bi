@@ -16,7 +16,7 @@
 // processing: "\n" arrives as "\r\n", input is echoed unless the program
 // turns that off. On Windows the terminal is a ConPTY pseudoconsole
 // (Windows 10 1809 or later), whose output is VT text: it repaints the
-// screen with escape sequences rather than passing the program's bytes
+// screen with escape sequences and does not pass the program's bytes
 // through.
 //
 // A Pty can be shared between tasks (clone): one may read while another

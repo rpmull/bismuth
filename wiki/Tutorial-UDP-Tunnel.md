@@ -5,8 +5,8 @@ own. Programs on one side send to the **entry** as if it were the real
 server; the entry wraps each datagram in a frame and sends it to the
 **exit**, which unwraps it and sends it to the **target**. Replies come
 back the same way. Real tunnels (WireGuard, game relays, VPNs) add
-encryption and much more; this one is small enough to read in one
-sitting and has the same bones.
+encryption and much more. This one has the same basic structure and is
+small enough to read in one sitting.
 
 ```
  client ──datagram──▶ entry ══frame══▶ exit ──datagram──▶ target
@@ -40,12 +40,12 @@ the entry has 2 sessions
 - [The files](#the-files)
 - [wire.bi: the frame](#wirebi-the-frame)
 - [sessions.bi: who is who](#sessionsbi-who-is-who)
-- [entry.bi: two directions, one table](#entrybi-two-directions-one-table)
-- [exit.bi: one owner, no locks](#exitbi-one-owner-no-locks)
+- [entry.bi: the entry side](#entrybi-the-entry-side)
+- [exit.bi: the exit side](#exitbi-the-exit-side)
 - [demo.bi and main.bi](#demobi-and-mainbi)
 - [Testing it](#testing-it)
 - [Expanding it](#expanding-it)
-- [What changed from the OOP version](#what-changed-from-the-oop-version)
+- [Changes from the OOP version](#changes-from-the-oop-version)
 
 ## Thinking about it
 
@@ -60,16 +60,16 @@ class SessionManager { synchronized int getOrCreate(Address a); synchronized voi
 class UpstreamConnection extends Thread { ... }
 ```
 
-It works, but the pieces are tangled: `Packet` both is data and does I/O
-formatting, `SessionManager` mixes the table with its locking, the base
+It works, but the pieces are tangled. `Packet` both is data and does I/O
+formatting, and `SessionManager` mixes the table with its locking. The base
 class exists only to share a socket field, and each `UpstreamConnection`
 is a thread with its own lifecycle to get right.
 
-In Bismuth, go through the questions from the [tutorials page](Tutorials.md#how-to-think-about-a-small-project):
+In Bismuth, go through the questions from the [tutorials page](Tutorials.md#design):
 
 1. **What crosses the boundary?** A frame: a six-byte header and the
    original datagram. That's a `packed(be)` struct and two functions,
-   `encode` and `decode`. Nothing else in the program sees raw header
+   `encode` and `decode`. The rest of the program never sees raw header
    bytes.
 2. **What are the rules?** The entry needs to map client addresses to
    session ids and back, and forget clients that go quiet. That's a table
@@ -77,11 +77,12 @@ In Bismuth, go through the questions from the [tutorials page](Tutorials.md#how-
    time passed in.
 3. **Who owns the state that changes?** The entry's table is read by two
    tasks (one per direction), so it goes in a `Mutex`. The exit's table is
-   used by one loop only, so it's a local `var` in that loop: no lock.
+   used by one loop only, so it's a local `var` in that loop and needs no
+   lock.
 4. **Where does it talk to the world?** Two files of sockets and tasks:
-   `entry.bi` and `exit.bi`. There's no shared base: the two ends have
-   nothing in common but the frame format, and they share that by
-   importing `wire.bi`.
+   `entry.bi` and `exit.bi`. There's no shared base class. The two ends
+   have only the frame format in common, and they share that by importing
+   `wire.bi`.
 5. **How will you see it work?** `demo.bi` runs all four parties on
    loopback; `sessions_test.bi` checks the table and the frames.
 
@@ -185,17 +186,16 @@ fn decode(view List<u8> bytes) : Frame ! WireError {
   padding, big-endian, six bytes, and `comptime assert` breaks the build if
   a change makes it some other size. `h.bytes()` and `Header.fromBytes`
   convert it without any serializer code.
-- **Two types for one thing, on purpose.** `Header` is the wire layout,
-  with the kind as a byte; `Frame` is what the program works with, with
-  the kind as an enum. `decode` is the only place a byte becomes a
-  `FrameKind`, so a bad byte is caught once, as `WireError.BadKind`,
-  instead of in every `if (type == 1)` across the program.
-- **`WireError` carries the evidence** (`BadMagic(u16 got)`), so the log
+- **A frame has two types.** `Header` is the wire layout, with the kind as
+  a byte. The rest of the program works with `Frame`, which has the kind as
+  an enum. `decode` is the only place a byte becomes a `FrameKind`, so a
+  bad byte is caught once, as `WireError.BadKind`, and the program needs no
+  `if (type == 1)` checks elsewhere.
+- **`WireError` carries the bad value** (`BadMagic(u16 got)`), so the log
   line says what arrived, and printing it needs no code.
-- `encode` and `decode` are free functions, not methods on `Frame`. Either
-  would work; free functions read well here because `decode` has no
-  `Frame` yet, and they keep "the wire format" in one place you can read
-  top to bottom.
+- `encode` and `decode` are free functions. Methods on `Frame` would also
+  work, but `decode` has no `Frame` yet, and free functions keep "the wire
+  format" in one place you can read top to bottom.
 
 > **OOP habit:** a `Packet` class with `serialize()` and a static
 > `parse()`. **Bismuth:** the layout as a packed struct, the meaning as a
@@ -289,7 +289,7 @@ impl Sessions {
 - `net.Addr` is a struct, so it can be a `Map` key with no `hashCode`
   to write.
 
-## entry.bi: two directions, one table
+## entry.bi: the entry side
 
 ```bismuth
 // entry.bi: the end of the tunnel that local programs talk to. Every
@@ -388,19 +388,20 @@ async fn toClients(Entry e) : void ! net.NetError {
 - **`Entry` is passed by value to both tasks.** Its fields are all
   handles (`UdpSocket`, `Mutex`), and copies of a handle share the
   socket or the lock, so both tasks see the same table. `toTunnel` takes
-  `view Entry` because it's awaited, not spawned; the compiler suggests
-  `view` when a by-value parameter would copy a large struct for nothing.
+  `view Entry` because `serve` awaits it without spawning it. The compiler
+  suggests `view` when a by-value parameter would copy a large struct for
+  nothing.
 - **The lock is held only around the table.** `e.table.lock(s => { id =
   ref s.open(d.from, now); })` runs the lambda with the table locked;
   the send happens after, unlocked. The lambda assigns to `id`, a local of
   the enclosing function: lambdas capture by reference.
-- **Timeouts are the timer.** `recvFrom(1.s)` returns `Timeout` after a
-  quiet second, which is when the sweep runs. There's no timer thread.
-- **Bad input is data.** A frame that fails to decode is logged and
-  dropped; a frame from anyone but the exit is ignored. Only a socket
-  failure ends the loop, through `?`.
+- **The receive timeout replaces a timer thread.** `recvFrom(1.s)` returns
+  `Timeout` after a quiet second, which is when the sweep runs.
+- **Bad input doesn't end the loop.** A frame that fails to decode is
+  logged and dropped, and a frame from anyone but the exit is ignored. Only
+  a socket failure ends the loop, through `?`.
 
-## exit.bi: one owner, no locks
+## exit.bi: the exit side
 
 ```bismuth
 // exit.bi: the far end of the tunnel. It unwraps each frame and sends
@@ -500,13 +501,12 @@ async fn pump(net.UdpSocket up, net.UdpSocket tunnel, net.Addr entry, u16 sessio
   no `Mutex`, and the signatures show exactly which functions change it.
 - **One socket per session.** The exit sends each session's datagrams
   from its own socket, so the target's replies arrive on the socket that
-  identifies the session: the same trick a NAT uses. Each socket has a
-  `pump` task that only reads its socket and writes frames to the tunnel:
-  it touches no shared state, so it needs no lock either.
+  identifies the session, as in a NAT. Each socket has a `pump` task that
+  only reads its socket and writes frames to the tunnel. It touches no
+  shared state, so it needs no lock either.
 - **Tasks are values.** `Upstream` keeps its `Task`; `forget` cancels it
   and closes the socket. A task that's never awaited is cancelled when its
-  owner goes, so keeping the handle in the table is what keeps the pump
-  running.
+  owner goes, so keeping the handle in the table keeps the pump running.
 - **`if` is an expression.** `let u = if known != null { known } else {
   ... }` either reuses the session or makes one, and inside the first
   branch `known` is a plain `Upstream`, narrowed from `Upstream?`.
@@ -567,8 +567,8 @@ async fn run() : void ! net.NetError {
 
 The demo binds everything to port `0` (any free port) on `127.0.0.1` and
 reads the real ports back, so it runs anywhere, in parallel with itself,
-with no configuration. The three servers are spawned and never awaited:
-when `run` returns, they're cancelled.
+with no configuration. The three servers are spawned and never awaited, so
+they're cancelled when `run` returns.
 
 ```bismuth
 // main.bi: the command line. It reads flags, opens one end of the tunnel
@@ -667,12 +667,10 @@ sessions and frames: ok
 ```
 
 The table and the frame format are the parts most likely to have
-off-by-one mistakes, and both are tested without a socket or a sleep:
-made-up addresses, made-up times. The demo covers the sockets.
+off-by-one mistakes. The test uses made-up addresses and times, so it needs
+no socket or sleep. The demo covers the sockets.
 
 ## Expanding it
-
-Each idea says which file changes, and why it's that one.
 
 - **Encrypt the frames.** Add `seal(key, frame) : List<u8>` and
   `unseal(key, bytes) : Frame ! WireError` to `wire.bi` with
@@ -695,18 +693,18 @@ Each idea says which file changes, and why it's that one.
 - **Throughput.** For many datagrams per second, swap `recvFrom`/`sendTo`
   for `recvBatch`/`sendBatch` with a reusable `net.Datagrams` (see
   [Networking](Networking.md#byte-streams-datagrams-and-dns)): one system
-  call per batch, nothing allocated per datagram. The loops change shape;
-  `wire.bi` and `sessions.bi` don't change at all.
+  call per batch, nothing allocated per datagram. The loops change shape,
+  but `wire.bi` and `sessions.bi` stay as they are.
 - **A config file.** Read `tunnel.toml` with `std.encoding.toml` into a
   `struct Config` in a new `config.bi`, and let flags override it in
   `main.bi`. `entry.open` and `exit.open` already take plain values, so
   they don't care where those came from.
 
-## What changed from the OOP version
+## Changes from the OOP version
 
 | OOP draft | Here |
 |---|---|
-| `abstract class TunnelEndpoint` | nothing: the two ends share a format (`wire.bi`), not a base class |
+| `abstract class TunnelEndpoint` | no base class; the two ends share only a format (`wire.bi`) |
 | `Packet` with `serialize()` / `parse()` | `Header packed(be)` + `Frame` + `encode` / `decode` |
 | `int type` compared against constants everywhere | `FrameKind`, decoded once; `match` must cover every kind |
 | `synchronized SessionManager` | `Sessions` (plain data) inside a `Mutex` held by the one place that shares it |

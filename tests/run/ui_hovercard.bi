@@ -1,7 +1,7 @@
 // The card a code area shows where the mouse rests: the marks' messages
 // (each once), then the program's hover text as Markdown (code blocks,
 // inline code, strong text, links, rules, lists) with the markup gone,
-// under the hovered line rather than over it.
+// under the hovered line without covering it.
 import std.ui;
 import std.window;
 

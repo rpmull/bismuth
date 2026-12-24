@@ -63,18 +63,26 @@ fn aluRegSh(ref isel.FB fb, int sub, int sz, int d, int a, int b, int s, int amt
 
 fn a64Analyze(ref isel.FB fb, view ir.Func f) {
     // A PtrAdd with a constant offset whose every use is the address of a
-    // load or store is folded into those accesses.
+    // load or store is folded into those accesses, in any block (LICM moves
+    // the address of a field in front of the loop that reads it: a register
+    // for each field would soon leave none). One with a register offset is
+    // folded in its own block only.
     for b in fb.order {
         for v in f.bValues[b] {
             if f.vOp[v] != ir.OP_PTRADD || fb.nuses[v] == 0 { continue; }
-            if !isConstOff(f, f.vArgs[v][1]) && !a64IndexOK(fb, f, v) { continue; }
+            if isel.inFrame(f, v) || isel.forCalls(fb, f, v) {
+                fb.absorb[v] = true;
+                continue;
+            }
+            let cons = isConstOff(f, f.vArgs[v][1]);
+            if !cons && !a64IndexOK(fb, f, v) { continue; }
             var ok = true;
             var i = 0;
             while i < fb.usersV[v].len() {
                 let u = fb.usersV[v][i];
                 let idx = fb.usersX[v][i];
                 i += 1;
-                if u < 0 || idx != 0 || f.vBlock[u] != f.vBlock[v] {
+                if u < 0 || idx != 0 || (!cons && f.vBlock[u] != f.vBlock[v]) {
                     ok = false;
                     break;
                 }
@@ -382,6 +390,27 @@ fn a64CondOf(ref isel.FB fb, view ir.Func f, int c) : mir.Cond {
     mir.cond1(arm64.NE)
 }
 
+// zeroFrom: the bits of the register that holds v are 0 from this one on
+// (64: not known). A load of less than 8 bytes clears the bits above them,
+// and an instruction with a W destination the upper 32; a parameter, a
+// phi or a truncation says nothing.
+fn zeroFrom(view ir.Func f, int v) : int {
+    let op = f.vOp[v];
+    let t = f.vType[v];
+    if ir.isFloat(t) || ir.isVec(t) || ir.size(t) > 8 { return 64; }
+    if op == ir.OP_LOAD && t != ir.I1 { return ir.size(t) * 8; }
+    if op == ir.OP_ZEXT {
+        let x = f.vArgs[v][0];
+        return if f.vType[x] == ir.I1 { 1 } else { ir.bits(f.vType[x]) };
+    }
+    if t != ir.I32 { return 64; }
+    if op == ir.OP_ADD || op == ir.OP_SUB || op == ir.OP_MUL || op == ir.OP_AND || op == ir.OP_OR || op == ir.OP_XOR || op == ir.OP_SHL || op == ir.OP_LSHR ||
+        op == ir.OP_ASHR {
+        return 32;
+    }
+    64
+}
+
 // a64Extend returns a register holding v extended to 32 bits (or v itself
 // when it is 32 or 64 bits wide).
 fn a64Extend(ref isel.FB fb, view ir.Func f, int v, bool signed0) : int {
@@ -392,7 +421,7 @@ fn a64Extend(ref isel.FB fb, view ir.Func f, int v, bool signed0) : int {
         n = 1;
         signed = false;
     }
-    if n >= 32 { return x; }
+    if n >= 32 || (!signed && zeroFrom(f, v) <= n) { return x; }
     let t = newGPR(ref fb);
     a64ExtTo(ref fb, t, x, 4, n, signed);
     t
@@ -816,6 +845,10 @@ fn a64Conv(ref isel.FB fb, view ir.Func f, int v) {
             signed = false; // true extends to 1, as on x86
         }
         let s = isel.reg(ref fb, f, x);
+        if if signed { n == 32 && zeroFrom(f, x) < 32 } else { zeroFrom(f, x) <= n } {
+            isel.copy(ref fb, d, s);
+            return;
+        }
         a64ExtTo(ref fb, d, s, a64sz(to), n, signed);
     } else if op == ir.OP_SITOFP || op == ir.OP_UITOFP {
         let signed = op == ir.OP_SITOFP;

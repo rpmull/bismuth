@@ -6,7 +6,7 @@
 // sysFtruncate) and
 // the open flags are per OS: fs_unix.bi, fs_linux.bi, fs_darwin.bi and
 // fs_windows.bi. On Windows paths go to the wide (UTF-16) calls, so any
-// path works, not only those in the code page.
+// path works, also one the code page cannot spell.
 
 @cname("strerror") extern c fn c_strerror(i32 e) : *u8;
 
@@ -209,7 +209,7 @@ fn writeBytes(str path, view List<u8> data) : void ! IoError unsafe {
 
 fn exists(str path) : bool unsafe { sysAccess(path) == 0 }
 
-// remove deletes a file (or a symbolic link, not what it points to).
+// remove deletes a file (of a symbolic link, the link itself).
 fn remove(str path) : void ! IoError unsafe {
     if sysUnlink(path) != 0 { return ioError(path); }
 }

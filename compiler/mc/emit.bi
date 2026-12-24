@@ -70,7 +70,7 @@ const CRT_FUNCS = [
     "strncmp", "strcpy", "strncpy", "strcat", "strncat", "strchr", "strrchr", "strstr", "strdup", "strspn",
     "strcspn", "strerror", "printf", "fprintf", "sprintf", "snprintf", "vprintf", "vfprintf", "vsnprintf",
     "vsprintf", "putchar", "puts", "fputc", "putc", "fputs", "fwrite", "fread", "fflush", "getchar", "fgetc",
-    "getc", "fopen", "fclose", "fseek", "ftell", "ferror", "feof", "perror", "__mc_assert_fail", "__mc_isnan",
+    "getc", "fopen", "fclose", "fseek", "ftell", "ferror", "feof", "clearerr", "perror", "__mc_assert_fail", "__mc_isnan",
     "__mc_isinf", "__mc_isfinite", "__mc_signbit", "__mc_fpclassify", "acos", "asin", "atan", "atan2", "cos",
     "sin", "tan", "acosh", "asinh", "atanh", "cosh", "sinh", "tanh", "exp", "exp2", "expm1", "log", "log10",
     "log1p", "log2", "pow", "sqrt", "cbrt", "hypot", "ceil", "floor", "round", "trunc", "rint", "nearbyint",

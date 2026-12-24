@@ -6,10 +6,11 @@ normals, faces that aren't triangles, textures that aren't where the
 material says, materials nobody uses, a model a thousand times too big.
 Run it on a folder of assets before a build, or in CI with `--strict`.
 
-It needs no network and no concurrency, which makes it the clearest
-example of the core habit: **data in, data out**. The scene loads into a
-struct, a summary is a struct, the findings are a list of enum values,
-and the reports are strings. Only `main.bi` touches files and the process.
+It needs no network and no concurrency, so it is a simple example of a
+program built from functions that **take data and return data**. The scene
+loads into a struct, a summary is a struct, the findings are a list of enum
+values, and the reports are strings. Only `main.bi` touches files and the
+process.
 
 It's part of the [tutorials](Tutorials.md); the code is in
 [`examples/tutorials/model-inspector/`](../examples/tutorials/model-inspector).
@@ -76,7 +77,7 @@ crate.obj (Wavefront OBJ)
 - [main.bi: the only file with side effects](#mainbi-the-only-file-with-side-effects)
 - [Testing it](#testing-it)
 - [Expanding it](#expanding-it)
-- [What changed from the OOP version](#what-changed-from-the-oop-version)
+- [Changes from the OOP version](#changes-from-the-oop-version)
 
 ## Thinking about it
 
@@ -94,9 +95,9 @@ class TextReporter implements Reporter { PrintStream out; ... }
 class JsonReporter implements Reporter { ... }
 ```
 
-That's three hierarchies, each closed in practice (you know every check,
-issue and report format), but open in the type system, so nothing tells
-you when a new issue type isn't handled by a reporter.
+That's three hierarchies. In practice you know every check, issue and
+report format, but the type system treats each set as open, so nothing
+tells you when a new issue type isn't handled by a reporter.
 
 In Bismuth:
 
@@ -109,11 +110,11 @@ In Bismuth:
   need for a `Check` interface until checks come from plugins.
 - **The file system is a function value.** `check` takes `fn(str) :
   bool` to ask whether a texture exists. `main` passes a lambda around
-  `fs.exists`; the test passes `p => false`. That's the whole
-  `IFileSystem` interface.
+  `fs.exists`, and the test passes `p => false`. This parameter replaces
+  the `IFileSystem` interface.
 - **The reports return strings.** `text`, `tree`, `findings` and
   `jsonText` take data and return `str`. `main` prints them. A GUI could
-  show the same strings; a test could compare them.
+  show the same strings, and a test could compare them.
 
 ## The files
 
@@ -205,9 +206,9 @@ fn summarize(str file, view model.Scene s) : Summary {
 }
 ```
 
-- **A summary is a struct, not a printout.** The text report, the JSON
-  report and any future GUI read the same `Summary`. Printing, `==` and
-  JSON encoding of it are generated.
+- **A summary is a struct.** The text report, the JSON report and any
+  future GUI read the same `Summary`. Printing, `==` and JSON encoding of
+  it are generated.
 - **`summarize` reads a `view model.Scene`**: no copy of a scene that
   may hold millions of vertices, and no way to change it by accident.
 - **Struct literals name every field**, so a reader sees which number is
@@ -304,14 +305,14 @@ fn check(view model.Scene s, fn(str) : bool fileExists) : List<Finding> {
   class `Issue` with a subclass per kind, each with fields, a constructor,
   and overrides of `severity()` and `message()`.
 - **`severity` and `describe` are exhaustive.** `match` without `_` must
-  list every variant, which is the point: the compiler enforces that each
-  finding has a severity and a message.
+  list every variant, so the compiler enforces that each finding has a
+  severity and a message.
 - **`fn(str) : bool fileExists`** is a parameter of function type. Any
   function or lambda with that shape can be passed. Because lambdas
   capture by reference, the one `main` passes can use `main`'s `dir`
   local; it's only called during `check`, so that's allowed.
-- **`continue` skips the rest of the checks for an empty mesh** rather
-  than nesting the rest in an `else`.
+- **`continue` skips the rest of the checks for an empty mesh**, so they
+  don't have to be nested in an `else`.
 - `max(size.x, max(size.y, size.z))` uses the prelude's generic `max`;
   vector maths (`box.max - box.min`) is built in.
 
@@ -388,11 +389,11 @@ fn jsonText(view summary.Summary s, view List<checks.Finding> found) : str {
   widths.
 - **The tree is a recursive function** writing into one `StrBuf` passed
   `ref`, so the whole tree builds into one buffer.
-- **JSON needs a struct, not code.** `JsonReport` is the output's shape;
-  `json.encodePretty` writes it. A `vec3` becomes `[x, y, z]`, a `List`
+- **JSON is generated from a struct.** `JsonReport` is the output's shape,
+  and `json.encodePretty` writes it. A `vec3` becomes `[x, y, z]`, a `List`
   an array, a `bool` `true`/`false`.
-- **Words for severities** live here, not in `checks.bi`: what to call a
-  severity is presentation.
+- **Words for severities** live here because what to call a severity is
+  presentation. `checks.bi` doesn't contain them.
 
 ## main.bi: the only file with side effects
 
@@ -469,7 +470,7 @@ fn main() {
 - **The texture lambda** resolves paths relative to the model's folder.
   `fs.parentOf` and `fs.joinPath` handle `/` and, on Windows, `\`.
 - **`os.exit(1)` only with `--strict`**, after every file has been
-  reported, so CI logs show all the findings, not just the first.
+  reported, so CI logs show all the findings.
 
 The JSON for the sample starts like this:
 
@@ -532,7 +533,7 @@ checks: ok
 
 The test builds a one-triangle scene in code (`Scene.new`, `addNode`,
 `Mesh.addTriangle`) instead of reading a file, and decides whether files
-exist with a lambda. No test assets, no temporary folders, no mocks.
+exist with a lambda. It needs no test assets, temporary folders or mocks.
 
 ## Expanding it
 
@@ -558,13 +559,13 @@ exist with a lambda. No test assets, no temporary folders, no mocks.
   [Data formats](Data-Formats.md)) with limits per folder (`characters/`
   under 20 000 triangles, `props/` under 2 000) and add an
   `OverBudget(int triangles, int limit)` finding. `check` takes the
-  budget as another parameter: still no I/O inside it.
+  budget as another parameter, so it still does no I/O.
 - **A viewer.** Draw the scene with `std.gfx` in a window
   ([Graphics](Graphics-and-Windows.md)), with the findings in an `std.ui`
-  panel. `summary.bi`, `checks.bi` and `report.bi` don't change: the
-  viewer is another edge.
+  panel. `summary.bi`, `checks.bi` and `report.bi` don't change, because
+  the viewer is another edge.
 
-## What changed from the OOP version
+## Changes from the OOP version
 
 | OOP | Here |
 |---|---|

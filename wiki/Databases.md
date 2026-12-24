@@ -104,8 +104,8 @@ A literal like `4.5` is an `f32` (`float`); write `4.5f64`, or pass an
 `f64` variable, when the exact double matters.
 
 Each SQL text is prepared once and kept in the connection's cache (32
-statements by default), so running the same statement in a loop costs a
-bind and a step, not a parse. `exec` without parameters can run several
+statements by default), so running the same statement in a loop costs only
+a bind and a step. `exec` without parameters can run several
 statements separated by `;`, which suits creating tables.
 
 `exec` returns how many rows changed; `db.lastInsertId()` is the rowid of
@@ -127,8 +127,8 @@ extra columns are ignored.
 | `T?` of any of these | the same, and NULL is null; the column may also be missing |
 
 A NULL in a field that isn't nullable, a column of the wrong type, or a
-missing column is a `SqlError` with code `sqlite.MISMATCH` or
-`sqlite.RANGE`, never a crash. The struct must be a plain one (no
+missing column gives a `SqlError` with code `sqlite.MISMATCH` or
+`sqlite.RANGE` and never a crash. The struct must be a plain one (no
 `virtual fn`, not `packed`). The compiler describes the struct's fields to
 the library with `core.fields<T>()`, and the match of fields to columns is
 worked out once per statement.

@@ -39,7 +39,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 |---|---|
 | [Getting started](Getting-Started.md) | Install `bic`, write and run your first program, cross-compile, set up your editor |
 | [Language tour](Language-Tour.md) | The whole language, one section at a time, with runnable examples |
-| [Best features](Best-Features.md) | What makes Bismuth different, and why it was designed that way |
+| [Best features](Best-Features.md) | The main features, and why Bismuth was designed that way |
 | [Inheritance and components](Inheritance-and-Components.md) | Base structs, `virtual fn` hooks, scenes of `Shared<Component>`, `is`/`as`: an engine's script components, step by step |
 | [Bismuth for C++ programmers](Coming-From-CPP.md) | Structs with methods instead of classes, single inheritance with `virtual`, and every other C++ feature mapped to its Bismuth equivalent |
 | [Memory management](Memory-Management.md) | A from-scratch tutorial: ownership, copies, `view`/`ref`, `Shared` and `Weak`, `drop` and `defer`, arenas, threads |
@@ -84,19 +84,19 @@ The authoritative documents stay in [`docs/`](../docs): the
 [language spec](../docs/spec.md), the [standard library reference](../docs/stdlib.md),
 [compiler internals](../docs/compiler.md), [tooling](../docs/tooling.md),
 [C interop design](../docs/c-interop.md), [graphics design](../docs/graphics.md)
-and [arm64 backend](../docs/arm64.md). This wiki is the guided path through
-them; when the two disagree, `docs/` wins.
+and [arm64 backend](../docs/arm64.md). This wiki is a guide to them. When
+the two disagree, `docs/` is right.
 
 ## At a glance
 
-- **Strict, with little ceremony.** No implicit conversions, exhaustive
-  `match`, ranged and distinct types, non-null by default, but local type
-  inference keeps annotations rare.
+- **Strict types.** No implicit conversions, exhaustive `match`, ranged and
+  distinct types, non-null by default. Local type inference keeps
+  annotations rare.
 - **Visible costs.** Arguments are copied unless you write `ref`, at both the
   declaration and the call site. No hidden allocations, no tracing GC.
 - **Errors are values.** `T ! E` results with `?`, nullables `T?` with `?.`
   and `??`, and the compiler rejects an unhandled result.
-- **Inheritance without the class machinery.** `struct Spinner : Component`
+- **Single inheritance.** `struct Spinner : Component`
   and `virtual fn` hooks, with overrides checked and calls devirtualized
   across the whole program; no constructors, no `protected`, no hidden
   slicing.
@@ -105,8 +105,8 @@ them; when the two disagree, `docs/` wins.
   exact bytes.
 - **Concurrency built in.** `async`/`await` for I/O, and `parallel for` with
   compiler-checked independence for data work.
-- **Batteries included.** Vector/matrix math, collections, lazy queries,
+- **A large standard library.** Vector/matrix math, collections, lazy queries,
   TCP/UDP/TLS/HTTP/WebSocket, windows and a GPU device, all written in
   Bismuth and compiled with your program.
-- **Fast by default.** The default build is `-O2` with bounds checks on, and
+- **Optimized by default.** The default build is `-O2` with bounds checks on, and
   it runs level with or ahead of `gcc -O2` on eight of nine benchmarks.

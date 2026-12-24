@@ -1,4 +1,4 @@
-// tool_profile: cmd/bic/profile_test.go — gcc-style -O flags and the
+// tool_profile: cmd/bic/profile_test.go, gcc-style -O flags and the
 // build profiles (drvlib.parseFlags and drvlib.pickProfile).
 
 import tests.t;

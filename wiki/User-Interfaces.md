@@ -10,9 +10,9 @@ if gui.button("Save") { save(); }
 gui.sliderInt("Volume", ref volume, 0, 100);    // changes volume while dragged
 ```
 
-It suits what Bismuth is for: debug overlays, tools, editors and in-game
-menus. It brings its own TrueType rasterizer and a built-in font, so it
-needs nothing installed.
+It is meant for debug overlays, tools, editors and in-game menus. It brings
+its own TrueType rasterizer and a built-in font, so it needs nothing
+installed.
 
 | | |
 |---|---|
@@ -113,7 +113,7 @@ fn main() {
 image checksum 477e965bf51cc48a
 ```
 
-Things to notice:
+About this program:
 
 - **`gui` is a handle.** `ui.new()` returns a `Ui` whose state lives on
   the heap, like a `Window`, so widget calls need no `ref` and the handle
@@ -329,7 +329,7 @@ The built-in font is a Latin subset of Instrument Sans (SIL Open Font
 License). `ui.withFont(fs.read("font.ttf")?)` uses any TrueType font
 instead; `.otf` fonts with CFF outlines are not read yet.
 
-## What a frame becomes
+## Frame output
 
 `endFrame()` returns a `DrawData`:
 

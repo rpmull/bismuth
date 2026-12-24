@@ -8,16 +8,16 @@ compiled together with your program, the optimizer sees all of it and can
 inline a `List.sort` comparator or a whole `where`/`select`/`sum` query into
 your loop.
 
-It follows a **"library, not language"** rule. Only primitives (`bool`, the
+Features go in the library wherever possible. Only primitives (`bool`, the
 integer and float types, `char`, `str`), structs, enums, tuples, fixed
 arrays, pointers, nullables and results are built into the compiler.
 Vectors, matrices, `Angle`, `Duration`, `Shared`, `List`, `Map`, tasks and every
 concurrency type are library types built from a small native core.
 
 The exhaustive reference, with every method, is
-[`docs/stdlib.md`](../docs/stdlib.md). This page is the map.
+[`docs/stdlib.md`](../docs/stdlib.md).
 
-## How imports work
+## Imports
 
 Modules are named with **dotted namespaces, as in C#**, and the standard
 library lives under `std`:
@@ -38,7 +38,7 @@ import gfx as rl;               // your own or generated gfx.bi, renamed
 - **`std.` always means the standard library.** Every other name is a
   module of your program, found from the main file's directory, with the
   dots as folders: `import game.world;` reads `game/world.bi`. Your files
-  never shadow std, and std never shadows your files.
+  and std never shadow each other.
 - Each **distinct part of std has its own namespace**: `std.net` for
   messages and sockets, `std.net.tls`, `std.net.http` and `std.net.ws` on top
   of it, `std.io.fs` for files, and so on (the table below). A namespace

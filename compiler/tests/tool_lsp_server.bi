@@ -1,4 +1,4 @@
-// tool_lsp_server: lsp/server_test.go — the language server (mlsp),
+// tool_lsp_server: lsp/server_test.go, the language server (mlsp),
 // driven in-process: requests and notifications go through
 // Server.handle, the server's dispatch without the JSON-RPC framing, and
 // the diagnostics a document's timer would publish come from

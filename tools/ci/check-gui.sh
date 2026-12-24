@@ -420,11 +420,15 @@ case "$(uname -s)" in
     else
       echo "skip  examples/webview under Xvfb: needs xvfb-run and WebKitGTK 4.1 (libwebkit2gtk-4.1-0)"
     fi
+    # -noreset: Xvfb otherwise starts over when its last client leaves, and a
+    # test that closes one window and opens the next can meet it doing so
+    # (WindowError.NoDisplay)
+    xvfb=(xvfb-run -a -s "-screen 0 1024x768x24 -noreset")
     if ! command -v xvfb-run >/dev/null || ! ldconfig -p 2>/dev/null | grep -q 'libXtst.so.6'; then
       echo "skip  tests/gui/text_x11.bi: needs xvfb-run and libXtst"
     elif ! "$bic" build --no-lint -o "$out/text" tests/gui/text_x11.bi; then
       bad "tests/gui/text_x11.bi does not build"
-    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/text" >"$out/text.out" 2>&1 && cmp -s "$out/text.out" tests/gui/text_x11.out; then
+    elif BISMUTH_WINDOW=x11 "${xvfb[@]}" "$out/text" >"$out/text.out" 2>&1 && cmp -s "$out/text.out" tests/gui/text_x11.out; then
       ok "tests/gui/text_x11.bi under Xvfb"
     else
       bad "tests/gui/text_x11.bi under Xvfb"
@@ -438,7 +442,7 @@ case "$(uname -s)" in
       # dead keys and compose sequences with no input method, then through
       # an ibus-daemon (tools/ci/with-ibus.sh) when ibus is installed
       imlines='^(  Event|dead |Multi_key|ibus)'
-      if BISMUTH_IM=none BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/im" 2>&1 | grep -E "$imlines" >"$out/im.out" && cmp -s "$out/im.out" tests/gui/im_x11.out; then
+      if BISMUTH_IM=none BISMUTH_WINDOW=x11 "${xvfb[@]}" "$out/im" 2>&1 | grep -E "$imlines" >"$out/im.out" && cmp -s "$out/im.out" tests/gui/im_x11.out; then
         ok "tests/gui/im_x11.bi: compose sequences under Xvfb"
       else
         bad "tests/gui/im_x11.bi: compose sequences under Xvfb"
@@ -446,7 +450,7 @@ case "$(uname -s)" in
       fi
       if ! command -v ibus-daemon >/dev/null || ! command -v dbus-run-session >/dev/null; then
         echo "skip  tests/gui/im_x11.bi through IBus: needs ibus-daemon and dbus-run-session"
-      elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" dbus-run-session -- tools/ci/with-ibus.sh "$out/im" 2>/dev/null | grep -E "$imlines" >"$out/im-ibus.out" && cmp -s "$out/im-ibus.out" tests/gui/im_x11_ibus.out; then
+      elif BISMUTH_WINDOW=x11 "${xvfb[@]}" dbus-run-session -- tools/ci/with-ibus.sh "$out/im" 2>/dev/null | grep -E "$imlines" >"$out/im-ibus.out" && cmp -s "$out/im-ibus.out" tests/gui/im_x11_ibus.out; then
         ok "tests/gui/im_x11.bi: an input method through IBus under Xvfb"
       else
         bad "tests/gui/im_x11.bi through IBus"
@@ -457,7 +461,7 @@ case "$(uname -s)" in
       echo "skip  tests/gui/cursor_x11.bi: needs xvfb-run"
     elif ! "$bic" build --no-lint -o "$out/cursor" tests/gui/cursor_x11.bi; then
       bad "tests/gui/cursor_x11.bi does not build"
-    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/cursor" >"$out/cursor.out" 2>&1 && cmp -s "$out/cursor.out" tests/gui/cursor_x11.out; then
+    elif BISMUTH_WINDOW=x11 "${xvfb[@]}" "$out/cursor" >"$out/cursor.out" 2>&1 && cmp -s "$out/cursor.out" tests/gui/cursor_x11.out; then
       ok "tests/gui/cursor_x11.bi under Xvfb"
     else
       bad "tests/gui/cursor_x11.bi under Xvfb"
@@ -467,7 +471,7 @@ case "$(uname -s)" in
       echo "skip  tests/gui/scale_x11.bi: needs xvfb-run and libXtst"
     elif ! "$bic" build --no-lint -o "$out/scale" tests/gui/scale_x11.bi; then
       bad "tests/gui/scale_x11.bi does not build"
-    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/scale" >"$out/scale.out" 2>&1 && cmp -s "$out/scale.out" tests/gui/scale_x11.out; then
+    elif BISMUTH_WINDOW=x11 "${xvfb[@]}" "$out/scale" >"$out/scale.out" 2>&1 && cmp -s "$out/scale.out" tests/gui/scale_x11.out; then
       ok "tests/gui/scale_x11.bi under Xvfb"
     else
       bad "tests/gui/scale_x11.bi under Xvfb"
@@ -477,7 +481,7 @@ case "$(uname -s)" in
       echo "skip  tests/gui/display_x11.bi: needs xvfb-run"
     elif ! "$bic" build --no-lint -o "$out/display" tests/gui/display_x11.bi; then
       bad "tests/gui/display_x11.bi does not build"
-    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/display" >"$out/display.out" 2>&1 && cmp -s "$out/display.out" tests/gui/display_x11.out; then
+    elif BISMUTH_WINDOW=x11 "${xvfb[@]}" "$out/display" >"$out/display.out" 2>&1 && cmp -s "$out/display.out" tests/gui/display_x11.out; then
       ok "tests/gui/display_x11.bi under Xvfb"
     else
       bad "tests/gui/display_x11.bi under Xvfb"
@@ -487,7 +491,7 @@ case "$(uname -s)" in
       echo "skip  tests/gui/titlebar_x11.bi: needs xvfb-run"
     elif ! "$bic" build --no-lint -o "$out/titlebar" tests/gui/titlebar_x11.bi; then
       bad "tests/gui/titlebar_x11.bi does not build"
-    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/titlebar" >"$out/titlebar.out" 2>&1 && cmp -s "$out/titlebar.out" tests/gui/titlebar_x11.out; then
+    elif BISMUTH_WINDOW=x11 "${xvfb[@]}" "$out/titlebar" >"$out/titlebar.out" 2>&1 && cmp -s "$out/titlebar.out" tests/gui/titlebar_x11.out; then
       ok "tests/gui/titlebar_x11.bi under Xvfb"
     else
       bad "tests/gui/titlebar_x11.bi under Xvfb"
@@ -497,7 +501,7 @@ case "$(uname -s)" in
       echo "skip  tests/gui/titlebar_cursor_x11.bi: needs xvfb-run"
     elif ! "$bic" build --no-lint -o "$out/titlebar_cursor" tests/gui/titlebar_cursor_x11.bi; then
       bad "tests/gui/titlebar_cursor_x11.bi does not build"
-    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/titlebar_cursor" >"$out/titlebar_cursor.out" 2>&1 && cmp -s "$out/titlebar_cursor.out" tests/gui/titlebar_cursor_x11.out; then
+    elif BISMUTH_WINDOW=x11 "${xvfb[@]}" "$out/titlebar_cursor" >"$out/titlebar_cursor.out" 2>&1 && cmp -s "$out/titlebar_cursor.out" tests/gui/titlebar_cursor_x11.out; then
       ok "tests/gui/titlebar_cursor_x11.bi under Xvfb"
     else
       bad "tests/gui/titlebar_cursor_x11.bi under Xvfb"
@@ -507,7 +511,7 @@ case "$(uname -s)" in
       echo "skip  tests/gui/wm_x11.bi: needs xvfb-run and libX11"
     elif ! "$bic" build --no-lint -o "$out/wm" tests/gui/wm_x11.bi; then
       bad "tests/gui/wm_x11.bi does not build"
-    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/wm" >"$out/wm.out" 2>&1 && cmp -s "$out/wm.out" tests/gui/wm_x11.out; then
+    elif BISMUTH_WINDOW=x11 "${xvfb[@]}" "$out/wm" >"$out/wm.out" 2>&1 && cmp -s "$out/wm.out" tests/gui/wm_x11.out; then
       ok "tests/gui/wm_x11.bi under Xvfb"
     else
       bad "tests/gui/wm_x11.bi under Xvfb"
@@ -517,7 +521,7 @@ case "$(uname -s)" in
       echo "skip  tests/gui/pointer_x11.bi: needs xvfb-run and libXtst"
     elif ! "$bic" build --no-lint -o "$out/pointer" tests/gui/pointer_x11.bi; then
       bad "tests/gui/pointer_x11.bi does not build"
-    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/pointer" >"$out/pointer.out" 2>&1 && cmp -s "$out/pointer.out" tests/gui/pointer_x11.out; then
+    elif BISMUTH_WINDOW=x11 "${xvfb[@]}" "$out/pointer" >"$out/pointer.out" 2>&1 && cmp -s "$out/pointer.out" tests/gui/pointer_x11.out; then
       ok "tests/gui/pointer_x11.bi under Xvfb"
     else
       bad "tests/gui/pointer_x11.bi under Xvfb"

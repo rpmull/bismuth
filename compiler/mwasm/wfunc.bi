@@ -1458,7 +1458,7 @@ fn emitMem(view ir.Func f, ref Gen g, ref Mod m, int v, bool isCall) {
 const TLS_GLOBAL = 2;
 
 // builtinNames are the C functions calls to which the backend lowers
-// itself rather than importing them.
+// itself, so they are not imported.
 fn builtinNames() : List<str> {
     ["memcpy", "memmove", "memset", "memcmp", "strlen", "round", "roundf", "sqrt", "sqrtf", "fabs", "fabsf", "floor", "floorf", "ceil",
         "ceilf", "trunc", "truncf", "rint", "rintf", "nearbyint", "nearbyintf", "copysign", "copysignf", "__bi_wait64", "__bi_notify",

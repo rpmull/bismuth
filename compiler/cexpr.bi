@@ -2739,7 +2739,7 @@ fn checkArrayLit(ref checker.Checker c, int a, int want) : int {
     }
     if isList {
         // a literal with elements allocates exactly their room up front
-        // (List.withCapacity(n)), not List.new()'s growth from 4 slots
+        // (List.withCapacity(n)); List.new() would grow from 4 slots
         if n > 0 {
             let wc = ccall.candsFlat(ccall.staticCands(ref c, w, "withCapacity"));
             var j = 0;

@@ -35,6 +35,7 @@ import mbe.backend;
 import mbe.debug;
 import mbe.debugvars;
 import mbe.slots;
+import mbe.dispatch;
 import mbe.arm64_mir as am;
 import mbe.arm64_isel as ai;
 import mbe.arm64_simd;
@@ -54,6 +55,7 @@ struct E64 {
     int cbzSz;
     List<int> tabLabel;
     List<List<int>> tabTargets;
+    util.IntMap tabOf;    // Term.table -> its label
     util.StrMap galign;   // global name -> alignment
     str err;
     debug.FnDebug dbg;    // debug information (off without)
@@ -62,7 +64,7 @@ struct E64 {
 fn newE64(view util.StrMap galign) : E64 {
     E64 {
         frame: false, saved: List<int>(), saveArea: 0, locals: 0, realign: 0, labels: List<int>(), hasCbz: false, cbzReg: 0, cbzSz: 0,
-        tabLabel: List<int>(), tabTargets: List<List<int>>(), galign: galign, err: "", dbg: debug.noFnDebug(),
+        tabLabel: List<int>(), tabTargets: List<List<int>>(), tabOf: util.IntMap.new(), galign: galign, err: "", dbg: debug.noFnDebug(),
     }
 }
 
@@ -374,6 +376,11 @@ fn emitFunc(ref E64 e, ref asm.Asm a, ref mir.MFunc mf, view ir.Func f, int func
         while k < n {
             debug.lineAt(ref e.dbg, ref a.labels, a.len(), mf.bl[b].insts[k].pos);
             debugvars.instAt(ref e.dbg, ref a.labels, a.len(), mf.bl[b].insts[k]);
+            if k + 1 < n && pair(e, ref a, mf, mf.bl[b].insts[k], mf.bl[b].insts[k + 1]) {
+                debugvars.instAt(ref e.dbg, ref a.labels, a.len(), mf.bl[b].insts[k + 1]);
+                k += 2;
+                continue;
+            }
             inst(ref e, ref a, mf, mf.bl[b].insts[k]);
             k += 1;
         }
@@ -391,6 +398,56 @@ fn emitFunc(ref E64 e, ref asm.Asm a, ref mir.MFunc mf, view ir.Func f, int func
     }
     e.tabLabel = List<int>();
     e.tabTargets = List<List<int>>();
+}
+
+// Access is a load or store of 8 bytes at a register plus a constant:
+// kind 0 for another instruction.
+struct Access {
+    int kind; // 1 load, 2 store
+    int reg;
+    Base at;
+}
+
+fn access(view E64 e, view mir.MFunc mf, view mir.Inst ins) : Access {
+    var acc = Access { kind: 0, reg: 0, at: Base { reg: 0, off: 0 } };
+    var load = ins.op == am.MA_LOAD;
+    if ins.op == mir.M_MOV {
+        load = ins.a.kind == mir.O_REG;
+        if ins.sz == 16 { return acc; }
+    } else if ins.sz != 8 || (!load && ins.op != am.MA_STORE) {
+        return acc;
+    }
+    let m = if load { ins.b } else { ins.a };
+    let r = if load { ins.a } else { ins.b };
+    if m.kind != mir.O_MEM || r.kind != mir.O_REG || m.sym != "" || m.index != mir.NOREG { return acc; }
+    acc.kind = if load { 1 } else { 2 };
+    acc.reg = r.reg;
+    acc.at = base(e, mf, m);
+    acc
+}
+
+// pair emits x and the instruction after it, y, as one ldp or stp where
+// they load or store the two halves of 16 bytes, and reports whether it
+// did. An access to a device never gets here with another beside it: a
+// barrier is between any two (mmio in the kernels written in Bismuth), an
+// atomic access is not one of these.
+fn pair(view E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Inst x, view mir.Inst y) : bool {
+    let p = access(e, mf, x);
+    if p.kind == 0 { return false; }
+    let q = access(e, mf, y);
+    if q.kind != p.kind || q.at.reg != p.at.reg || isFPR(q.reg) != isFPR(p.reg) { return false; }
+    let fp = isFPR(p.reg);
+    let load = p.kind == 1;
+    let r0 = num(mf, p.reg);
+    let r1 = num(mf, q.reg);
+    // the first load changes the second's address, or both write one register
+    if load && (r0 == r1 || (!fp && r0 == insts.num(p.at.reg))) { return false; }
+    let up = q.at.off == p.at.off + 8;
+    if !up && q.at.off != p.at.off - 8 { return false; }
+    let off = if up { p.at.off } else { q.at.off };
+    if (off & 7) != 0 || off < -512 || off > 504 { return false; }
+    ref a.emit(insts.ldStPair(load, fp, insts.PAIR_OFFSET, if up { r0 } else { r1 }, if up { r1 } else { r0 }, p.at.reg, off));
+    true
 }
 
 fn inst(ref E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Inst ins) {
@@ -755,6 +812,15 @@ fn bsearch(ref asm.Asm a, int t1, int t2, view List<int> cv, view List<int> cl, 
     bsearch(ref a, t1, t2, cv, cl, lo, mid, def);
 }
 
+// switchLow is the smallest case.
+fn switchLow(view mir.Term t) : int {
+    var lo = t.vals[0];
+    for v in t.vals {
+        if v < lo { lo = v; }
+    }
+    lo
+}
+
 fn switchTerm(ref E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Term t) {
     var n = t.vals.len();
     let def = lbl(e, mf, t.succs[n]);
@@ -763,10 +829,13 @@ fn switchTerm(ref E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Term t) {
         return;
     }
     let x = gpr(mf, t.reg);
-    let t1 = gpr(mf, t.t1);
+    var t1 = gpr(mf, t.t1);
     let t2 = gpr(mf, t.t2);
     // the sign-extended value, compared at 64 bits with the normalized cases
-    if t.sz == 1 || t.sz == 2 || t.sz == 4 {
+    if t.zero < t.sz * 8 {
+        // the register is that already (and is not written below)
+        if n >= 4 && switchLow(t) != 0 { ref a.emit(insts.movReg(8, t1, x)); } else { t1 = x; }
+    } else if t.sz == 1 || t.sz == 2 || t.sz == 4 {
         ref a.emit(insts.sxt(8, t1, x, t.sz));
     } else {
         ref a.emit(insts.movReg(8, t1, x));
@@ -815,14 +884,23 @@ fn switchTerm(ref E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Term t) {
                 ref a.emit(insts.addReg(insts.SUB, 8, t1, t1, t2, arm64.LSL, 0));
             }
         }
-        cmpImmT(ref a, t2, t1, span);
-        ref a.bcondLabel(arm64.HI, def);
-        let tl = ref a.newLabel();
+        // a byte whose cases are most of the 256: the table has all of them
+        // and no check goes before it (an interpreter's dispatch)
+        let full = lo == 0 && t.zero <= 8 && t.sz > 1 && span >= 128 && span < 256;
+        if !full {
+            cmpImmT(ref a, t2, t1, span);
+            ref a.bcondLabel(arm64.HI, def);
+        }
+        let shared = if t.table >= 0 { e.tabOf.get(t.table) } else { -1 };
+        let tl = if shared >= 0 { shared } else { ref a.newLabel() };
         ref a.adrLabel(t2, tl);
-        ref a.emit(insts.ldStReg(insts.LDRSW, insts.num(t1), t2, t1, arm64.UXTX, true));
+        t1 = gpr(mf, t.t1);
+        ref a.emit(insts.ldStReg(insts.LDRSW, insts.num(t1), t2, if t.zero < t.sz * 8 && lo == 0 { x } else { t1 }, arm64.UXTX, true));
         ref a.emit(insts.addReg(insts.ADD, 8, t2, t2, t1, arm64.LSL, 0));
         ref a.emit(insts.br(t2));
-        var targets = util.ints(span + 1, def);
+        if shared >= 0 { return; }
+        if t.table >= 0 { ref e.tabOf.put(t.table, tl); }
+        var targets = util.ints(if full { 256 } else { span + 1 }, def);
         i = 0;
         while i < n {
             targets[cv[i] - lo] = cl[i];
@@ -914,6 +992,7 @@ fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<
         ms.fb.mf.denseLiveWords = opts.denseLiveWords;
         var colors = List<int>();
         let used = regalloc.allocate(ref ms.fb.mf, true, ref colors);
+        if share && !opts.size { dispatch.duplicate(ref ms.fb.mf); }
         if tracker.on { tracker.colors = colors; }
         if opts.dumpMIR { eprint(ms.fb.mf.toString()); }
         var e = newE64(galign);

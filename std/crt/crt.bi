@@ -1024,6 +1024,9 @@ impl I128 {
 
 // File is C's FILE: a descriptor with an output buffer, or a file read
 // whole into memory (fopen for reading).
+// A stream has one buffer. While reading, buf[pos..len] is what was read
+// ahead of the program; while writing, buf[0..len] waits to be written. A
+// stream opened with + changes between the two by itself.
 struct File {
     i32 fd = -1;
     i32 err = 0;
@@ -1034,12 +1037,15 @@ struct File {
     i64 cap = 0;
     bool reading = false;
     bool writing = false;
-    *i8 path = mem.null<i8>();
+    bool canRead = false;
+    bool canWrite = false;
+    bool append = false;
+    *File next = mem.null<File>();   // the open streams, for exit and fflush(NULL)
     **i8 memPtr = mem.null<*i8>();   // open_memstream: where fflush and fclose put the text
     *u64 memSize = mem.null<u64>();
 }
 
-const FILE_BUF = 4096;
+const FILE_BUF = 8192;
 
 fn stdFile(int fd) : *File unsafe {
     let files = core.static<[3]File>("crt.files");
@@ -1048,9 +1054,58 @@ fn stdFile(int fd) : *File unsafe {
         done[0] = 1;
         for i in 0..3 {
             files[0][i].fd = i32.wrap(i);
+            files[0][i].canRead = i == 0;
+            files[0][i].canWrite = i != 0;
         }
     }
     mem.offset(mem.cast<File>(files), fd)
+}
+
+// newFile is an open stream on fd for a mode of fopen's ("r", "w+", "ab").
+fn newFile(i32 fd, i32 flags) : *File unsafe {
+    let f = mem.cast<File>(calloc(1, u64(sizeof(File))));
+    f[0] = File {
+        fd: fd,
+        canRead: (flags & 3) != 1,
+        canWrite: (flags & 3) != 0,
+        append: (flags & 1024) != 0,
+    };
+    let lock = core.static<int>("crt.streams.lock");
+    let first = core.static<*File>("crt.streams");
+    spinLock(lock);
+    f[0].next = first[0];
+    first[0] = f;
+    spinUnlock(lock);
+    f
+}
+
+fn forgetFile(*File f) unsafe {
+    let lock = core.static<int>("crt.streams.lock");
+    spinLock(lock);
+    var at = core.static<*File>("crt.streams");
+    while !mem.isNull(at[0]) && at[0] != f { at = mem.addr(at[0][0].next); }
+    if !mem.isNull(at[0]) { at[0] = f[0].next; }
+    spinUnlock(lock);
+}
+
+// modeFlags gives open's flags for a mode of fopen's, or -1.
+fn modeFlags(*i8 mode) : i32 unsafe {
+    let m = mem.cast<u8>(mode);
+    var plus = false;
+    var excl = false;
+    var i = m[0] == 0 ? 0 : 1;
+    while m[i] != 0 {
+        if m[i] == 43 { plus = true; }
+        if m[i] == 120 { excl = true; }
+        i += 1;
+    }
+    let i32 made = excl ? 64 | 128 : 64;
+    match m[0] {
+        114 => plus ? 2 : 0,
+        119 => (plus ? 2 : 1) | 512 | made,
+        97 => (plus ? 2 : 1) | 1024 | made,
+        _ => -1,
+    }
 }
 
 fn stdPtr(**File p, int fd) : **File unsafe {
@@ -1065,8 +1120,12 @@ fn stderr() : **File unsafe { stdPtr(core.static<*File>("crt.stderr"), 2) }
 fn writeAll(i32 fd, *u8 p, i64 n) : bool unsafe {
     var off = i64(0);
     while off < n {
-        let k = core.write(fd, mem.offset(p, off), n - off);
-        if k <= 0 { return false; }
+        // write flushes stdout first, which is what this may be doing
+        let k = fd <= 2 ? core.write(fd, mem.offset(p, off), n - off) : write(fd, mem.offset(p, off), u64(n - off));
+        if k <= 0 {
+            if fd <= 2 { let _ = failOs(); }
+            return false;
+        }
         off += k;
     }
     true
@@ -1081,73 +1140,139 @@ fn fflush(*File f) : i32 unsafe {
         memSync(f);
         return 0;
     }
-    if f[0].writing && f[0].fd >= 0 && f[0].len > 0 {
-        if !writeAll(f[0].fd, f[0].buf, f[0].len) { f[0].err = 1; }
+    if f[0].writing {
+        let n = f[0].len;
         f[0].len = 0;
+        f[0].writing = false;
+        if n > 0 && !writeAll(f[0].fd, f[0].buf, n) {
+            f[0].err = 1;
+            return -1;
+        }
+    } else if f[0].reading && f[0].pos < f[0].len {
+        // the next one to read the file begins where the program is; a
+        // pipe or a terminal has no such place and keeps what was read
+        let at = core.errnoPtr()[0];
+        if fs.c_lseek(f[0].fd, f[0].pos - f[0].len, 1) >= 0 {
+            f[0].reading = false;
+            f[0].pos = 0;
+            f[0].len = 0;
+        }
+        core.errnoPtr()[0] = at;
     }
     0
 }
 
-fn flushAll() unsafe {
+fn flushStd() unsafe {
     let _ = fflush(stdFile(1));
     let _ = fflush(stdFile(2));
 }
 
-// fileWrite appends n bytes to f's output.
-fn fileWrite(*File f, *u8 p, i64 n) unsafe {
-    if n <= 0 { return; }
+fn flushAll() unsafe {
+    flushStd();
+    let lock = core.static<int>("crt.streams.lock");
+    spinLock(lock);
+    var f = core.static<*File>("crt.streams")[0];
+    while !mem.isNull(f) {
+        if f[0].writing { let _ = fflush(f); }
+        f = f[0].next;
+    }
+    spinUnlock(lock);
+}
+
+// fileWrite appends n bytes to f's output; false when they could not be
+// written.
+fn fileWrite(*File f, *u8 p, i64 n) : bool unsafe {
+    if n <= 0 { return true; }
+    if !f[0].canWrite {
+        let _ = fail(9);
+        f[0].err = 1;
+        return false;
+    }
     if f[0].fd == 2 {
         let _ = fflush(stdFile(1));
         if !writeAll(2, p, n) { f[0].err = 1; }
-        return;
+        return f[0].err == 0;
     }
-    if f[0].fd < 0 && !f[0].writing { f[0].err = 1; return; }
-    f[0].writing = true;
+    if !f[0].writing {
+        if f[0].reading { let _ = fflush(f); }
+        f[0].reading = false;
+        f[0].writing = true;
+        f[0].pos = 0;
+        f[0].len = 0;
+    }
     if mem.isNull(f[0].buf) {
         f[0].cap = FILE_BUF;
         f[0].buf = malloc(u64(FILE_BUF));
     }
-    if f[0].fd >= 0 {
-        if f[0].len + n > f[0].cap { let _ = fflush(f); }
-        if n >= f[0].cap {
-            if !writeAll(f[0].fd, p, n) { f[0].err = 1; }
-            return;
+    if f[0].len + n > f[0].cap {
+        if mem.isNull(f[0].memPtr) {
+            if fflush(f) != 0 { return false; }
+            f[0].writing = true;
+            if n >= f[0].cap {
+                if writeAll(f[0].fd, p, n) { return true; }
+                f[0].err = 1;
+                return false;
+            }
+        } else {
+            var nc = f[0].cap * 2;
+            while nc < f[0].len + n { nc *= 2; }
+            f[0].buf = realloc(f[0].buf, u64(nc));
+            f[0].cap = nc;
         }
-    } else if f[0].len + n > f[0].cap {
-        // a file opened for writing: kept in memory until fclose
-        var nc = f[0].cap * 2;
-        while nc < f[0].len + n { nc *= 2; }
-        f[0].buf = realloc(f[0].buf, u64(nc));
-        f[0].cap = nc;
     }
     let _ = memcpy(mem.offset(f[0].buf, f[0].len), p, u64(n));
     f[0].len += n;
+    true
+}
+
+// fileRead makes f ready to read and reads n bytes or fewer to p: their
+// count, 0 at the end and after an error (which it notes in f).
+fn fileRead(*File f, *u8 p, i64 n) : i64 unsafe {
+    if !f[0].canRead {
+        let _ = fail(9);
+        f[0].err = 1;
+        return 0;
+    }
+    if f[0].writing && fflush(f) != 0 { return 0; }
+    f[0].reading = true;
+    let k = read(f[0].fd, p, u64(n));
+    if k == 0 { f[0].eof = 1; }
+    if k < 0 { f[0].err = 1; }
+    k > 0 ? k : 0
+}
+
+// fileFill reads the next bytes to f's empty buffer.
+fn fileFill(*File f) : bool unsafe {
+    if f[0].writing && fflush(f) != 0 { return false; }
+    if mem.isNull(f[0].buf) {
+        f[0].cap = FILE_BUF;
+        f[0].buf = malloc(u64(FILE_BUF));
+    }
+    f[0].pos = 0;
+    f[0].len = 0;
+    f[0].len = fileRead(f, f[0].buf, f[0].cap);
+    f[0].len > 0
 }
 
 fn fwrite(*u8 p, u64 size, u64 n, *File f) : u64 unsafe {
-    fileWrite(f, p, core.bitcast<i64>(size * n));
-    n
+    fileWrite(f, p, core.bitcast<i64>(size * n)) ? n : 0
 }
 
 fn fputc(i32 c, *File f) : i32 unsafe {
     var u8 b = u8.wrap(c);
-    fileWrite(f, mem.addr(b), 1);
-    i32(b)
+    fileWrite(f, mem.addr(b), 1) ? i32(b) : -1
 }
 
 fn putc(i32 c, *File f) : i32 unsafe { fputc(c, f) }
 fn putchar(i32 c) : i32 unsafe { fputc(c, stdout()[0]) }
 
 fn fputs(*i8 s, *File f) : i32 unsafe {
-    fileWrite(f, mem.cast<u8>(s), core.bitcast<i64>(strlen(s)));
-    0
+    fileWrite(f, mem.cast<u8>(s), core.bitcast<i64>(strlen(s))) ? 0 : -1
 }
 
 fn puts(*i8 s) : i32 unsafe {
     let f = stdout()[0];
-    let _ = fputs(s, f);
-    let _ = fputc(10i32, f);
-    0
+    fputs(s, f) == 0 && fputc(10i32, f) >= 0 ? 0 : -1
 }
 
 fn perror(*i8 s) unsafe {
@@ -1156,39 +1281,19 @@ fn perror(*i8 s) unsafe {
 }
 
 fn fopen(*i8 path, *i8 mode) : *File unsafe {
-    let m = mem.cast<u8>(mode)[0];
-    let f = mem.cast<File>(calloc(1, u64(sizeof(File))));
-    f[0] = File {};
-    let p = cstr(path);
-    if m == 114 {
-        let data = fs.read(p);
-        match data {
-            Ok(bytes) => {
-                let n = bytes.len();
-                f[0].buf = malloc(u64(n + 1));
-                for i in 0..n { f[0].buf[i] = bytes[i]; }
-                f[0].len = n;
-                f[0].reading = true;
-            },
-            Err(e) => {
-                free(mem.cast<u8>(f));
-                return mem.null<File>();
-            },
-        }
-    } else {
-        f[0].writing = true;
-        f[0].path = strdup(path);
-        f[0].cap = FILE_BUF;
-        f[0].buf = malloc(u64(FILE_BUF));
-        if m == 97 {
-            let data = fs.read(p);
-            match data {
-                Ok(bytes) => { fileWrite(f, mem.addr(bytes.asSlice()[0]), bytes.len()); },
-                Err(e) => {},
-            }
-        }
+    let flags = modeFlags(mode);
+    if flags < 0 {
+        let _ = fail(22);
+        return mem.null<File>();
     }
-    f
+    let fd = fs.sysOpen(cstr(path), hostOpenFlags(flags), 438);   // 0666
+    if fd < 0 {
+        let _ = failOs();
+        return mem.null<File>();
+    }
+    // a+ reads from the start and writes at the end
+    if (flags & 3) == 1 && (flags & 1024) != 0 { let _ = fs.c_lseek(fd, 0, 2); }
+    newFile(fd, flags)
 }
 
 fn fclose(*File f) : i32 unsafe {
@@ -1198,48 +1303,47 @@ fn fclose(*File f) : i32 unsafe {
         free(mem.cast<u8>(f));
         return 0;
     }
-    if f[0].fd > 2 {
-        let rc = fflush(f);
-        let _ = close(f[0].fd);
-        free(f[0].buf);
-        free(mem.cast<u8>(f));
-        return rc;
+    let rc = fflush(f);
+    for i in 0..3 {
+        if f == stdFile(i) { return rc; }
     }
-    if f[0].fd >= 0 { return fflush(f); }
-    var rc = 0i32;
-    if f[0].writing && !mem.isNull(f[0].path) {
-        var List<u8> out = List<u8>();
-        for i in 0..f[0].len { ref out.push(f[0].buf[i]); }
-        match fs.writeBytes(cstr(f[0].path), out) {
-            Ok(v) => {},
-            Err(e) => { rc = -1; },
-        }
-        free(mem.cast<u8>(f[0].path));
-    }
+    forgetFile(f);
+    let shut = close(f[0].fd);
     free(f[0].buf);
     free(mem.cast<u8>(f));
-    rc
+    rc != 0 ? rc : shut
 }
 
 fn fread(*u8 p, u64 size, u64 n, *File f) : u64 unsafe {
-    if size == 0 || !f[0].reading { return 0; }
     let want = core.bitcast<i64>(size * n);
-    var got = f[0].len - f[0].pos;
-    if got > want { got = want; }
-    if got < want { f[0].eof = 1; }
-    let _ = memcpy(p, mem.offset(f[0].buf, f[0].pos), u64(got));
-    f[0].pos += got;
+    if want <= 0 { return 0; }
+    var got = i64(0);
+    while got < want {
+        let to = mem.offset(p, got);
+        let held = f[0].reading ? f[0].len - f[0].pos : i64(0);
+        if held > 0 {
+            let k = held < want - got ? held : want - got;
+            let _ = memcpy(to, mem.offset(f[0].buf, f[0].pos), u64(k));
+            f[0].pos += k;
+            got += k;
+        } else if want - got >= FILE_BUF {
+            // much: straight to the program
+            if f[0].reading {
+                f[0].pos = 0;
+                f[0].len = 0;
+            }
+            let k = fileRead(f, to, want - got);
+            if k == 0 { break; }
+            got += k;
+        } else if !fileFill(f) {
+            break;
+        }
+    }
     u64(got) / size
 }
 
 fn fgetc(*File f) : i32 unsafe {
-    if f[0].fd == 0 {
-        var u8 b = 0;
-        let k = core.read(0, mem.addr(b), 1);
-        if k <= 0 { f[0].eof = 1; return -1; }
-        return i32(b);
-    }
-    if !f[0].reading || f[0].pos >= f[0].len { f[0].eof = 1; return -1; }
+    if !(f[0].reading && f[0].pos < f[0].len) && !fileFill(f) { return -1; }
     let c = f[0].buf[f[0].pos];
     f[0].pos += 1;
     i32(c)
@@ -1249,16 +1353,37 @@ fn getc(*File f) : i32 unsafe { fgetc(f) }
 fn getchar() : i32 unsafe { fgetc(stdin()[0]) }
 
 fn fseek(*File f, i64 off, i32 whence) : i32 unsafe {
-    if !f[0].reading { return -1; }
-    var np = off;
-    if whence == 1 { np = f[0].pos + off; } else if whence == 2 { np = f[0].len + off; }
-    if np < 0 { return -1; }
-    f[0].pos = np;
+    if !mem.isNull(f[0].memPtr) { return fail(29); }
+    if whence < 0 || whence > 2 || (whence == 0 && off < 0) { return fail(22); }
+    var by = off;
+    if f[0].reading && whence == 1 {
+        let at = f[0].pos + off;
+        if at >= 0 && at <= f[0].len {
+            f[0].pos = at;
+            f[0].eof = 0;
+            return 0;
+        }
+        by += f[0].pos - f[0].len;
+    } else if f[0].writing && fflush(f) != 0 {
+        return -1;
+    }
+    if lseek(f[0].fd, by, whence) < 0 { return -1; }
+    f[0].reading = false;
+    f[0].pos = 0;
+    f[0].len = 0;
     f[0].eof = 0;
     0
 }
 
-fn ftell(*File f) : i64 unsafe { f[0].reading ? f[0].pos : f[0].len }
+fn ftell(*File f) : i64 unsafe {
+    if !mem.isNull(f[0].memPtr) { return f[0].len; }
+    // what waits goes to the file's end, wherever the file is now
+    if f[0].append && f[0].writing && fflush(f) != 0 { return -1; }
+    let at = lseek(f[0].fd, 0, 1);
+    if at < 0 { return -1; }
+    if f[0].reading { return at - (f[0].len - f[0].pos); }
+    f[0].writing ? at + f[0].len : at
+}
 
 // memSync gives an open_memstream's text, NUL-terminated, to its owner.
 fn memSync(*File f) unsafe {
@@ -1276,6 +1401,7 @@ fn open_memstream(**i8 ptr, *u64 size) : *File unsafe {
     let f = mem.cast<File>(calloc(1, u64(sizeof(File))));
     f[0] = File {};
     f[0].writing = true;
+    f[0].canWrite = true;
     f[0].memPtr = ptr;
     f[0].memSize = size;
     f[0].cap = FILE_BUF;
@@ -1284,42 +1410,18 @@ fn open_memstream(**i8 ptr, *u64 size) : *File unsafe {
     f
 }
 
-// fdopen: a stream for writing writes through to fd; one for reading
-// reads all of fd at once.
+// fdopen makes a stream of an open descriptor; fclose closes it.
 fn fdopen(i32 fd, *i8 mode) : *File unsafe {
-    if fd < 0 {
-        let _ = fail(9);
+    let flags = modeFlags(mode);
+    if fd < 0 || flags < 0 {
+        let _ = fail(fd < 0 ? i32(9) : 22);
         return mem.null<File>();
     }
-    let f = mem.cast<File>(calloc(1, u64(sizeof(File))));
-    f[0] = File {};
-    if mem.cast<u8>(mode)[0] == 114 {
-        var cap = i64(FILE_BUF);
-        var buf = malloc(u64(cap));
-        var n = i64(0);
-        loop {
-            if n == cap {
-                cap *= 2;
-                buf = realloc(buf, u64(cap));
-            }
-            let k = read(fd, mem.offset(buf, n), u64(cap - n));
-            if k <= 0 { break; }
-            n += k;
-        }
-        f[0].buf = buf;
-        f[0].len = n;
-        f[0].reading = true;
-        f[0].fd = -1;
-        let _ = close(fd);
-    } else {
-        f[0].fd = fd;
-        f[0].writing = true;
-    }
-    f
+    newFile(fd, flags)
 }
 
-// fileno gives the descriptor of a stream that has one (the standard
-// streams and fdopen's for writing), else -1 with EBADF.
+// fileno gives a stream's descriptor; open_memstream's have none: -1 with
+// EBADF.
 fn fileno(*File f) : i32 unsafe { f[0].fd >= 0 ? f[0].fd : fail(9) }
 
 // ---------------------------------------------------------------- zlib.h
@@ -1939,21 +2041,39 @@ fn vsscanf(*i8 s, *i8 fmt, VaList ap0) : i32 unsafe {
 
 fn sscanf(*i8 s, *i8 fmt, *Va args, i64 n) : i32 unsafe { vsscanf(s, fmt, vaListOf(args, n)) }
 
-// vfscanf reads from a stream opened for reading (fopen "r", fdopen); on
-// another stream it gives EOF.
+// vfscanf reads ahead no more than the format takes, but for a buffer: when
+// the text at hand ends inside it, it reads more and begins again.
 fn vfscanf(*File f, *i8 fmt, VaList ap0) : i32 unsafe {
-    if !f[0].reading { return -1; }
-    var ap = ap0;
-    var sc = Scan { p: mem.offset(f[0].buf, f[0].pos), n: f[0].len - f[0].pos };
-    let r = vscan(ref sc, fmt, mem.addr(ap));
-    f[0].pos += sc.i;
-    if f[0].pos >= f[0].len { f[0].eof = 1; }
-    r
+    if !(f[0].reading && f[0].pos < f[0].len) && !fileFill(f) { return -1; }
+    loop {
+        var ap = ap0;
+        var sc = Scan { p: mem.offset(f[0].buf, f[0].pos), n: f[0].len - f[0].pos };
+        let r = vscan(ref sc, fmt, mem.addr(ap));
+        if sc.i < sc.n || f[0].eof != 0 || f[0].err != 0 {
+            f[0].pos += sc.i;
+            return r;
+        }
+        if f[0].pos > 0 {
+            let _ = memmove(f[0].buf, mem.offset(f[0].buf, f[0].pos), u64(sc.n));
+            f[0].pos = 0;
+            f[0].len = sc.n;
+        }
+        if f[0].cap - f[0].len < FILE_BUF / 2 {
+            f[0].cap *= 2;
+            f[0].buf = realloc(f[0].buf, u64(f[0].cap));
+        }
+        f[0].len += fileRead(f, mem.offset(f[0].buf, f[0].len), f[0].cap - f[0].len);
+    }
 }
 
 fn fscanf(*File f, *i8 fmt, *Va args, i64 n) : i32 unsafe { vfscanf(f, fmt, vaListOf(args, n)) }
 fn ferror(*File f) : i32 unsafe { f[0].err }
 fn feof(*File f) : i32 unsafe { f[0].eof }
+
+fn clearerr(*File f) unsafe {
+    f[0].err = 0;
+    f[0].eof = 0;
+}
 
 // ---------------------------------------------------------------- printf
 
@@ -1968,7 +2088,7 @@ struct Out {
 fn outBytes(ref Out o, *u8 p, i64 k) unsafe {
     if k <= 0 { return; }
     if !mem.isNull(o.f) {
-        fileWrite(o.f, p, k);
+        let _ = fileWrite(o.f, p, k);
     } else if !mem.isNull(o.buf) {
         var i = i64(0);
         while i < k {
@@ -3219,7 +3339,7 @@ fn read(i32 fd, *u8 buf, u64 n) : i64 unsafe {
 
 fn write(i32 fd, *u8 buf, u64 n) : i64 unsafe {
     if isMemfd(fd) { return memfdIo(fd, buf, n, true); }
-    if fd == 1 || fd == 2 { flushAll(); }
+    if fd == 1 || fd == 2 { flushStd(); }
     let r = core.write(fd, buf, core.bitcast<int>(n));
     if r < 0 { return i64(failOs()); }
     r

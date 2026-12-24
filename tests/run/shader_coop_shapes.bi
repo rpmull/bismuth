@@ -1,6 +1,6 @@
 // A compute stage lists each cooperative matrix shape it multiplies once,
 // however many mulAdd calls multiply it (issue 689): eight calls of one
-// shape are one entry of ShaderCode.coops, not eight.
+// shape are one entry of ShaderCode.coops.
 type HA = CoopMatA<f16, [16][16]f16>;
 type HB = CoopMatB<f16, [16][16]f16>;
 type Acc = CoopMatAcc<f32, [16][16]f32>;

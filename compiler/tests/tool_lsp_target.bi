@@ -1,4 +1,4 @@
-// tool_lsp_target: lsp/target_test.go — the target OS setting of the
+// tool_lsp_target: lsp/target_test.go, the target OS setting of the
 // language server and the std it checks programs against.
 
 import tests.t;

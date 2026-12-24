@@ -14,7 +14,7 @@ enum Result<T, E> {
 impl<T, E> Result<T, E> {
     // The unwrapping methods take the result by value: called on a
     // temporary or a local's last use, the value moves out of it
-    // instead of being copied (#837).
+    // without a copy (#837).
     fn isOk(view self) : bool { match self { Ok(v) => true, Err(e) => false } }
     fn isErr(view self) : bool { !self.isOk() }
 

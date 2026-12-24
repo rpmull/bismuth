@@ -129,7 +129,7 @@ struct MemStats {
 // glibc's mallinfo2 (looked up at run time: glibc 2.33 and later; -1
 // before), macOS's default malloc zone, Windows's process heap (UCRT's
 // malloc). The C heap's figures walk its arenas or zones, so call it to
-// log, not in a hot loop.
+// log, and keep it out of hot loops.
 fn memStats() : MemStats { sysMemStats() }
 
 // StackDepth is one fiber's deepest stack (deepestStacks).
@@ -168,7 +168,7 @@ fn schedStats() : SchedStats {
 // symbols; on a position-independent executable, less the load address
 // /proc/self/maps shows). A stack is measured when the scheduler trims it
 // (parked or pooled for about a second), so tasks that never wait long
-// are not listed. It walks every fiber: for diagnostics, not a hot loop.
+// are not listed. It walks every fiber, so keep it to diagnostics.
 fn deepestStacks(int n) : List<StackDepth> {
     var List<StackDepth> out = List<StackDepth>();
     unsafe {

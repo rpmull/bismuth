@@ -1,6 +1,6 @@
 // std.text.regex on patterns that take a backtracking engine exponential
 // time, over tens of thousands of characters. Every search here is linear,
-// so the program finishes at once; it prints spans, not timings.
+// so the program finishes at once; it prints only spans.
 
 import std.text.regex;
 

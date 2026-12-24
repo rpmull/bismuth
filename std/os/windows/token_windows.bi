@@ -219,7 +219,7 @@ impl Token {
     }
 
     // environment is the user's environment as a new logon would have it
-    // (CreateEnvironmentBlock, not this process's): NAME=value entries.
+    // (from CreateEnvironmentBlock): NAME=value entries.
     fn environment(view self) : List<str> ! WinError unsafe {
         var env = mem.null<u8>();
         if CreateEnvironmentBlock(mem.addr(env), self.h, 0) == 0 { return lastError("CreateEnvironmentBlock"); }

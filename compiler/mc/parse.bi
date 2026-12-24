@@ -612,7 +612,7 @@ impl Parser {
         ty
     }
 
-    // parenStartsParams: "(" begins a parameter list rather than a nested declarator.
+    // parenStartsParams: "(" begins a parameter list (false: a nested declarator).
     fn parenStartsParams(view self) : bool {
         let t = self.toks[self.pos + 1];
         if t.kind == lex.TK_PUNCT && t.text == ")" { return true; }

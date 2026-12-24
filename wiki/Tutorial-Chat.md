@@ -1,11 +1,10 @@
 # Tutorial: a chat server and client
 
 A chat room over TCP, one line of text per message, with a terminal
-client. People pick a name, talk, rename themselves and leave; everyone
-else sees it happen. The client is the main event here (a connection you
-can reuse, a terminal front end, a scripted front end for the demo), and
-the server shows how to share state between many connections without
-locks.
+client. People pick a name, talk, rename themselves and leave, and
+everyone else sees it happen. The client is a connection you can reuse,
+with a terminal front end and a scripted front end for the demo. The
+server shows how to share state between many connections without locks.
 
 It's part of the [tutorials](Tutorials.md); the code is in
 [`examples/tutorials/chat/`](../examples/tutorials/chat).
@@ -45,7 +44,7 @@ bob | (disconnected)
 
 - [Thinking about it](#thinking-about-it)
 - [The files](#the-files)
-- [proto.bi: one protocol, two sides](#protobi-one-protocol-two-sides)
+- [proto.bi: the shared protocol](#protobi-the-shared-protocol)
 - [room.bi: rules that return decisions](#roombi-rules-that-return-decisions)
 - [server.bi: an owner and its inbox](#serverbi-an-owner-and-its-inbox)
 - [client.bi: a connection as three calls](#clientbi-a-connection-as-three-calls)
@@ -53,7 +52,7 @@ bob | (disconnected)
 - [main.bi and demo.bi: two front ends](#mainbi-and-demobi-two-front-ends)
 - [Testing it](#testing-it)
 - [Expanding it](#expanding-it)
-- [What changed from the OOP version](#what-changed-from-the-oop-version)
+- [Changes from the OOP version](#changes-from-the-oop-version)
 
 ## Thinking about it
 
@@ -68,12 +67,12 @@ class ChatClient { Socket s; MessageListener listener; ... }
 interface MessageListener { void onMessage(Message m); }
 ```
 
-The trouble spots: `ChatRoom` is called from every `ClientHandler`
-thread, so every method is `synchronized`, and `broadcast` calls `send`
-on other handlers while holding the room's lock (one slow client stalls
-the room; two rooms calling each other deadlock). The rules of the room
-are spread across `ChatRoom` and `ClientHandler`, and testing them needs
-sockets or mocks of `ClientHandler`.
+This design has several problems. `ChatRoom` is called from every
+`ClientHandler` thread, so every method is `synchronized`, and `broadcast`
+calls `send` on other handlers while holding the room's lock (one slow
+client stalls the room; two rooms calling each other deadlock). The rules
+of the room are spread across `ChatRoom` and `ClientHandler`, and testing
+them needs sockets or mocks of `ClientHandler`.
 
 In Bismuth:
 
@@ -86,7 +85,7 @@ In Bismuth:
    should receive which message. It sends nothing itself.
 3. **Who owns the room?** One task, the **owner**. Connections send it
    `Event`s over a channel; it applies them one at a time, in order, then
-   carries out the deliveries. Nothing else can reach the room, so there
+   carries out the deliveries. No other task can reach the room, so there
    is no lock to hold while sending.
 4. **Where does it talk to the world?** `server.bi` (accept, a reader and
    a writer task per connection), `client.bi` (connect, send, next) and
@@ -118,7 +117,7 @@ main ──▶ server ──▶ room ──▶ proto
 The server and the client share only `proto.bi`. A client in another
 language needs only the comment at the top of it.
 
-## proto.bi: one protocol, two sides
+## proto.bi: the shared protocol
 
 ```bismuth
 // proto.bi: the chat protocol, imported by the server and the client so
@@ -234,12 +233,12 @@ fn validName(str name) : bool {
 }
 ```
 
-- **Messages are enums.** `ToServer.Say(str text)` instead of a
-  `SayMessage` class; `match` on a message must handle every kind, so a
+- **Messages are enums.** The variant `ToServer.Say(str text)` replaces a
+  `SayMessage` class. `match` on a message must handle every kind, so a
   new kind can't be silently ignored by either side.
-- **Parsing returns a result, encoding can't fail.** `parseToServer`
-  returns `ToServer ! ProtoError`; `encodeToServer` returns `str`. The
-  types say which direction can go wrong.
+- **Only parsing can fail.** `parseToServer` returns
+  `ToServer ! ProtoError` and `encodeToServer` returns a plain `str`, so
+  the types say which direction can go wrong.
 - **`match` on strings.** `match w { "NICK" => ..., "SAY" => ..., _ =>
   ... }` dispatches on the first word. Inside an arm, `needs(w, rest)?`
   returns early with `ProtoError.Missing` when an argument is missing.
@@ -323,10 +322,9 @@ impl Room {
 ```
 
 - **The room never sends anything.** `handle` returns a `List<Delivery>`
-  ("send this to connection 2"), and the caller carries it out. This is
-  the most useful idea in the tutorial: decide in plain code, act at the
-  edge. The rules can be tested by comparing lists, and the same `Room`
-  would work behind WebSockets or in a game server.
+  ("send this to connection 2"), and the caller carries it out. Because
+  the room only decides, its rules can be tested by comparing lists, and
+  the same `Room` would work behind WebSockets or in a game server.
 - **State is one `Map<int, str>`**: every connection, with `""` until it
   picks a name. There's no `Member` class with a socket in it; the room
   knows connections only by id.
@@ -444,16 +442,16 @@ The tasks, for two connected people:
 
 - **`owner` is an ordinary function** run as a task. `for ev in inbox`
   receives events until the channel is closed. The `Room` and the map of
-  outgoing channels are its locals: no other task can name them, so the
-  compiler has nothing to object to and no lock is needed.
+  outgoing channels are its locals. No other task can name them, so the
+  compiler accepts the code and no lock is needed.
 - **Each connection is two tasks.** The reader turns lines into `Event`s
   for the owner; the writer copies lines from the connection's own
   `Chan<str>` to the socket. The owner never touches a socket, so a slow
   client slows only its own writer, up to the 32 lines its channel holds.
-- **Hanging up is closing a channel.** On `Quit` or `Gone`, the owner
-  closes that connection's channel; the writer's `for` loop ends, it
-  half-closes the socket (`shutdown(.Write)`), and the client reads the
-  end of the stream.
+- **The owner hangs up by closing a channel.** On `Quit` or `Gone`, it
+  closes that connection's channel. The writer's `for` loop then ends, the
+  writer half-closes the socket (`shutdown(.Write)`), and the client reads
+  the end of the stream.
 - **Handles everywhere.** `Chan`, `net.Stream` and `net.Listener` are
   handles; passing one to a spawned task gives it the same channel or
   socket. That's why `connection(nextId, s, inbox)` takes them by value.
@@ -521,8 +519,8 @@ async fn next(view Conn c) : proto.ToClient ! ChatError {
 
 - **`connect` does the handshake.** It returns a `Conn` only once the
   server has said `WELCOME`, so every other function can assume a named
-  connection. A refusal is a value (`ChatError.Refused("ann is taken")`),
-  not an exception.
+  connection. A refusal is returned as a value
+  (`ChatError.Refused("ann is taken")`).
 - **`ChatError` absorbs the layers below** with `from`: socket errors,
   protocol errors, and its own `Refused`. `?` works on all of them, and
   `message` turns any of them into a sentence.
@@ -578,12 +576,11 @@ fn show(proto.ToClient m) : str {
 }
 ```
 
-The person at the keyboard has a protocol too: plain text is a message,
-`/nick`, `/quit` and `/help` are commands. `parse` turns a typed line
-into an `Input`, and `show` turns a `ToClient` into a line of text. Both
-are pure, so the scripted demo uses exactly the same code as the
-terminal. Keeping this out of `client.bi` means a GUI client could reuse
-`client.bi` with its own `show`.
+A plain typed line is a message, and `/nick`, `/quit` and `/help` are
+commands. `parse` turns a typed line into an `Input`, and `show` turns a
+`ToClient` into a line of text. Both are pure, so the scripted demo uses
+exactly the same code as the terminal. Keeping this out of `client.bi`
+means a GUI client could reuse `client.bi` with its own `show`.
 
 ## main.bi and demo.bi: two front ends
 
@@ -754,7 +751,7 @@ async fn run() : void ! client.ChatError {
 }
 ```
 
-The demo's people are scripts: `say` types a line through the same
+The people in the demo are scripted. `say` types a line through the same
 `terminal.parse`, and `see` reads exactly one message and shows it
 through the same `terminal.show`. Because each step reads exactly the
 messages it expects, the output is the same on every run, even though
@@ -810,8 +807,8 @@ fn main() {
 room and protocol: ok
 ```
 
-The room's whole behaviour is checked by comparing lists of strings:
-connect two ids, feed in messages, look at the deliveries. `expect`
+The room's whole behaviour is checked by comparing lists of strings. The
+test connects two ids, feeds in messages and checks the deliveries. `expect`
 takes `List<str> want`, so the literals at the call sites build `List`s
 (a bare `["a"]` elsewhere is a fixed array). The protocol test encodes
 and parses each kind of message and compares with `==`, generated for
@@ -826,30 +823,30 @@ every enum.
   update; `server.bi` and `client.bi` don't change.
 - **Private messages.** `/msg bob hi`: `ToServer.Whisper(str to, str
   text)`, and in the room, find bob's id by name and return one
-  `Delivery` to him and one to the sender. Still no I/O in the room.
+  `Delivery` to him and one to the sender. The room still does no I/O.
 - **Several rooms.** `ToServer.Join(str room)`; the owner keeps a
   `Map<str, room.Room>` and a map from connection to room name. For many
   busy rooms, give each room its own owner task and inbox, and let a
   small lobby task route connections to them.
 - **History.** Keep the last 50 lines in the `Room` (a
   `collections.Deque<str>`), and include them in the deliveries for a
-  newcomer. Saving them to SQLite belongs in the owner, after the
-  deliveries, not in `room.bi`.
+  newcomer. To save them to SQLite, write them in the owner after the
+  deliveries, so that `room.bi` still does no I/O.
 - **Reconnecting clients.** Wrap `client.connect` in a loop with growing
   waits (see [Clients that expect failure](Design-Patterns.md#clients-that-expect-failure))
   in a new function in `client.bi`; `join` calls it instead.
 - **Slow readers.** Today a client that stops reading eventually fills
   its 32-line channel and the owner waits on it. Use `out.trySend(...)`
-  in the owner and hang up on a connection whose channel is full: one
-  slow client can then never stall the room. Only `server.bi` changes.
+  in the owner and hang up on a connection whose channel is full. One slow
+  client can then never stall the room. Only `server.bi` changes.
 - **A browser client.** Serve the same room over WebSockets with
   `http.Server.websocket` ([Networking](Networking.md#websocket)): a new
   edge file whose handler sends `Event`s to the same owner. `room.bi` and
   `proto.bi` don't change.
 - **TLS.** `tls.connect` in `client.bi` and `cfg.accept(stream)` in
-  `server.bi`; both still speak `net.Stream`, so nothing else changes.
+  `server.bi`. Both still speak `net.Stream`, so no other file changes.
 
-## What changed from the OOP version
+## Changes from the OOP version
 
 | OOP | Here |
 |---|---|

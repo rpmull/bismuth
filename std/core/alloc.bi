@@ -169,7 +169,7 @@ struct HeapGlobals {
     *Heap pool;
     *Heap all;         // every heap made (linked by nextAll; never shrinks)
     int made;          // heaps in all (on the all list): BismuthAllocator.heapsMade
-    int live;          // heaps threads hold, not in the pool: BismuthAllocator.heapsInUse
+    int live;          // heaps threads hold (none in the pool): BismuthAllocator.heapsInUse
     int active;        // atomic: heaps ACTIVE, whose threads run (may allocate): heapDirtyCap
     int hugeLock;      // spin lock for the huge block cache
     int hugeBytes;     // bytes in the cached huge blocks (their usable sizes)
@@ -493,7 +493,7 @@ priv fn heapUnlock(*HeapGlobals g) unsafe { core.atomicStore(mem.addr(g[0].lock)
 // what it can (heapTrimHeap) and goes to the pool for the next thread. A
 // thread killed while it held the lock or the heap (TerminateThread, a
 // process exiting under it) never lets go: then the heap is left as it is
-// rather than waited for.
+// and never waited for.
 export c fn bicHeapThreadExit(*u8 p) unsafe {
     if mem.isNull(p) { return; }
     let h = mem.cast<Heap>(p);
@@ -1414,7 +1414,7 @@ priv fn heapRunAlloc(*Heap h, int np) : *HeapPage unsafe {
 // HEAP_DIRTY_MAX and at least HEAP_DIRTY_MIN. A thread that runs alone
 // (a program's main thread between parallel fors) keeps HEAP_DIRTY_MAX;
 // eight at work keep HEAP_DIRTY_MIN each, not eight times
-// HEAP_DIRTY_MAX. Read where a run is freed, not a block.
+// HEAP_DIRTY_MAX. Read where a run is freed; freeing a block does not read it.
 priv fn heapDirtyCap() : int unsafe {
     let a = core.atomicLoad(mem.addr(heapGlobals()[0].active));
     if a <= 1 { return HEAP_DIRTY_MAX; }
@@ -1507,7 +1507,7 @@ priv fn heapSegNew(*Heap h) : *HeapSeg unsafe {
     if !mem.isNull(got) { return got; }
     let seg = mem.cast<HeapSeg>(heapOsMap(HEAP_SEG_SIZE, HEAP_SEG_SIZE));
     if mem.isNull(seg) { return seg; }
-    // pages, not huge pages: see heapOsNoHuge
+    // no huge pages here: see heapOsNoHuge
     heapOsNoHuge(mem.cast<u8>(seg), HEAP_SEG_SIZE);
     core.atomicAdd(mem.addr(heapGlobals()[0].segBytes), HEAP_SEG_SIZE);
     seg[0].size = HEAP_SEG_SIZE;

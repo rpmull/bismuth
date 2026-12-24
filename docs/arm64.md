@@ -2,9 +2,9 @@
 
 Design notes for issue #9: a native arm64 backend next to the x86-64 one,
 for Linux first (ELF), then macOS on Apple Silicon (Mach-O) and later
-Windows on Arm. Linux and macOS are done — the encoder, instruction
+Windows on Arm. Linux and macOS are done: the encoder, instruction
 selection (C structs by value included), register allocation, ELF and
-Mach-O output; the Windows part waits for hardware to test on, and this
+Mach-O output. The Windows part waits for hardware to test on, and this
 document records the decisions for it.
 
 ```
@@ -145,7 +145,7 @@ always holds a frame record when a function has a frame, so debuggers and
   their type; only the fixed arguments use registers. `printf` and
   `snprintf` in std depend on this.
 - Stack arguments are packed at their natural size and alignment (an `i8`
-  takes one byte), not one 8-byte slot each.
+  takes one byte), where AAPCS64 gives each an 8-byte slot.
 - The caller sign- or zero-extends `i8`/`i16` arguments (and `bool`) to 32
   bits; the callee extends return values.
 - X18 is reserved; X29 must always be a valid frame pointer.
@@ -164,7 +164,7 @@ Bismuth too (`@cname("open") extern c fn c_open(*u8 path, i32 flags,
 ...)`): declared with a fixed third parameter, `open`'s mode or
 `fcntl`'s argument would go in a register on Apple Silicon while the
 callee reads it from the stack. It works either way on Linux and x86-64,
-so nothing else catches it.
+so the mistake shows only on Apple Silicon.
 
 **C structs by value** (done, `arm64_call.bi`). The frontend describes
 each struct argument and result target-neutrally in `ir.ArgInfo` and
@@ -191,7 +191,7 @@ pointers, and C calling into Bismuth functions with the C ABI (the
 backend side; the frontend still accepts only scalar parameters and
 results for `export c fn`). Last registers of odd-sized structs (7, 12
 bytes) are loaded and stored piecewise, never past the struct. C unions
-are passed as plain composites, not HFAs.
+are passed as plain composites and never treated as HFAs.
 
 **Windows ARM64** (later) is AAPCS64 with X18 reserved for the TEB,
 variadic floats passed in integer registers, and a PE/COFF image with
@@ -253,9 +253,9 @@ image's addresses, which ADRP's pages need), and imports bound through
   today for x86-64. dyld on every macOS version that runs on Apple Silicon
   (11+) still accepts them for arm64 executables, and they reuse the
   existing writer and its tests. Chained fixups (macOS 12+, the default of
-  Apple's `ld` since then) are smaller and page in lazily, which matters
-  for large binaries with many pointers, not for bic's; adopt them when
-  dyld or the App Store starts requiring them, as a separate encoder for
+  Apple's `ld` since then) are smaller and page in lazily. That helps
+  large binaries with many pointers and makes no difference to bic's, so
+  adopt them when dyld or the App Store starts requiring them, as a separate encoder for
   the same list of rebases and binds.
 - `LC_BUILD_VERSION` with platform macOS and a minimum of 11.0;
   `LC_MAIN` as today (dyld calls `main`, so no start stub).

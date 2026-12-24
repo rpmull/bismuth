@@ -2,7 +2,7 @@
 // from the input (go.mod or .go files: Go; Cargo.toml or .rs: Rust; otherwise
 // C++) and hands the arguments to that transpiler. `bic cpp2bi`, `bic go2bi`
 // and `bic rs2bi` name one directly. (Bismuth to WebAssembly is a build
-// target, `bic build --target web`, not a transpiler.)
+// target, `bic build --target web`.)
 
 import std.io.fs;
 import mcpp.transpile as cpp;

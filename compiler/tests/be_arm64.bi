@@ -82,7 +82,7 @@ fn runARM64(view str n, ref t.T st) {
 
 // TestARM64Unsupported checks that output outside what the AArch64
 // backend does yet is reported with an unsupported error (which bic
-// answers by interpreting) rather than miscompiled.
+// answers by interpreting) and never miscompiled.
 fn TestARM64Unsupported(ref t.T tt) {
     var m = newHello();
     var o = h.opts();

@@ -1,6 +1,6 @@
 // Documents as node graphs: the composer builds one Doc per document
 // from the events, with aliases pointing at the node their anchor names
-// (shared, not copied). Value trees and typed decoding read from a Doc;
+// (one shared node). Value trees and typed decoding read from a Doc;
 // the emitter writes one.
 
 const NK_SCALAR = 0;

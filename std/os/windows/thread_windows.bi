@@ -3,7 +3,7 @@
 // power throttling (EcoQoS); and SRW locks, which work on any thread,
 // including ones Windows calls back on.
 //
-// Some state belongs to the OS thread rather than to a task: a COM
+// Some state belongs to the OS thread a task runs on: a COM
 // apartment, impersonation, the thread's desktop, its DPI awareness, an
 // MMCSS registration. Bismuth tasks run on a pool of threads and may move
 // at any await, so code that sets such state runs on a thread of its own:

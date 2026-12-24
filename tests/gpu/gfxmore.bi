@@ -71,7 +71,7 @@ fn posVs(PosVertex v) : gfx.ColorVaryings {
     gfx.ColorVaryings { pos: v.pos, color: vec4(0.0, 1.0, 1.0, 1.0) }
 }
 
-// pullVs reads its positions from a storage buffer rather than vertex
+// pullVs reads its positions from a storage buffer, with no vertex
 // buffers.
 @vertex
 fn pullVs(@vertexIndex i32 vi, Slice<vec4> pos) : gfx.ColorVaryings {

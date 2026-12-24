@@ -73,8 +73,8 @@ GPU converts as it reads them.
 
 ### Layouts come from the types
 
-The CPU struct is the layout: field offsets, sizes and strides are the ones
-`sizeof`/`offsetof` report, and the GPU reads those bytes unchanged.
+The GPU reads the CPU struct's bytes unchanged: field offsets, sizes and
+strides are the ones `sizeof`/`offsetof` report.
 
 - **Vertex buffers**: stride = `sizeof(T)`, each attribute at its field's
   offset with a format from its type (`Float2`, `Unorm8x4`, ...).
@@ -97,13 +97,12 @@ The CPU struct is the layout: field offsets, sizes and strides are the ones
 - **Storage buffers** are std430 on Vulkan (structured buffers on D3D,
   device pointers on Metal); the element stride is `sizeof(T)` and bic
   rejects elements whose GPU stride would differ (`Slice<vec3>` is 12 bytes
-  a element on the CPU and 16 on GPUs).
+  an element on the CPU and 16 on GPUs).
 
 ### Bindings
 
 Each resource parameter gets one binding per backend, recorded in the
-`ShaderCode` (see §3), so a renderer reads them instead of following a
-convention:
+`ShaderCode` (see §3), where a renderer reads it:
 
 | Backend | Uniform block | Texture | Sampler | Storage buffer | Storage image | Vertex buffer i |
 |---|---|---|---|---|---|---|
@@ -341,9 +340,9 @@ elements of T (numbers, vectors, mat4 or structs of them) that the
 invocations of one workgroup share, indexed (`tile[i]`), passed to helpers
 as it is, and read by `atomicAdd` and cooperative matrix loads and
 stores. It has no binding and no buffer: the GPU makes one per workgroup,
-uninitialized. A parameter rather than a module-level variable because
-that is how a stage says where everything comes from, and because MSL
-wants threadgroup memory declared in the kernel and passed down. SPIR-V:
+uninitialized. It is a parameter because that is how a stage says where
+everything comes from, and because MSL wants threadgroup memory declared in
+the kernel and passed down. SPIR-V:
 a `Workgroup` variable of an array type (no explicit layout); HLSL:
 `groupshared T name[n]`; MSL: `threadgroup T name[n]` in the kernel,
 `threadgroup T*` in its functions. bic refuses more than 64 KB in a stage
@@ -468,7 +467,7 @@ fn tile(@groupId ivec3 gid, @uniform Dims d, Slice<f16> a, Slice<f16> b, MutSlic
 | `T.convert(m)` | m's elements converted to E, the same shape and use | `OpFConvert`, `OpSConvert`, ... |
 | `m.len()`, `m.get(i)`, `m.with(i, v)` | this invocation's share of the elements, one of them, the matrix with it replaced | `OpCooperativeMatrixLengthKHR`, an access chain |
 
-Which multiplies a device runs is its own:
+Devices differ in the multiplies they run.
 `gfx.computeFeatures().coopShapes` lists them, and a pipeline whose stage
 multiplies another shape or types is refused with the list (RDNA3 under
 RADV: 16x16x16 of f16 into f16 or f32, and of i8/u8 into i32/u32; NVIDIA
@@ -484,8 +483,8 @@ backend's text is a stub, `#error "shader gemm uses subgroup operations,
 which Direct3D's shader model 5.0 lacks ...: it runs on Vulkan, not
 Direct3D"`, so loading it there fails saying why (and bic's precompile on
 Windows warns), while the others run it. Direct3D (shader model 5.0) has
-workgroup memory up to 32 KB, the barriers and the dot products; not 8-
-or 16-bit types, f16, subgroups or cooperative matrices. Metal has all
+workgroup memory up to 32 KB, the barriers and the dot products. It lacks
+8- and 16-bit types, f16, subgroups and cooperative matrices. Metal has all
 but cooperative matrices. `ShaderCode.features` says what a stage needs
 (`code.needs(ShaderFeature.Subgroup)`), with `workgroupBytes`,
 `subgroupSize` and `coops` (the distinct shapes it multiplies, each once
@@ -514,9 +513,9 @@ then all read the values given). Natively each invocation is a task,
 resumed and waited for through channels; the IR interpreter, which has no
 tasks, runs them as coroutines of its own (`std.core.cpuCo*`, whose bodies
 it replaces), so both run the same code in the same order and print the
-same results. Workgroups run one after another, so one list serves as a
-`@workgroup` buffer for all (pass one of at least n elements). Subgroups
-are `subgroupSize` consecutive invocations; operations in control flow
+same results. Workgroups run one after another, so one list is enough as
+the `@workgroup` buffer of all of them (pass one of at least n
+elements). Subgroups are `subgroupSize` consecutive invocations; operations in control flow
 only some lanes take (a GPU's partial subgroups) are not modeled.
 Cooperative matrices are held whole by each invocation, each owning
 `len()` consecutive elements row-major by lane (what `get`, `with` and
@@ -690,7 +689,7 @@ GUI (#21, `std.ui`: see [graphics.md §5](graphics.md#std-ui-the-first-slice)).
 `sampleLevel` of the level above) make mip levels on Direct3D 12, which
 has no blit that filters.
 
-## 4. How bic compiles them
+## 4. Compilation
 
 ```
 checked AST of the stage and its callees ──builder──▶ shader IR ──▶ SPIR-V (binary)
@@ -703,16 +702,16 @@ checked, `checkShaders` builds a small typed and structured IR from the
 checked AST of each stage and everything it calls, then runs the three
 emitters. `core.shader` lowers to a `ShaderCode` constant.
 
-**Why not from bic's SSA IR**, as §3 of graphics.md first proposed: that IR
-is the right input for CPUs and the wrong one for GPUs. By the time code
+**Why the shader IR is separate.** §3 of graphics.md first proposed
+compiling shaders from bic's SSA IR, which suits CPUs only. By the time code
 is in it, vectors and matrices are byte offsets into stack slots, struct
 fields are `PtrAdd`s, and the optimizer has turned loops and branches into
 an arbitrary CFG. SPIR-V for Vulkan needs typed values, typed access
 chains and structured control flow (selection and loop merges), and the
 text languages need the same structure to print. The shader IR keeps those
 (vector, matrix, struct and array values, member and element accesses,
-`if`/`loop`/`break`/`continue`), and recovering them from the general IR
-would be a decompiler. The CPU side still goes through the SSA IR: the
+`if`/`loop`/`break`/`continue`). Recovering them from the general IR
+would take a decompiler. The CPU side still goes through the SSA IR: the
 same functions are compiled by the normal pipeline and run in the IR
 interpreter.
 

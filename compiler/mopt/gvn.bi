@@ -143,7 +143,7 @@ struct CseFrame {
     int next;
 }
 
-// cseWalk walks the dominator tree with a stack of its own, not recursion:
+// cseWalk walks the dominator tree with a stack of its own and no recursion:
 // the tree of a long chain of blocks (a long if-else chain in C) is as deep
 // as the chain, which overflows the thread's stack.
 fn cseWalk(ref ir.Func f, view analysis.DomTree dom, ref Cse s, int root) {

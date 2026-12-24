@@ -1,6 +1,6 @@
 // parser: recursive descent from tokens to the syntax tree, for the whole
 // language (a port of the reference compiler's parser.go). Errors are
-// recorded rather than fatal, so speculative parses (type arguments, typed
+// recorded and parsing goes on, so speculative parses (type arguments, typed
 // let bindings) can back out; parseFile reports the first error.
 
 import lexer;
@@ -487,7 +487,7 @@ impl Parser {
     }
 
     // methodAhead reports whether a struct body continues with a method
-    // rather than a field.
+    // (false: a field).
     fn methodAhead(view self) : bool {
         var i = 0;
         if self.isIdentAt(0, "priv") { i = 1; }

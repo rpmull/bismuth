@@ -225,7 +225,7 @@ fn contEnd(view str s) : bool {
 // isHeader reports whether line text starts a statement or declaration
 // whose block a `{` at the end of its wrapped header opens (if, else if,
 // while, for, match; fn, impl, struct, enum, with any attributes and
-// modifiers), rather than an expression whose `{` opens a lambda body or
+// modifiers). In an expression the `{` opens a lambda body or
 // a struct literal.
 fn isHeader(view str text) : bool {
     var s = trimSpace(text);
@@ -274,7 +274,7 @@ fn continues(view LineInfo prev, view LineInfo ln) : bool {
     // `name:` alone is a goto mark, a statement of its own (#799)
     if prev.last == ":" && isLabelLine(prev.text) { return false; }
     if contEnd(prev.last) {
-        // `x?` at the end of a statement-less line is a try, not a ternary;
+        // `x?` at the end of a statement-less line is taken as a try;
         // it only continues when the next line looks like an expression
         if prev.last == "?" && ln.first != "." && ln.first != "?." { return false; }
         return true;
@@ -282,7 +282,7 @@ fn continues(view LineInfo prev, view LineInfo ln) : bool {
     false
 }
 
-// isLabelLine reports whether text is a label and nothing else (`done:`).
+// isLabelLine reports whether text is only a label (`done:`).
 fn isLabelLine(view str text) : bool {
     let t = text.trim();
     if t.len() < 2 || t.byteAt(t.len() - 1) != 58 { return false; }
