@@ -132,7 +132,8 @@ struct Gen {
     int frameSize = 0;
     int vaOff = 0;
     int labelLocal = -1;
-    // scratch locals by wasm type (index), one per type for helpers
+    // scratch locals by wasm type (index), one per type for helpers. Any
+    // emitValue or addrOf may overwrite them: evaluate first, then set
     List<int> scratch;
     List<int> scratch2;
     // control stack
@@ -1030,10 +1031,11 @@ fn emitOp(view ir.Func f, ref Gen g, ref Mod m, int v) {
         let d = t == ir.F64;
         let sx = ref g.scratchOf(w, false);
         let sy = ref g.scratchOf(w, true);
+        // both first: evaluating the second may use the scratch locals itself
         emitValue(f, ref g, ref m, args[0]);
-        ref g.lset(sx);
         emitValue(f, ref g, ref m, args[1]);
         ref g.lset(sy);
+        ref g.lset(sx);
         ref g.lget(sx);
         ref g.lget(sy);
         ref g.lget(sx);
@@ -1392,10 +1394,11 @@ fn emitMem(view ir.Func f, ref Gen g, ref Mod m, int v, bool isCall) {
         } else {
             // copy: read every chunk first (memmove), then write them
             let ss = ref g.scratchOf(wb.T_I32, true);
+            // both first: evaluating the source may use the scratch locals itself
             let doff = addrOf(f, ref g, ref m, d);
-            ref g.lset(sd);
             let soff = addrOf(f, ref g, ref m, s);
             ref g.lset(ss);
+            ref g.lset(sd);
             var chunks = List<int>();
             var i = 0;
             while i < k {
@@ -1435,7 +1438,9 @@ fn emitMem(view ir.Func f, ref Gen g, ref Mod m, int v, bool isCall) {
         }
     }
     emitValue(f, ref g, ref m, d);
-    if wantResult { ref g.ltee(sd); }
+    // a local of its own: evaluating s and n may use the scratch locals
+    let res = if wantResult { ref g.newLocal(wb.T_I32) } else { -1 };
+    if wantResult { ref g.ltee(res); }
     if kind == ir.OP_MEMSET {
         emitValue(f, ref g, ref m, s);
         let st = f.vType[resolve(f, s)];
@@ -1450,7 +1455,7 @@ fn emitMem(view ir.Func f, ref Gen g, ref Mod m, int v, bool isCall) {
         ref g.out.byte(0);
         ref g.out.byte(0);
     }
-    if wantResult { ref g.lget(sd); }
+    if wantResult { ref g.lget(res); }
 }
 
 // TLS_GLOBAL is the global holding the thread's thread-local block (0 on
