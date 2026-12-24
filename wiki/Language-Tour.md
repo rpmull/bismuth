@@ -73,7 +73,7 @@ A bracketed literal on its own is a **fixed array**, `[N]T`, with a `.len`
 and indexing but none of the list methods. When the context wants a
 `List<T>` (an annotated `let`, a parameter, a field) the same literal builds
 a growable `List`, which has the full set of methods (`filter`, `map`,
-`sum`, `sortBy`, ...):
+`sum`, `sortBy`, ...).
 
 `[value; count]` repeats one value: `[0; 256]` is a `[256]int` of zeros,
 with `count` a constant and `value` evaluated once. It always makes a fixed
@@ -209,8 +209,8 @@ fn main() {
 
 ## Copy, `ref` and `view`
 
-This is the rule that most shapes Bismuth code: **every argument is a copy
-unless you say otherwise, and a mutating call says so at the call site.**
+**Every argument is a copy unless you say otherwise, and a mutating call
+says so at the call site.**
 
 | Parameter | Meaning | Call site |
 |---|---|---|
@@ -370,10 +370,10 @@ angle 90.0
 - [Inheritance and components](Inheritance-and-Components.md) builds a
   scene of components step by step, with `GetComponent`-style lookups,
   error messages and a C#/Unity mapping.
-- A struct with virtual methods carries a vtable pointer (8 bytes); one
-  without has none. Calls are direct whenever no struct that could be
-  behind the receiver replaces the method, which the compiler sees because
-  it compiles the whole program.
+- Only a struct with virtual methods carries a vtable pointer (8 bytes).
+  Calls are direct whenever no struct that could be behind the receiver
+  replaces the method, which the compiler sees because it compiles the
+  whole program.
 
 ## Enums and `match`
 
@@ -422,9 +422,9 @@ exhaustive: missing [Spectator]`). Arms can match literals, ranges
 (`1..=25`), strings, and variants with their fields bound to names. An arm's
 body can be a block: `Err(e) => { log(e); 0 },`.
 
-Pattern matching stays deliberately small: patterns appear in `match`, and
-`let (a, b) = pair;` unpacks tuples, and `for (k, v) in pairs` unpacks each element. There's no nested destructuring in
-parameters.
+Pattern matching is deliberately small. Patterns appear in `match`,
+`let (a, b) = pair;` unpacks tuples, and `for (k, v) in pairs` unpacks each
+element. There's no nested destructuring in parameters.
 
 ## Control flow
 
@@ -607,9 +607,8 @@ to the loop you would have written by hand.
 
 There's no tracing garbage collector and so no collection pauses. Values
 live on the stack or inline in their containers by default; you choose
-something else explicitly. This section is a summary; the
-[Memory management](Memory-Management.md) tutorial explains it all from
-scratch, with no prior knowledge assumed.
+something else explicitly. The [Memory management](Memory-Management.md)
+tutorial explains it all from scratch, with no prior knowledge assumed.
 
 | Kind | Where it lives | Freed when |
 |---|---|---|
@@ -650,8 +649,8 @@ leaf's parent: root
 An arena holds plain data only: a type that needs drop glue (one with a
 `str`, `List` or `Shared` field, say) can't live in an arena, and `alloc` panics
 with a message naming it. An `ArenaSlice` used after `reset()` or `free()`
-panics too (`arena slice used after reset/free`), rather than reading memory
-handed out again.
+panics too (`arena slice used after reset/free`), so it can't read memory
+that has been handed out again.
 
 Reference counts are plain (non-atomic) increments until the program starts
 its second thread, and `Shared<T>?`/`Weak<T>?` are one machine word with null as
@@ -698,9 +697,8 @@ fn main() {
 }
 ```
 
-`comptime assert` fails the build, not the run, when a layout drifts.
-Packed structs are sent over `net` as exactly these bytes; see
-[Networking](Networking.md).
+`comptime assert` fails the build when a layout drifts. Packed structs are
+sent over `net` as exactly these bytes; see [Networking](Networking.md).
 
 ## Vectors, matrices and units
 
@@ -878,7 +876,7 @@ Names starting with `std.` are the standard library (`std.net`,
 one of your files, with dots as folders. The prelude (`List`, `Map`,
 `print`, vectors, `Shared`, tasks...) is `std.core` and always visible without
 an import. See the
-[Standard library overview](Standard-Library.md#how-imports-work).
+[Standard library overview](Standard-Library.md#imports).
 
 ## Calling C
 
@@ -957,10 +955,10 @@ fn sumSquares(int n) : int {
 fn firstByte(*u8 p) : u8 unsafe { p[0] }     // an unsafe body; still safe to call
 ```
 
-`fn f() unsafe { ... }` makes the *body* an unsafe block; the function is
-safe to call. `unsafe fn f()` is the opposite: its *callers* need `unsafe`.
-Most programs never write `unsafe` at all; the standard library uses it to
-implement collections and system calls.
+`fn f() unsafe { ... }` makes the *body* an unsafe block, and the function
+is safe to call. When it is declared `unsafe fn f()`, its *callers* need
+`unsafe`. Most programs never write `unsafe` at all; the standard library
+uses it to implement collections and system calls.
 
 ## Naming conventions
 

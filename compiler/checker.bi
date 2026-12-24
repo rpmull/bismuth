@@ -1078,7 +1078,7 @@ impl Checker {
     fn loadMain(ref self, str path, str src) : int {
         // on Windows a backslash separates too: "C:\dir\main.bi" imports from C:\dir (#613)
         let slash = lastSep(path);
-        // a drive's root keeps its separator: "C:\main.bi" is in "C:\", not "C:"
+        // a drive's root keeps its separator: "C:\main.bi" is in "C:\"
         let root = slash == 2 && path.byteAt(1) == 58;
         // with forward slashes, as loadUser joins it with "/": C:\dir became
         // C:\dir/lib.bi, a path that matched no document the language server
@@ -3782,7 +3782,7 @@ impl Checker {
 }
 
 // valueSlots says which of a node's slots a..e (bits 1, 2, 4, 8, 16) hold
-// plain values rather than child nodes.
+// plain values; the others hold child nodes.
 fn valueSlots(int k) : int {
     if k == ast.N_INT || k == ast.N_CHAR || k == ast.N_UNARY || k == ast.N_BINARY || k == ast.N_ASSIGN || k == ast.N_REDUCE || k == ast.N_PLACE { return 1; }
     if k == ast.N_BOOL || k == ast.N_PINT { return 3; }

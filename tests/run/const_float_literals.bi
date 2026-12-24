@@ -1,6 +1,6 @@
 // Constants fold as the same expression computes at run time: an integer
-// literal given a float type is a float (1 / 3 is 0.333..., not 0), and an
-// f32 literal is rounded to f32 before it is used, not after the last step.
+// literal given a float type is a float (1 / 3 is 0.333...), and an
+// f32 literal is rounded to f32 before it is used in any step.
 const f64 THIRD = 1 / 3;
 const f32 HALF = 1 / 2;
 const f64 SCALED = 7 / 2 * 2;

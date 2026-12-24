@@ -3,7 +3,7 @@
 `std.gamepad` reads game controllers: Xbox, PlayStation, Switch and most
 USB and Bluetooth pads, in one standard layout, with connect and disconnect
 events, deadzones and rumble. Like `std.window`, it loads what it needs
-from the system and adds no dependencies: no SDL.
+from the system and adds no dependencies such as SDL.
 
 | OS | Backend | Rumble |
 |---|---|---|
@@ -213,7 +213,7 @@ The twitch in the second frame stays inside the deadzone, so the ship
 doesn't move; the shot fires once, on the `ButtonDown`; holding the
 trigger past half boosts.
 
-## How it works
+## Implementation
 
 Each backend turns what the system gives into a `Frame`, the standard
 layout's buttons and axes, and the shared code compares frames, applies

@@ -21,7 +21,7 @@
 // The services: AT-SPI over D-Bus on Linux (X11 and Wayland;
 // access_linux.bi), UI Automation on Windows (access_windows.bi) and
 // NSAccessibility on macOS (access_darwin.bi). Each is only woken when
-// something asks: until then setAccessTree keeps the tree and nothing more.
+// something asks: until then setAccessTree only keeps the tree.
 
 // AccessRole is what a node is.
 enum AccessRole {

@@ -38,7 +38,7 @@ priv fn fill(*InBuf b) : bool unsafe {
 }
 
 // readLine waits for a line and returns it without its line ending, or
-// null at the end of input. An empty line is "", not null. Anything
+// null at the end of input. An empty line is "". Anything
 // printed without a newline (a prompt) is shown first.
 fn readLine() : str? {
     unsafe {

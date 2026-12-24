@@ -1,7 +1,7 @@
 // The registry (advapi32): keys under the predefined roots, values of the
 // usual types, enumeration and deletion. Paths use backslashes
 // ("Software\\Phosphorus"); value name "" is the key's default value.
-// Registry functions return their error code rather than setting
+// Registry functions return their error code without setting
 // GetLastError, and WinError carries it either way.
 
 @link("advapi32") extern c fn RegOpenKeyExW(int key, *u16 sub, u32 options, u32 sam, *int result) : i32;

@@ -26,7 +26,7 @@
 //   - variadic arguments all go on the stack, in 8-byte slots, whatever
 //     their type; only the fixed ones use registers;
 //   - scalars on the stack take their natural size and alignment (an i8
-//     one byte), not an 8-byte slot each.
+//     one byte); there are no 8-byte slots.
 
 import util;
 import mir.ir;

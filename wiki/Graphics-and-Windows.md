@@ -1,10 +1,9 @@
 # Windows and graphics
 
-Bismuth's standard library opens native windows and drives the GPU with no
-third-party dependencies: no SDL, GLFW or bgfx. Every system API is loaded
-at run time, so a program that uses graphics still **starts on any
-machine** and gets an error value, not a loader failure, when a driver is
-missing.
+Bismuth's standard library opens native windows and drives the GPU without
+SDL, GLFW, bgfx or any other third-party dependency. Every system API is
+loaded at run time, so a program that uses graphics still **starts on any
+machine**. When a driver is missing, it gets an error value.
 
 | Namespace | What it does | Backends |
 |---|---|---|
@@ -360,10 +359,9 @@ Details are in [`docs/shaders.md` §3.1–3.2](../docs/shaders.md#31-precompiled
 
 ## Using another graphics library
 
-Nothing stops you from using raylib, SDL or your own engine instead:
-generate bindings with `bic bindgen` and call them directly
-([C interop](C-Interop.md)). `examples/particles` shows the pattern with a
-raylib-style API.
+To use raylib, SDL or your own engine instead, generate bindings with
+`bic bindgen` and call them directly ([C interop](C-Interop.md)).
+`examples/particles` shows the pattern with a raylib-style API.
 
 ## objc
 

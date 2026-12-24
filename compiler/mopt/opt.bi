@@ -71,7 +71,7 @@ struct Ctx {
     bool traceIR;
     // type-based alias analysis (see Go's Ctx.TypeBasedAlias)
     bool typeBasedAlias;
-    // vectorize runs the loop and SLP vectorizers (levels 1 to 3, not -Os)
+    // vectorize runs the loop and SLP vectorizers (levels 1 to 3; off at -Os)
     bool vectorize;
     util.StrMap punning;
 

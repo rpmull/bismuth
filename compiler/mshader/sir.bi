@@ -307,7 +307,7 @@ struct Sh {
     List<int> tN;           // vector, matrix or array size
     List<int> tStride;      // array or buffer stride
     List<bool> tRO;         // read-only buffer
-    List<bool> tWG;         // a workgroup buffer (tN elements) rather than a storage buffer
+    List<bool> tWG;         // a workgroup buffer (tN elements); false: a storage buffer
     List<int> tUse;         // a cooperative matrix's use (USE_A, USE_B, USE_ACC)
     List<str> tName;        // struct
     List<List<int>> tFields;

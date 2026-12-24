@@ -1,6 +1,6 @@
 # std.gfx against bgfx
 
-The benchmarks of [docs/graphics.md §4](../../docs/graphics.md#4-what-as-fast-as-bgfx-means),
+The benchmarks of [docs/graphics.md §4](../../docs/graphics.md#4-the-bgfx-target),
 run by the `bench-gfx` workflow (`.github/workflows/bench-gfx.yml`):
 `gfxbench.bi` (std.gfx) and `bgfxbench.cpp` (bgfx) draw the same scenes on
 the same machine, headless, into a 1280x720 RGBA8 target with a D32F depth
@@ -55,8 +55,8 @@ keeps the recorded order, which bgfx avoids by always sorting (std.gfx
 records in order unless the pass asks for sorting, as sokol and WebGPU do;
 sorted, it is ahead on every backend), and the clear-only frame on Vulkan,
 now 29 µs in a frame that does nothing (12 µs in the slice 2 run). bgfx's Direct3D 12 renderer behaves as if it waited for the GPU
-every frame in this build, which is why its D3D12 numbers are so far off; the
-comparison that says most about submission cost is Vulkan and D3D11.
+every frame in this build, so its D3D12 numbers are far off. The Vulkan
+and D3D11 comparisons say more about submission cost.
 
 ### d6 and razer
 
@@ -655,8 +655,8 @@ d6 and razer: run by hand on 24 November 2026 (main at `4383801`); the raw TSVs 
 - **bgfx's Direct3D 12 renderer** behaves as if it waited for the GPU
   at every frame in this build (about 90 ms a frame for 64k draws, a flat
   735 ns a draw for one-triangle draws, whatever the state changes); its
-  D3D11 and Vulkan renderers do not. We did not dig into why. Those rows say more about
-  that renderer than about submission cost.
+  D3D11 and Vulkan renderers do not. We did not dig into why. Those rows reflect
+  that renderer's behaviour and are a poor measure of submission cost.
 - **Pipeline change every draw.** bgfx sorts draws by state within a view,
   so 100k draws alternating two states become two runs, while std.gfx
   replays draws in the order recorded and switches pipelines 100k times

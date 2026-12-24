@@ -1,7 +1,8 @@
 # C interop
 
 Bismuth calls C libraries directly, with no wrapper layer and no runtime
-cost beyond the call itself. Three ways in, from most to least recommended:
+cost beyond the call itself. There are three ways to call C, from most to
+least recommended:
 
 | Way | Needs a C compiler | Use it for |
 |---|---|---|
@@ -9,7 +10,8 @@ cost beyond the call itself. Three ways in, from most to least recommended:
 | **`extern c fn`** written by hand | no | a handful of functions |
 | **`import c "header.h"`**: read a header at every build | on every build machine | exploring a library quickly |
 
-And one way out: `export c fn` makes a Bismuth function callable from C.
+In the other direction, `export c fn` makes a Bismuth function callable
+from C.
 The design and how it compares with Zig, Rust, Go, Odin and others is in
 [`docs/c-interop.md`](../docs/c-interop.md).
 
@@ -114,8 +116,8 @@ fn main() {
 
 What bindgen does with each kind of declaration:
 
-- Only declarations from the header's own directory are emitted, not system
-  headers it includes.
+- Only declarations from the header's own directory are emitted. System
+  headers it includes are left out.
 - Functions with raw pointers in their signature become `unsafe extern c fn`,
   unless the header marks them `@bi.safe`.
 - Object-like macros become constants: numbers, strings, integer
@@ -231,8 +233,8 @@ from `core.fnAddr` of an `export c fn`.
 A variadic C function takes a type that ends in `...`. The extra arguments
 get C's default promotions (`f32` becomes `f64`, small integers become
 `i32`, a `str` becomes its `const char*`), and bic passes them the way the
-target's C convention wants variadic arguments (SysV x86-64, Win64 and
-arm64 Linux; not Apple arm64, which bic doesn't target yet). That's how
+target's C convention wants variadic arguments (SysV x86-64, Win64,
+arm64 Linux and Apple arm64). That's how
 `std.window` calls Wayland's `wl_proxy_marshal_flags`:
 
 ```bismuth

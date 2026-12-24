@@ -117,7 +117,7 @@ fn startChild(*Term t, view List<str> argv, view Options opts, view process.Opti
     // STARTUPINFOEXW: cb 112, dwFlags at 60, the std handles at 80, 88 and
     // 96, the attribute list at 104. The std handles are set invalid, or a
     // child of a process whose own are redirected would write to those
-    // rather than to the pseudoconsole.
+    // and not to the pseudoconsole.
     var si = [0; 14];
     let sip = mem.cast<u8>(mem.addr(si));
     mem.cast<u32>(sip)[0] = 112;

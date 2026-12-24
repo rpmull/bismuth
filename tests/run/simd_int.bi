@@ -144,7 +144,7 @@ fn i32w(int seed) : i32x8 {
 }
 
 // u8h, i16h and i32h are the halves of the same lanes as 16-byte vectors
-// (from the arrays, not lo and hi).
+// (from the arrays, without lo and hi).
 fn u8h(u8x32 w, int h) : u8x16 {
     let x = w.toArray();
     var [16]u8 a;

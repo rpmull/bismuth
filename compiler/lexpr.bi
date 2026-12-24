@@ -70,7 +70,7 @@ fn consumed(ref lower.Lower L, int e) : lower.Lval {
 }
 
 // wrapsByMove reports whether converting an owned from to `to` moves it
-// into the result rather than copying it: wrapping it in a nullable
+// into the result without a copy: wrapping it in a nullable
 // (T to T?) or a result (T to T ! E, E to T ! E), or a chain of those
 // (T to T? ! E). A local's last use there moves into the wrapper (#570).
 fn wrapsByMove(view lower.Lower L, int from, int to) : bool {

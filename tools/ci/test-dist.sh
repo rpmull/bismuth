@@ -12,7 +12,7 @@
 #   tools/ci/test-dist.sh dist [platform]
 #
 # With a platform (linux-x86_64, windows-x86_64, macos), the host must be
-# one: a job that a runner of another kind took fails rather than testing
+# one: a job that a runner of another kind took fails, as it would test
 # another build than the one it is named for.
 set -euo pipefail
 dist=${1:-dist}

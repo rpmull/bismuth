@@ -1,5 +1,5 @@
 // last-use moves (#277): a local list or string given away at its last use
-// is moved, not copied; one still read later (after, through a slice, a
+// is moved; one still read later (after, through a slice, a
 // lambda or a defer, or in another branch) keeps its value. A use only
 // moves when it is the one use of its local in that statement and no loop
 // runs it again, since evaluation order is not source order (#344, #348)

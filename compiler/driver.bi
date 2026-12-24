@@ -265,7 +265,7 @@ fn baseName(view str p) : str {
 
 fn dirName(view str p) : str {
     let i = lastSep(p);
-    // a drive's root keeps its separator: "C:\main.bi" is in "C:\", not "C:"
+    // a drive's root keeps its separator: "C:\main.bi" is in "C:\"
     if i == 2 && p.byteAt(1) == 58 { return p.sub(0, 3); }
     if i > 0 { return p.sub(0, i); }
     if i == 0 { return p.sub(0, 1); }

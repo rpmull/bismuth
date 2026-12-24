@@ -150,10 +150,10 @@ PBKDF2 iteration. The random calls below return the same type, with
 
 They read the OS's generator: the `getrandom` system call on Linux,
 `getentropy` on macOS and `ProcessPrng` on Windows (what
-`BCryptGenRandom` uses), so they can't be seeded or replayed. That is what
-keys and session tokens need, and the opposite of what a game wants for
-procedural content or lockstep simulation: use [`std.rand`](System-Modules.md#rand)
-there, which is also much faster.
+`BCryptGenRandom` uses), so they can't be seeded or replayed, as keys and
+session tokens require. A game's procedural content or lockstep simulation
+has to be replayable, so use [`std.rand`](System-Modules.md#rand) there,
+which is also much faster.
 
 ## Hex and base64
 

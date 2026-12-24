@@ -1,4 +1,4 @@
-// x?.f is a value (null when x is), not a place: assigning through it is
+// x?.f is a value (null when x is) and no place: assigning through it is
 // refused. It used to compile, and crash when x was null.
 // error: cannot assign through ?.: check t against null first (if t != null { t.next = ... })
 // error: cannot assign through ?.: check t against null first (if t != null { t.b = ... })

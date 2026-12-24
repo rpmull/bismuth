@@ -322,7 +322,7 @@ fn copyFile(view str from, view str to, bool exec) : bool {
     let data = fs.read("{from}");
     if data.isErr() { return false; }
     fs.makeDirAll(eval.dirOf(to)).or({});
-    // replace, not rewrite: a running program keeps its old file
+    // replace the file whole: a running program keeps its old one
     let tmp = "{to}.bimake-new";
     if fs.writeBytes(tmp, data.or(List<u8>())).isErr() { return false; }
     if exec { fs.chmod(tmp, 493).or({}); }

@@ -5,7 +5,7 @@
 //     let s = dev.playStream(music, { looping: true });
 //
 // Every format has one: decode (and load) is a decoder read to the end.
-// A decoder holds the file's bytes (the compressed file, not its samples)
+// A decoder holds the file's bytes (still compressed)
 // and gives interleaved 32-bit float samples, one or two channels (more
 // are folded to their first two, as decode does).
 

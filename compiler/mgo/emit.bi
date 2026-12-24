@@ -4297,7 +4297,7 @@ fn goTypeName(view str t) : str {
     }
 }
 
-// stdMemberType: the type of a std package member (a value, not a call).
+// stdMemberType: the type of a std package member used as a value.
 fn stdMemberType(view str pk, view str name) : str {
     match "{pk}.{name}" {
         "math.Pi" | "math.E" | "math.Sqrt2" | "math.MaxFloat64" | "math.SmallestNonzeroFloat64" => "untyped float",

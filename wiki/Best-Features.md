@@ -1,7 +1,7 @@
 # Best features
 
-What makes Bismuth worth using, and the reasoning behind each choice. Each
-section links to where the feature is covered in depth.
+The main features of Bismuth and the reasoning behind each. Each section
+links to the page that covers the feature in depth.
 
 ## 1. Mutation you can see
 
@@ -17,9 +17,9 @@ ref player.takeHit(25);        // a mutating method call
 Reading any line of Bismuth tells you which of your variables it can
 change, with no need to look up the signature. Large read-only arguments use
 `view`, which avoids the copy without allowing writes, and the compiler
-warns when a copied parameter is over 64 bytes. C++ hides this behind `&`
-in a declaration, and Rust gets close with `&mut` at call sites but only
-for references. In Bismuth it covers methods too.
+warns when a copied parameter is over 64 bytes. C++ shows this only as `&`
+in the declaration. Rust writes `&mut` at call sites, but only for
+references. Bismuth requires `ref` on mutating method calls too.
 [More in the tour](Language-Tour.md#copy-ref-and-view).
 
 ## 2. Types that carry invariants
@@ -33,11 +33,12 @@ let hp2 = Hp.clamp(raw);           // explicit: clamp
 let hp3 = Hp.check(raw)?;          // explicit: fail with a RangeError
 ```
 
-Ranged types replace a whole class of `assert(hp >= 0 && hp <= 100)`
-checks, and distinct types stop you passing an entity id where a count was
-expected. Together with **no implicit conversions** (`f32(a)`, never a
-silent `int` → `float`) and helpful errors (`300 does not fit in u8; use
-u8.wrap(x) for wrapping or u8.clamp(x)`), many bugs become type errors.
+Ranged types replace checks like `assert(hp >= 0 && hp <= 100)`, and
+distinct types stop you passing an entity id where a count was expected.
+There are **no implicit conversions**: write `f32(a)`, as an `int` never
+silently becomes a `float`. Many bugs become type errors, and the message
+suggests the fix (`300 does not fit in u8; use u8.wrap(x) for wrapping or
+u8.clamp(x)`).
 [More](Language-Tour.md#ranged-and-distinct-types).
 
 ## 3. Errors and nulls the compiler won't let you forget
@@ -55,10 +56,10 @@ let name = players.find(p => p.id == id)?.name ?? "nobody";
 `T ! E` results, `?` propagation, `T?` nullables, `?.` and `??`, with no
 exceptions and no null pointers in safe code. Ignoring a result or
 dereferencing a nullable without a check is a compile error. Errors convert
-only where the receiving type declares `from`, so error flow stays explicit.
+only where the receiving type declares `from`.
 [More](Language-Tour.md#errors-and-nulls).
 
-## 4. Memory layout you control, and a wire format for free
+## 4. Memory layout you control, and built-in wire formats
 
 ```bismuth
 struct PlayerState packed(be) {
@@ -96,18 +97,18 @@ shared (use reduce, Atomic<T>, Mutex<T> or Chan<T>)`), and `reduce` merges
 per-job results without locks. Tasks are scoped: one that isn't awaited is
 cancelled when its scope ends. [More](Concurrency.md).
 
-## 6. No garbage collector, no ceremony
+## 6. No garbage collector
 
 Values live on the stack or inline in their containers. Shared objects are
 reference-counted (`new T { }` → `Shared<T>`, with `Weak<T>` for back
 pointers), so there are no collection pauses mid-frame. Per-frame and
 per-level data goes in an `Arena` that's freed or reset in O(1). `defer`
 handles cleanup on every exit path. Raw pointers exist, but only inside
-`unsafe`. You never write a lifetime annotation or fight a borrow checker,
-and you never call `free` in safe code.
+`unsafe`. There are no lifetime annotations and no borrow checker, and safe
+code never calls `free`.
 [More](Memory-Management.md).
 
-## 7. Fast by default, checked by default
+## 7. Optimized and checked by default
 
 The default build is **`-O2` with bounds and conversion checks on**, and it
 runs level with or ahead of `gcc -O2` on eight of nine benchmarks and
@@ -115,8 +116,9 @@ ahead of Rust on five; virtual calls over a mixed list run five times as
 fast as C's function-pointer tables. Lambdas passed to library code are
 specialized and inlined, library `vec3` math compiles to the same register
 code as hand-written C, and sorting runs about five times as fast as C's
-`qsort`. There's no "debug build is unplayable" problem and no "release
-build has no checks" surprise. [More](Performance.md).
+`qsort`. You develop and ship with the same build, so it is fast enough to
+play while you work on it and keeps its checks in a release.
+[More](Performance.md).
 
 ## 8. A self-contained toolchain that cross-compiles
 
@@ -136,9 +138,9 @@ build is correct when built on Linux. One `curl | sh` installs the compiler
 and the language server, and `bic upgrade` keeps them current.
 [More](Getting-Started.md#5-cross-compiling).
 
-## 9. Batteries included, written in Bismuth
+## 9. A large standard library, written in Bismuth
 
-Out of the box: vectors, matrices, quaternions and angle-safe trig;
+The library has vectors, matrices, quaternions and angle-safe trig;
 `List`, `Map` and eleven more collections; lazy LINQ-style queries that
 compile to plain loops; files, processes, time zones, command-line flags,
 random numbers and noise; TCP, UDP (with a reliable mode), DNS, TLS, an
@@ -147,7 +149,7 @@ expressions, hashing and compression; PNG images and 3D models; audio,
 gamepads, native windows, a Vulkan/Direct3D 12/Direct3D 11/Metal GPU
 device with shaders written in Bismuth, and an immediate-mode GUI. It's all
 Bismuth source
-compiled with your program, so the optimizer sees through it and you can
+compiled with your program, so the optimizer can inline it and you can
 read it with go-to-definition. [More](Standard-Library.md).
 
 ```bismuth
@@ -169,7 +171,7 @@ Struct equality, hashing, printing and copying are generated. There are no
 getters, setters, header files or build files for a single-file program,
 and `90.deg` vs `1.57.rad` means degrees and radians can't be mixed up.
 
-## 11. Tooling that is the compiler
+## 11. Editor tooling built on the compiler
 
 `bils`, the language server, runs the compiler's own parser and checker,
 so editor errors are exactly `bic check`'s. It provides hover with inferred
@@ -190,7 +192,7 @@ and `import raylib as rl;`. C structs, enums and constants map directly
 `const char*`, and raw-pointer functions are marked `unsafe` automatically.
 [More](C-Interop.md).
 
-## 13. Components without the class machinery
+## 13. Components without classes
 
 ```bismuth
 struct Component {
@@ -206,10 +208,10 @@ struct Spinner : Component {
 }
 ```
 
-Single inheritance and `virtual fn` hooks, the shape of an engine's script
-components, and nothing else from class-based languages: no constructors,
-no `protected`, no hidden slicing (a `Spinner` turns into a `Component`
-only by `view`/`ref` or as a `Shared` handle). Overrides need no keyword
+Bismuth has single inheritance and `virtual fn` hooks, the shape of an
+engine's script components. It has no constructors, no `protected` and no
+hidden slicing (a `Spinner` turns into a `Component` only by `view`/`ref`
+or as a `Shared` handle). Overrides need no keyword
 but are checked against what they replace. Because the whole program is
 compiled at once, calls are direct wherever no other struct could be
 behind them, and a hook called over a mixed scene runs five times as fast

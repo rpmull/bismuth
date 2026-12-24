@@ -216,7 +216,7 @@ fn anchorKey(view Certificate c) : crypto.PublicKey ! X509Error unsafe {
 // signature algorithms (alg is its OID, params its parameters' encoding)
 // over message. strict refuses SHA-1 and RSA keys under 2048 bits, as
 // for certificates on a path. An algorithm or key this module does not
-// support is an error rather than false.
+// support gives an error, never false.
 fn verifySignature(view crypto.PublicKey key, view str alg, view List<u8> params, view List<u8> message, view List<u8> sig, bool strict) : bool ! X509Error {
     if alg == OID_ED25519 {
         return match key {

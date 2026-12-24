@@ -1,4 +1,4 @@
-// tool_embed: std/embed_test.go — the standard library embedded in bic
+// tool_embed: std/embed_test.go, the standard library embedded in bic
 // (stdpack.bi, written by genstd.bi) and how the checker resolves its
 // modules per target OS.
 

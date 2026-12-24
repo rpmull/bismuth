@@ -55,7 +55,7 @@ impl<T> Action<T> {
     // Calls every listener with value, in the order they subscribed. The
     // listeners are those subscribed when emit starts: one that subscribes
     // or unsubscribes during the emit (through a Shared handle to the action
-    // or its owner) changes the next emit, not this one.
+    // or its owner) takes effect at the next emit.
     fn emit(view self, view T value) {
         if self.listeners.len() == 0 { return; }
         let current = self.listeners.clone();

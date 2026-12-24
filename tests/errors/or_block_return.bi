@@ -1,5 +1,5 @@
 // .or's fallback is an argument, evaluated before the call: a block that
-// returns there would leave the function every time, not only on an error.
+// returns there would leave the function every time, with or without an error.
 // It used to crash the compiler (panic: index -1 out of range) for a
 // value that needs dropping, such as a std net.Listener or a str.
 // error: or_block_return.bi:18:45: error: this argument always leaves the function, and arguments are evaluated before the call, so .or would never be reached

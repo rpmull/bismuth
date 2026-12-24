@@ -3,15 +3,15 @@
 Three modules cover the maths most games need beyond the prelude's
 vectors: `std.noise` for terrain, textures and motion, `std.rand` for
 seeded randomness and distributions, and `std.collision` for overlap
-tests, ray casts and broadphases. They are written in Bismuth, compiled
-with your program, their per-frame calls (sampling, tests, casts, queries
-into your own list) allocate nothing, and none of them uses the
-C library's maths: a seed gives the same terrain, the same loot rolls and
-the same physics answers on Linux, Windows and macOS, at every
-optimization level, which is what replays and lockstep multiplayer need.
+tests, ray casts and broadphases. They are written in Bismuth and compiled
+with your program, and their per-frame calls (sampling, tests, casts,
+queries into your own list) allocate nothing. None of them uses the
+C library's maths, so a seed gives the same terrain, loot rolls and
+physics answers on Linux, Windows and macOS, at every optimization level,
+as replays and lockstep multiplayer need.
 
 The reference tables are in
-[docs/stdlib.md](../docs/stdlib.md#rand); this page walks through them.
+[docs/stdlib.md](../docs/stdlib.md#rand).
 
 ## A complete program
 
@@ -95,9 +95,9 @@ drops: coins coins coins coins coins coins coins potion coins coins
 ## Randomness
 
 `rand.Rng.new(seed)` is a xoshiro256** generator; its methods take `ref`
-because they advance it. Keep one per system that must replay (world
-generation, AI, loot), seeded from the level or match, rather than sharing
-the global one.
+because they advance it. Give each system that must replay (world
+generation, AI, loot) its own, seeded from the level or match, and don't
+share the global one.
 
 ```bismuth
 var rng = rand.Rng.new(1234);
@@ -109,8 +109,8 @@ let arrivals = ref rng.poisson(3.5);       // customers this minute
 ```
 
 Integer ranges are unbiased: `below(n)` uses Lemire's multiply-and-reject
-method rather than `%`, so `range(1, 6)` gives every face exactly the same
-chance. `float()` has 53 random bits, `float32()` 24.
+method, so `range(1, 6)` gives every face exactly the same chance, which
+`%` would not. `float()` has 53 random bits, `float32()` 24.
 
 For loot tables and spawn lists, `rand.Weighted` builds an alias table
 once and then picks in constant time however many entries it has:
@@ -210,10 +210,10 @@ for other in near { let j = tree.data(other); ... }
 
 ## Determinism
 
-Floating-point maths is only reproducible when every step is. These
-modules use `+ - * /` and square roots, which IEEE 754 defines exactly,
-and their own `ln` and `exp`, never `sin`, `log` or `pow` from the C
-library, whose last bits differ between glibc, the Windows runtime and
-Apple's. bic does not fuse multiplies and adds, so the same seed gives
-bit-identical results on every platform and optimization level. Keep your
-own simulation code to the same rule if it must replay.
+Floating-point maths gives reproducible results only if every operation in
+it does. These modules use `+ - * /` and square roots, which IEEE 754
+defines exactly, and their own `ln` and `exp`. They never call `sin`, `log`
+or `pow` from the C library, whose last bits differ between glibc, the
+Windows runtime and Apple's. bic does not fuse multiplies and adds, so the
+same seed gives bit-identical results on every platform and optimization
+level. Keep your own simulation code to the same rule if it must replay.

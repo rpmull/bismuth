@@ -285,8 +285,8 @@ fn markLive(ref lower.Lower L, int p, int t) {
     ref L.store(q, one);
 }
 
-// isLive tests whether the struct of type t at p holds a value rather than
-// having been moved out (moves zero their source): by its live byte, its
+// isLive tests whether the struct of type t at p still holds a value and has
+// not been moved out (moves zero their source): by its live byte, its
 // vtable pointer, or else (for a struct marked @zeroIsEmpty or packed) by
 // any byte being set.
 fn isLive(ref lower.Lower L, int t, int p) : int {
