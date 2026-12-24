@@ -1270,7 +1270,7 @@ None 4 1024 7
 // TestRustEndToEndErrorConversion: From conversions with ?, FromStr, derive(Ord), tuple patterns, adapters, $ widths.
 fn TestRustEndToEndErrorConversion(ref t.T tt) {
     // (Version's fields are u64: sorting a List of an 8-byte struct of two
-    // u32 crashes when compiled through toolutil.compileFile, not with bic.)
+    // u32 crashes when compiled through toolutil.compileFile; with bic it does not.)
     let src = "use std::collections::HashMap;
 use std::fmt;
 use std::num::ParseIntError;

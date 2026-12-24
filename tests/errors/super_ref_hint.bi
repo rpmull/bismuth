@@ -1,5 +1,5 @@
 // A mutating base method called through super needs ref too, and the
-// hint names super, not the self the call is rewritten to.
+// hint names super, though the call is rewritten to self.
 // error: 10:48: error: upd mutates super: mark the call with ref (`ref super.upd(...)`)
 struct Comp {
     int n = 0;

@@ -53,7 +53,7 @@ Why `-O2` with checks is the default (and `--release` is the same thing) is
 explained, with measurements, on the [Performance](Performance.md#build-profiles)
 page.
 
-### What gets built
+### Output
 
 | Target | Output |
 |---|---|
@@ -248,9 +248,9 @@ lldb ./game         # breakpoint set -f game.bi -l 42, run, thread step-over, fr
 
 Linux and macOS executables carry DWARF (on macOS in the executable
 itself, no dSYM needed); a Windows build writes `game.pdb` beside
-`game.exe` for Visual Studio, WinDbg and RemedyBG (checked with
-`llvm-pdbutil` so far, not yet in those debuggers; lldb on a Mac hasn't
-been tried yet either). `-g` with the default
+`game.exe` for Visual Studio, WinDbg and RemedyBG (so far checked only with
+`llvm-pdbutil`; those debuggers, and lldb on a Mac, haven't been tried
+yet). `-g` with the default
 `-O2` keeps line tables for `perf report` and backtraces, but inlined
 functions show as their caller and their variables are not shown. Debug
 information is never loaded at run time and doesn't change the code.

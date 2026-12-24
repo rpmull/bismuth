@@ -122,7 +122,7 @@ impl State {
     }
 
     // beginDragDropTargetAt is beginDragDropTarget over r, with id: a drop
-    // anywhere on a panel, not on an item.
+    // anywhere on a panel, with no item needed.
     fn beginDragDropTargetAt(ref self, u32 id, Rect r) : bool {
         if self.dnd.inTarget { panic("ui: beginDragDropTarget inside another"); }
         if !self.dnd.active || id == self.dnd.source || !self.hoverable(r) { return false; }

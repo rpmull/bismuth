@@ -180,7 +180,7 @@ impl<T> Set<T> {
     }
 
     // equals reports whether both sets hold the same elements. (== on two
-    // sets compares their storage, as for List and Map, not the elements.)
+    // sets compares only their storage, as for List and Map.)
     fn equals(view self, view Set<T> other) : bool {
         self.count == other.count && self.isSubset(other)
     }

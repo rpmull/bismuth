@@ -11,8 +11,8 @@ pattern from a config file or a user can't hang your program.
 - [Replacing and splitting](#replacing-and-splitting)
 - [A whole program](#a-whole-program)
 - [Syntax](#syntax)
-- [How it runs, and what it costs](#how-it-runs-and-what-it-costs)
-- [What it doesn't do](#what-it-doesnt-do)
+- [Execution and cost](#execution-and-cost)
+- [Limits](#limits)
 
 ## Compiling a pattern
 
@@ -30,13 +30,13 @@ too, and a pattern that compiles to more than 50,000 instructions is
 `RegexError.TooBig(size)`.
 
 Write patterns as raw strings, `r"..."`. In a normal string, `{` starts
-interpolation and `\` is a string escape, so `"\d{2}"` is not what it
-looks like. A raw string can't hold `"`; for a pattern with one, use a
+interpolation and `\` is a string escape, so `"\d{2}"` doesn't hold that
+pattern. A raw string can't hold `"`; for a pattern with one, use a
 normal string, escape `"`, `\` and the braces (`"\"\{2\}"` is `"{2}`).
 
 Compile a pattern once and keep the `Regex`: compiling builds the
 automaton, and the `Regex` keeps what its searches learn (see
-[below](#how-it-runs-and-what-it-costs)). Copies of a `Regex` share all of
+[below](#execution-and-cost)). Copies of a `Regex` share all of
 that; give each thread its own with `re.fresh()`.
 
 ## Finding matches
@@ -201,7 +201,7 @@ due 2026-11-20, paid 2026-12-3
 | `(?i)` `(?m)` `(?s)` `(?x)` | flags to the end of the group: ignore case, multi-line `^` `$`, `.` takes `\n`, verbose |
 | `(?i:x)`, `(?-i)` | flags for `x` only; a flag turned off |
 
-`(?i)` folds case for Unicode letters, not only ASCII: `(?i)σ` matches
+`(?i)` folds case for Unicode letters as well as ASCII ones: `(?i)σ` matches
 `Σ`, `σ` and `ς`, and `(?i)k` matches `K` and the Kelvin sign. It uses
 simple folds, one character to one, so `ß` matches `ẞ` but not `ss`.
 
@@ -216,9 +216,9 @@ let ts = regex.compile(r"(?x)
 
 Text is UTF-8 and the unit is the character: `.` takes `é` or `日`
 whole, and matches start and end between characters. Bytes that are not
-valid UTF-8 match no set at all, not even `.` or `[^a]`.
+valid UTF-8 match no set at all, and neither `.` nor `[^a]` matches them.
 
-## How it runs, and what it costs
+## Execution and cost
 
 A pattern compiles to a Thompson NFA, a small program of
 character-matching, branching and group-recording instructions. Searches
@@ -246,7 +246,7 @@ The DFA's memory is bounded: when a pattern would need more than a few
 thousand states, the cache is dropped and that search finishes on the
 Pike VM.
 
-## What it doesn't do
+## Limits
 
 These need backtracking, or more Unicode data than std carries, and
 `compile` refuses them with a message saying so:

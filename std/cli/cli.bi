@@ -76,7 +76,7 @@ struct CliError {
 // Matches holds what parse read: every declared flag and positional
 // argument (with its default when not given), and the subcommand chosen.
 // Reading a name that wasn't declared, or as another kind, panics: that is
-// a bug in the program, not in its input.
+// a bug in the program, whatever its input was.
 struct Matches {
     str command = "";            // the subcommand chosen, or ""
     priv Map<str, Value> values;

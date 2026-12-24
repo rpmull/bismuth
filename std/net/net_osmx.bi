@@ -1143,7 +1143,7 @@ fn bindDevice(i32 fd, i32 family, str name) : void ! NetError {
 // call, through init.
 
 // dgRecv takes every datagram rx holds, up to b's capacity. An empty rx
-// says EAGAIN here (recvBatch then waits on the poller), not through init:
+// says EAGAIN here (recvBatch then waits on the poller) without asking init:
 // only a broken socket asks init, for its error.
 fn dgRecv(i32 fd, ref Datagrams b, *SockBox sb) : int unsafe {
     let at = osmInetBase(fd);

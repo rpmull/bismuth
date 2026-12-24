@@ -36,7 +36,7 @@ fn main() : void ! AppError { /* ... */ }
 
 ## Typed messages
 
-Send a struct, receive a struct. Packed structs go over the wire as their
+You send and receive structs. Packed structs go over the wire as their
 exact bytes; other types use a generated binary encoding (strings, lists,
 nested structs, enums and nullables all work). There's no serializer to
 write.

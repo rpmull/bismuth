@@ -1,5 +1,5 @@
 // A Shared<T> handle in a let binding, or reached through a view, fixes
-// the handle, not the object it points to: its fields may be assigned as a
+// only the handle: the fields of its object may be assigned, as a
 // ref method call could already change them (#776).
 struct P {
     int hp = 1;

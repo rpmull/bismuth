@@ -164,7 +164,7 @@ can fail returns `T ! fs.IoError`, which is `NotFound(path)`,
 | `fs.writeBytes(path, bytes)` | write a `List<u8>` |
 | `fs.exists(path) : bool`, `fs.remove(path)`, `fs.setExecutable(path)` | `remove` deletes a file or a link; `setExecutable` sets mode 0755 and does nothing on Windows |
 | `fs.makeDir(path, perm = 0o755)`, `fs.makeDirAll(path, perm)` | one directory, or it and the parents it lacks (existing ones are fine) |
-| `fs.removeDir(path)`, `fs.removeAll(path)` | an empty directory, or a whole tree (links are removed, not followed) |
+| `fs.removeDir(path)`, `fs.removeAll(path)` | an empty directory, or a whole tree (links are removed and never followed) |
 | `fs.listDir(path) : List<str>` | entry names, sorted |
 | `fs.stat(path) : FileInfo`, `fs.lstat(path)` | `kind` (`.file` `.dir` `.symlink` `.other`), `size`, `mode`, `mtimeNanos`, `atimeNanos`, `inode`, `device`, `nlink`, `uid`, `gid`; `lstat` describes a link itself |
 | `fs.rename(from, to)` | move, replacing a file at `to` (atomic on one file system) |
@@ -285,8 +285,7 @@ discs: see [Game maths](Game-Math.md#randomness).
 
 ## image
 
-A simple CPU-side RGBA image, mostly for tools, tests and procedural
-textures:
+A simple CPU-side RGBA image for tools, tests and procedural textures:
 
 ```bismuth
 import std.gfx.image;

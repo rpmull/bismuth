@@ -143,7 +143,7 @@ fn importChecks(gfx.Device dev) unsafe {
     for i in 0..idx.len() { if u32At(r, i) != word(int(idx[i])) { ok = false; } }
     check(ok, "a compute stage reads an imported buffer");
 
-    // the GPU reads the memory itself, not a copy: a change made after the
+    // the GPU reads the memory itself, with no copy: a change made after the
     // import is seen (the program may change it where the GPU is done)
     for i in 0..n { w[i] = word(i) ^ 0x5a5a5a5a; }
     let r2 = runGather(dev, gat, buf, 0, 0, idx).expect("gather");

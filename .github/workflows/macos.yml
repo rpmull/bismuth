@@ -133,7 +133,7 @@ jobs:
         run: |
           export BIC="$PWD/dist/macos-$ARCH/bic"
           echo "\$ $COMMAND"
-          # its exit code is reported, not a failure: the checks still run
+          # its exit code is only reported: the checks still run
           rc=0
           bash -c "$COMMAND" || rc=$?
           echo "exit $rc"

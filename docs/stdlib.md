@@ -8,10 +8,9 @@ sees and inlines all of it. On Windows "libc" is the Universal C Runtime
 `*_darwin.bi`, `*_windows.bi`, `*_unix.bi`) hold the parts that differ, so
 every module below works the same on Linux, Windows and macOS.
 
-Following the "library, not language" rule, only primitives (`bool`, the
-integer and float types, `char`, `str`), structs, enums, tuples, fixed
-arrays, pointers, nullables and results are native. Everything below is a
-library type.
+Only primitives (`bool`, the integer and float types, `char`, `str`),
+structs, enums, tuples, fixed arrays, pointers, nullables and results are
+native. Everything below is a library type.
 
 ## Prelude (`std.core`, always visible)
 
@@ -19,13 +18,13 @@ library type.
 |---|---|
 | Results | `Result<T, E>` (`T ! E`): `isOk` `isErr` `or` `orElse` `expect` `unwrap` `ok` `err` |
 | Errors | `RangeError` (from `T.check`), `DecodeError` (from `fromBytes`/`core.decode`), `ParseError` |
-| Icons (SVG) | `loadIcon(svgText) : Icon ! SvgError`, `loadIconFile(path) : Icon ! SvgError`, `addIcon(Svg) : Icon`, `iconSvg(icon) : Svg`; `icon(icon, size, tint)`, `iconButton(label, icon, size, tint, selected) : bool` (drawn pressed while `selected`: a tool that is on), `drawIcon(icon, rect, tint)` (fitted into the rectangle, in pixels, on whole pixels). Sizes for `icon` and `iconButton` are at DPI scale 1 (times `scale()`), as font sizes are. Each icon is rasterized into the font atlas once per pixel size it is drawn at (again after `setScale`) and drawn from there texel for texel, in the same draw commands as text. With a `tint` an icon is a silhouette in that colour (its coverage, whatever its colours); without one it shows in its own colours, `currentColor` being the theme's `text`. `Svg.parse(text) : Svg ! SvgError` (`NotSvg`, `BadXml(offset)`, `Io(message)`), `svg.width`, `svg.height`, `svg.viewBox`, `svg.rasterize(w, h, currentColor) : image.Image` and `rasterizeRgba(w, h, currentColor) : List<u8>` (straight alpha; fitted and centred in w x h, aspect kept), `parsePath(d)`, `parseTransform(text) : SvgMatrix`, `parseColor(text) : Rgba8?`. Supported: `svg` (width, height, viewBox), `g`, `path` (every command, relative and absolute, implicit repeats, arcs), `rect` (rx, ry), `circle`, `ellipse`, `line`, `polyline`, `polygon`, `transform` on any element, `linearGradient` and `radialGradient` (gradientUnits, gradientTransform, stops, href; a radial gradient's focus is its centre), fill, stroke, fill-rule, fill-opacity, stroke-opacity, opacity (applied per shape, not to a group as one layer), color, currentColor, stroke-width, stroke-linecap, stroke-linejoin, stroke-miterlimit, stroke-dasharray, stroke-dashoffset, display: none, as attributes, in `style` or in a `<style>` element (rules that select by tag, class and id: `path`, `.a`, `#b`, `path.a.b`, `*`, and lists of them). Not supported: text, images, `use`, clip paths, masks, patterns, filters, markers, other selectors and at-rules in `<style>`. Shapes are rasterized with exact area coverage (as glyphs are), curves flattened to within 1/20 pixel, the same pixels on every platform |
+| Icons (SVG) | `loadIcon(svgText) : Icon ! SvgError`, `loadIconFile(path) : Icon ! SvgError`, `addIcon(Svg) : Icon`, `iconSvg(icon) : Svg`; `icon(icon, size, tint)`, `iconButton(label, icon, size, tint, selected) : bool` (drawn pressed while `selected`: a tool that is on), `drawIcon(icon, rect, tint)` (fitted into the rectangle, in pixels, on whole pixels). Sizes for `icon` and `iconButton` are at DPI scale 1 (times `scale()`), as font sizes are. Each icon is rasterized into the font atlas once per pixel size it is drawn at (again after `setScale`) and drawn from there texel for texel, in the same draw commands as text. With a `tint` an icon is a silhouette in that colour (its coverage, whatever its colours); without one it shows in its own colours, `currentColor` being the theme's `text`. `Svg.parse(text) : Svg ! SvgError` (`NotSvg`, `BadXml(offset)`, `Io(message)`), `svg.width`, `svg.height`, `svg.viewBox`, `svg.rasterize(w, h, currentColor) : image.Image` and `rasterizeRgba(w, h, currentColor) : List<u8>` (straight alpha; fitted and centred in w x h, aspect kept), `parsePath(d)`, `parseTransform(text) : SvgMatrix`, `parseColor(text) : Rgba8?`. Supported: `svg` (width, height, viewBox), `g`, `path` (every command, relative and absolute, implicit repeats, arcs), `rect` (rx, ry), `circle`, `ellipse`, `line`, `polyline`, `polygon`, `transform` on any element, `linearGradient` and `radialGradient` (gradientUnits, gradientTransform, stops, href; a radial gradient's focus is its centre), fill, stroke, fill-rule, fill-opacity, stroke-opacity, opacity (applied per shape; a group is not blended as one layer), color, currentColor, stroke-width, stroke-linecap, stroke-linejoin, stroke-miterlimit, stroke-dasharray, stroke-dashoffset, display: none, as attributes, in `style` or in a `<style>` element (rules that select by tag, class and id: `path`, `.a`, `#b`, `path.a.b`, `*`, and lists of them). Not supported: text, images, `use`, clip paths, masks, patterns, filters, markers, other selectors and at-rules in `<style>`. Shapes are rasterized with exact area coverage (as glyphs are), curves flattened to within 1/20 pixel, the same pixels on every platform |
 | Output | `print(str)`, `eprint(str)`, `printRaw(str)`; stdout is buffered (line-flushed on a terminal) |
 | Panics | `panic(msg) : never`, `assert(cond, msg)`, `unreachable()`, `todo()`. `core.panicTrap(body) : str?` runs `body` (a `fn()`, usually a lambda) and returns the message of a panic in it, or null when it returned: the panic jumps back to the innermost trap of the running task, or of the thread outside a task (`_setjmp`/`_longjmp` on Linux and macOS, `RtlCaptureContext`/`RtlRestoreContext` on Windows), from however deep it happened; like `catchPanics` it abandons the frames between, so their defers and drops do not run, what they owned leaks and locks they hold stay held. It costs a few thread-local reads and writes and a register save; `core.panicTrapped()` says whether a trap is set here, so code that may run under one can skip its own. A library carries its own runtime, so its panics never reach its host's traps by themselves: `core.panicForward(hook)` (an `extern c fn(*u8, i64) : void`, the message's bytes) hands this image's panics that no trap or task here catches to the host, whose hook is an `export c fn` that panics with the text; when the hook returns, the panic ends the program as before. A panic goes to a trap first, then to a task that catches panics, then to the forward hook |
 | Strings | `str`: `len` `isEmpty` `byteAt` `sub` `find` `rfind` `contains` `startsWith` `endsWith` `split` `lines` `trim` `trimStart` `trimEnd` `toUpper` `toLower` (Unicode's full case mappings, without locale or final-sigma context) `toAsciiUpper` `toAsciiLower` `replace` `repeat` `concat` `chars` `charCount` `bytes` `parseInt` (decimal, `0x` or `0b`; `Invalid` for values outside `int`, while hex and binary take any 64-bit pattern) `parseFloat` (the nearest `f64`, ties to even: decimals by the Eisel-Lemire algorithm, the same on every OS; hex floats, `inf` and `nan` through the C library's `strtod`) `cstr` |
 | | `StrBuf`: `new` `withCapacity` `write` `writeByte` `writeChar` `writeBytes` `writeU16Le` `writeU32Le` `writeU64Le` (one store each) `grow(n)` (room for n more bytes and where they go, unsafe) `advance(n)` (count n written there, unsafe) `take` `str` `len` `clear` |
 | | `char`: `isDigit` `isAlpha` `isAlnum` `isSpace` `isUpper` `isLower` `toAsciiUpper` `toAsciiLower` `code` (ASCII), and Unicode's `isLetter` `isNumber` `isAlphanumeric` `isWhitespace` and `toUpper` `toLower` (the simple case mapping: a character whose mapping is several, as ß's, stays itself) |
-| Collections | `List<T>`: `new`/`List<T>()` `withCapacity` `len` `push` `pop` `get` `set` `first` `last` `insert` `remove` `swapRemove` `clear` `truncate` `capacity` `reserve` `shrinkToFit` `append` `drain(a, b)` (removes elements [a, b) and returns them) `reverse` `sort` `sortByInPlace` `stableSort` `stableSortByInPlace` `asSlice` `asMutSlice` (needs a list that may change), plus every `Slice` method. `sort` is an introsort, not stable; the `stable` ones are a merge sort that keeps elements comparing equal in their order |
+| Collections | `List<T>`: `new`/`List<T>()` `withCapacity` `len` `push` `pop` `get` `set` `first` `last` `insert` `remove` `swapRemove` `clear` `truncate` `capacity` `reserve` `shrinkToFit` `append` `drain(a, b)` (removes elements [a, b) and returns them) `reverse` `sort` `sortByInPlace` `stableSort` `stableSortByInPlace` `asSlice` `asMutSlice` (needs a list that may change), plus every `Slice` method. `sort` is an introsort and is not stable; the `stable` ones are a merge sort that keeps elements comparing equal in their order |
 | | `Slice<T>`: `len` `sub` `toList` `count` `countWhere` `filter` `map` `each` `fold` `find` `findIndex` `any` `all` `contains` `indexOf` `sum` `min` `max` `sortBy` (copy) `stableSortBy` (copy) `sorted` `reversed` `join`; read-only |
 | | `MutSlice<T>`: a `Slice<T>` that writes its elements (`s[i] = v`, `for x in ref s`): `len` `sub` (a `MutSlice`) `asSlice` `reverseInPlace` `sortInPlace` `stableSortInPlace`, `atomicAdd(i, v)` (integer elements: adds atomically and returns the element before, as shader code's atomic counters do), plus every `Slice` method; converts to `Slice<T>` implicitly |
 | | `Map<K, V>`: `new` `len` `set` `get` `has` `remove` `keys` `values` `slotOf` `clear`; `for k, v in map` |
@@ -105,9 +104,9 @@ part of the name is what the code uses, or `as` picks another
 | `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`, and to move a subtree out instead of copying it `take` (leaving Null) `takeKey(key) : Value?` `takeAt(i) : Value?` (leaving Null) `takeItems` `takeMembers`; `equals` `get` `pointer` (RFC 6901); `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`, `toValue`, `fromValue<T>`, `@serde(...)` attributes (rename, renameAll, alias, skip, skipIfNull, skipIfEmpty, default, flatten, denyUnknownFields; enums with data externally, internally (`tag`), adjacently (`tag`, `content`) tagged or `untagged`), `RawValue`; `Pull` (a streaming pull parser fed in pieces), `Writer` (with `drain` for streamed output) and `Reader`; see [below](#json) |
 | `std.window` | `open(Options { title, width, height, resizable, x, y, center, fullscreen, maximized, clientTitleBar }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat, scancode)`, `KeyUp(Key, scancode)` (scancode: the evdev code, the same on every OS: PC set 1 for the main block), `MouseMove`, `MouseDelta(dx, dy)` (while the pointer is locked), `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Scale(f32)`, `State(WindowState)`, `Text(str)` and an input method's `Preedit(str, caret)` after `textInput(true)`); `waitEvents(Duration)` rests until the OS has an event for the window or the timeout passes (an idle loop's wait that ends on input: MsgWaitForMultipleObjectsEx, poll on the X11/Wayland socket, nextEventMatchingMask); `width` `height` `scale()` (the content scale, DPI / 96: Xft.dpi, Wayland's buffer scale, GetDpiForWindow, backingScaleFactor) `isFocused()` `state()` (`Normal` `Minimized` `Maximized` `Fullscreen`) `minimize` `maximize` `restore` `setFullscreen(Fullscreen) : bool` (`Off`, `Borderless`, `Exclusive(VideoMode)`) `fullscreen()` `monitors() : List<Monitor>` `monitor() : Monitor?` (`name`, `x` `y` `width` `height`, `workX` `workY` `workWidth` `workHeight`, `scale`, `primary`, `mode`, `modes`: `VideoMode { width, height, refresh }`) `position() : (int, int)?` `setPosition(x, y) : bool` `center()` `setSize(w, h)` (Wayland can't place windows or switch modes) `setPointerLock(bool) : bool` `isPointerLocked()` `warpPointer(x, y) : bool` (Wayland only while locked) `setTitle` `textInput` `setTextInputRect(x, y, w, h)` `setCursor(Cursor)` (`Arrow` `IBeam` `Hand` `Crosshair` `ResizeEW` `ResizeNS` `ResizeNWSE` `ResizeNESW` `ResizeAll` `NotAllowed` `Wait` `Hidden`) `cursor()` `setClipboard(text)` `clipboard() : str?` `setAccessTree(AccessTree)` (accessibility: `AccessNode { id, role, name, value, x, y, width, height, children, actions, focusable, checked, expanded, selected, range, caret }`, requests as `Event.Access(node, AccessAction, value)`; AT-SPI on Linux, UI Automation on Windows, NSAccessibility on macOS) `native` `close`; a client-drawn title bar (`clientTitleBar`: the program draws the bar and its window buttons and gives the window their places each frame with `setTitleBar(TitleBar { caption, minimize, maximize, close, exclude })` (`HitRect { x, y, width, height }` in pixels), answered to the OS's hit test (`hitTitleBar`, `titleBarHit(x, y) : TitleBarHit`): on Windows `WM_NCCALCSIZE`/`WM_NCHITTEST` with the system frame, Aero Snap and Snap Layouts on the maximize button, on X11 `_MOTIF_WM_HINTS` and `_NET_WM_MOVERESIZE`, on Wayland `xdg_toplevel.move`/`resize`; `hasClientTitleBar()` is false on macOS, which keeps its own; the edge bands show the edges' resize cursors on X11 and Wayland; `requestClose()` reports `Close`; `setBorderColor(BorderColor) : bool` (`Default`, `None`, `Rgb(r, g, b)`: the border Windows 11 draws, `DWMWA_BORDER_COLOR`; false and nothing elsewhere); see [graphics.md](graphics.md#client-drawn-title-bar)). Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; input methods on Wayland, Windows, macOS and X11 (IBus over D-Bus), dead keys and compose sequences on X11 and Wayland; see [graphics.md](graphics.md) On OSMX (`--target osmx`) the window is a surface on the OSMX desktop that the program draws itself: `w.native()` is `NATIVE_OSMX` with `display` the pixels (width x height 32-bit words, the screen's byte order: `std.os.osmx`'s `screen().bgr`), and `w.present()` shows them (elsewhere it does nothing); a resizable window can be maximized, snapped and tiled, and gets a new surface with each `Resize` |
 | `std.window.x11` | the X server's screen and input, for screen sharing and remote control: `open(Options { display, shm }) : Display ! X11Error`; `Display.capture(x, y, w, h, ref frame, PixelFormat)` (MIT-SHM, else GetImage; RGBA or BGRA) `captureFrame`, `moveTo` `moveBy` `button` `click` `scroll` `key` `keysym` `typeKeysym` (XTEST), `keycodeOf` `keysymOf`, `pointer` `isKeyDown`, `cursor() : Cursor` (XFIXES), `width` `height` `refreshSize` `sync` `close`; libxcb loaded at run time; see [below](#x11-capture-and-input) |
-| `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
+| `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows; macOS is not supported yet; see [below](#gamepad) |
 | `std.audio` | `open(Options { backend, rate, channels, sample, periodFrames, bufferFrames, name, device }) : Device ! AudioError`, `offline(rate, channels, sample)`, `openWith(backends, opts)`; `Device.play(sound, PlayOptions { volume, pan, pitch, looping, interp, paused }) : Voice`, `queue(channels, rate) : Stream`, `stream(channels, rate, feed) : Stream`, `setVolume` `stopAll` `playing` `format` `backend` `frames` `error` `render(frames)` `output()` `close`; `Voice`: `stop` `pause` `resume` `setVolume` `setPan` `setPitch` `setLoop` `seek` `position` `isPlaying`; `Stream`: `push(samples)` `queued` `finish` and the voice methods; `playStream(decoder, opts) : Stream`; `Sound.fromSamples`, `decodeWav`, `decodeFlac`, `decodeMp3`, `decodeVorbis`, `decode`, `load`; `decoder(bytes)`, `openDecoder(path) : Shared<Decoder> ! AudioError`, `Decoder`: `read(ref out, frames)` `rewind` `readAll` `channels` `rate` `frames` `kind`; `Backend` (extend it for a new output), `Offline`. PulseAudio then ALSA on Linux, WASAPI on Windows, CoreAudio on macOS, Web Audio on the web; see [below](#audio) |
-| `std.gfx` | `open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError`, `headless(Options)`, `openPixels(pixels, width, height, Options)` (frames copied into memory at `commit`); `provideVulkan(gipa)` (a Vulkan driver linked into the program, by its `VkGetInstanceProcAddr`: a loader's or a driver's `vk_icdGetInstanceProcAddr`, used instead of the system's loader; `withdrawVulkan`, `vulkanProvided`); objects from descriptors: `buffer` (`.Vertex`, `.Index`, `.Storage`; `indirect`) `image` (`mipLevels`, `samples`, `kind: ImageKind` `.D2`/`.Cube`/`.D2Array` with `layers`, `storage`: written by compute stages as a `StorageImage2D<T>`, `storageTexel(format)`) `sampler` (`mipFilter`, `compare`, `minFilter` `magFilter` `wrapU` `wrapV` `wrapW` `border` `maxAnisotropy` `lodBias` `minLod` `maxLod`), `supports(format, renderTarget)`, `setVsync(on)` / `vsync()` (presenting waits for the display's refresh, from the next frame), formats from `Rgba8` to `Bc7` (`rowBytes` `imageBytes`) `shader` `pipeline` `pipelineWith` `computePipeline` `bindings` (`storage`, `storageOffsets`, `storageSizes`: `storageLimits() : StorageLimits { offsetAlignment, maxRange }`), `importBuffer(ImportDesc { memory, usage, storage, indirect, writable })` (a buffer over the program's own memory, no copy: `hostImport() : HostImport { supported, why, alignment, maxSize }`, `HostImport.span(offset, size) : HostSpan`; RADV imports anonymous writable memory only, not file mappings; see [docs/graphics.md](graphics.md#buffers-over-host-memory-672)), with `update` `updateImage` `updateImageRegion(img, ImageRegion { x, y, width, height, level, layer }, data, stride)` `copyImage` (depth images too where `copiesDepth()`: Vulkan) `generateMipmaps` `readImage` `readImageRegion` `readBuffer`, asynchronous `readImageAsync` `readBufferAsync` (`Readback`: `readbackReady` `takeReadback` `destroyReadback`) and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, depthAction, color, colors, clears, depth, resolve, sort, layer, label })` (depth alone: a depth-only pass; `colors`: several targets; `layer`: a cube face or array layer) `beginCompute(label)` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setUniformBytes` `setVertexBuffer` `setIndexBuffer` `setScissor` `setViewport` `setBlendConstant` `draw` `drawIndexed` (both with `firstInstance`) `dispatch` `drawIndirect` `drawIndexedIndirect` `dispatchIndirect` (`DrawArgs` `DrawIndexedArgs` `DispatchArgs`) `beginQuery` `endQuery` `setSortKey`; occlusion queries (`occlusionQuery() : Query`, `queryResult(q) : i64?`, `destroyQuery`); pipelines' `blend` presets or any `BlendState` (`BlendFactor`, `BlendOp`), `writeMask` (`WRITE_RGB`, ...), `colorTargets` (`ColorTarget`, several targets), `alphaToCoverage`, `depthBias` `depthBiasSlope` `depthBiasClamp`, `vertexLayout` (`VertexLayout { buffers: VertexBufferLayout { stride, instance }, attrs: VertexAttr { location, buffer, offset, format } }`, `VertexFormat` from `Float` to `Half4` and `Unorm1010102`); `bytes(list)`, `rgb` `rgba`, `stats` (`gpuMs` with `Options.timing`, and on Vulkan `gpuPasses`: each pass's `PassTime { label, compute, ms }`, timed from the end of the pass before); `computeFeatures()` (`ComputeFeatures`: f16, 8- and 16-bit types and storage, subgroup sizes and operations, dot products, cooperative matrix shapes, workgroup memory: what a compute stage may use there; `computePipeline` refuses one that needs more); built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`, `mipVs`/`mipFs`/`mipArrayFs`. Vulkan (Linux on Wayland or X11, Windows; OSMX through a driver named with `provideVulkan`, frames copied into the window), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
+| `std.gfx` | `open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError`, `headless(Options)`, `openPixels(pixels, width, height, Options)` (frames copied into memory at `commit`); `provideVulkan(gipa)` (a Vulkan driver linked into the program, by its `VkGetInstanceProcAddr`: a loader's or a driver's `vk_icdGetInstanceProcAddr`, used instead of the system's loader; `withdrawVulkan`, `vulkanProvided`); objects from descriptors: `buffer` (`.Vertex`, `.Index`, `.Storage`; `indirect`) `image` (`mipLevels`, `samples`, `kind: ImageKind` `.D2`/`.Cube`/`.D2Array` with `layers`, `storage`: written by compute stages as a `StorageImage2D<T>`, `storageTexel(format)`) `sampler` (`mipFilter`, `compare`, `minFilter` `magFilter` `wrapU` `wrapV` `wrapW` `border` `maxAnisotropy` `lodBias` `minLod` `maxLod`), `supports(format, renderTarget)`, `setVsync(on)` / `vsync()` (presenting waits for the display's refresh, from the next frame), formats from `Rgba8` to `Bc7` (`rowBytes` `imageBytes`) `shader` `pipeline` `pipelineWith` `computePipeline` `bindings` (`storage`, `storageOffsets`, `storageSizes`: `storageLimits() : StorageLimits { offsetAlignment, maxRange }`), `importBuffer(ImportDesc { memory, usage, storage, indirect, writable })` (a buffer over the program's own memory, no copy: `hostImport() : HostImport { supported, why, alignment, maxSize }`, `HostImport.span(offset, size) : HostSpan`; RADV imports anonymous writable memory only, so it refuses a file mapping; see [docs/graphics.md](graphics.md#buffers-over-host-memory-672)), with `update` `updateImage` `updateImageRegion(img, ImageRegion { x, y, width, height, level, layer }, data, stride)` `copyImage` (depth images too where `copiesDepth()`: Vulkan) `generateMipmaps` `readImage` `readImageRegion` `readBuffer`, asynchronous `readImageAsync` `readBufferAsync` (`Readback`: `readbackReady` `takeReadback` `destroyReadback`) and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, depthAction, color, colors, clears, depth, resolve, sort, layer, label })` (depth alone: a depth-only pass; `colors`: several targets; `layer`: a cube face or array layer) `beginCompute(label)` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setUniformBytes` `setVertexBuffer` `setIndexBuffer` `setScissor` `setViewport` `setBlendConstant` `draw` `drawIndexed` (both with `firstInstance`) `dispatch` `drawIndirect` `drawIndexedIndirect` `dispatchIndirect` (`DrawArgs` `DrawIndexedArgs` `DispatchArgs`) `beginQuery` `endQuery` `setSortKey`; occlusion queries (`occlusionQuery() : Query`, `queryResult(q) : i64?`, `destroyQuery`); pipelines' `blend` presets or any `BlendState` (`BlendFactor`, `BlendOp`), `writeMask` (`WRITE_RGB`, ...), `colorTargets` (`ColorTarget`, several targets), `alphaToCoverage`, `depthBias` `depthBiasSlope` `depthBiasClamp`, `vertexLayout` (`VertexLayout { buffers: VertexBufferLayout { stride, instance }, attrs: VertexAttr { location, buffer, offset, format } }`, `VertexFormat` from `Float` to `Half4` and `Unorm1010102`); `bytes(list)`, `rgb` `rgba`, `stats` (`gpuMs` with `Options.timing`, and on Vulkan `gpuPasses`: each pass's `PassTime { label, compute, ms }`, timed from the end of the pass before); `computeFeatures()` (`ComputeFeatures`: f16, 8- and 16-bit types and storage, subgroup sizes and operations, dot products, cooperative matrix shapes, workgroup memory: what a compute stage may use there; `computePipeline` refuses one that needs more); built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`, `mipVs`/`mipFs`/`mipArrayFs`. Vulkan (Linux on Wayland or X11, Windows; OSMX through a driver named with `provideVulkan`, frames copied into the window), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `textArea` `codeArea` `progressBar` `collapsingHeader` `treeNode` tables, `gpu(dev)` (draw through `gfx`), `render` (CPU); TrueType text; SVG icons (`loadIcon`, `iconButton`, `drawIcon`); see [below](#ui) |
 | `std.webview` | the system's web view in a native window, for apps whose interface is a web page: `app() : App ! WebviewError`, `App.open(Options { title, width, height, minWidth, minHeight, resizable, decorations, visible, center, background, dataDir, url, html, initScript, devtools, allowNavigation }) : Window`, `run(fn(Event))`, `quit`, `proxy() : Proxy` (`post(data)`, `quit`, from any thread), `windows`; `Event`s `Message(w, text)` (the page's `window.ipc.postMessage`), `CloseRequested`, `Moved`, `Resized`, `Focused`, `Loaded`, `Destroyed`, `User(data)`; `Window`: `navigate` `loadHtml` `eval` `url` `setTitle` `show` `hide` `focus` `minimize` `maximize` `unmaximize` `toggleMaximize` `isMaximized` `isMinimized` `isVisible` `startDrag` `position` `size` `setPosition` `setSize` `setMinSize` `geometry` `setGeometry` `destroy`, `nativeHandle() : NativeHandle { kind, window, webview, xid, surface }` (the HWND and ICoreWebView2Controller, NSWindow and WKWebView, or GtkWindow and WebKitWebView with the X11 window id or Wayland surface; `NATIVE_WIN32` `NATIVE_COCOA` `NATIVE_GTK`). WebKitGTK 4.1 on Linux, WebView2 on Windows (no WebView2Loader.dll), WKWebView on macOS, all loaded at run time, OSMX's orb browser on OSMX; see [below](#webview) |
 | `std.desktop` | what desktop apps share: `configDir(appId)` (`$XDG_CONFIG_HOME/<appId>`, `%APPDATA%\<appId>`, `~/Library/Application Support/<appId>`), `configBase()`, `validAppId(id)`, `tauriOs()` `tauriArch()` (Tauri's platform names), `findProgram(name)`, `parentDir` `baseName`, `SEP`; the services are its submodules below; see [below](#desktop) |
@@ -173,8 +172,8 @@ fn main() {
   marked: `ref enemy.damaged.subscribe(...)`; `emit` is not.
 - `emit` calls the listeners subscribed when it starts. One that
   subscribes or unsubscribes during the emit, through a `Shared` handle to
-  the action's owner, changes the next emit rather than this one, so a
-  listener may remove itself.
+  the action's owner, takes effect from the next emit, so a listener may
+  remove itself.
 - A listener outlives the call that subscribes it, so it can't capture a
   local of a block the action outlives, `self` of a method included. The
   compiler says so ("this lambda captures self by reference and is stored
@@ -265,7 +264,7 @@ not changed, and what a query holds is dropped with it.
 | Aggregates | `count` `count(pred)` `any` `any(pred)` `all` `contains` `sequenceEqual` `sum` `sum(f)` (from `T(0)`: numbers, vectors) `min` `max` `minBy` `maxBy` (`T?`, null when empty) `average` `average(f)` (`f64?`) `aggregate(seed, f)` `aggregate(f)` `joinStr(sep)` `each(f)` |
 | Collecting | `toList` `toSet` `toSortedSet` `toMap(key)` `toMap(key, value)` (later keys win) `toLookup(key)` (a `MultiMap`) |
 
-Two lifetimes matter, because neither is checked yet. Lambdas capture
+The compiler does not check two lifetimes yet. Lambdas capture
 local variables by reference, so a query must run while the variables its
 lambdas use are alive: build and consume it in one function, or return
 only queries whose lambdas capture nothing. And a query reads its source
@@ -273,9 +272,9 @@ in place, so the source must outlive it and stay unchanged while it runs.
 A temporary source lives until the end of its statement, or until the
 loop ends for a `for` loop's iterable, so `for w in s.split(" ").query()`
 and `let n = s.split(" ").query().count();` are fine.
-This is also why `selectMany` takes a lambda that returns a List rather
-than a query: a query built inside that lambda would hold lambdas
-capturing the lambda's own parameter.
+`selectMany` takes a lambda that returns a List, because a query built
+inside that lambda would hold lambdas capturing the lambda's own
+parameter.
 
 ## ui
 
@@ -323,7 +322,7 @@ gui.render(frame, ref img);
 | List clipper | `beginClipper(count, itemH) : (int, int)` / `endClipper()`: in a window, region or table (where each item is a row), the range of the `count` items of `itemH` pixels (0: measured from those shown last frame) that are in view; lay out only those, the rest is stood in for |
 | Layout | lines top to bottom; `sameLine()`, `separator()`, `spacing()`, `columns(n)` / `endColumns()`, `beginTable(label, headers)` / `endTable()` (a simple table), `pushId(s)` / `popId()` |
 | Widgets | `label(text)`, `labelColored(text, Rgba8)`, `button(label) : bool`, `checkbox(label, ref bool) : bool`, `radioButton(label, active) : bool` and `radioInt(label, ref int, choice) : bool` (one choice of several), `sliderInt(label, ref int, lo, hi) : bool`, `sliderFloat(label, ref f32, lo, hi, decimals) : bool`, `textField(label, ref str) : bool`, `textArea(label, ref str, height, lineNumbers) : bool` (many lines: Enter and Tab type, Up/Down/PageUp/PageDown by lines, Home/End per line, ctrl+Home/End the whole text, scrolling to the caret, a line-number gutter), `progressBar(fraction, overlay)`, `image(texture, w, h, uv0, uv1, tint, border)`, `imageButton(label, texture, w, h, uv0, uv1, tint) : bool`, `collapsingHeader(label, defaultOpen) : bool`, `treeNode(label, defaultOpen) : bool` / `treePop()` |
-| Code areas | `codeArea(label, ref str, height, CodeOptions) : bool`, `codeAreaWith(label, ref str, height, CodeOptions, fn(view str) : List<TextSpan> highlight) : bool`: a text area for source code (textArea's keys). `CodeOptions { lineNumbers, spans, marks, hoverInfo, undo, readOnly, passKeys }`: `TextSpan { from, to, color }` colours a byte range of the text (in order, not overlapping; `codeAreaWith` asks its highlighter again whenever the text shown changes), `TextMark { from, to, color, message }` underlines a range with a squiggle and marks its lines in the gutter. Where the mouse rests, a card under the hovered line (over it near the bottom), wrapped to a readable width, shows the `message` of each mark there (once, beside a bar of its colour, a leading `error:`-like word in that colour), then `hoverInfo`, the program's text for that place, read as the Markdown a language server's hover sends: ```` ``` ```` code blocks coloured by the highlighter, `` `inline code` ``, `**strong**`, `[links](target)` (their text), `---` rules, `- ` lists and `#` headings; before the first rule, text after a code block (a signature's notes) is dim; `undo`: its own history (ctrl+Z, ctrl+Y or ctrl+shift+Z; typing merges into one step); `passKeys`: keys it leaves to the program and its popups (a completion list's Up, Down, Enter, Escape); ctrl+Space types nothing. It keeps its caret and selection while unfocused, takes the text when the program changes it while it is edited (the caret kept in place, an undo step), and a right click puts the caret there unless it is on the selection. `areaInfo(id) : AreaInfo?` (`focused`, `caret`, `anchor`, `line`, `column`, `lines`, `rect`, `caretRect`, `hover` (the byte under the mouse, -1), `hoverStill`, `hoverMark`, `firstLine`, `lastLine`, `canUndo`, `canRedo`, `contextClicked`); `areaCommand(id, AreaCommand)`: `Focus`, `Cut`, `Copy`, `Paste`, `SelectAll`, `Undo`, `Redo`, `GoTo(line, column)`, `Select(anchor, caret)`, `Replace(from, to, text)`, `Insert(text)`, done when it is next laid out (it takes the keyboard); `lineColumn(text, at) : (int, int)`, `lineOffset(text, line, column) : int` (lines from 0, columns in bytes) |
+| Code areas | `codeArea(label, ref str, height, CodeOptions) : bool`, `codeAreaWith(label, ref str, height, CodeOptions, fn(view str) : List<TextSpan> highlight) : bool`: a text area for source code (textArea's keys). `CodeOptions { lineNumbers, spans, marks, hoverInfo, undo, readOnly, passKeys }`: `TextSpan { from, to, color }` colours a byte range of the text (in order and without overlaps; `codeAreaWith` asks its highlighter again whenever the text shown changes), `TextMark { from, to, color, message }` underlines a range with a squiggle and marks its lines in the gutter. Where the mouse rests, a card under the hovered line (over it near the bottom), wrapped to a readable width, shows the `message` of each mark there (once, beside a bar of its colour, a leading `error:`-like word in that colour), then `hoverInfo`, the program's text for that place, read as the Markdown a language server's hover sends: ```` ``` ```` code blocks coloured by the highlighter, `` `inline code` ``, `**strong**`, `[links](target)` (their text), `---` rules, `- ` lists and `#` headings; before the first rule, text after a code block (a signature's notes) is dim; `undo`: its own history (ctrl+Z, ctrl+Y or ctrl+shift+Z; typing merges into one step); `passKeys`: keys it leaves to the program and its popups (a completion list's Up, Down, Enter, Escape); ctrl+Space types nothing. It keeps its caret and selection while unfocused, takes the text when the program changes it while it is edited (the caret kept in place, an undo step), and a right click puts the caret there unless it is on the selection. `areaInfo(id) : AreaInfo?` (`focused`, `caret`, `anchor`, `line`, `column`, `lines`, `rect`, `caretRect`, `hover` (the byte under the mouse, -1), `hoverStill`, `hoverMark`, `firstLine`, `lastLine`, `canUndo`, `canRedo`, `contextClicked`); `areaCommand(id, AreaCommand)`: `Focus`, `Cut`, `Copy`, `Paste`, `SelectAll`, `Undo`, `Redo`, `GoTo(line, column)`, `Select(anchor, caret)`, `Replace(from, to, text)`, `Insert(text)`, done when it is next laid out (it takes the keyboard); `lineColumn(text, at) : (int, int)`, `lineOffset(text, line, column) : int` (lines from 0, columns in bytes) |
 | Focus | `setKeyboardFocusHere()`: the next text field or area takes the keyboard with its text selected (this frame or the next); `focusItem(id)` the same for the field with that id |
 | State | `id(label)`, `hotId()`, `activeId()`, `focusId()`, `itemRect()`, `itemHovered()`, `windowRect(title) : Rect?`, `windowScroll(title)`, `caret() : (int, int)` |
 | Look | `Theme` (colors, padding, spacing, font size; `splitter`, `tab` `tabHover` `tabActive`; `popupBg` `popupBorder` `popupRounding` `menuBarBg` `modalDim` `navHighlight` `hoverDelay`; `tableHeaderBg` `tableHeaderHover` `tableBorder` `tableBorderLight` `tableRowBg` `tableRowAlt` `cellPadX` `cellPadY`; `childBg` `childRounding`; `dragDropTarget` `dragThreshold`; `windowRounding` `frameRounding` `grabRounding` `scrollbarRounding`, `frameBorderSize` `frameBorder`, `windowShadow*` and `buttonShadow*` (size, X, Y, color), `textShadow` `textShadowX` `textShadowY` `textShadowBlur` (a drop shadow under all text std.ui draws, widgets' and `drawText`'s: off while `textShadow`'s alpha is 0, the default; at an offset in pixels, 1, 1 by default, with its alpha scaled by the text's; `textShadowBlur` 0 is a hard shadow, above 0 nine faint copies up to that many pixels around the offset; `pushTheme` turns it on for some windows only), `titleText`; `Theme.dark()`, `Theme.light()`), `theme()`, `setTheme(t)`, `pushTheme(t)` / `popTheme()`, `scale()`, `setScale(s)`, `measure(text)`, `lineHeight()`; `hex(0xRRGGBB, alpha)`, `mixColor(a, b, t)`, `withAlpha(c, a)` |
@@ -334,7 +333,7 @@ gui.render(frame, ref img);
 | GPU | `gpu(dev, format) : Gpu ! gfx.GfxError` (format: the window's by default, or a render target's); `Gpu.setTexture(id, gfx.Image)` (a texture or render target for `image` and `drawImage`, bilinear), `removeTexture(id)`; `Gpu.upload(gui, frame)` once a frame before the pass, `Gpu.draw(ref enc, frame)` inside it, `Gpu.destroy()`; see `examples/ui` |
 | Text | `Font.parse(bytes) : Font ! FontError` (`glyphIndex`, `advance`, `leftBearing`, `box`, `outline`, `scaleForPixelHeight`), `rasterize(font, glyph, scale) : GlyphBitmap`, `Typeface.new(font, size)` (`glyph(cp)`, `measure(s)`, `atlas`), `defaultFontData()`; `utf8Decode`, `utf8Next`, `utf8Prev`, `utf8Write`, `utf8Count` |
 
-A label's text after `##` is not shown, only hashed into the id
+A label's text after `##` is hidden and hashed into the id
 (`"Delete##3"`). Ids are unique per window, tree node, table and
 `pushId`. Text fields edit a copy while focused and write each change
 back: click or Tab to focus, arrows (with ctrl, by word), Home, End,
@@ -364,8 +363,8 @@ To draw text without the GUI, read a `.ttf` or `.otf` file with
 `ui.rasterize(font, glyph, scale)` gives a glyph's coverage, one byte per
 pixel. `fit: font.fit(scale)` moves the baseline, the height of x and the
 height of H to whole pixels, so small text is sharp from top to bottom;
-widths stay as they are. A damaged font gives wrong or empty glyphs, never a
-panic. Not read: kerning, a font's own hinting instructions, variable fonts.
+widths stay as they are. A damaged font gives wrong or empty glyphs and
+never causes a panic. Not read: kerning, a font's own hinting instructions, variable fonts.
 
 ## webview
 
@@ -669,9 +668,9 @@ after an Xbox pad: `Button` (`A` `B` `X` `Y` `Back` `Guide` `Start`
 `DpadDown` `DpadLeft` `DpadRight`) and `Axis` (`LeftX` `LeftY` `RightX`
 `RightY` `LeftTrigger` `RightTrigger`). `A` is the bottom face button on
 every pad. Sticks read -1..1 with y positive down, as window coordinates
-are; triggers read 0..1. It is a module of its own rather than part of
-`std.window`, because pads need no window (a server, a tool, a test), but
-it follows the same event model: iterating `Gamepads` reads the devices
+are; triggers read 0..1. It is a module separate from `std.window`,
+because pads need no window (a server, a tool, a test), and it follows
+the same event model: iterating `Gamepads` reads the devices
 once and yields what changed, without blocking.
 
 ```bismuth
@@ -750,7 +749,7 @@ tried again when their permissions change.
 methods with `ref`. The generator is xoshiro256** seeded through
 splitmix64. Everything in the module uses integer arithmetic and IEEE
 `+ - * /` and square roots only: `ln` and `exp` are fdlibm's algorithms
-written out in the module rather than the C library's, so a seed gives
+written out in the module and the C library's are not used, so a seed gives
 the same numbers on Linux, Windows and macOS, on x86-64 and arm64, and at
 every optimization level.
 
@@ -953,7 +952,7 @@ fs.writeBytes("out.zip", ref w.finish())?;
 - `Reader.open(bytes) : Reader ! ZipError` finds the end record (searching
   back over a comment), follows the zip64 locator when there is one, and
   reads the whole central directory into `entries` (a `List<Entry>`), so
-  listing costs nothing more. The `List` passed is taken over without a
+  listing them parses nothing further. The `List` passed is taken over without a
   copy when it is the caller's last use of it. Bytes before the archive (a
   self-extractor's stub) are allowed: offsets are shifted by them, as
   Info-ZIP does.
@@ -979,7 +978,7 @@ fs.writeBytes("out.zip", ref w.finish())?;
   that does not hold together), `Unsupported(what)` (several disks,
   encryption, a method other than stored and deflate), `BadData(name)`,
   `BadCrc(name)`, `TooLarge(name)` or `NotFound(name)`. Malformed input is
-  an error, never a panic.
+  an error and never causes a panic.
 - `Writer.new(level = 6)`: `add(name, bytes, method = Method.Deflate, mode =
   0o644)` (deflate falls back to stored when it would not shrink the data),
   `addDir(name, mode = 0o755)` (adds the `/`), `addSymlink(name, target)`,
@@ -1008,8 +1007,8 @@ fs.writeBytes("out.zip", ref w.finish())?;
 - `Kind` is `File` (`0`, NUL, `7`, or an old-style name ending in `/` is
   `Dir`), `Dir`, `Symlink`, `Hardlink`, `CharDevice`, `BlockDevice`,
   `Fifo` or `Other(flag)` (GNU sparse files, volume labels, ...). Links and
-  devices are only reported, never followed or created; refuse them when
-  unpacking untrusted archives. Their size is 0.
+  devices are only reported: the reader never follows or creates one.
+  Refuse them when unpacking untrusted archives. Their size is 0.
 - `read(i) : List<u8>` copies an entry's data; `find(name)` gives the last
   entry of that name (the one tar leaves on disk), `readName(name)`.
 - `TarError` is `Truncated`, `BadHeader(what)`, `TooLarge`,
@@ -1434,8 +1433,8 @@ lengths, fewer than one PBKDF2 iteration), `Random(why)` if the OS gives
 no random bytes, `Auth` when a sealed message does not authenticate, and
 `Encoding(why)` for a key, point or DER/PEM structure that does not
 decode. Signature checks return `bool`. `==` on two `List<u8>` compares
-their storage, not their bytes; compare digests and MACs with
-`constantTimeEqual`.
+their storage and does not look at their bytes, so compare digests and
+MACs with `constantTimeEqual`.
 
 SHA-256 and SHA-512 run their 64 and 80 rounds unrolled, with the state in
 registers and the round constants as immediates (`std/crypto/sha2.bi`,
@@ -1598,9 +1597,9 @@ ref o.set("hp", json.Value.Int(100));
 print(json.pretty(o));
 ```
 
-`v["key"]` and `v[i]` return a place, not a copy, so walking a large
-document costs nothing; on a missing member they give a shared `Null`
-(assign through `set`, not through a missing index). `v[i]` on an object is
+`v["key"]` and `v[i]` return a place without copying it, so walking a
+large document costs nothing; on a missing member they give a shared
+`Null` (assign with `set`, never through a missing index). `v[i]` on an object is
 its i-th member's value. `items()` and `members()` are slices of an
 array's elements and an object's members.
 
@@ -1617,8 +1616,8 @@ struct has no field for are skipped, and a missing field without a
 default, a duplicate key, a number outside the field's type or ranged type,
 or an array of the wrong length is a `Mismatch` error at its position.
 Types declared in std take the same rules (a `webview.Geometry` is an
-object of its fields), except that a std struct with a `priv` field is a
-handle (`Shared<T>`, `Chan<T>`, `StrBuf`, a `webview.Window`), not data.
+object of its fields), except that a std struct with a `priv` field counts
+as a handle (`Shared<T>`, `Chan<T>`, `StrBuf`, a `webview.Window`).
 Such handles, pointers and maps with non-`str` keys have no JSON form and
 are compile errors.
 
@@ -1703,9 +1702,9 @@ string, and binding or matching one copies it whole. For reading,
 `parseDocumentBytes(bytes)`, which keeps a copy of the bytes) parses the
 same JSON, with the same errors, numbers, depth limit and repeated keys,
 onto one flat tape: a 16-byte slot per value and per key, a container's
-elements side by side, strings left in the text (which the document keeps;
-a `str` is shared, not copied) unless they had escapes, which are decoded
-into one buffer. A document is a few heap blocks whatever its size, freed
+elements side by side, strings left in the text (which the document keeps,
+and a `str` is shared without a copy) unless they had escapes, which are
+decoded into one buffer. A document is a few heap blocks whatever its size, freed
 together when the `Document` and every `Node` taken from it are gone.
 `doc.root()` is a `Node`: a handle to the document and a place on its tape,
 so passing one around or binding it copies nothing, and it can't outlive
@@ -2061,7 +2060,8 @@ Unicode classes.
 Matching is leftmost-first, as in Perl, Python, Go and Rust. `findAll`,
 `replaceAll` and `split` skip an empty match that starts where the
 previous match ended. Offsets are bytes and always fall between
-characters; bytes that are not valid UTF-8 match no set, not even `.`.
+characters; bytes that are not valid UTF-8 match no set, and `.` does not
+match them either.
 
 Every search is linear in the text. The pattern compiles to a Thompson
 NFA (and a reversed copy); a search first looks for a literal prefix, or
@@ -2120,8 +2120,8 @@ The tables in `std/text/unicode/normtables.bi` are generated by
 `unicodedata` before they are written: the combining classes as runs, the
 combining marks as ranges, and each decomposition mapping one level deep
 with a tag for canonical pairs that recompose, other canonical mappings
-and compatibility ones. They add about 60 KB to a program that imports
-the module, and nothing to one that does not. The first call builds a
+and compatibility ones. They add about 60 KB, only to programs that
+import the module. The first call builds a
 two-level lookup table from them (one entry per 128 code points below
 U+30000, then blocks of record numbers where any of those 128 has a
 class, a mapping or a composition),
@@ -2242,8 +2242,8 @@ together.
 
 **Where a program's memory is.** These read a counter or two each,
 kept where memory is mapped, given back and unmapped, so a server can log
-them as often as it likes; they are a moment's view, not a consistent
-one, while other threads allocate.
+them as often as it likes. They are a moment's view, which is not
+consistent while other threads allocate.
 
 | Figure | What it counts |
 |---|---|
@@ -2304,8 +2304,8 @@ library's heap (`cMalloc`, and C libraries'), and other mappings.
 Windows's working set and its peak), `cHeapInUse` and `cHeapMapped`
 (glibc's `mallinfo2`, looked up at run time so a program still starts on
 a glibc before 2.33; macOS's malloc zones; Windows's process heap, which
-UCRT's `malloc` uses). The C heap's figures walk its arenas, so log them,
-don't poll them in a loop.
+UCRT's `malloc` uses). The C heap's figures walk its arenas, so log them
+and don't poll them in a loop.
 
 Measured on a shared 4-core Linux x86-64 machine, medians of 7 runs:
 `bench/alloc.bi` (eight threads; strings and lists; every sixteenth
@@ -2645,7 +2645,7 @@ streams it (`stream(method, pattern, handler)`, or `routeWith` with
 (`read`, `chunk`, `for await c in body.chunks()`, `readAll`, `readText`,
 `readLine`, `saveTo(path)`), still within `maxBodyBytes`
 (`body.error()` is `HttpError.TooLarge` past it), and `100 Continue` goes
-out when the handler first reads, not before. A body the handler leaves
+out only when the handler first reads. A body the handler leaves
 unread is drained after the response if it is short (256 KiB), else the
 connection closes (as it does when the client still waits for its 100).
 
@@ -2661,8 +2661,8 @@ once. `req.sse(sse => ...)` answers with `text/event-stream` and an
 raw `net.Stream`, both ways; `req.tunnel(s => ...)` does the same after a
 `200 Connection Established` for a CONNECT (`Server.connect(handler)`,
 the target in `req.path`), and `http.pipe(a, b)` copies two streams into
-each other until both ends close, passing on half-closes: a CONNECT proxy
-or a WebSocket proxy is a few lines. The connection closes when the
+each other until both ends close, passing on half-closes, so a CONNECT
+proxy or a WebSocket proxy takes a few lines. The connection closes when the
 function returns. Because lambdas capture by reference, these run their
 function before they return, inside the handler. Called outside a server
 (`app.handle(req)`), `stream` collects the body into the response.
@@ -2801,7 +2801,7 @@ being sent (a message's frames stay together; control frames may go
 between them); `lastPong` tells when the last pong came and `onPong` (in
 `Options` and `ServerOptions`) is called by `recv` with each pong's
 payload; `pong` sends an unsolicited one. One `recv` runs at a time;
-writers wait for each other by parking, not spinning. Close frames are checked (codes 1000-1003, 1007-1014,
+writers wait for each other by parking, without spinning. Close frames are checked (codes 1000-1003, 1007-1014,
 3000-4999; a UTF-8 reason), answered with the same code, and reported as
 `WsError.Closed(code, reason)`; `close(code, reason)` starts the closing
 handshake and waits up to 2 s for the answer: a `recv` running on another
@@ -2919,8 +2919,8 @@ The endpoint's task takes up to 64 datagrams with one `recvBatch`
 (`recvmmsg`, with UDP GRO on Linux: runs arrive coalesced), hands them
 to their connections (a run to one connection under one hold of its
 lock) and then lets each answer once, and a connection sends a round of up to 64 datagrams with one
-`sendmmsg`, as UDP GSO messages on Linux, as quinn does: a bulk transfer
-costs a few system calls per 64 KiB, not one per datagram.
+`sendmmsg`, as UDP GSO messages on Linux, as quinn does. A bulk transfer
+then costs only a few system calls per 64 KiB.
 Calls wait like a socket's: they are cancellable and take timeouts.
 
 ```bismuth
@@ -2973,8 +2973,8 @@ address changes (NAT rebinding). Not supported: 0-RTT and session
 resumption, client-initiated migration, ECN, CUBIC.
 
 Congestion control is a `Controller` each connection gets from
-`Options.congestion`, a function rather than a shared object so that
-options, configs and servers holding them can go to other tasks (a
+`Options.congestion`. The option is a function because options, configs
+and servers holding a shared object could not go to other tasks (a
 controller that needs settings of its own gets them after the
 connection is made, through `withController`). It is told of every packet that counts in flight (the
 ack-eliciting ones) as it is sent, acknowledged or declared lost, and
@@ -3142,7 +3142,7 @@ let rfwd = spawn c.serveRemoteForward("127.0.0.1:3000");
 | `connect(addr, Config)` | `"host"`, `"host:port"` or `"[v6]:port"`: TCP, version exchange, the first key exchange and the host key check; then authenticate. `connectStream(stream, host, port, cfg)` runs over a stream already connected |
 | `Config` | `checkHostKey` (`fn(host, port, PublicKey) : bool`, default `checkKnownHosts`), `algorithms`, `timeout` (15 s, to connect and exchange keys), `keepalive` (send keepalive@openssh.com after this long quiet; 0 s: never) and `keepaliveMax` (unanswered ones before giving up), `version`, `rekeyBytes` (1 GiB), `rekeyTime` (an hour) |
 | `Client` | `authNone(user)`, `authPassword(user, password)`, `authPublicKey(user, PrivateKey)`, `authAgent(user, Agent)`, `authKeyboardInteractive(user, fn(name, instruction, List<Prompt>) : List<str>)`, each an `AuthResult { success, methods, partial }`; `openSession()`, `exec(command, timeout) : ExecOutput { stdout, stderr, status, signal }`, `openDirectTcpip(host, port, originHost, originPort)`, `forwardLocal(listener, host, port)`, `requestRemoteForward(addr, port) : int`, `cancelRemoteForward`, `acceptForwarded(timeout) : Forwarded { channel, addr, port, originAddr, originPort }`, `serveRemoteForward(target)`; `hostKey` `serverVersion` `algorithms` (`Negotiated`) `sessionId` `banner` `serverSigAlgorithms` `isAuthenticated` `isClosed` `error` `rekey` `close` |
-| `Channel` | requests: `requestPty(term, cols, rows, pxWidth, pxHeight, modes)` `exec` `shell` `subsystem` `setEnv` (want a reply; a refusal is `SshError.Refused`), `resize` `signal` (no reply); input: `read(ref buf, max)` (stdout; 0 at the end) `readStderr` `readAny(ref out, ref err, max) : bool` `readAll` `setReadTimeout`; output: `write` `writeText` `writeStderr` `writeStderrText` `eof` `close`; `wait(timeout) : ExitStatus { status, signal, message }` `exitStatus()` `isEof` `isClosed` `kind` `number`; events: `next(ref buf, timeout, max) : ChannelEvent` (`Data(n)` and `Stderr(n)` with the bytes appended to `buf`, `Eof`, `Exit(ExitStatus)`, `Resize(cols, rows, pxWidth, pxHeight)` and `Signal(name)` on a server's session, `Closed`, in the order they came; the alternative to the reads, `wait` and the polls below, not to be mixed with them); for servers `exit(status)` `exitSignal(name, coreDumped, message)` `ptySize()` `resizes()` `takeSignal()`. A handle: copies share the channel, which closes with the last |
+| `Channel` | requests: `requestPty(term, cols, rows, pxWidth, pxHeight, modes)` `exec` `shell` `subsystem` `setEnv` (want a reply; a refusal is `SshError.Refused`), `resize` `signal` (no reply); input: `read(ref buf, max)` (stdout; 0 at the end) `readStderr` `readAny(ref out, ref err, max) : bool` `readAll` `setReadTimeout`; output: `write` `writeText` `writeStderr` `writeStderrText` `eof` `close`; `wait(timeout) : ExitStatus { status, signal, message }` `exitStatus()` `isEof` `isClosed` `kind` `number`; events: `next(ref buf, timeout, max) : ChannelEvent` (`Data(n)` and `Stderr(n)` with the bytes appended to `buf`, `Eof`, `Exit(ExitStatus)`, `Resize(cols, rows, pxWidth, pxHeight)` and `Signal(name)` on a server's session, `Closed`, in the order they came; the alternative to the reads, `wait` and the polls below; never mix the two); for servers `exit(status)` `exitSignal(name, coreDumped, message)` `ptySize()` `resizes()` `takeSignal()`. A handle: copies share the channel, which closes with the last |
 | `PublicKey` | `Ed25519(bytes)`, `EcdsaP256(P256PublicKey)`, `Rsa(RsaPublicKey)`, `Other(algorithm, blob)` (DSA, certificates and security keys, kept so lists of keys read whole; they verify nothing); `decode(blob)`, `parse(text)` (`"type base64 comment"`), `fromCrypto`, `algorithm` `encode` `text(comment)` `fingerprint` (`SHA256:...`, as `ssh-keygen -l`) `equals` `bits` `verify(data, sigBlob)` |
 | `PrivateKey` | `Ed25519`, `EcdsaP256`, `Rsa`; `parse(text, passphrase = "")` and `load(path, passphrase = "")` (OpenSSH's own format, also encrypted, and PEM: PKCS#8, SEC1, PKCS#1), `generateEd25519`, `generateP256`, `fromCrypto`; `publicKey` `algorithms` `sign(alg, data) : List<u8>` (a signature blob) `encodeOpenssh(comment)` (unencrypted, as `ssh-keygen -N ""` writes) |
 | known_hosts | `parseKnownHosts(text)`, `loadKnownHosts(path)` (a missing file is empty): `KnownHosts.check(host, port, key) : HostStatus` (`Known`, `Unknown`, `Changed(line)`, `Revoked(line)`), `keysFor(host, port)`; `knownHostsLine(host, port, key, hashed)`, `learnKnownHost(path, host, port, key, hashed)`, `defaultKnownHostsPath()`; `checkKnownHosts` (the default check) and `acceptAnyHostKey` (for tests) |
@@ -3415,12 +3415,12 @@ from `pipe2(O_CLOEXEC)`, and every descriptor above 2 closed in the child
 with `POSIX_SPAWN_CLOEXEC_DEFAULT`. The child starts with no signals
 blocked and SIGPIPE at its default; this program ignores SIGPIPE once it
 pipes a child's stdin, so writing to a child that has exited is an error
-rather than the end of the program. On Windows, `CreateProcessW` with the
+and does not end the program. On Windows, `CreateProcessW` with the
 command line quoted as the C runtime parses it back (`CommandLineToArgvW`
 rules: quotes around arguments with spaces, tabs or quotes, `\"` for a
 quote, backslashes doubled only before a quote), UTF-16 throughout, and an
-explicit handle list, so the child inherits its three handles and nothing
-else. `.bat` and `.cmd` files are refused: cmd.exe parses its command line
+explicit handle list, so the child inherits only its three handles.
+`.bat` and `.cmd` files are refused: cmd.exe parses its command line
 by other rules, so run `cmd.exe /c` with your own quoting.
 
 ## Pseudo-terminals
@@ -3507,7 +3507,7 @@ keeps its output pipe open after its programs end, so a thread pool wait
 on the child closes it when the child ends; the reader then gets the last
 of the output and the end. Its output is VT text: the pseudoconsole
 renders a screen and sends it as escape sequences (clearing, cursor moves,
-a title) rather than passing the program's bytes through.
+a title). The program's own bytes are not passed through.
 
 ## D-Bus
 
@@ -3906,8 +3906,8 @@ Multimedia Class Scheduler (`setPriority`, `revert`).
 asks for it, `.Auto` lets Windows decide), as `setThreadPowerThrottling`
 does for a thread. `SrwLock.new()` is a slim reader/writer lock (`lock`,
 `unlock`, `lockShared`, `unlockShared`, `tryLock`, `tryLockShared`,
-`with(f)`) that blocks an OS thread rather than a task, so it also works
-in callbacks Windows makes on its own threads; copies share it.
+`with(f)`) that blocks the OS thread and does not park the task, so it also
+works in callbacks Windows makes on its own threads; copies share it.
 
 **Registry, more.** `openCurrentUser()` opens the `HKEY_CURRENT_USER` of
 the user the thread impersonates (`RegOpenCurrentUser`), which the
@@ -4493,9 +4493,9 @@ let db = sqlite.open("app.db", { noMutex: true })?;
 ```
 
 **The statement cache** keeps up to `cacheSize` prepared statements per
-connection, keyed by SQL text, and evicts the least recently used. Build
-SQL with `?` parameters rather than interpolation so one text is reused
-(and so values can't change the SQL).
+connection, keyed by SQL text, and evicts the least recently used. Pass
+values as `?` parameters and don't interpolate them, so that one text is
+reused (and values can't change the SQL).
 
 Not supported yet: user-defined SQL functions, the backup and incremental
 blob APIs, and `sqlite3_interrupt`.

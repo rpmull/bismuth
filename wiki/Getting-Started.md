@@ -1,7 +1,7 @@
 # Getting started
 
-This page takes you from nothing to a running, cross-compiled Bismuth
-program with editor support. It takes about five minutes.
+Install the toolchain, write and run a program, cross-compile it and set up
+your editor. This takes about five minutes.
 
 ## 1. Install the toolchain
 
@@ -94,7 +94,7 @@ bic build hello.bi      # writes ./hello (hello.exe on Windows)
 ./hello
 ```
 
-A few things to notice already:
+Some rules this program shows:
 
 - Every statement ends in `;`. Newlines and indentation never change meaning.
 - `let` makes a binding that can't be reassigned; `var` makes one that can.
@@ -148,7 +148,7 @@ Arguments after the file name go to the program (`bic run [flags] file.bi [args.
 ## 4. Build modes
 
 The default build is optimized (`-O2`) **and** checked (bounds, division and
-conversion checks), so the build you test is the build you ship.
+conversion checks), so you can test and ship the same build.
 
 ```bash
 bic build game.bi               # -O2, all checks: everyday builds and releases
@@ -213,9 +213,9 @@ bic fmt --check .      # for CI: list unformatted files, exit 1 if any
 - Work through the [samples](../samples): twenty-five short programs, one
   language area or library each, with their expected output beside them.
 - Read the [Language tour](Language-Tour.md), which covers everything in
-  order. Coming from C++? Start with
-  [Bismuth for C++ programmers](Coming-From-CPP.md). Building an engine's
-  components? See [Inheritance and components](Inheritance-and-Components.md).
+  order. If you come from C++, start with
+  [Bismuth for C++ programmers](Coming-From-CPP.md). For an engine's
+  components, see [Inheritance and components](Inheritance-and-Components.md).
 - Browse the [examples](../examples): a window with a rendered frame, a
   spinning triangle, bouncing sprites, a GUI drawn on the GPU, and a
   particle demo that calls a C library.
@@ -247,4 +247,4 @@ Module names are dotted namespaces, as in C#: `import physics;` reads
 with it. Per-OS variants (`render_linux.bi`, `render_windows.bi`,
 `render_darwin.bi`, or `render_unix.bi`) are picked automatically for the
 target when there's no plain `render.bi`. See
-[Standard library overview](Standard-Library.md#how-imports-work).
+[Standard library overview](Standard-Library.md#imports).

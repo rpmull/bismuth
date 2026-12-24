@@ -90,9 +90,10 @@ look further and wait a byte to see whether a longer match starts there.
 Sizes come out within a few bytes of zlib's at the same level. A gzip file
 of several members (`cat a.gz b.gz`) decodes to all of them in turn.
 
-A damaged stream is an error, never a crash or garbage: `TooShort` when
-the data stops early, `BadData` for anything else, including a checksum
-that doesn't match and bytes after the end.
+Reading a damaged stream returns an error. It never crashes or gives
+garbage. The error is `TooShort` when the data stops early and `BadData` for
+anything else, including a checksum that doesn't match and bytes after the
+end.
 
 ## Streams
 

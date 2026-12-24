@@ -732,7 +732,7 @@ struct UniformUse {
 struct StorageUse {
     int  stage;
     int  index;
-    bool write;    // MutSlice<T> (read-write) rather than Slice<T>
+    bool write;    // true: MutSlice<T> (read-write), false: Slice<T>
     int  stride;
     int  set;
     int  binding;

@@ -93,7 +93,7 @@ async fn serve(int stAddr, Sender<Message> out) unsafe {
         if m != null { out.send(m); }
         // a send that unwound (the task cancelled while the channel was
         // full) leaves the task unwinding: this body gets no unwind
-        // checks, so stop here rather than wait on the pipe again (#661)
+        // checks, so stop here, before it waits on the pipe again (#661)
         if core.taskUnwinding() { break; }
     }
     CloseHandle(h);

@@ -537,7 +537,7 @@ impl Ui {
     fn openPopup(view self, str id) { ref self.s.openPopup(id); }
 
     // openPopupAt opens popup id under anchor, or above it when there is
-    // no room below, rather than at the mouse: a completion list at a code
+    // no room below, wherever the mouse is: a completion list at a code
     // area's caret (areaInfo(id).caretRect). Called again while it is open,
     // it follows anchor. keyboard starts the arrow keys on its first item.
     fn openPopupAt(view self, str id, Rect anchor, bool keyboard = true) { ref self.s.openPopupAt(id, anchor, keyboard); }
@@ -586,7 +586,7 @@ impl Ui {
     fn endTooltip(view self) { ref self.s.endTooltip(); }
     fn setTooltip(view self, str text) { ref self.s.setTooltip(text); }
 
-    // beginTooltipAt starts a tooltip beside anchor rather than the mouse:
+    // beginTooltipAt starts a tooltip beside anchor, wherever the mouse is:
     // under it, or over it where there is no room below, so it never covers
     // it (the word a hover is about). End it with endTooltip.
     fn beginTooltipAt(view self, Rect anchor) { ref self.s.beginTooltipAt(anchor); }

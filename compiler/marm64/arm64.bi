@@ -131,7 +131,7 @@ fn relocName(int k) : str {
     names[k]
 }
 
-// isGOT reports whether the relocation refers to S's GOT slot rather than S.
+// isGOT reports whether the relocation refers to S's GOT slot (false: to S).
 fn isGOT(int k) : bool { k == REL_GOT_PAGE || k == REL_GOT_LO12 }
 
 // Reloc is a relocation at byte offset off of the code, to be resolved by

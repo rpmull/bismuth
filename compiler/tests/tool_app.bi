@@ -1,4 +1,4 @@
-// tool_app: cmd/bic/app_test.go — the packaging flags (app.check), macOS
+// tool_app: cmd/bic/app_test.go, the packaging flags (app.check), macOS
 // .app bundles and Windows resources written by drvlib.writeExe.
 
 import tests.t;

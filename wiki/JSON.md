@@ -24,8 +24,8 @@ let mesh = doc["nodes"][0]["mesh"].int() ?? -1;
 
 A key or index that isn't there gives `Null`, so a chain like that never
 fails half-way: the last call returns null and `??` picks the fallback.
-Indexing returns a place inside the document, not a copy, so walking a big
-file costs nothing. `for x in v` goes through an array's elements;
+Indexing returns a place inside the document without copying it, so walking
+a big file costs nothing. `for x in v` goes through an array's elements;
 `v.members()` gives an object's members (`m.key`, `m.value`) in the order
 they were written, and `v.items()` an array's elements, both as slices.
 `len()`, `has(key)`, `keys()`, `kind()` and `isNull()`, `isInt()`,
@@ -171,7 +171,7 @@ For output too large to build first, `json.Writer.new()` (or
 `endObject` and `endArray` place commas and indentation themselves, and
 `take()` returns the text.
 
-## How typed encoding works
+## Typed encoding
 
 There is no reflection at run time. `json.encode` calls `core.serialize`,
 for which the compiler generates a function per type that calls the

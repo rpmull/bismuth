@@ -104,7 +104,7 @@ impl State {
         let contentW = reg.maxRight - reg.left + 2.0 * pad;
         let layerId = reg.layer < 0 ? 0 : self.windows[reg.layer].id;
         let over = layerId == self.hoveredWin && self.region().clip.contains(self.mouse);
-        // sideways first, so that Shift+wheel scrolls it rather than up and down
+        // sideways first, so that Shift+wheel scrolls it before up and down
         if f.opts.horizontal {
             let area = Rect.new(outer.x + bw, outer.y + bw, max(outer.w - 2.0 * bw - f.barV, 0.0), max(outer.h - 2.0 * bw, 0.0));
             st.scrollX = ref self.hScrollbar(hashStr(reg.id, "#hscroll"), area, contentW, st.scrollX, over, !f.opts.noScrollbar);

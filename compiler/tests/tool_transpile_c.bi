@@ -2197,7 +2197,7 @@ fn TestCManySources(ref t.T tt) {
 
 // TestCTwoFilesOpaqueHandle: a struct that no file completes, used only
 // through pointers in several files (Vulkan's handles: typedef struct
-// VkDevice_T *VkDevice), is one type in the module, not one a file.
+// VkDevice_T *VkDevice), is one type in the module, shared by all the files.
 fn TestCTwoFilesOpaqueHandle(ref t.T tt) {
     let List<(str, str)> sources = [("a.c", "typedef struct Handle_T *Handle;
 typedef union Any_U *Any;

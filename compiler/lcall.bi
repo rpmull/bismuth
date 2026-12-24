@@ -885,7 +885,7 @@ fn repeatLitExpr(ref lower.Lower L, int a) : lower.Lval {
 
 // repeatLitInto fills the fresh (uninitialized) memory at tmp with the
 // value of [value; count] a, so a let, a field or an element it initializes
-// is filled in place rather than built in a temporary and copied.
+// is filled in place, with no temporary to copy from.
 fn repeatLitInto(ref lower.Lower L, int tmp, int a) {
     let at = L.c.tyOf(a);
     let et = L.c.ty.elem[at];

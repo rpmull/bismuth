@@ -412,7 +412,7 @@ fn parseTemplateHeader(ref Parser p) : List<str> {
 }
 
 // looksLikeDeclStart checks whether a statement inside a block starts a local
-// variable declaration rather than an expression statement.
+// variable declaration (false: an expression statement).
 fn looksLikeVarDecl(view Parser p) : bool {
     if p.eof() { return false; }
     let t0 = p.cur();

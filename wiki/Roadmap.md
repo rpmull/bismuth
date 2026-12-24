@@ -1,8 +1,8 @@
 # Roadmap
 
-Where Bismuth is going: tracked work, features the spec defines but the
-compiler doesn't implement yet, and design questions still open. Status as
-of November 2026. The live list is the
+Tracked work, features the spec defines but the compiler doesn't implement
+yet, and design questions still open. Status as of November 2026. The live
+list is the
 [issue tracker](https://git.philab.io/ryan/bismuth/issues); the compiler's
 own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 
@@ -173,16 +173,16 @@ deliberately undecided. Feedback is welcome on the issue tracker.
   interfaces without fields that a struct can take several of (dispatched
   through a second pointer, as Go's are), or do base structs, generic
   bounds and function-typed fields cover enough? See
-  [Inheritance and components](Inheritance-and-Components.md#when-to-use-something-else).
+  [Inheritance and components](Inheritance-and-Components.md#alternatives).
 
-## How the language changes
+## Language changes
 
 Breaking syntax changes come with an automatic rewrite. When function
 bodies moved from `fn f() : T -> { ... }` to `fn f() : T { ... }` in
 November 2026, the old form became an error and `bic fmt --fix -w .`
 rewrites it. When `Rc<T>` was renamed `Shared<T>` the same month, `Rc`
-kept compiling with a warning, and the same command renames it. Expect
-the same for any future change.
+kept compiling with a warning, and the same command renames it. Any future
+change will be handled the same way.
 
 Added in November 2026: struct inheritance with `virtual fn`, required
 methods, `super`, `is` and `as`, and methods written in a struct's body

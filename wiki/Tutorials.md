@@ -1,15 +1,15 @@
 # Tutorials: small projects, built the Bismuth way
 
 These tutorials build four small, complete programs, one file at a time.
-Each is a lesson in how to think about a project in Bismuth, written for
+Each shows how to think about a project in Bismuth, and is written for
 people who are used to designing with classes and objects (Java, C#, C++,
-Python, TypeScript) and keep reaching for them.
+Python, TypeScript).
 
 | Tutorial | What you build | What it teaches |
 |---|---|---|
 | [A UDP tunnel](Tutorial-UDP-Tunnel.md) | an entry and an exit that carry datagrams between machines inside frames of their own | packed structs for wire formats, a session table as plain data, two tasks sharing one `Mutex`, one task owning its state outright |
 | [A little HTTP server](Tutorial-HTTP-Server.md) | a notes service with JSON, HTML and five routes | the domain / transport split, errors turned into statuses in one place, handlers as functions instead of controller classes |
-| [A model inspector](Tutorial-Model-Inspector.md) | a command-line tool that summarizes and checks FBX, OBJ and STL files | data in, data out: a summary struct, findings as an enum, reports as strings, a function value where an interface would go |
+| [A model inspector](Tutorial-Model-Inspector.md) | a command-line tool that summarizes and checks FBX, OBJ and STL files | functions that take data and return data: a summary struct, findings as an enum, reports as strings, a function value where an interface would go |
 | [A chat server and client](Tutorial-Chat.md) | a line-based chat, a terminal client and a scripted demo | a protocol module both sides import, rules that return decisions instead of acting on them, an actor that owns the room |
 
 The code is in the repository under
@@ -19,9 +19,9 @@ machine, and has a test program (`*_test.bi`). The pages show every file
 in full.
 
 - [The shift in one table](#the-shift-in-one-table)
-- [How to think about a small project](#how-to-think-about-a-small-project)
-- [How to lay out the files](#how-to-lay-out-the-files)
-- [Who owns what](#who-owns-what)
+- [Design](#design)
+- [Layout](#layout)
+- [Ownership](#ownership)
 - [Errors, layer by layer](#errors-layer-by-layer)
 - [Testing without mocks](#testing-without-mocks)
 - [Growing a project](#growing-a-project)
@@ -43,16 +43,15 @@ in full.
 | `toString()`, `equals()`, `hashCode()`, serializers | generated for every struct and enum | printing, `==`, map keys and JSON need no code |
 | a mock object in a test | a real value: a fake clock as an `int`, a lambda for the file system, a socket on loopback | the parts are already plain data and functions |
 
-The [C++ page](Coming-From-CPP.md) maps class features one by one;
-[Design patterns](Design-Patterns.md) has the patterns at length. These
-tutorials put them to work.
+The [C++ page](Coming-From-CPP.md) maps class features one by one, and
+[Design patterns](Design-Patterns.md) has the patterns at length.
 
-## How to think about a small project
+## Design
 
-Start from the **data and the messages**, not from the nouns. An OOP
-design usually begins with a list of classes (`Server`, `Connection`,
-`Session`, `Packet`, `Handler`) and then works out which object calls
-which. In Bismuth, ask these questions in this order:
+Start from the **data and the messages**. An OOP design usually begins
+with the nouns, as a list of classes (`Server`, `Connection`, `Session`,
+`Packet`, `Handler`), and then works out which object calls which. In
+Bismuth, ask these questions in this order:
 
 1. **What crosses the boundary?** Bytes on a socket, lines of text, files,
    HTTP requests, flags. Write those formats down first, as types: a
@@ -72,15 +71,15 @@ which. In Bismuth, ask these questions in this order:
 5. **How will you see it work?** A demo mode that runs every part in one
    process, and a test program that calls the rules directly.
 
-A program designed this way has a small middle that knows nothing about
-the outside, and edges that know nothing about the rules.
+In a program designed this way, the rules are a small middle part that
+does no I/O. The edges do the I/O and contain no rules:
 
 ```
   input  --decode-->  data  --rules-->  data  --encode-->  output
  (edges)            (types)  (pure fns)  (types)          (edges)
 ```
 
-## How to lay out the files
+## Layout
 
 A module is one file, and `import name;` reads `name.bi` beside the main
 file (`import game.world;` would read `game/world.bi`). There are no headers,
@@ -105,15 +104,15 @@ A file is a good size when you can say what it is for in one sentence
 without "and". When one grows past that, split it along the same lines:
 data and rules in one file, the code that moves them in another.
 
-## Who owns what
+## Ownership
 
 Every value in Bismuth has one owner, and arguments are copies unless the
 signature says `ref` or `view` (see [Memory management](Memory-Management.md)).
-For a small project, mutable state almost always takes one of three forms:
+In a small project, mutable state usually takes one of three forms:
 
 - **A local in a loop.** The exit side of the tunnel keeps its session
-  table in a `var` inside its receive loop. Nothing else can touch it, so
-  it needs no lock and no comment explaining who may.
+  table in a `var` inside its receive loop. No other code can reach it, so
+  it needs no lock.
 - **A `Mutex<T>` shared by a few tasks.** The tunnel's entry has two tasks
   (one per direction) that both read the session table; the HTTP server's
   handlers share the notebook. Copies of a `Mutex` share one value, so each
@@ -148,12 +147,11 @@ so `?` works on calls from every layer below. Errors are turned into
 something a person or a client sees in exactly one function per edge
 (`toResponse` in the HTTP server, `describe` in the inspector, `message`
 in the chat client). Adding a variant then stops those functions
-compiling until it has a status or a sentence: the compiler keeps the
-list of failures and the list of answers in step.
+compiling until it has a status or a sentence.
 
-A malformed packet, a bad request or a missing texture is **data**, not
-an exceptional event: return it, count it, show it. Panics (`expect`,
-`!`, failed `assert`) are for bugs in your own program.
+Treat a malformed packet, a bad request or a missing texture as **data**
+that you return, count or show. Panics (`expect`, `!`, failed `assert`)
+are for bugs in your own program.
 
 ## Testing without mocks
 
@@ -171,13 +169,13 @@ Because the rules are functions of plain values, tests just call them:
   port), runs the server in a spawned task and talks to it from the same
   program.
 
-There is no test framework to learn: a test is a program whose `main`
-calls `assert`, run with `bic run name_test.bi`.
+There is no test framework to learn. A test is a program whose `main`
+calls `assert`, and you run it with `bic run name_test.bi`.
 
 ## Growing a project
 
 Each tutorial ends with ways to extend it, and for each one which file
-changes. The pattern is always the same:
+changes. The same rules apply to all of them:
 
 - **A new kind of message or finding** is a new enum variant. The
   compiler then lists every `match` that has to learn about it.

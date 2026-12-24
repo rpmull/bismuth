@@ -747,7 +747,7 @@ struct Invocation {
 // until it waits: at workgroupBarrier() until every invocation of the
 // workgroup that has not returned is there, at a subgroup operation until
 // the rest of its subgroup is. Workgroups run one after another, so one
-// list serves as a @workgroup buffer for all of them (a GPU gives each
+// list is the @workgroup buffer for all of them (a GPU gives each
 // workgroup its own, uninitialized). Subgroups are subgroupSize
 // consecutive invocations by localIndex (32, or the last argument), and subgroup
 // operations assume subgroup-uniform control flow: every running
@@ -974,7 +974,7 @@ fn storageMemoryBarrier() {}
 // be reached by every running invocation of the subgroup (subgroup-uniform
 // control flow). Compute stages only; on Vulkan 1.1 with the device's
 // subgroupSupportedOperations (gfx's computeFeatures()), on Metal through
-// SIMD-group functions, not on Direct3D's shader model 5.0. f16 and 8- and
+// SIMD-group functions; Direct3D's shader model 5.0 has none. f16 and 8- and
 // 16-bit values need shaderSubgroupExtendedTypes.
 
 // subgroupSize is the invocations in a subgroup.

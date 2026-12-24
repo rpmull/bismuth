@@ -349,7 +349,7 @@ impl State {
 // ---------------------------------------------------------------- code areas
 
 // TextSpan colours bytes [from, to) of a code area's text. A highlighter
-// gives them in order, not overlapping; one over a line break colours
+// gives them in order and without overlap; one over a line break colours
 // each line's part, and bytes no span covers are in the theme's text
 // colour.
 struct TextSpan {

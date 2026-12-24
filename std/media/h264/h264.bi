@@ -33,7 +33,7 @@ struct Options {
     int height = 0;
     f32 fps = 30.0;
     int bitrate = 1000000;     // target bits per second
-    bool screen = false;       // screen content rather than camera video
+    bool screen = false;       // true: screen content, false: camera video
     int keyInterval = 0;       // frames between IDR frames; 0: only the first
 }
 

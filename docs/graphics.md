@@ -26,7 +26,7 @@ Decisions taken with the owner:
 
 ## 1. Platform layer
 
-### What others do
+### Other libraries
 
 | | SDL3 | GLFW | sokol_app | winit |
 |---|---|---|---|---|
@@ -44,7 +44,7 @@ What Bismuth takes from them:
   The game keeps its loop and `main`, and events are plain enum values that
   `match` handles exhaustively. That is a better fit for Bismuth than a
   callback table.
-- **GLFW's split between window and framebuffer sizes**, stated once:
+- **GLFW's split between window and framebuffer sizes.**
   `Resize` and `width()`/`height()` are framebuffer pixels.
 - **winit's raw handles.** `w.native()` gives the OS objects
   (`wl_display*` and `wl_surface*`, `xcb_connection_t*` and window id,
@@ -223,7 +223,7 @@ drawable area; `Options` takes `x`, `y`, `center` and `fullscreen` too.
   exclusive fullscreen first `CGDisplaySetDisplayMode`, undone with
   `CGRestorePermanentDisplayConfiguration`. Monitors are `NSScreen`s
   (frame, `visibleFrame`, `backingScaleFactor`, `localizedName`) with
-  CoreGraphics' modes. Type-checked, not run on a Mac.
+  CoreGraphics' modes. This half is type-checked and has not run on a Mac.
 
 `tests/gui/display_x11.bi` (Xvfb, no window manager), `wm_x11.bi` (Xvfb
 with a small EWMH window manager in the test), `display_wayland.bi`
@@ -510,7 +510,7 @@ run on a Mac yet: the macOS runner (macbook) has been down (#26). See §7.
 
 ## 2. Renderer
 
-### What others do
+### Other libraries
 
 | | bgfx | sokol_gfx | SDL3 GPU | wgpu / WebGPU | Diligent | The Forge |
 |---|---|---|---|---|---|---|
@@ -550,8 +550,8 @@ with defaults and is immutable.
   command buffers: Vulkan secondaries (or one primary per thread), D3D12
   command lists, Metal parallel render encoders, or a replay on D3D11's
   immediate context. It can do that on the `parallel for` pool and submit
-  in encoder order. bgfx-style sort keys are an option per pass, not a
-  requirement (`PassDesc.sort`, slice 3).
+  in encoder order. bgfx-style sort keys are an option per pass
+  (`PassDesc.sort`, slice 3).
 - **No hidden tracking.** Images declare their usage at creation; barriers
   and layout transitions come from pass boundaries, since every resource's
   state at a pass edge is known from the pass descriptor.
@@ -585,14 +585,14 @@ dev.commit();
 | `gfx.open(window, Options { backend, vsync, depth, debug })` | a device drawing into the window; `depth: true` gives the window's passes a `Depth32F` depth buffer, `debug: true` (or `BISMUTH_GFX_DEBUG=1`) the API's validation layer where installed |
 | `dev.setVsync(on)`, `dev.vsync()` | whether presenting waits for the display's refresh, changed from the next frame (Vulkan makes its swap chain again with the other present mode; Direct3D and Metal switch in place) |
 | `gfx.headless(Options)` | a device with no window: passes draw into render target images, `readImage` reads them back (tests, tools, benchmarks; it needs no desktop session) |
-| `dev.buffer(BufferDesc { usage: .Vertex/.Index, data, size, dynamic })` | immutable buffers take their data at creation; dynamic ones get `dev.update(buf, bytes)` once a frame, and grow when the data is larger. Buffers up to 2 MB (16 MB for immutable ones) share larger blocks of memory rather than each taking an allocation of its own (Vulkan: device-local and mapped host-visible blocks; Direct3D 12: placed resources in default and upload heaps), so making one costs microseconds; a dynamic buffer starts as its data followed by zeros |
-| `dev.image(ImageDesc { width, height, format, data, renderTarget })` | `Rgba8`, `Bgra8`, `R8`, `Rgba16F`, `Rgba32F` and `Depth32F`, and [more](#what-an-engine-renderer-needs-602-and-after); `dev.updateImage(img, bytes)` replaces the pixels |
-| `dev.sampler(SamplerDesc { filter: .Nearest/.Linear, wrap: .Clamp/.Repeat/.Mirror })` | and per-axis wraps, `Border`, separate filters, anisotropy and LOD limits [below](#what-an-engine-renderer-needs-602-and-after) |
+| `dev.buffer(BufferDesc { usage: .Vertex/.Index, data, size, dynamic })` | immutable buffers take their data at creation; dynamic ones get `dev.update(buf, bytes)` once a frame, and grow when the data is larger. Buffers up to 2 MB (16 MB for immutable ones) share larger blocks of memory and take no allocation of their own (Vulkan: device-local and mapped host-visible blocks; Direct3D 12: placed resources in default and upload heaps), so making one costs microseconds; a dynamic buffer starts as its data followed by zeros |
+| `dev.image(ImageDesc { width, height, format, data, renderTarget })` | `Rgba8`, `Bgra8`, `R8`, `Rgba16F`, `Rgba32F` and `Depth32F`, and [more](#engine-renderer-requirements-602-and-after); `dev.updateImage(img, bytes)` replaces the pixels |
+| `dev.sampler(SamplerDesc { filter: .Nearest/.Linear, wrap: .Clamp/.Repeat/.Mirror })` | and per-axis wraps, `Border`, separate filters, anisotropy and LOD limits [below](#engine-renderer-requirements-602-and-after) |
 | `dev.shader(code)`, `dev.pipelineWith(desc, vs, fs)` | compiled stages that pipelines can share; `dev.pipeline(desc)` makes its own from `desc.vertex` and `desc.fragment`. Stages load from the DXBC or Metal library bic precompiled where it could ([shaders.md §3.1](shaders.md#31-precompiled-binaries)); `dev.sourceCompiles()` counts those compiled from source |
 | `gfx.loadShader(path)` | a `ShaderCode` from a `.bishader` package written by `bic shader` |
-| `dev.pipeline(PipelineDesc { vertex, fragment, primitive, indexType, blend, cull, frontFace, depthCompare, depthWrite, colorFormat, depthFormat })` | everything but the bindings; formats default to the window's. `blendState`, `writeMask` and `alphaToCoverage`: [below](#what-an-engine-renderer-needs-602-and-after) |
+| `dev.pipeline(PipelineDesc { vertex, fragment, primitive, indexType, blend, cull, frontFace, depthCompare, depthWrite, colorFormat, depthFormat })` | everything but the bindings; formats default to the window's. `blendState`, `writeMask` and `alphaToCoverage`: [below](#engine-renderer-requirements-602-and-after) |
 | `dev.bindings(BindingsDesc { vertex, vertexOffsets, index, indexOffset, images, samplers })` | what draws read; a stage's k-th texture and sampler read `images[k]` and `samplers[k]` |
-| `dev.beginPass(PassDesc { clear, action, color, depth, clearDepth })`, `dev.endPass()` | into the window, or into `color` (a render target image), or into `depth` alone (a depth-only pass); `depthAction` [below](#what-an-engine-renderer-needs-602-and-after) |
+| `dev.beginPass(PassDesc { clear, action, color, depth, clearDepth })`, `dev.endPass()` | into the window, or into `color` (a render target image), or into `depth` alone (a depth-only pass); `depthAction` [below](#engine-renderer-requirements-602-and-after) |
 | `dev.encoder()` | an encoder for the open pass; one per thread |
 | `enc.setPipeline`, `setBindings`, `setUniforms(slot, value)`, `setScissor(rect)`, `setViewport(rect)`, `draw(first, count, instances, firstInstance)`, `drawIndexed(count, firstIndex, baseVertex, instances, firstInstance)` | recorded into the encoder's command stream |
 | `dev.commit()` | submits the frame and presents it |
@@ -642,7 +642,7 @@ Notes on the choices:
 |---|---|
 | `dev.computePipeline(ComputeDesc { compute })` | a pipeline that runs a `@compute` stage; destroyed with `destroyPipeline` |
 | `dev.beginCompute()`, `enc.dispatch(x, y, z)`, `dev.endPass()` | a compute pass: encoders record dispatches of compute pipelines, x × y × z workgroups of the stage's `@compute` size |
-| `dev.computeFeatures() : ComputeFeatures` | what the device runs in compute stages (#669, #670, #671): `float16` `int8` `int16` `storage8` `storage16`; `subgroupSize` (0: no subgroup operations), `minSubgroupSize` `maxSubgroupSize` `subgroupSizeControl`, `subgroupVote` `subgroupArithmetic` `subgroupBallot` `subgroupShuffle` `subgroupExtendedTypes`; `intDot` (dot products are the device's instructions, else plain integer code) `intDotAccelerated`; `coopMatrix` and `coopShapes` (`CoopShape { m, n, k, a, b, c }`, `runs(shape)`); `maxWorkgroupBytes` `maxWorkgroupInvocations`. A program picks its kernels from it; `computePipeline` refuses a stage that needs what the device lacks, naming it ([shaders.md](shaders.md#compute-workgroup-memory-subgroups-small-types-dot-products-cooperative-matrices)). Vulkan reads it from the device (and turns those features on when it opens); Direct3D has 32 KB of workgroup memory and nothing else of it, Metal all but `intDot` and cooperative matrices |
+| `dev.computeFeatures() : ComputeFeatures` | what the device runs in compute stages (#669, #670, #671): `float16` `int8` `int16` `storage8` `storage16`; `subgroupSize` (0: no subgroup operations), `minSubgroupSize` `maxSubgroupSize` `subgroupSizeControl`, `subgroupVote` `subgroupArithmetic` `subgroupBallot` `subgroupShuffle` `subgroupExtendedTypes`; `intDot` (dot products are the device's instructions, else plain integer code) `intDotAccelerated`; `coopMatrix` and `coopShapes` (`CoopShape { m, n, k, a, b, c }`, `runs(shape)`); `maxWorkgroupBytes` `maxWorkgroupInvocations`. A program picks its kernels from it; `computePipeline` refuses a stage that needs what the device lacks, naming it ([shaders.md](shaders.md#compute-workgroup-memory-subgroups-small-types-dot-products-cooperative-matrices)). Vulkan reads it from the device (and turns those features on when it opens); Direct3D has 32 KB of workgroup memory and none of the other features, Metal all but `intDot` and cooperative matrices |
 | `BufferDesc { usage: .Storage }`, `BufferDesc.storage` | a storage buffer, zeroed when made without data; `storage: true` makes a vertex or index buffer one too (on Direct3D 11 a structured buffer beside it, copied into the vertex or index buffer after each dispatch that writes it). A dynamic storage buffer (`update` each frame) is read-only to shaders |
 | `BindingsDesc.storage` | a stage's k-th storage parameter (`MutSlice<T>` or `Slice<T>`, in parameter order) reads `storage[k]`. Compute stages write `MutSlice<T>`; any stage reads `Slice<T>` (vertex pulling, say) |
 | `dev.readBuffer(buf)` | a buffer's bytes, once the GPU has finished what was committed |
@@ -683,7 +683,7 @@ How each part works:
 - **MSAA.** Vulkan resolves through dynamic rendering's resolve
   attachment, Metal with the `StoreAndMultisampleResolve` store action,
   Direct3D 11 and 12 with `ResolveSubresource` after the pass. A
-  multisampled target is stored, not discarded, so a later pass can
+  multisampled target is stored, so a later pass can
   `.Load` it; it stays in its attachment layout between passes.
 - **Depth images** rest in a shader-read state between passes, as color
   render targets do, and move to the depth attachment state for a pass;
@@ -717,7 +717,7 @@ How each part works:
   there, else made and added, and the archive is written at `close`. MSL
   with no precompiled library is still compiled at load.
 
-### What an engine renderer needs (#602 and after)
+### Engine renderer requirements (#602 and after)
 
 Claymore's renderer, ported from bgfx to std.gfx, needs the state bgfx
 gives a draw. These calls add it; each keeps the earlier behaviour as its
@@ -992,9 +992,9 @@ the GUI need (`std/gfx/shaders.bi`) are Bismuth from the start.
    in a subset of Bismuth: scalars, `vec`/`mat`, structs, fixed arrays and
    control flow, with no heap, strings or closures. bic compiles it:
    - to **SPIR-V** directly. It is a simple binary SSA format. (It is
-     built from a shader IR made from the checked AST rather than from
-     bic's SSA IR, which has already flattened vectors into byte offsets
-     and loops into an unstructured CFG: [shaders.md §4](shaders.md#4-how-bic-compiles-them).)
+     built from a shader IR made from the checked AST, because bic's SSA
+     IR has already flattened vectors into byte offsets and loops into an
+     unstructured CFG: [shaders.md §4](shaders.md#4-compilation).)
    - to **MSL** and **HLSL** as text, which Metal and `D3DCompile`/`dxc`
      compile at load or build time.
 
@@ -1010,7 +1010,7 @@ precompiles DXBC on Windows and Metal libraries on macOS into
 `ShaderCode`, and D3D caches what it had to compile on disk
 ([shaders.md §3.1](shaders.md#31-precompiled-binaries)).
 
-## 4. What "as fast as bgfx" means
+## 4. The bgfx target
 
 Speed here is CPU cost per draw and per frame. Both libraries call the same
 driver, so GPU time is the same for the same work. The benchmarks
@@ -1066,7 +1066,7 @@ How they run (#16, `bench/gfx`):
 | Fit for games and tools | the norm: debug UIs, editors, in-game menus | poor: a second event loop and render path beside the game's |
 | Code | the UI is ordinary code each frame: `if ui.button("Save") { ... }` | widget trees, callbacks, state sync |
 | Portability | one implementation on `gfx` for every OS | three native toolkits, or a large dependency |
-| Look and accessibility | custom look; screen readers need work (AccessKit-style) | native look and accessibility for free |
+| Look and accessibility | custom look; screen readers need work (AccessKit-style) | native look and accessibility built in |
 | Cost | a few thousand draw vertices a frame, batched into a handful of draws | none on our side |
 
 Recommendation: an **immediate-mode GUI written in Bismuth on `gfx`**
@@ -1080,9 +1080,8 @@ the immediate-mode tree, as egui does with AccessKit.
 ### `std ui`: the first slice
 
 `std.ui` (#21, `std/ui/`) draws on the GPU through `gfx` (`ui.gpu`,
-`std/ui/gpu.bi`) and on the CPU (`cpu.bi`). It is renderer-independent on
-purpose: a frame ends as plain data, and a small piece of std.ui hands
-that data to `gfx`.
+`std/ui/gpu.bi`) and on the CPU (`cpu.bi`). It is renderer-independent:
+a frame ends as plain data, which a small piece of std.ui hands to `gfx`.
 
 - **Context.** `ui.new()` returns a `Ui` handle (shared state, so widget
   calls need no `ref`): `if gui.button("Save") { ... }`. The state kept
@@ -1142,7 +1141,7 @@ that data to `gfx`.
   integer arithmetic where the GPU's rules are exact, so frames are the
   same bytes on every OS.
 
-#### What it needs from slice 2, and the call sequence
+#### Slice 2 requirements and call sequence
 
 The GPU path is one pipeline and one draw per command. Slice 2 (#16)
 provides all of it, scissor rectangles included; the table is what it was
@@ -1227,7 +1226,7 @@ installed (lavapipe will do) and skips elsewhere.
 | MSVC C++ methods returning structs (COM) pass the result pointer after `this` | **done** (#20): COM method pointer types, `extern com fn(*u8) : D3D12_CPU_DESCRIPTOR_HANDLE`, for D3D12's `GetDesc` and `GetCPUDescriptorHandleForHeapStart` |
 | A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returned `Ok` | **done** (#22, fixed in #29): a block arm is converted to the match's type, so the error is returned as `Err`; `tests/run/matcharms.bi` covers it |
 
-## 7. What runs where
+## 7. Platforms
 
 | | Linux | Windows | macOS |
 |---|---|---|---|

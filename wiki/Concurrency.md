@@ -52,7 +52,8 @@ timed out
   tasks that don't return results. `race(a, b)` gives
   the index (0 or 1) of the first to finish. `timeout(d)` is a task that
   finishes after `d`.
-- `task.done()` asks without waiting; `task.cancel()` asks it to stop.
+- `task.done()` says whether the task has finished, without waiting.
+  `task.cancel()` asks it to stop.
 
 **Structured lifetime:** a task that's never awaited is cancelled when the
 scope that spawned it exits, so no task outlives the code that created it.
@@ -64,7 +65,7 @@ cancelled too. Socket waits return `NetError.Cancelled` instead, which `?`
 carries out the same way. `task.cancelled()` says a task ended that way
 (it has no result, and awaiting it panics).
 
-Tasks are cheap: the scheduler runs them on a few threads (one per core),
+Tasks are cheap. The scheduler runs them on a few threads (one per core),
 each task on a small stack of its own, so a server can keep a task per
 connection for tens of thousands of connections. A task that waits (a
 socket, `sleep`, a channel, a lock, another task) gives its thread to other
@@ -239,7 +240,7 @@ captures, or the spawning code writing to an object while a task reads it.
 Use a `Mutex<T>` for state that changes. See
 [Memory management](Memory-Management.md#11-memory-and-threads).
 
-## How it runs
+## Scheduling
 
 - Tasks run M:N, as goroutines do: worker threads (one per core) take tasks
   from their own run queues, stealing from each other when idle. Sockets
@@ -252,7 +253,7 @@ Use a `Mutex<T>` for state that changes. See
   its thread) ends once it has been idle for 10 s. `parallel for` jobs
   run on a pool with one worker per core.
 - Reference counts (`Shared`) are plain increments until the program starts its
-  second thread, then atomic. Single-threaded programs pay nothing for
+  second thread, then atomic, so single-threaded programs pay nothing for
   thread safety.
 - stdout skips its lock until a second thread starts.
 

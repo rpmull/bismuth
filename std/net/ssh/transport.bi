@@ -407,7 +407,7 @@ fn failureOf(*Core c) : SshError unsafe { c[0].failure }
 // caller, and held again on return), until a notify wakes it, the
 // deadline (a nowNanos time, 0: none) passes or the task is cancelled; it
 // returns why waiting is over: the connection's end, cancellation or the
-// deadline. It parks the task rather than blocking its thread, so a wake
+// deadline. It parks the task and leaves its thread free, so a wake
 // costs a task switch and not a thread's. The caller loops, and a
 // timeout or a cancellation shows on its next call.
 fn waitOn(*Core c, *WaitQ q, int deadline) : void ! SshError unsafe {
@@ -438,7 +438,7 @@ fn waitChan(*Core c, int id, int deadline) : void ! SshError unsafe { waitOn(c, 
 fn waitConn(*Core c, int deadline) : void ! SshError unsafe { waitOn(c, mem.addr(c[0].connQ), deadline) }
 
 // notifyChan wakes the waits on channel id (sync held). The reader goes
-// on to the next packet, so the woken tasks go to any worker rather than
+// on to the next packet, so the woken tasks go to any worker without
 // waiting behind it.
 fn notifyChan(*Core c, int id) unsafe { waitqWakeAllAway(c[0].chanQ[id], WAKE_OK); }
 

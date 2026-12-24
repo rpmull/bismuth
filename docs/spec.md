@@ -1,6 +1,6 @@
 # Bismuth Language Spec
 
-*Nov 18, 2026 · @Ryan — design draft*
+*Nov 18, 2026 · @Ryan · design draft*
 
 ## Overview
 
@@ -10,10 +10,10 @@ Design principles:
 
 - **No hidden magic.** There are no implicit conversions or hidden allocations. Mutation is visible at the call site.
 - **Strict types, little ceremony.** The compiler checks a lot while you write few type annotations.
-- **Layout you control.** Structs can be packed with no padding, and you never fight the compiler for it.
+- **Layout you control.** Structs can be packed with no padding.
 - **Concurrency for games.** `async`/`await` for I/O and `parallel for` for data work are both built in.
 - **Common things are short.** Printing, networking and C interop each take one line in the common case.
-- **Pragmatic.** Plain functions, structs with methods and functional-style chains all fit; no paradigm is forced.
+- **Pragmatic.** Plain functions, structs with methods and functional-style chains all fit, and none of them is required.
 
 ```bismuth
 fn getValue(float f) : float { return f * 2.0; }
@@ -41,7 +41,7 @@ Semicolon rules:
 - Statements, declarations, struct fields and expression-bodied functions end in `;`.
 - A brace-bodied construct needs no `;` after its closing `}`. That covers `fn ... { }`, `struct`, `impl`, `if`, `for`, `while` and `match` used as a statement.
 - A block's value is its last expression, written without a trailing `;`. A block whose last line ends in `;` has type `void`.
-- Match arms and enum variants are separated by `,`, not `;`.
+- Match arms and enum variants are separated by `,` and take no `;`.
 
 ### Comments
 
@@ -136,7 +136,7 @@ let EntityId id = 7;          // ok, literal
 let u16 n = id;               // error: EntityId is not u16
 ```
 
-Arithmetic on a ranged value gives its base type (`hp - dmg` is an `int`). A compound assignment into a ranged variable (`hp -= dmg`) checks the result as it goes in and panics when it is out of range, as `Hp(x)` does; `List<Hp>.sum()` works the same way. A range such as `0..=4` is not a value: it is written where it is used, in a `for` loop, a match pattern or a slice.
+Arithmetic on a ranged value gives its base type (`hp - dmg` is an `int`). A compound assignment into a ranged variable (`hp -= dmg`) checks the result as it goes in and panics when it is out of range, as `Hp(x)` does; `List<Hp>.sum()` works the same way. A range such as `0..=4` is written where it is used, in a `for` loop, a match pattern or a slice, and is not a value.
 
 ### Type aliases
 
@@ -191,7 +191,7 @@ speed += 0.5;
 name = "other";              // error: name is a let binding
 ```
 
-A `let` binding, a `view` parameter or anything reached through one fixes its value, including every field and element inside it. A `Shared<T>` handle's value is the handle, not the object it points to: through a `let` handle, or one reached through a view, the object's fields may be assigned and its `ref` methods called (`let p = new Player {}; p.hp = 5;`), while the handle itself cannot be replaced (`p = new Player {};` is an error). A write into a `T` through a handle that other threads hold is checked as Shared state says.
+A `let` binding, a `view` parameter or anything reached through one fixes its value, including every field and element inside it. A `Shared<T>` handle's value is the handle itself and does not include the object it points to: through a `let` handle, or one reached through a view, the object's fields may be assigned and its `ref` methods called (`let p = new Player {}; p.hp = 5;`), while the handle itself cannot be replaced (`p = new Player {};` is an error). A write into a `T` through a handle that other threads hold is checked as Shared state says.
 
 ### Copy or reference
 
@@ -223,11 +223,11 @@ let preview = healed(player, 10);     // player unchanged
 | `ref T x` | Mutable reference | `f(ref x)` |
 | `view T x` | Read-only reference, no copy (for large structs) | `f(x)` |
 
-Copies are explicit in cost: the compiler warns when a copy parameter is larger than 64 bytes and the body only reads it, and suggests `view`. A parameter the body changes (assigns to it or a part of it, passes it by `ref`, calls a `ref` method on it) or hands on whole (returns it, stores it in a field or a collection, binds it to a local, passes it by copy) needs its own copy, so it gets no warning.
+The compiler warns when a copy parameter is larger than 64 bytes and the body only reads it, and suggests `view`. A parameter the body changes (assigns to it or a part of it, passes it by `ref`, calls a `ref` method on it) or hands on whole (returns it, stores it in a field or a collection, binds it to a local, passes it by copy) needs its own copy, so it gets no warning.
 
 A `T` passed to a `view T?` parameter is viewed where it is when `T` is a `Shared` or `Weak` handle or a `str`. For any other `T` the call makes a `T?` holding a copy of it, which for a `List`, a `Map` or a struct holding one copies the elements: take such a parameter as `view T` where it is never null, or keep the value in a `T?` to begin with.
 
-A `Shared<T>` handle passes as a `view T` (or as a `view` of a struct `T` extends): the callee reads the object the handle holds, with no copy, so `describe(player)` works whether `player` is a `Player` or a `Shared<Player>`. A `Shared<T>` place passes by `ref` as a `ref T` (`heal(ref w.target, 5)`): the callee changes the object the handle points to, not the handle, so a `let` handle will do, and the overlap rules above apply as to any `ref` argument. A `Shared<T>?` (or a `Shared<T>`) passes as a `view T?`: null stays null, and a present handle's object is read without counting a reference. A copy `T` parameter still needs a `T` value.
+A `Shared<T>` handle passes as a `view T` (or as a `view` of a struct `T` extends): the callee reads the object the handle holds, with no copy, so `describe(player)` works whether `player` is a `Player` or a `Shared<Player>`. A `Shared<T>` place passes by `ref` as a `ref T` (`heal(ref w.target, 5)`): the callee changes the object the handle points to and leaves the handle as it is, so a `let` handle will do, and the overlap rules above apply as to any `ref` argument. A `Shared<T>?` (or a `Shared<T>`) passes as a `view T?`: null stays null, and a present handle's object is read without counting a reference. A copy `T` parameter still needs a `T` value.
 
 ## Functions
 
@@ -361,7 +361,7 @@ struct Player {
 let p = Player { id: 1, name: "ryan", pos: vec3(0), team: Team.Red };
 ```
 
-Structs carry no boilerplate. Equality, hashing, printing and copying are generated, and fields are accessed directly with no getters or setters. Use `priv` to hide a field outside its module.
+Equality, hashing, printing and copying are generated, and fields are accessed directly with no getters or setters. Use `priv` to hide a field outside its module.
 
 A struct literal can stand in the head of `if`, `while`, `match` and `for ... in` (`for i in Countdown { n: 3 } { ... }`): no block starts with `name:`, so `T { name: ...` there is a literal. An empty `T {}` in a head is read as `T` followed by the body.
 
@@ -486,7 +486,7 @@ let label = match hp {
 
 A plain name in a pattern binds the value, unless it names a constant (`MAX`, or `mod.MAX`): then the arm compares against the constant's value, as a literal does.
 
-Pattern matching stays minimal: matching works in `match`, and `let (a, b) = pair;` unpacks tuples, as `for (k, v) in pairs` and `for i, (k, v) in pairs` do for each element (not with `in ref`). There is no nested destructuring in parameters.
+Matching works in `match`, and `let (a, b) = pair;` unpacks tuples, as `for (k, v) in pairs` and `for i, (k, v) in pairs` do for each element (not with `in ref`). There is no nested destructuring in parameters.
 
 ## Inheritance and virtual methods
 
@@ -533,7 +533,7 @@ A struct with virtual methods has a pointer to its type's method table (vtable) 
 
 ## Errors and nulls
 
-Recoverable errors are values, written `T ! E`, and `?` passes them up. Missing values are `T?`, handled with `?.` and `??`. Neither lets an unhandled case through the compiler.
+Recoverable errors are values, written `T ! E`, and `?` passes them up. Missing values are `T?`, handled with `?.` and `??`. The compiler rejects code that leaves a case of either one unhandled.
 
 ### Results
 
@@ -590,13 +590,13 @@ if me != null {
 let sure = me!;                    // crash if null; flagged by the linter
 ```
 
-`x!` of a nullable variable, field or element is the storage `x` holds, not a copy of it: the value inside the `T?`, or the object a `Shared<T>?` points to. So it can be assigned to and through (`w.target!.hp = 5`, `w.count! += 1`), passed by `ref` (`heal(ref w.target!)`), take a mutating method (`ref w.items!.push(x)`) and be looped over by `ref`, wherever `x` itself may be changed, and each of these panics when `x` is null, before anything is stored. It is the same place to the rules above: a view of `w.target!.name` next to a `ref w` whose callee can change `w.target`, or a change to `w.target` inside a loop over `w.target!.items`, is refused as it is without the `!`. `x!` of a value (a call's result, `x?.f`) and of a result (`r!`) is a value.
+`x!` of a nullable variable, field or element is the storage `x` holds, with no copy made: the value inside the `T?`, or the object a `Shared<T>?` points to. So it can be assigned to and through (`w.target!.hp = 5`, `w.count! += 1`), passed by `ref` (`heal(ref w.target!)`), take a mutating method (`ref w.items!.push(x)`) and be looped over by `ref`, wherever `x` itself may be changed, and each of these panics when `x` is null, before anything is stored. It is the same place to the rules above: a view of `w.target!.name` next to a `ref w` whose callee can change `w.target`, or a change to `w.target` inside a loop over `w.target!.items`, is refused as it is without the `!`. `x!` of a value (a call's result, `x?.f`) and of a result (`r!`) is a value.
 
 A `T?` is the value followed by a flag byte (padded to `T`'s alignment),
 except for the reference-counted handles `Shared<T>?` and `Weak<T>?`, which
 are one word with null as the zero pointer, so a tree of `Shared<Node>?`
 children costs no more memory than C pointers, and `str?`, which is one
-`str` (24 bytes, not 32) with null as the all-zero value. A `str` never
+`str` (24 bytes; a flag byte would make it 32) with null as the all-zero value. A `str` never
 holds a null data pointer: an empty one points at an empty literal, and a
 variable declared without an initializer (`var str s;`, or a struct, tuple,
 array or enum holding a `str`) starts as `""`, so `""` is a present `str?`
@@ -604,7 +604,7 @@ and never reads as null.
 
 ## Memory
 
-By default, memory is managed with no tracing garbage collector, so there are no collection pauses in a frame. Manual allocation is available but never required.
+By default, memory is managed with no tracing garbage collector, so there are no collection pauses in a frame. Manual allocation is optional.
 
 | Kind | Where it lives | Freed when |
 |---|---|---|
@@ -618,7 +618,7 @@ let tree = new SceneNode { name: "root" };     // Shared<SceneNode>
 let weakParent = tree.weak();                   // breaks cycles
 ```
 
-Copies of a `Shared<T>` are handles to one object. `a == b` on two handles of one type, and `a.ptrEq(b)`, report whether they hold the same object (not equal contents); `ptrEq` also takes a handle to a derived struct (`base.ptrEq(spinner)`), and `Weak<T>` has `ptrEq` too.
+Copies of a `Shared<T>` are handles to one object. `a == b` on two handles of one type, and `a.ptrEq(b)`, report whether they hold the same object (two objects with equal contents are different objects); `ptrEq` also takes a handle to a derived struct (`base.ptrEq(spinner)`), and `Weak<T>` has `ptrEq` too.
 
 The heap is the C library's `malloc` unless the program picks another: `--allocator=bismuth` (std's `BismuthAllocator`, made for threaded programs) or its own struct marked `@allocator` (see [stdlib.md](stdlib.md#allocators)).
 
@@ -685,7 +685,7 @@ fn worker(sync.Semaphore sem, Chan<Job> jobs) {
 }
 ```
 
-A task that unwound has no result: `task.cancelled()` tells, and awaiting it panics, except in a task that is itself cancelled. `core.taskCancelled()` reports a pending cancel to a loop that never waits. `core.taskUnwinding()` reports that the task is unwinding, to the body of an `unsafe` function that called a function which unwound: there every later call of a safe function that waits (or may) returns at once with a zeroed result (a read of nothing, a `false`; socket waits give `Cancelled` errors), so a loop around such calls ends itself when it is true rather than taking those results for "not yet".
+A task that unwound has no result: `task.cancelled()` tells, and awaiting it panics, except in a task that is itself cancelled. `core.taskCancelled()` reports a pending cancel to a loop that never waits. `core.taskUnwinding()` reports that the task is unwinding, to the body of an `unsafe` function that called a function which unwound: there every later call of a safe function that waits (or may) returns at once with a zeroed result (a read of nothing, a `false`; socket waits give `Cancelled` errors), so a loop around such calls ends itself when it is true and does not take those results for "not yet".
 
 ### parallel for
 

@@ -3,14 +3,14 @@
 This tutorial explains how a Bismuth program uses memory: where your values
 live, when they go away, how to share them, and how to avoid the few
 mistakes that are still possible. It assumes no background in C, C++, Rust
-or "smart pointers". If you've only used languages like Python, JavaScript,
-Java or C#, you're exactly who it's for.
+or "smart pointers". It is written for people who have only used languages
+like Python, JavaScript, Java or C#.
 
 Every program on this page runs with `bic run`, and the output shown under
 each one is what it prints.
 
-- [1. What "memory management" means](#1-what-memory-management-means)
-- [2. The one rule: every value has an owner](#2-the-one-rule-every-value-has-an-owner)
+- [1. Definitions](#1-definitions)
+- [2. Every value has an owner](#2-every-value-has-an-owner)
 - [3. The stack and the heap](#3-the-stack-and-the-heap)
 - [4. Assignment makes a copy](#4-assignment-makes-a-copy)
 - [5. Lending values to functions: copy, `view` and `ref`](#5-lending-values-to-functions-copy-view-and-ref)
@@ -21,32 +21,32 @@ each one is what it prints.
 - [10. Arenas: memory you free all at once](#10-arenas-memory-you-free-all-at-once)
 - [11. Memory and threads](#11-memory-and-threads)
 - [12. Raw memory, inside `unsafe`](#12-raw-memory-inside-unsafe)
-- [13. What Bismuth protects you from](#13-what-bismuth-protects-you-from)
+- [13. Safety guarantees](#13-safety-guarantees)
 - [14. Choosing the right tool](#14-choosing-the-right-tool)
 - [15. Exercises](#15-exercises)
 - [Glossary](#glossary)
 
-## 1. What "memory management" means
+## 1. Definitions
 
 Every value your program works with (a number, a player's name, a list of
 enemies) has to be stored somewhere in the computer's memory. Memory is
 finite, so when a value is no longer needed, its memory must be handed back
-so it can be reused. **Memory management is the question of who hands it
-back, and when.**
+so it can be reused. **Memory management** covers who hands it back, and
+when.
 
-Languages answer that question in roughly three ways:
+There are three main approaches:
 
-| Approach | Used by | How it works | The catch |
+| Approach | Used by | How it works | Drawbacks |
 |---|---|---|---|
 | **Manual** | C | You ask for memory (`malloc`) and give it back yourself (`free`). | Forget to free and memory leaks away. Free too early and the program reads garbage or crashes. Free twice and it corrupts itself. These are the classic sources of crashes and security holes. |
 | **Garbage collection** | Java, C#, Go, Python, JavaScript | A part of the runtime, the *garbage collector*, periodically pauses to find values nothing can reach any more, and frees them. | Easy to use, but you don't control when collection happens. In a game, a pause of a few milliseconds is a visible stutter. |
-| **Ownership** | Bismuth (and C++, Rust, Swift in their own ways) | Each value belongs to a variable, and is freed the moment that variable goes away. Values that must be shared are counted, and freed when the count reaches zero. | You need to understand a few rules. That's what this page is for. |
+| **Ownership** | Bismuth (and C++, Rust, Swift in their own ways) | Each value belongs to a variable, and is freed the moment that variable goes away. Values that must be shared are counted, and freed when the count reaches zero. | You need to understand a few rules, which this page explains. |
 
-Bismuth's goal is to feel almost as easy as a garbage-collected language,
+Bismuth aims to be nearly as easy to use as a garbage-collected language,
 with no pauses, and without ever making you call `free` yourself in
 normal code.
 
-## 2. The one rule: every value has an owner
+## 2. Every value has an owner
 
 **Every value belongs to exactly one owner: a variable, a struct field, a
 list element, or a function parameter. When the owner goes away, the value
@@ -92,19 +92,18 @@ end of main
   [freed a]
 ```
 
-Notice three things:
+The output shows three things:
 
-1. `b` was freed as soon as its block closed, not at the end of the
-   program.
+1. `b` was freed as soon as its block closed, before the program ended.
 2. At the end of `main`, values are freed in the **reverse** order they
    were created: `c` before `a`. Things created later may depend on things
    created earlier, so they're cleaned up first.
-3. We never wrote anything to free them. There's no `free`, no `delete`,
-   and no garbage collector deciding later.
+3. We never wrote anything to free them. There's no `free` or `delete` to
+   call, and no garbage collector that runs later.
 
 When a struct is freed, its fields are freed with it. When a `List` is
-freed, every element in it is freed. So freeing one owner can free a whole
-tree of values, automatically and immediately.
+freed, every element in it is freed. Freeing one owner can therefore free a
+whole tree of values, automatically and immediately.
 
 ## 3. The stack and the heap
 
@@ -128,10 +127,9 @@ In Bismuth:
 | the elements of a `List`, the entries of a `Map`, the text of a `str` | on the heap, in a buffer **owned** by the `List`, `Map` or `str` value |
 | an object made with `new` (section 7) | on the heap, shared |
 
-The important part is the word *owned*. A `List` variable is a small value
-on the stack that owns a buffer on the heap. When the variable goes away,
-it frees its buffer. So heap memory follows the same one-owner rule as
-everything else.
+A `List` variable is a small value on the stack that *owns* a buffer on the
+heap. When the variable goes away, it frees its buffer, so heap memory
+follows the same one-owner rule as everything else.
 
 ## 4. Assignment makes a copy
 
@@ -162,16 +160,17 @@ xs [1, 2, 3], ys [1, 2, 3, 4]
 If you've used Python, JavaScript or Java, this may surprise you: there,
 `ys = xs` makes both names refer to the *same* list, and pushing through
 one shows up in the other. Bismuth copies instead, so **a variable you own
-can never be changed behind your back**. When you do want two names for one
-object, you ask for it explicitly (section 7).
+can never be changed through another variable**. When you do want two names
+for one object, you ask for it explicitly (section 7).
 
-Copies have a cost proportional to their size: copying a `vec3` is
-trivial, copying a list of a million elements is not. Two things keep this
-cheap in practice:
+The cost of a copy is proportional to its size, so copying a list of a
+million elements takes far longer than copying a `vec3`. Two things keep
+this cheap in practice:
 
-- **Strings are shared, not copied.** A `str` can never be changed once
-  made, so copying one just shares the same text and bumps a counter.
-- **Functions can borrow instead of copy**, which is the next section.
+- **Strings are shared.** A `str` can never be changed once made, so
+  copying one just shares the same text and bumps a counter.
+- **Functions can borrow a value without copying it**, as the next section
+  explains.
 
 ## 5. Lending values to functions: copy, `view` and `ref`
 
@@ -218,9 +217,9 @@ player:  ryan has 50 hp
 after heal: ryan has 60 hp
 ```
 
-Why the call site has to say `ref` too: when you read `heal(ref player,
+The call site has to say `ref` too, so when you read `heal(ref player,
 10)`, you can see that `player` might change without looking up `heal`.
-Leave the `ref` off and the compiler stops you:
+If you leave the `ref` off, the compiler stops you:
 
 ```
 error: parameter p takes a reference: pass `ref player`
@@ -244,15 +243,15 @@ declared with `ref self` and called as `ref player.takeHit(5);`.
 
 **`view` and `ref` only last for the call.** You can't store one in a
 struct field, keep it in a variable, or return it from the function. That
-restriction is what makes them safe: a reference can never outlive the
-value it refers to, so it can never point at memory that has already been
+restriction makes them safe, because a reference can never outlive the
+value it refers to, and so can never point at memory that has already been
 freed. (In C, that mistake is called a *dangling pointer*, and it's one of
 the most common causes of crashes.)
 
 ## 6. Returning values
 
-Returning a value hands it to the caller. Nothing is copied and nothing is
-freed twice: the value simply changes owner.
+Returning a value hands it to the caller. The value changes owner, so
+nothing is copied and nothing is freed twice.
 
 ```bismuth
 struct Noisy { str name; }
@@ -304,15 +303,15 @@ fn main() {
 t1 sees 70, t2 sees 100, boss has 100
 ```
 
-Each turret got its own copy of the boss, so there are now three bosses.
-That's not what we meant.
+Each turret got its own copy of the boss, so there are now three bosses,
+and the damage `t1` did doesn't reach the other two.
 
 ### `new` makes a shared object
 
 Writing `new` in front of a struct literal puts the object on the heap and
-gives you a **`Shared`** handle to it, written `Shared<Enemy>`. A `Shared` is a *handle*:
-a small value that refers to the object rather than containing it. Copying
-a `Shared` handle copies the handle, so both copies refer to the same object.
+gives you a **`Shared`** handle to it, written `Shared<Enemy>`. A *handle* is
+a small value that refers to an object stored elsewhere. Copying a `Shared`
+handle copies only the handle, so both copies refer to the same object.
 
 ```bismuth
 struct Enemy { str name; int hp; }
@@ -331,10 +330,11 @@ fn main() {
 t1 sees 70, t2 sees 70, boss has 70
 ```
 
-One boss, three handles to it. You use a `Shared` handle exactly like the object
-itself (`boss.hp`), with no special syntax for following the handle.
+There is now one boss with three handles to it. You use a `Shared` handle
+exactly like the object itself (`boss.hp`), with no special syntax for
+following the handle.
 
-### How `Shared` works: reference counting
+### Reference counting
 
 **A `Shared` object is reference counted.** It keeps a count of
 how many handles point at it:
@@ -379,8 +379,8 @@ end of main
 ```
 
 At the end of `main`, `t2` and `boss` go away, the count drops to 0, and
-the boss is freed. It happens at a predictable moment, the instant the last
-handle disappears, not whenever a garbage collector gets round to it.
+the boss is freed. This happens at a predictable moment, as soon as the
+last handle disappears.
 
 ### Handles that may be empty: `Shared<T>?`
 
@@ -403,15 +403,15 @@ that assigns it). A field reached through a `Shared` handle or a `ref`/`view`
 parameter isn't narrowed, because code elsewhere could change it in
 between; copy it into a local first: `let target = boss.target;`.
 
-### Rules worth knowing
+### Rules for `Shared`
 
 - **Changing a shared object needs a `var` handle.** With
   `let boss = new Enemy { ... }`, the line `boss.hp -= 30` is rejected.
 - **Anyone holding a handle can change the object.** A function that
   receives a `Shared<Enemy>` can change the enemy without `ref` at the call
-  site, because what was copied was the handle, not the enemy. The `ref`
-  marker protects your *variables*; a shared object is, by design, shared.
-  Use `Shared` deliberately, for things that really are shared.
+  site, because only the handle was copied. The `ref` marker protects your
+  *variables*. It doesn't cover the object behind a handle. Use `Shared`
+  only for things that really are shared.
 - **It's cheap.** A handle is one machine word. The count updates are plain
   additions while your program has one thread (section 11).
 - **A handle to a derived struct is a handle to its base.** With
@@ -422,10 +422,10 @@ between; copy it into a local first: `let target = boss.target;`.
 
 ## 8. Loops of references, and `Weak`
 
-Reference counting has one blind spot. If two objects hold handles to
-**each other**, each keeps the other's count above zero. Even when nothing
-else can reach them, neither count ever hits 0, so neither is ever freed.
-That's a **memory leak**.
+Reference counting can't free objects that refer to each other. If two
+objects hold handles to **each other**, each keeps the other's count above
+zero. Even when nothing else can reach them, neither count ever hits 0, so
+neither is ever freed. That's a **memory leak**.
 
 ```bismuth
 struct Person {
@@ -516,8 +516,8 @@ after family()
 `family` returns, `mum` reaches 0 and is freed, which frees her list of
 kids, which brings the kid to 0 too.
 
-And when the object behind a weak handle is gone, `get()` says so instead
-of handing you freed memory:
+When the object behind a weak handle is gone, `get()` returns null, so you
+are never handed freed memory:
 
 ```bismuth
 struct Node { str name; }
@@ -538,23 +538,22 @@ inside:  temp
 outside: gone
 ```
 
-**Rule of thumb:** handles that point "down" or "forward" (owner to the
-things it owns) are `Shared`. Handles that point "back" or "up" (child to
-parent, `prev` in a doubly linked list, an observer to what it observes)
-are `Weak`.
+**Rule of thumb:** use `Shared` for handles that point "down" or "forward"
+(owner to the things it owns), and `Weak` for those that point "back" or
+"up" (child to parent, `prev` in a doubly linked list, an observer to what
+it observes).
 
 ## 9. Cleaning up: `drop` and `defer`
 
-Memory isn't the only thing that needs giving back. Open files, network
-connections and GPU resources must be closed too. Bismuth gives you two
-tools.
+Open files, network connections and GPU resources must be given back too.
+Bismuth has two tools for this.
 
 ### `drop`: cleanup that belongs to a type
 
 A method named `drop(ref self)` runs automatically just before a value of
-that type is freed, whenever and however that happens. It's how a type
-cleans up after itself. The standard library's file, socket and window
-types use it so that forgetting to close one doesn't leak it.
+that type is freed, whenever and however that happens. The standard
+library's file, socket and window types use it so that forgetting to close
+one doesn't leak it.
 
 A type with a `drop` method can't be copied casually, because two copies
 would both run the cleanup (closing the same file twice, for example).
@@ -798,12 +797,12 @@ fn main() {
 x 7, third 20
 ```
 
-Inside `unsafe`, the compiler trusts you: nothing stops you from freeing
-twice or reading past the end. The standard library's `List`, `Map` and
-`LinkedList` are written this way, carefully, so that you don't have to.
-Most programs never contain the word `unsafe`.
+Inside `unsafe`, nothing stops you from freeing twice or reading past the
+end. The standard library's `List`, `Map` and `LinkedList` are written this
+way so that you don't have to do it yourself, and most programs never
+contain the word `unsafe`.
 
-## 13. What Bismuth protects you from
+## 13. Safety guarantees
 
 The classic memory bugs, and where each stands in safe Bismuth:
 
@@ -822,8 +821,8 @@ The classic memory bugs, and where each stands in safe Bismuth:
 Go down the list and take the first one that fits:
 
 1. **A plain value**, owned by a variable, field or list. This is the
-   default, and the right answer most of the time: numbers, structs,
-   `List`, `Map`, `str`.
+   default and fits most of the time, for numbers, structs, `List`, `Map`
+   and `str`.
 2. **`view` or `ref` parameters**, when a function needs to read or change
    a value someone else owns.
 3. **`Shared<T>` (made with `new`)**, when several places must share one object
