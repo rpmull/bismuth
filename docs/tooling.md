@@ -513,10 +513,12 @@ web").
 Pointers are 32 bits and the program's memory grows to 4 GiB. Vector
 types (`vec4`, `float4`, `[4]f32` math the vectorizers make) are
 WebAssembly SIMD (`v128`, every browser since 2021 and node 16): `f32x4`
-arithmetic, `i32x4` add, subtract, bit ops and shifts, splats, shuffles
-and lanes. A function using a vector operation simd128 lacks (an `i32x8`,
-integer multiply, a vector call) computes its vectors lane by lane
-instead, with the same results. Tasks
+arithmetic, every operation of `std.core`'s integer vectors (`u8x16`,
+`i16x8`, `u32x4`, `u64x2` and the rest; `u8x16.shuffle` is
+`i8x16.swizzle`, or `i8x16.shuffle` by constant indexes), splats, shuffles
+and lanes; a 32-byte vector is two `v128`s. A function using a CPU's
+SHA-256, AES or carry-less multiply instruction, which simd128 lacks,
+computes its vectors lane by lane instead, with the same results. Tasks
 (`spawn`, `await`, channels, sleeps) run on one thread, as fibers on
 JavaScript Promise Integration (Chrome 137 or later, Node 24 or later;
 without it `spawn` fails saying so); a wait lets the page run, and

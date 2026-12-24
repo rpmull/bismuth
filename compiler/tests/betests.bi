@@ -26,6 +26,7 @@ import tests.be_apple;
 import tests.be_arm64;
 import tests.x86_asm;
 import tests.be_simd;
+import tests.be_wasm;
 import tests.arm64_asm;
 import tests.esp_asm;
 import tests.obj_elf;
@@ -38,6 +39,7 @@ import tests.comp_shader;
 import tests.comp_stdfamily;
 
 fn register(ref t.Suite s) {
+    be_wasm.register(ref s);
     ref s.add("TestReturnCode");
     ref s.add("TestPartialWritesBreakDependency");
     ref s.add("TestInterpreterDispatch");
@@ -161,6 +163,7 @@ fn register(ref t.Suite s) {
 
 // run runs test name if it is this area's, and reports whether it was.
 fn run(str name, ref t.T tt) : bool {
+    if be_wasm.run(name, ref tt) { return true; }
     match name {
         "TestReturnCode" => be_basic.TestReturnCode(ref tt),
         "TestHello" => be_basic.TestHello(ref tt),

@@ -206,12 +206,16 @@ for what 16-byte vectors would need SSE4.1 or SSSE3 for (`pmulld`,
 `pminsd`, `pminud`, `pabsw`, `pabsd`, `psignw`, `psignd`, `phaddw`,
 `phaddd`) and for unsigned compares; `pshufb` has no SSE2 equivalent, so
 std's `u8x16.shuffle` is only called after `u8x16.ssse3()` (CPUID, which
-std asks once per process for that and for AVX2).
+std asks once per process for that and for AVX2). wasm32 selects one to
+seven simd128 instructions (`mwasm/wsimd.bi`, `wfunc.emitVop`); only a
+function with a SHA-256, AES or carry-less `VOp` is scalarized.
 `Clz`, `Ctz` and `Bswap` (of `i32` and `i64`) are `core.clz`, `core.ctz`
 and `core.bswap`, behind the integers' `leadingZeros`, `trailingZeros`
 and `swapBytes`: `bsr` or `bsf` with a `cmov` for 0, and `bswap`, on
 x86-64 (whose baseline has no `lzcnt` or `tzcnt`), `clz`, `rbit` and
-`clz`, and `rev` on arm64.
+`clz`, and `rev` on arm64; wasm32 has `clz` and `ctz`, and swaps 32 bits
+in place with two masks and two rotates and 64 with a call of a helper,
+which V8 inlines where it is hot.
 `StackAlloc` is its argument's bytes of the function's own stack frame,
 16-byte aligned, that last until the function returns: C's `alloca`
 (`core.stackAlloc(n)`, which `bic c2bi` writes for it). On x86-64 Linux
@@ -250,7 +254,7 @@ SIMD lowering, and `i32x8`s and `VOp`s for the interpreter (a `VOp`
 becomes i32 arithmetic on the words that hold its lanes, i64 arithmetic
 on pairs of them for 64-bit lanes);
 `mir/halve.bi` splits `i32x8`s into pairs of `i32x4`s for arm64's
-16-byte registers.
+16-byte registers and wasm32's `v128`s.
 
 ## Optimizer (`compiler/mopt`)
 
