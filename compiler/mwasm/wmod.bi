@@ -17,6 +17,7 @@
 
 import util;
 import mir.ir;
+import mir.halve;
 import mir.scalarize;
 import mwasm.wbin as wb;
 import mwasm.wfunc as wf;
@@ -60,8 +61,9 @@ fn isImport(view ir.Func f) : bool { f.linkage == ir.LINK_IMPORT || f.blocks.len
 
 fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Output {
     var out = Output { wasm: List<u8>(), imports: List<Import>(), exports: List<str>() };
-    // vectors stay v128 where wsimd selects all of a function's; the rest
-    // become scalars (#806)
+    // an I32X8 is two I32X4s; vectors stay v128 where wsimd selects all of
+    // a function's, and the rest become scalars (#806)
+    halve.halveModule(ref m);
     var fi = 0;
     while fi < m.funcs.len() {
         if !isImport(m.funcs[fi]) && scalarize.hasVectors(m.funcs[fi]) && !wsimd.lowerable(m.funcs[fi]) { scalarize.scalarize(ref m.funcs[fi]); }
@@ -163,12 +165,11 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
     md.hMemcmp = idx;
     md.hStrlen = idx + 1;
     md.hUmulh = idx + 2;
-    md.hBswap32 = idx + 3;
-    md.hBswap64 = idx + 4;
-    md.hRound64 = idx + 5;
-    md.hRound32 = idx + 6;
-    let nHelpers = 7;
-    for n in ["__bi_memcmp", "__bi_strlen", "__bi_umulh", "__bi_bswap32", "__bi_bswap64", "__bi_round", "__bi_roundf"] { ref fnNames.push(n); }
+    md.hBswap64 = idx + 3;
+    md.hRound64 = idx + 4;
+    md.hRound32 = idx + 5;
+    let nHelpers = 6;
+    for n in ["__bi_memcmp", "__bi_strlen", "__bi_umulh", "__bi_bswap64", "__bi_round", "__bi_roundf"] { ref fnNames.push(n); }
     idx += nHelpers;
     // the C library functions objects call that bic writes, the objects'
     // functions, and the function that runs their constructors
@@ -325,7 +326,6 @@ fn compileModule(ref ir.Module m, view Options o, view List<str> objFiles) : Out
         ref md.typeOf([wb.T_I32, wb.T_I32, wb.T_I64], [wb.T_I32]),
         ref md.typeOf([wb.T_I32], [wb.T_I64]),
         tI64I64,
-        ref md.typeOf([wb.T_I32], [wb.T_I32]),
         ref md.typeOf([wb.T_I64], [wb.T_I64]),
         ref md.typeOf([wb.T_F64], [wb.T_F64]),
         ref md.typeOf([wb.T_F32], [wb.T_F32]),
@@ -923,23 +923,6 @@ fn helperBodies() : List<wb.Buf> {
     i64c(ref b, 32);
     op(ref b, wb.OP_I64_SHR_U);
     op(ref b, wb.OP_I64_ADD);
-    op(ref b, wb.OP_END);
-    ref hs.push(b);
-
-    // bswap32(x i32) i32: rotl(x & 0x00FF00FF, 24) | rotl(x & 0xFF00FF00, 8)
-    b = wb.Buf.new();
-    locals(ref b, List<(int, int)>());
-    lget(ref b, 0);
-    i32c(ref b, 0x00FF00FF);
-    op(ref b, wb.OP_I32_AND);
-    i32c(ref b, 24);
-    op(ref b, wb.OP_I32_ROTL);
-    lget(ref b, 0);
-    i32c(ref b, ir.normInt(ir.I32, 0xFF00FF00));
-    op(ref b, wb.OP_I32_AND);
-    i32c(ref b, 8);
-    op(ref b, wb.OP_I32_ROTL);
-    op(ref b, wb.OP_I32_OR);
     op(ref b, wb.OP_END);
     ref hs.push(b);
 

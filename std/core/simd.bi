@@ -1,6 +1,7 @@
 // u32x4: four u32 lanes that the compiler keeps in one SIMD register (SSE2
-// on x86-64, NEON on arm64). Every operation works lane by lane, with
-// u32's wrapping arithmetic; the methods are the core.simd* intrinsics.
+// on x86-64, NEON on arm64, simd128 on the web). Every operation works
+// lane by lane, with u32's wrapping arithmetic; the methods are the
+// core.simd* intrinsics.
 // u8x16, i16x8 and i32x4 (below) are the same 16 bytes read as lanes of
 // other widths and signedness (as* reinterprets one as another), u32x8,
 // u8x32, i16x16 and i32x8 their 32-byte AVX2 forms (on arm64 pairs of
@@ -10,11 +11,12 @@
 // The 16-byte types need no CPU check: x86-64's baseline has SSE2, and
 // their operations that would need SSSE3 or SSE4.1 are SSE2 sequences,
 // all but u8x16.shuffle (pshufb), which runs only where u8x16.ssse3()
-// says so; every AArch64 CPU has NEON. core.simdNative() is true where
-// they are SIMD instructions (x86-64 and arm64) and false where they are
-// scalars, a compile-time constant, for code that keeps a scalar version
-// for the latter. The 32-byte types need native() (AVX2), which asks
-// CPUID once per process (simdFeatures) and is always true on arm64.
+// says so; every AArch64 CPU has NEON, and the web's simd128 has them
+// all. core.simdNative() is true where they are SIMD instructions (x86-64,
+// arm64 and the web) and false where they are scalars, a compile-time
+// constant, for code that keeps a scalar version for the latter. The
+// 32-byte types need native() (AVX2), which asks CPUID once per process
+// (simdFeatures), is always true on arm64 and false on the web.
 //
 //   var a = u32x4.load(p);                  // 16 bytes at p, any alignment
 //   a = (a + b).xor(c).rotl(7);
@@ -416,10 +418,10 @@ impl u8x16 {
     // shuffle looks bytes up in self as a 16-entry table: lane i is
     // self[idx[i] & 15], or 0 where idx[i] >= 128 (pshufb). It is SSSE3,
     // which baseline x86-64 need not have: call it only where ssse3() is
-    // true. ssse3 asks CPUID once per process; it is true off x86-64
-    // (arm64's is tbl).
+    // true. ssse3 asks CPUID once per process; on arm64 (tbl) and wasm32
+    // (i8x16.swizzle) it is a compile-time true (SIMD_SHUFFLE).
     fn shuffle(self, u8x16 idx) : u8x16 { core.simdShuffle8(self, idx) }
-    fn ssse3() : bool { !core.simdNative() || simdFeatures() & SIMD_SSSE3 != 0 }
+    fn ssse3() : bool { SIMD_SHUFFLE || !core.simdNative() || simdFeatures() & SIMD_SSSE3 != 0 }
 
     // widenLo and widenHi zero-extend bytes 0..7 or 8..15 to 16 bits.
     fn widenLo(self) : i16x8 { core.simdCast<i16x8>(core.simdZipLo8(self, u8x16.splat(0))) }

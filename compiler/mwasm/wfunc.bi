@@ -54,7 +54,6 @@ struct Mod {
     int hMemcmp = -1;
     int hStrlen = -1;
     int hUmulh = -1;
-    int hBswap32 = -1;
     int hBswap64 = -1;
     int hRound64 = -1;
     int hRound32 = -1;
@@ -119,6 +118,7 @@ struct Gen {
     List<int> pos;
     List<int> local;
     List<bool> inl;
+    List<int> cls;       // its class with the operands folded into it (stackify)
     List<int> allocaOff;
     // per block
     List<int> rpoNum;
@@ -153,7 +153,7 @@ fn newGen(view ir.Func f) : Gen {
     var mk = List<List<int>>.withCapacity(nb);
     for i in 0..nb { ref mk.push(List<int>()); }
     Gen {
-        uses: ints(nv, 0), pos: ints(nv, -1), local: ints(nv, -1), inl: util.bools(nv, false), allocaOff: ints(nv, -1),
+        uses: ints(nv, 0), pos: ints(nv, -1), local: ints(nv, -1), inl: util.bools(nv, false), cls: ints(nv, CLS_PURE), allocaOff: ints(nv, -1),
         rpoNum: ints(nb, -1), loopHead: util.bools(nb, false), merge: util.bools(nb, false), mergeKids: mk,
         localTypes: List<int>(), scratch: ints(6, -1), scratch2: ints(6, -1), ctKind: List<int>(), ctBlock: List<int>(),
         dispIdx: ints(nb, -1), out: wb.Buf.new(),
@@ -229,9 +229,21 @@ fn countUses(view ir.Func f, ref Gen g) {
     }
 }
 
+// operandsOf are v's operands in the order emitOp and emitVec evaluate
+// them: a select's condition comes after its two values.
+fn operandsOf(view ir.Func f, int v) : List<int> {
+    let as = f.vArgs[v];
+    if f.vOp[v] == ir.OP_SELECT { return [as[1], as[2], as[0]]; }
+    as
+}
+
 // stackify decides which of u's operands are folded into it. posU is u's
-// position in block b (the block's length for its control).
-fn stackify(view ir.Func f, ref Gen g, int b, view List<int> args, int posU) {
+// position in block b (the block's length for its control). again: u's
+// operands were decided before, at u's own turn, and u is now folded into
+// its user. An operand left at its position then may have been kept there
+// by a sibling that is folded by now and no longer shows (a call before a
+// load that u evaluates first), so only a pure one can still follow.
+fn stackify(view ir.Func f, ref Gen g, int b, view List<int> args, int posU, bool again) {
     // the inlined trees of later operands: their lowest position and class
     var List<int> laterMin = List<int>();
     var List<int> laterCls = List<int>();
@@ -241,8 +253,6 @@ fn stackify(view ir.Func f, ref Gen g, int b, view List<int> args, int posU) {
         k -= 1;
         if isFree(f, a) || g.inl[a] || g.uses[a] != 1 || f.vBlock[a] != b || f.vOp[a] == ir.OP_PHI { continue; }
         if f.vType[a] == ir.VOID || g.pos[a] < 0 || g.pos[a] >= posU { continue; }
-        // a vector value stays in a local (no SIMD folding yet)
-        if ir.isVec(f.vType[a]) { continue; }
         // inline a tentatively, with its own operands
         var marks = List<int>();
         g.inl[a] = true;
@@ -259,12 +269,12 @@ fn stackify(view ir.Func f, ref Gen g, int b, view List<int> args, int posU) {
             let w = f.bValues[b][p];
             if emittedAtPos(f, g, w) {
                 any = true;
-                let c = classOf(f, w);
+                let c = g.cls[w];
                 if c > sCls { sCls = c; }
             }
             p += 1;
         }
-        var ok = tCls == CLS_PURE || !any || (tCls == CLS_READ && sCls != CLS_EFFECT) || (tCls == CLS_EFFECT && sCls == CLS_PURE);
+        var ok = tCls == CLS_PURE || (!again && (!any || (tCls == CLS_READ && sCls != CLS_EFFECT) || (tCls == CLS_EFFECT && sCls == CLS_PURE)));
         // later operands' trees run after a's now: those that ran before a
         // must not conflict with it
         var j = 0;
@@ -286,7 +296,7 @@ fn stackify(view ir.Func f, ref Gen g, int b, view List<int> args, int posU) {
 
 fn stackifyTree(view ir.Func f, ref Gen g, int b, int a, ref List<int> marks, ref int tMin, ref int tCls) {
     // operands of a, decided against a's position
-    stackify(f, ref g, b, f.vArgs[a], g.pos[a]);
+    stackify(f, ref g, b, operandsOf(f, a), g.pos[a], true);
     // collect what stackify marked (it does not report): scan a's args
     collectTree(f, g, a, ref marks, ref tMin, ref tCls);
 }
@@ -581,12 +591,172 @@ fn storeOp(int t) : (int, int) {
     }
 }
 
+// pushPair evaluates vectors a and b into the two v128 scratch locals,
+// which hold them until the next vector is evaluated.
+fn pushPair(view ir.Func f, ref Gen g, ref Mod m, int a, int b) : (int, int) {
+    let sx = ref g.scratchOf(wb.T_V128, false);
+    let sy = ref g.scratchOf(wb.T_V128, true);
+    // both first: evaluating b may use the scratch locals itself
+    emitValue(f, ref g, ref m, a);
+    emitValue(f, ref g, ref m, b);
+    ref g.lset(sy);
+    ref g.lset(sx);
+    (sx, sy)
+}
+
+// emitVop emits a VOp on 16-byte vectors (wsimd.vopOK).
+fn emitVop(view ir.Func f, ref Gen g, ref Mod m, int v) {
+    let k = f.vAuxInt[v];
+    let args = f.vArgs[v];
+    let one = ws.vop1(k);
+    if one >= 0 {
+        emitValue(f, ref g, ref m, args[0]);
+        if ir.vopShift(k) {
+            // the instruction takes the amount mod the lanes' bits
+            emitIndex(f, ref g, ref m, args[1]);
+        } else if args.len() > 1 {
+            emitValue(f, ref g, ref m, args[1]);
+        }
+        ws.simd(ref g.out, one);
+        return;
+    }
+    if k == ir.VOP_FROM64 {
+        let a = resolve(f, args[0]);
+        if g.inl[a] && f.vOp[a] == ir.OP_LOAD {
+            let off = addrOf(f, ref g, ref m, f.vArgs[a][0]);
+            ws.simd(ref g.out, ws.V_LOAD64_ZERO);
+            ref g.out.memarg(0, off);
+            return;
+        }
+        ref g.zeroOf(ir.I32X4);
+        emitValue(f, ref g, ref m, a);
+        ws.simd(ref g.out, ws.V_I64X2_REPLACE);
+        ref g.out.byte(0);
+        return;
+    }
+    if k == ir.VOP_TO64 {
+        emitValue(f, ref g, ref m, args[0]);
+        ws.simd(ref g.out, ws.V_I64X2_EXTRACT);
+        ref g.out.byte(0);
+        return;
+    }
+    if ir.vopByteShift(k) {
+        emitValue(f, ref g, ref m, args[0]);
+        ref g.zeroOf(ir.I32X4);
+        ws.shuffle(ref g.out, ws.vopShuffle(k, ir.vopByteCount(f, v)));
+        return;
+    }
+    if k == ir.VOP_ALIGNR || (k >= ir.VOP_ZIPLO8 && k <= ir.VOP_ZIPHI16) {
+        emitValue(f, ref g, ref m, args[0]);
+        emitValue(f, ref g, ref m, args[1]);
+        if k == ir.VOP_ALIGNR {
+            // the pair is args[1] (low), args[0]: indexes 16..31 are the low one's
+            var bs = List<int>();
+            for i in ws.vopShuffle(k, ir.vopByteCount(f, v)) { ref bs.push(i ^ 16); }
+            ws.shuffle(ref g.out, bs);
+        } else {
+            ws.shuffle(ref g.out, ws.vopShuffle(k, 0));
+        }
+        return;
+    }
+    if k == ir.VOP_SHUF8 {
+        // swizzle gives 0 for every index past 15, pshufb only for those
+        // with bit 7 set: bits 4 to 6 go first
+        emitValue(f, ref g, ref m, args[0]);
+        var bs = ws.constBytes(f, resolve(f, args[1]));
+        if bs.len() == 16 {
+            for i in 0..16 { bs[i] = if bs[i] >= 128 { 16 } else { bs[i] & 15 }; }
+            ref g.zeroOf(ir.I32X4);
+            ws.shuffle(ref g.out, bs);
+            return;
+        }
+        emitValue(f, ref g, ref m, args[1]);
+        for i in 0..16 { ref bs.push(0x8F); }
+        ws.vconst(ref g.out, bs);
+        ws.simd(ref g.out, ws.V_AND);
+        ws.simd(ref g.out, ws.V_I8X16_SWIZZLE);
+        return;
+    }
+    // the rest read their operands twice
+    let (sx, sy) = pushPair(f, ref g, ref m, args[0], args[1]);
+    if k == ir.VOP_HADD16 || k == ir.VOP_HADD32 {
+        let w = if k == ir.VOP_HADD16 { 2 } else { 4 };
+        ref g.lget(sx);
+        ref g.lget(sy);
+        ws.shuffle(ref g.out, ws.everyOther(w, false));
+        ref g.lget(sx);
+        ref g.lget(sy);
+        ws.shuffle(ref g.out, ws.everyOther(w, true));
+        ws.simd(ref g.out, if w == 2 { ws.V_I16X8_ADD } else { ws.V_I32X4_ADD });
+    } else if k == ir.VOP_MULHIS16 {
+        // the odd halves of the two vectors of 32-bit products
+        ref g.lget(sx);
+        ref g.lget(sy);
+        ws.simd(ref g.out, ws.V_I32X4_EXTMUL_LOW_I16X8_S);
+        ref g.lget(sx);
+        ref g.lget(sy);
+        ws.simd(ref g.out, ws.V_I32X4_EXTMUL_HIGH_I16X8_S);
+        ws.shuffle(ref g.out, ws.everyOther(2, true));
+    } else if k == ir.VOP_MULU32 {
+        // each 64-bit lane's low word, side by side in the low half
+        ref g.lget(sx);
+        ref g.lget(sx);
+        ws.shuffle(ref g.out, ws.everyOther(4, false));
+        ref g.lget(sy);
+        ref g.lget(sy);
+        ws.shuffle(ref g.out, ws.everyOther(4, false));
+        ws.simd(ref g.out, ws.V_I64X2_EXTMUL_LOW_I32X4_U);
+    } else if k == ir.VOP_SIGNS16 || k == ir.VOP_SIGNS32 {
+        // s is all ones where b is negative: ((a ^ s) - s) & (b != 0)
+        let h = k == ir.VOP_SIGNS16;
+        let ss = ref g.newLocal(wb.T_V128);
+        ref g.lget(sx);
+        ref g.lget(sy);
+        ref g.i32c(31);
+        ws.simd(ref g.out, if h { ws.V_I16X8_SHR_S } else { ws.V_I32X4_SHR_S });
+        ref g.ltee(ss);
+        ws.simd(ref g.out, ws.V_XOR);
+        ref g.lget(ss);
+        ws.simd(ref g.out, if h { ws.V_I16X8_SUB } else { ws.V_I32X4_SUB });
+        ref g.lget(sy);
+        ref g.zeroOf(ir.I32X4);
+        ws.simd(ref g.out, if h { ws.V_I16X8_NE } else { ws.V_I32X4_NE });
+        ws.simd(ref g.out, ws.V_AND);
+    } else if k == ir.VOP_SADU8 {
+        // |a - b|, summed by fours into 32-bit lanes, then each pair into
+        // its low lane, the high one cleared
+        ref g.lget(sx);
+        ref g.lget(sy);
+        ws.simd(ref g.out, ws.V_I8X16_SUB_SAT_U);
+        ref g.lget(sy);
+        ref g.lget(sx);
+        ws.simd(ref g.out, ws.V_I8X16_SUB_SAT_U);
+        ws.simd(ref g.out, ws.V_OR);
+        ws.simd(ref g.out, ws.V_I16X8_EXTADD_I8X16_U);
+        ws.simd(ref g.out, ws.V_I32X4_EXTADD_I16X8_U);
+        ref g.ltee(sx);
+        ref g.i32c(32);
+        ws.simd(ref g.out, ws.V_I64X2_SHL);
+        ref g.lget(sx);
+        ws.simd(ref g.out, ws.V_I32X4_ADD);
+        ref g.i32c(32);
+        ws.simd(ref g.out, ws.V_I64X2_SHR_U);
+    } else {
+        ref m.errors.push("{f.name}: v{v}: {ir.vopName(k)} is not supported on wasm32");
+        ref g.lget(sx);
+    }
+}
+
 // emitVec emits a vector value, a lane of one or a vector store, as v128
 // (mwasm/wsimd.bi says which functions keep their vectors).
 fn emitVec(view ir.Func f, ref Gen g, ref Mod m, int v) {
     let o = f.vOp[v];
     let t = f.vType[v];
     let args = f.vArgs[v];
+    if o == ir.OP_VOP {
+        emitVop(f, ref g, ref m, v);
+        return;
+    }
     if o == ir.OP_LOAD {
         let off = addrOf(f, ref g, ref m, args[0]);
         ws.simd(ref g.out, if t == ir.F32X2 { ws.V_LOAD64_ZERO } else { ws.V_LOAD });
@@ -618,6 +788,11 @@ fn emitVec(view ir.Func f, ref Gen g, ref Mod m, int v) {
         return;
     }
     if o == ir.OP_VSPLAT || o == ir.OP_VBUILD {
+        let bytes = ws.constBytes(f, v);
+        if bytes.len() == 16 {
+            ws.vconst(ref g.out, bytes);
+            return;
+        }
         emitValue(f, ref g, ref m, args[0]);
         ws.simd(ref g.out, ws.splatOp(t));
         if o == ir.OP_VBUILD {
@@ -645,8 +820,7 @@ fn emitVec(view ir.Func f, ref Gen g, ref Mod m, int v) {
     if o == ir.OP_VSHUFFLE {
         emitValue(f, ref g, ref m, args[0]);
         emitValue(f, ref g, ref m, args[1]);
-        ws.simd(ref g.out, ws.V_SHUFFLE);
-        for b in ws.shuffleBytes(t, f.vAuxInt[v]) { ref g.out.byte(b); }
+        ws.shuffle(ref g.out, ws.shuffleBytes(t, f.vAuxInt[v]));
         return;
     }
     if o >= ir.OP_SHL && o <= ir.OP_ASHR {
@@ -660,12 +834,7 @@ fn emitVec(view ir.Func f, ref Gen g, ref Mod m, int v) {
         // the IR's rule, lane by lane: a NaN operand gives the other one;
         // else x < y ? x : y (fmax: x > y)
         let d = t == ir.F64X2;
-        let sx = ref g.newLocal(wb.T_V128);
-        let sy = ref g.newLocal(wb.T_V128);
-        emitValue(f, ref g, ref m, args[0]);
-        ref g.lset(sx);
-        emitValue(f, ref g, ref m, args[1]);
-        ref g.lset(sy);
+        let (sx, sy) = pushPair(f, ref g, ref m, args[0], args[1]);
         ref g.lget(sx);
         ref g.lget(sy);
         ref g.lget(sx);
@@ -719,6 +888,15 @@ fn emitLoad(view ir.Func f, ref Gen g, ref Mod m, int t, int p) {
 fn emitStore(view ir.Func f, ref Gen g, ref Mod m, int p, int x) {
     let t = f.vType[resolve(f, x)];
     let off = addrOf(f, ref g, ref m, p);
+    let w = resolve(f, x);
+    if g.inl[w] && f.vOp[w] == ir.OP_VOP {
+        // a vector's low 8 bytes (TO64), stored from where they are
+        emitValue(f, ref g, ref m, f.vArgs[w][0]);
+        ws.simd(ref g.out, ws.V_STORE64_LANE);
+        ref g.out.memarg(0, off);
+        ref g.out.byte(0);
+        return;
+    }
     emitValue(f, ref g, ref m, x);
     if t == ir.PTR { ref g.op(wb.OP_I64_EXTEND_I32_U); }
     let (o, al) = storeOp(t);
@@ -738,7 +916,7 @@ fn emitOp(view ir.Func f, ref Gen g, ref Mod m, int v) {
     let o = f.vOp[v];
     let t = f.vType[v];
     let args = f.vArgs[v];
-    if ir.isVec(t) || o == ir.OP_VEXTRACT || (o == ir.OP_STORE && ir.isVec(f.vType[resolve(f, args[1])])) {
+    if ir.isVec(t) || o == ir.OP_VEXTRACT || o == ir.OP_VOP || (o == ir.OP_STORE && ir.isVec(f.vType[resolve(f, args[1])])) {
         emitVec(f, ref g, ref m, v);
         return;
     }
@@ -1023,9 +1201,23 @@ fn emitOp(view ir.Func f, ref Gen g, ref Mod m, int v) {
             ref g.op(pick(t, wb.OP_I32_CLZ, wb.OP_I64_CLZ));
         } else if o == ir.OP_CTZ {
             ref g.op(pick(t, wb.OP_I32_CTZ, wb.OP_I64_CTZ));
-        } else {
+        } else if t == ir.I64 {
             ref g.op(wb.OP_CALL);
-            ref g.out.u32(if t == ir.I64 { m.hBswap64 } else { m.hBswap32 });
+            ref g.out.u32(m.hBswap64);
+        } else {
+            // rotl(x & 0x00FF00FF, 24) | rotl(x & 0xFF00FF00, 8)
+            let s = ref g.scratchOf(wb.T_I32, false);
+            ref g.ltee(s);
+            ref g.i32c(0x00FF00FF);
+            ref g.op(wb.OP_I32_AND);
+            ref g.i32c(24);
+            ref g.op(wb.OP_I32_ROTL);
+            ref g.lget(s);
+            ref g.i32c(0xFF00FF00);
+            ref g.op(wb.OP_I32_AND);
+            ref g.i32c(8);
+            ref g.op(wb.OP_I32_ROTL);
+            ref g.op(wb.OP_I32_OR);
         }
         return;
     }
@@ -1770,9 +1962,15 @@ fn compileFunc(view ir.Func f, ref Mod m) : Result {
         let vs = f.bValues[b];
         for v in vs {
             if f.vOp[v] == ir.OP_PHI { continue; }
-            stackify(f, ref g, b, f.vArgs[v], g.pos[v]);
+            stackify(f, ref g, b, operandsOf(f, v), g.pos[v], false);
+            var c = classOf(f, v);
+            for a in f.vArgs[v] {
+                let x = resolve(f, a);
+                if g.inl[x] && g.cls[x] > c { c = g.cls[x]; }
+            }
+            g.cls[v] = c;
         }
-        if f.bControls[b].len() > 0 { stackify(f, ref g, b, f.bControls[b], vs.len()); }
+        if f.bControls[b].len() > 0 { stackify(f, ref g, b, f.bControls[b], vs.len(), false); }
     }
     // locals for the rest
     for b in order {
