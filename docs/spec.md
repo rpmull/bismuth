@@ -881,7 +881,7 @@ let strlen = unsafe { core.bitcast<Strlen>(dl.c().sym("strlen")) };
 let n = unsafe { strlen("bismuth".cstr()) };
 ```
 
-A C function pointer type can end in `...` for a variadic C function, as an `extern c fn` declaration can. The arguments after the fixed ones get C's default promotions (`f32` to `f64`, integers narrower than 32 bits to `i32`, a `str` to its `const char*`) and are passed as the target's convention wants variadic arguments: on x86-64 SysV the caller sets AL to the number of vector registers used, on Win64 a variadic float also goes in its integer register, and on arm64 Linux (AAPCS64) they travel like fixed arguments. Apple's arm64 ABI, which puts every variadic argument on the stack, is not supported (bic has no Mach-O arm64 target yet). Only `extern c fn` types can be variadic.
+A C function pointer type can end in `...` for a variadic C function, as an `extern c fn` declaration can. The arguments after the fixed ones get C's default promotions (`f32` to `f64`, integers narrower than 32 bits to `i32`, a `str` to its `const char*`) and are passed as the target's convention wants variadic arguments: on x86-64 SysV the caller sets AL to the number of vector registers used, on Win64 a variadic float also goes in its integer register, and on arm64 Linux (AAPCS64) they travel like fixed arguments. On arm64 macOS every variadic argument goes on the stack in an 8-byte slot, and passing a C struct as one is an error. Only `extern c fn` types can be variadic.
 
 ```bismuth
 type Snprintf = extern c fn(*u8, u64, *u8, ...) : i32;

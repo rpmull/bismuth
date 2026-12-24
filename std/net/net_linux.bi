@@ -68,6 +68,8 @@ fn bindDevice(i32 fd, i32 family, str name) : void ! NetError unsafe {
 }
 
 // Datagram batches (UdpSocket.recvBatch and sendBatch) go through
+// recvmmsg and sendmmsg.
+//
 // The calls that move data go through syscall(), as libc's wrappers
 // are thread-cancellation points, and their bookkeeping (two atomic
 // operations on the thread's cancel state around every call) took about
