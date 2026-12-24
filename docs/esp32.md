@@ -54,7 +54,7 @@ esptool write-flash 0x10000 blink.bin            # a board that already has a bo
 loads it from the partition `factory` at `0x10000` (or an OTA partition),
 checks its SHA-256 and starts it. Pin numbers are the chip's GPIO numbers.
 
-## What a program has
+## Runtime
 
 | | |
 |---|---|
@@ -214,8 +214,8 @@ fn main() {
 - `rmt`: `rmt.open(pin).send(pulses)` puts out a list of
   `Pulse { high, low }` with exact times, and `sendBits` bytes as pulses, as
   an infrared remote or a 1-wire LED chip wants them. `leds` is made with it.
-- `adc`: ADC1's pins, 12 bits. `millivolts` uses the nominal range and not
-  the chip's own calibration: expect it to be off by several percent, and more near the ends of
+- `adc`: ADC1's pins, 12 bits. `millivolts` uses the nominal range and ignores
+  the chip's own calibration, so expect it to be off by several percent, and more near the ends of
   the range.
 
 ### Watchdog, interrupts

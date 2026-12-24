@@ -68,8 +68,8 @@ fn bindDevice(i32 fd, i32 family, str name) : void ! NetError unsafe {
 }
 
 // Datagram batches (UdpSocket.recvBatch and sendBatch) go through
-// The calls that move data go through syscall(), not libc's wrappers:
-// those are thread-cancellation points, and their bookkeeping (two atomic
+// The calls that move data go through syscall(), as libc's wrappers
+// are thread-cancellation points, and their bookkeeping (two atomic
 // operations on the thread's cancel state around every call) took about
 // 5% of a datagram's time in a send/receive loop. Bismuth never cancels
 // threads. The numbers differ by machine, so they are looked up once.

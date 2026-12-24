@@ -1,4 +1,4 @@
-// tool_format: format/format_test.go — the source formatter (srcfmt).
+// tool_format: format/format_test.go, the source formatter (srcfmt).
 
 import tests.t;
 import srcfmt;

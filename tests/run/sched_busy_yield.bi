@@ -1,6 +1,6 @@
 // a task that never waits but calls core.yieldIfLong (as the ssh reader and
 // the SFTP server do per message) lets the task queued behind it on its
-// worker run, rather than holding the worker until the monitor hands its
+// worker run, without holding the worker until the monitor hands its
 // queue to a new thread (#591)
 import std.os;
 import std.time;

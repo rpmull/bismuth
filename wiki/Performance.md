@@ -1,9 +1,8 @@
 # Performance
 
 Bismuth is meant for games and engines, so the build you get by default
-must already be fast enough to ship. This page has the numbers, the
-reasoning behind the build profiles, and advice for writing fast Bismuth.
-Source data and methodology: [`docs/compiler.md`](../docs/compiler.md#performance).
+must already be fast enough to ship. Source data and methodology for the
+numbers below: [`docs/compiler.md`](../docs/compiler.md#performance).
 
 ## Benchmarks
 
@@ -48,7 +47,7 @@ QUICK=1 bench/run.sh      # just the default build against gcc -O2 and rustc -O3
 BASE=old/bic QUICK=1 bench/run.sh   # also another bic, to compare compilers
 ```
 
-## Why it's fast
+## Design
 
 - **The whole program is one module.** The standard library is Bismuth
   source compiled with your program, so `List.sort`, `Map.get`, `vec3`
@@ -68,7 +67,7 @@ BASE=old/bic QUICK=1 bench/run.sh   # also another bic, to compare compilers
 - **Alias facts from `nocapture`.** Stack slots only passed to functions
   that don't keep the pointer stay in registers, which also lets
   bounds-check elimination remove checks in loops (n-body: 231 → 200 ms).
-- **Single-threaded until proven otherwise.** Reference counts and the
+- **No atomics in single-threaded programs.** Reference counts and the
   stdout lock are non-atomic until the program starts a second thread.
 - **Compact memory.** `Shared<T>?` and `Weak<T>?` are one word (null is the
   zero pointer), and a `Shared` box keeps both counts in one word (binary
@@ -76,7 +75,7 @@ BASE=old/bic QUICK=1 bench/run.sh   # also another bic, to compare compilers
 - **Fast formatting.** Two-digits-at-a-time integer printing and a direct
   write path (string benchmark: 96 → 57 ms; 2M printed lines: 101 → 56 ms,
   vs 70 ms for C's `printf`).
-- **Virtual calls that aren't.** The whole program is compiled at once,
+- **Devirtualized calls.** The whole program is compiled at once,
   so a call of a `virtual fn` is direct when no struct that could be
   behind it replaces the method. When a few can, the call compares the
   object's vtable with theirs and calls each method directly, inlined if
@@ -91,7 +90,7 @@ BASE=old/bic QUICK=1 bench/run.sh   # also another bic, to compare compilers
   into the copy of a struct it was given, so moving out of it leaves
   nothing to drop (`new T { }` builds the object straight into its box).
 - **Recursive drops in one function.** Dropping a tree of `Shared` nodes
-  runs one recursive function, not four glue functions per node.
+  runs one recursive function, which replaces four glue functions per node.
 - **Dead-loop deletion**, an introsort, an open-addressing hash map that
   probes once per insert, and jump tables for dense `match`es.
 
@@ -112,7 +111,7 @@ The reasoning, from measurements:
   `-O0`** than at `-O2`, because library vectors and collections depend on
   inlining far more than C does. A 5 ms frame would take 65 ms. That's why
   `-O0` can't be the default as it is in gcc.
-- **`-O3` doesn't pay.** It compiles 2.7× slower, makes 20% larger
+- **`-O3` has no benefit.** It compiles 2.7× slower, makes 20% larger
   executables, and runs no faster (the sieve is 16% *slower*). So
   `--release` means `-O2`; it exists so cargo habits work.
 - **Checks stay on in release.** `--unchecked` gained nothing measurable on
@@ -128,8 +127,8 @@ The reasoning, from measurements:
 1. **Measure first.** `bic build` is already optimized; profile with
    `perf` (Linux keeps symbols; add `-g` for source lines and frame-pointer stacks) before
    changing code.
-2. **Pass big structs as `view`**, not by copy. The compiler warns above
-   64 bytes.
+2. **Pass big structs as `view`.** The compiler warns when a copied
+   parameter is over 64 bytes.
 3. **Prefer terminal linq operators** (`sum`, `toList`, `each`) to
    `for x in query` in hot loops: pushing is about twice as fast as pulling
    for tiny bodies. Chains of `where`/`select`/`sum` become one loop.
@@ -146,7 +145,7 @@ The reasoning, from measurements:
 9. **Inspect the IR** with `bic ir file.bi` to confirm that a lambda was
    inlined or a check was removed.
 
-## What's not there yet
+## Missing
 
 - **Wider loop vectorization**: counted loops over float lists get a
   vector body, but reductions stay scalar (bit-identical results), the

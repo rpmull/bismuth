@@ -1,4 +1,4 @@
-// tool_dlls: cmd/bic/dlls_test.go — the DLLs a Windows executable needs
+// tool_dlls: cmd/bic/dlls_test.go, the DLLs a Windows executable needs
 // that aren't where the loader looks (dlls.missingDLLsEnv, dlls.dllHelp).
 
 import tests.t;
@@ -46,7 +46,7 @@ fn TestMissingDLLsNamesTheLibraryAndItsSource(ref t.T tt) {
     for d in ["ucrtbase.dll", "kernel32.dll", "ws2_32.dll", "user32.dll", "bcrypt.dll", "secur32.dll", "crypt32.dll", "ntdll.dll", "advapi32.dll"] {
         toolutil.write("{sys}/{d}", "");
     }
-    // the environment: SystemRoot and nothing else
+    // an environment of SystemRoot only
     let miss = dlls.missingDLLsEnv(exe, List<str>(), root, "");
     if miss.len() != 1 || miss[0] != "gfx.dll" {
         ref tt.errorf("missing {strs(miss)}, want [gfx.dll]");

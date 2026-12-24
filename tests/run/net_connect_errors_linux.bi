@@ -1,6 +1,6 @@
 // tcpConnect reports why a connect failed from the system's error number:
 // a closed port is Refused, a route the system has not (a broadcast
-// address, which TCP cannot connect to) is Io naming it, not Refused.
+// address, which TCP cannot connect to) is Io naming it.
 
 import std.net;
 

@@ -1,7 +1,7 @@
 // rand: fast non-cryptographic random numbers (xoshiro256**).
 //
 // Everything here uses only integer arithmetic and IEEE +, -, *, / and
-// sqrt (ln and exp are in this module, not libm), so a seed gives the same
+// sqrt (ln and exp are in this module, libm is unused), so a seed gives the same
 // numbers on every OS and at every optimization level.
 
 struct Rng {

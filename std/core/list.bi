@@ -754,7 +754,7 @@ impl<K, V> Map<K, V> {
     }
 
     // grow makes room for one more entry: a table of twice the slots, or,
-    // when deleted slots rather than entries fill it (at most half the
+    // when it is full of deleted slots (at most half the
     // slots hold entries), a fresh one of the same size, so a map whose
     // keys come and go keeps its size instead of doubling at every
     // rehash. Out of line: the loops that insert keep their registers.

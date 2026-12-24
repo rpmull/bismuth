@@ -340,7 +340,7 @@ fn spawnWith(view List<str> argv, view Options opts, ref Proc c, ref [3]int hs) 
     si[11] = hs[1];
     si[12] = hs[2];
 
-    // the handle list: the child inherits these three and nothing else,
+    // the handle list: the child inherits only these three,
     // even while other threads start processes of their own
     var [3]int list;
     var count = 0;

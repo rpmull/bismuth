@@ -105,7 +105,7 @@ fn framing(view Headers h, bool untilEof) : (int, int) ! net.NetError {
     let te = h.values("transfer-encoding");
     if te.len > 0 {
         // the last coding must be chunked (RFC 9112 6.3); a request with
-        // both fields is refused rather than guessed at (smuggling)
+        // both fields is refused (request smuggling)
         let all = te.join(",");
         let codings = all.split(",");
         let last = codings[codings.len - 1].trim();
@@ -405,7 +405,7 @@ impl BodyReader {
     // started reports whether any of the body was read.
     fn started(view self) : bool unsafe { self.st[0].started }
 
-    // close stops reading: a client's connection is closed rather than
+    // close stops reading: a client's connection is closed and not
     // kept, as the rest of the body is still on it.
     fn close(view self) unsafe {
         let st = self.st;
@@ -808,7 +808,7 @@ impl BodyWriter {
 
     // abort ends the body as failed, so it is not taken for whole: a
     // bodyPipe's reader sees it cut short at once (HttpError.Io), and the
-    // server or client sending it ends the connection rather than finish
+    // server or client sending it ends the connection without finishing
     // it. Writes and finish fail after it.
     fn abort(view self) unsafe {
         let st = self.st;

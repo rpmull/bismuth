@@ -444,7 +444,7 @@ impl Screen {
         fillBlank(c, a, b, self.pen.bg);
     }
 
-    // blankRow empties row y, replacing a shared block rather than copying it.
+    // blankRow empties row y, replacing a shared block without copying it.
     priv fn blankRow(ref self, int y) unsafe {
         let l = self.lines.slot(y);
         ref l[0].reuse(self.ncols, self.pen.bg);

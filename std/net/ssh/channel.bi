@@ -5,7 +5,7 @@
 // Each side advertises a window: how many data bytes the other may still
 // send. A channel here offers 4 MiB and tops it up once the application
 // has read 1 MiB of it, so a reader that stops reading stops the sender
-// rather than filling memory.
+// and does not fill memory.
 
 import std.net;
 

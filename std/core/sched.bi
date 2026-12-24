@@ -941,7 +941,7 @@ fn poolTrim() unsafe {
 // Figures on the scheduler for std.os.schedStats: counters kept where
 // workers start and retire, fibers are made, pooled and given their
 // stacks, read with a load each (and one per worker for the fibers each
-// keeps for itself), so they are a moment's view, not a consistent one.
+// keeps for itself), so together they need not be consistent.
 
 // rtWorkers is how many worker threads run (blocked ones included,
 // retired ones not).
@@ -1751,7 +1751,7 @@ fn blocking<T>(fn() : T f) : T unsafe {
         core.atomicAdd(mem.addr(s[0].nblocked), 1);
         wakeWorker();
     }
-    // a defer rather than a local holding f's result, so T may be void
+    // a defer: a local holding f's result would rule out a void T
     defer {
         // the task may have moved threads while f ran; leave the count
         // on the worker that took it

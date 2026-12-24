@@ -282,7 +282,7 @@ impl State {
                 }
                 if i.pressed { self.dragOffset = vec2(self.mouse.x - bx, 0.0); }
                 if i.pressed && self.doubleClicked && !stretched {
-                    // fit a fixed column to what its items wanted (a click, not a drag)
+                    // fit a fixed column to what its items wanted (a click without a drag)
                     st.width[c] = max(st.contentW[c] + 2.0 * t.cellPadX, minW);
                     self.active = 0;
                 } else if i.held {

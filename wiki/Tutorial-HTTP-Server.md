@@ -1,9 +1,9 @@
 # Tutorial: a little HTTP server
 
 A notes service: create, list, read and delete notes as JSON, and an HTML
-page that lists them. It's the shape of most small web services (a few
-routes in front of some state), and it's where OOP habits are strongest:
-controllers, services, repositories, DTOs, an exception filter, a DI
+page that lists them. Most small web services have this shape (a few
+routes in front of some state), and OOP habits are strongest here, with
+controllers, services, repositories, DTOs, an exception filter and a DI
 container. This tutorial builds the same thing with structs, functions
 and one lock, in five small files.
 
@@ -49,7 +49,7 @@ GET / gives text/html; charset=utf-8:
 - [demo.bi and main.bi](#demobi-and-mainbi)
 - [Testing it](#testing-it)
 - [Expanding it](#expanding-it)
-- [What changed from the OOP version](#what-changed-from-the-oop-version)
+- [Changes from the OOP version](#changes-from-the-oop-version)
 
 ## Thinking about it
 
@@ -63,15 +63,15 @@ class NotesController { NoteService svc; @Post("/notes") ResponseEntity create(@
 class GlobalExceptionHandler { ResponseEntity handle(ValidationException e); ... }
 ```
 
-Much of that structure is good, and Bismuth keeps it: the domain doesn't
-know about HTTP, the transport doesn't know the rules, statuses are chosen
-in one place. What goes is the machinery that holds it together:
+Much of that structure is good, and Bismuth keeps it. The domain doesn't
+know about HTTP, the transport doesn't know the rules, and statuses are
+chosen in one place. The classes and interfaces around it are replaced:
 
 - **The DTO and the entity** become two plain structs, `Draft` and `Note`.
   JSON encoding and decoding is generated for both.
-- **The repository interface** has one implementation, so it's not an
-  interface: it's `Notebook`, a struct with a `Map` in it. If it ever gets
-  a second implementation (SQLite), its methods are already the seam.
+- **The repository interface** has one implementation, so it becomes
+  `Notebook`, a struct with a `Map` in it. If it ever gets a second
+  implementation (SQLite), its methods are already the seam.
 - **The service** is the `Notebook`'s methods plus a `check` function.
   They return `T ! NoteError` instead of throwing.
 - **The controller** is a handful of functions, `fn(state, request) :
@@ -179,19 +179,19 @@ impl Notebook {
 }
 ```
 
-- **Validation returns a cleaned value.** `check` doesn't just say yes or
-  no: it returns the trimmed `Draft`, so code after it can't accidentally
-  use the untrimmed one. "Parse, don't validate."
+- **Validation returns a cleaned value.** `check` returns the trimmed
+  `Draft`, so code after it can't accidentally use the untrimmed one. This
+  practice is known as "parse, don't validate".
 - **`?` inside the domain.** `add` calls `check(d)?`, and the error goes
   back to the caller unchanged; `remove` reuses `get` the same way.
 - **Errors carry what the client needs to hear**: `TitleTooLong(int
-  len)`, `NotFound(int id)`. The HTTP layer decides the words and the
-  status; the domain only decides what went wrong.
+  len)`, `NotFound(int id)`. The domain only decides what went wrong, and
+  the HTTP layer picks the words and the status for it.
 - **`match` as a value.** `parseId` answers in one expression: a valid
   positive id, or `BadId`. The value and the error convert to `int !
   NoteError` on their own; there's no `Ok(...)` to write.
-- **No lock, no `Mutex`.** `Notebook` is ordinary data. The test uses it
-  directly; the server wraps it.
+- **`Notebook` has no lock.** It is ordinary data. The test uses it
+  directly, and the server wraps it in a `Mutex`.
 
 ## routes.bi: the transport
 
@@ -361,11 +361,11 @@ async fn serve(net.Listener l, Mutex<notes.Notebook> book, Options opts = {}) : 
 }
 ```
 
-- **Why the notebook is a parameter here, and not captured somewhere
-  else.** Route lambdas capture variables by reference, and a lambda
-  stored in the server must not outlive what it captures. A function that
-  *returned* a configured `http.Server` with lambdas capturing its
-  parameters would be rejected:
+- **The notebook is a parameter of the function that runs the server.**
+  Route lambdas capture variables by reference, and a lambda stored in the
+  server must not outlive what it captures. A function that *returned* a
+  configured `http.Server` with lambdas capturing its parameters would be
+  rejected:
 
   ```
   error: this lambda captures store by reference and is stored in app,
@@ -373,8 +373,8 @@ async fn serve(net.Listener l, Mutex<notes.Notebook> book, Options opts = {}) : 
   ```
 
   So `serve` makes the server, registers the routes and runs it, all in
-  one function whose parameters outlive the server. That's the
-  composition root an OOP framework builds for you, written out.
+  one function whose parameters outlive the server. An OOP framework would
+  build this composition root for you.
 - **Middleware is a function** `(req, next) => ...` that calls
   `next.run(req)` and can look at both sides. Logging goes to stderr, so
   stdout stays clean for the program's own output.
@@ -423,7 +423,7 @@ async fn run() : void ! DemoError {
 ```
 
 The demo listens on port `0`, spawns the server, and uses the real HTTP
-client against it: every byte goes through the real parser and router.
+client against it, so every byte goes through the real parser and router.
 JSON request bodies in strings need their braces escaped: `"\{\"title\":
 \"buy milk\"\}"`.
 
@@ -493,7 +493,7 @@ fn main() {
 notes: ok
 ```
 
-Two things to notice in the test:
+Two pieces of syntax in the test:
 
 - `(ref book.add(...)).expect("...")`: `ref` marks the call that changes
   `book`, and it applies to the last call in a chain, so the parentheses
@@ -508,8 +508,8 @@ Two things to notice in the test:
 
 - **Edit a note.** Add `fn update(ref self, int id, Draft d) : Note !
   NoteError` to `Notebook` (reusing `check` and `get`), a `routes.edit`
-  handler, and `ref app.put("/notes/:id", ...)` in `server.bi`. Three
-  files, each change in the layer it belongs to.
+  handler, and `ref app.put("/notes/:id", ...)` in `server.bi`. That is
+  three files, with each change in the layer it belongs to.
 - **Keep notes on disk.** Add `storage.bi` with `load(path) : Notebook !
   StoreError` and `save(path, view Notebook)` using `json.encode` and
   `fs.write` (write to `path.tmp`, then `fs.rename`, so a crash never
@@ -526,15 +526,15 @@ Two things to notice in the test:
   `req.queryAs<Query>()`.
 - **A form in the HTML page.** Add a `<form method=post action=/notes>`
   to `pages.index`, and let `routes.create` accept
-  `application/x-www-form-urlencoded` with `req.formAs<notes.Draft>()`:
-  the same `Draft` struct decodes from JSON or from a form.
+  `application/x-www-form-urlencoded` with `req.formAs<notes.Draft>()`.
+  The same `Draft` struct decodes from JSON or from a form.
 - **Static files and auth.** `ref app.static("/assets", "./public");`
   serves a folder; a middleware that checks an `Authorization` header and
   answers 401 itself protects every route. Both go in `server.bi`.
 - **An API under a prefix.** Build the JSON routes on a second
   `http.Server` and mount them with `ref app.nest("/api", api);`.
 
-## What changed from the OOP version
+## Changes from the OOP version
 
 | OOP | Here |
 |---|---|

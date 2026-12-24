@@ -133,6 +133,6 @@ in [`docs/stdlib.md`](../docs/stdlib.md#time).
 
 ## Command-line programs
 
-[Command-line flags](Command-Line-Flags.md) shows `std.cli`, which pairs
-well with dates: take a `--since` flag as a string and read it with
-`time.Date.parse`.
+[Command-line flags](Command-Line-Flags.md) shows `std.cli`. To take a date
+on the command line, declare a flag such as `--since` as a string and read
+it with `time.Date.parse`.

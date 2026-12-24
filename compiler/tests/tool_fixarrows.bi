@@ -1,4 +1,4 @@
-// tool_fixarrows: compiler/fixarrows_test.go — old `->` function bodies:
+// tool_fixarrows: compiler/fixarrows_test.go, old `->` function bodies:
 // one error per file from the parser, and `bic fmt --fix`'s rewrites
 // (fixarrows.fixArrows, fixarrows.fixRenames).
 

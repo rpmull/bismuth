@@ -1,4 +1,4 @@
-// tool_install: install/install_test.go — installing, updating and
+// tool_install: install/install_test.go, installing, updating and
 // removing the toolchain (minstall), on Unix layouts in temporary homes
 // and with Windows conventions on the in-memory registry, and upgrading
 // from a fake release served over HTTP and from a file:// mirror.
@@ -205,7 +205,7 @@ fn TestUnixInstallReinstallUninstall(ref t.T tt) {
     }
     let bashrc2 = read(ref tt, fpath.join(home, ".bashrc"));
     if bashrc2 != "alias ll='ls -l'\n" { ref tt.errorf(".bashrc after uninstall = {upgrade.quote(bashrc2)}"); }
-    for f in [".profile", ".zshenv"] { // created by install, nothing else in them
+    for f in [".profile", ".zshenv"] { // created by install, with only its lines in them
         if exists(fpath.join(home, f)) { ref tt.errorf("~/{f} is still there"); }
     }
     if !exists(bin) { ref tt.errorf("~/.local/bin is shared and must stay"); }

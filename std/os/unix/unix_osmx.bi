@@ -1,6 +1,6 @@
 // unix on OSMX: the same API as unix_unix.bi, so programs
 // written for Linux and macOS build for --target osmx, over OSMX's own
-// services rather than a C library.
+// services, with no C library.
 //
 // OSMX has no signals, users or process groups as Unix has them:
 //   - kill ends a process (PROC_KILL) for SIGKILL, SIGTERM, SIGINT, SIGHUP

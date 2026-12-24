@@ -324,7 +324,7 @@ fn isPlainStruct(view checker.Checker c, int t) : bool {
 // isStdOpaque reports whether struct t is declared in std and has a
 // private field. std keeps a type's internals in private fields (the
 // pointer inside a Shared, a Chan, a StrBuf or a webview.Window, the
-// state of a Tracker), so such a type is a handle, not data: writing its
+// state of a Tracker), so such a type is a handle: writing its
 // public fields and reading the rest back as defaults would lose it. A
 // std struct of public fields only (a webview.Geometry) is plain data and
 // serializes as a user struct does.

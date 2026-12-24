@@ -124,7 +124,7 @@ impl Screen {
             if to > from {
                 var row = StrBuf.new();
                 boxText(ref row, p, to, !joined);
-                // drop the columns before from (cells, not bytes)
+                // drop the columns before from (counted in cells)
                 ref b.write(dropColumns(p, row.str(), from, to));
             }
             if y < last && !joined { ref b.writeByte(10); }

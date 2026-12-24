@@ -64,8 +64,7 @@ with `--system`, `DIR/share/bismuth/third_party` with `--prefix`;
 `--prefix DIR` installs into `DIR/bin` instead. The per-user install needs
 no root or administrator rights. `~/.local/bin` is the XDG location that
 systemd's file hierarchy, pipx and many distributions already put on PATH;
-on macOS it is used too rather than Homebrew's `/opt/homebrew/bin`, which
-belongs to Homebrew.
+it is used on macOS too, because `/opt/homebrew/bin` belongs to Homebrew.
 
 Running `bic install` again is always safe, and is how an install is
 updated: a binary with the same bytes is left alone, a different one is
@@ -83,7 +82,7 @@ installed: bic 0.1.31 in /home/you/.local/bin
 profiles: default -O2, --debug -Og -g, --release -O2
 ```
 
-What `bic install` prints is what it changed. Its flags (`uninstall` and
+`bic install` prints what it changed. Its flags (`uninstall` and
 `upgrade` take the same):
 
 | Flag | |
@@ -137,7 +136,7 @@ to that session's `$env:Path` too (not with `--no-modify-path`).
   stays open. If `.bi` files already open with another program (an
   editor registered its own ProgID), that default is kept and
   `Bismuth.Source` is only added under **Open with**; a choice made in
-  Explorer ("Always use this app") overrides all of this, as it should.
+  Explorer ("Always use this app") overrides all of this.
   Explorer is told to reread associations (`SHChangeNotify`).
 - **macOS**: nothing is registered; see below.
 
@@ -376,7 +375,7 @@ manifest. That changes no program's behaviour beyond these settings:
 |---|---|---|
 | `activeCodePage` UTF-8 | all | the C runtime's narrow `argv`, environment and file names (`_open`, `FindFirstFileA`), which std uses, become UTF-8 as on Linux and macOS, instead of the system's ANSI code page (Windows 10 1903 and later) |
 | `longPathAware` | all | paths past 260 characters, where the system allows them |
-| `supportedOS` Windows 10 | all | Windows 10 behaviour rather than compatibility shims |
+| `supportedOS` Windows 10 | all | Windows 10 behaviour, without compatibility shims |
 | `requestedExecutionLevel asInvoker` | all | Windows never guesses from the name (`setup.exe`) that it needs elevation |
 | `dpiAwareness` PerMonitorV2 | `--gui` | sizes in physical pixels, no bitmap stretching; std's window already asks for this at run time, the manifest makes it apply before any window exists |
 | Common Controls 6.0 | `--gui` | themed message boxes and dialogs |
@@ -400,7 +399,7 @@ Name.app/Contents/_CodeSignature/CodeResources
 ```
 
 `Info.plist` has the bundle id, name, version, `CFBundleIconFile`,
-`NSHighResolutionCapable` (Retina resolution rather than scaled-up
+`NSHighResolutionCapable` (Retina resolution, without scaled-up
 points), `NSSupportsAutomaticGraphicsSwitching` (the integrated GPU is
 fine for Metal), `NSPrincipalClass` `NSApplication` and
 `LSMinimumSystemVersion` 10.15. Building over an existing bundle replaces
@@ -500,7 +499,7 @@ std.gfx and an `#output` for what it prints (`?arg=x&arg=y` in its URL are
 its arguments). Browsers fetch the module only over HTTP, so serve the
 folder (`python3 -m http.server`, then open
 `http://localhost:8000/NAME.html`; localhost counts as secure, which
-WebGPU needs) rather than opening the file. A page of your own sets `var Bismuth = { arguments,
+WebGPU needs). Opening the file directly does not work. A page of your own sets `var Bismuth = { arguments,
 canvas, print, printErr, onExit }` before `<script src="NAME.js">`;
 `Bismuth.ready` is a promise for the exit status. Sections of the runtime
 a program doesn't use (std.window, std.gfx) are left out of its `.js`.
@@ -562,8 +561,7 @@ made from one fails naming what is missing; occlusion queries and
 `importBuffer` are not there either.
 
 A C++, Go or Rust program transpiled to Bismuth (`bic transpile`,
-`bic go2bi`, `bic rs2bi`) builds for the web like any other, which makes
-bic an emscripten for those languages, with Bismuth in between:
+`bic go2bi`, `bic rs2bi`) builds for the web like any other:
 
 ```sh
 bic transpile hello.cpp -o hello.bi          # or a project: bic transpile src -o bi
@@ -746,7 +744,7 @@ left alone.
 The formatter normalizes layout and never changes a token:
 
 - Lines are indented by bracket nesting, one level per line that opens
-  brackets (`foo(a, {` indents its body once, not twice). A line that starts
+  brackets (`foo(a, {` indents its body once, though it opens two). A line that starts
   with closing brackets lines up with the line that opened them.
 - A line that continues an expression gets one more level: it starts with
   `.`, `?.` or a binary operator, or the line before ended with one, or with
@@ -802,7 +800,7 @@ ESP32 chip (`esp32c3`) is for programs that have the chip to themselves,
 Flags: `bils --log FILE` (or `--log -` for stderr) logs each analysis and
 its time; `--delay 500ms` changes the diagnostics delay.
 
-### How it works
+### Implementation
 
 `compiler.Analyze` parses and checks a file and everything it imports, using
 open editor buffers in place of files on disk, then builds an index from
@@ -877,8 +875,8 @@ Diagnostics are published in position order.
 - Named arguments (`spawn(origin, count: 40)`) are not renamed with their
   parameter.
 - On a base, references and rename inside the generic functions of the
-  imported modules see the instances those modules make, not the ones only
-  the edited file asks for.
+  imported modules see the instances those modules make and miss the ones
+  only the edited file asks for.
 - Hover and navigation inside std files opened from a definition are not
   supported; they show no diagnostics.
 
@@ -890,7 +888,7 @@ bic cpp2bi -o out/ .                    # alias for bic transpile
 bic transpile Foo.cpp -o foo.bi         # a single C++ source/header file (also --file Foo.cpp)
 ```
 
-`bic transpile` converts a C++17/20 project into idiomatic, optimized Bismuth modules with zero external compiler dependencies:
+`bic transpile` converts a C++17/20 project into idiomatic Bismuth modules, with no external compiler:
 
 - Pairs matching `.h`/`.hpp` headers and `.cpp`/`.cc` sources into Bismuth modules (attaching out-of-line `Class::Method` bodies, inheriting parameter defaults and doc comments, and translating `#include` dependencies into `import` statements).
 - Converts `CMakeLists.txt` into `BiMakeLists.txt` and generates `all.bi` for library modules.
@@ -978,8 +976,8 @@ then rewritten into idiomatic Bismuth step by step.
   and others) are there. `chown`, `mknod` and `posix_fallocate` give
   `ENOSYS`; thread affinity and priority are kept by no target.
 - `regex.h` is on `std.text.regex`: `regcomp` changes an ERE or BRE
-  pattern to that syntax. Matching is leftmost-first, not POSIX
-  leftmost-longest; a back-reference gives `REG_BADPAT`, and
+  pattern to that syntax. Matching is leftmost-first, where POSIX
+  has leftmost-longest; a back-reference gives `REG_BADPAT`, and
   `REG_NOTBOL` and `REG_NOTEOL` have no effect.
 - `zlib.h` is on `std.io.compression`: `deflate`, `inflate`,
   `compress2`, `uncompress`, `crc32`, `adler32` and the `gz*` file
@@ -1063,9 +1061,9 @@ then rewritten into idiomatic Bismuth step by step.
   passed to the preprocessor, and `L"..."` holds UTF-16 units. Windows
   code such as Wine needs it; without it `L"..."` is UTF-32.
 - `--extern PREFIX` (repeatable): a function whose name starts with
-  PREFIX and that no C file defines becomes an `extern c fn`, not a stub
-  that panics. The program defines it with an `export c fn` of the same
-  name and C types (or a linked C library does), so C glue code can call
+  PREFIX and that no C file defines becomes an `extern c fn` (without
+  the flag it is a stub that panics). The program defines it with an
+  `export c fn` of the same name and C types (or a linked C library does), so C glue code can call
   Bismuth. It is an error for a variadic function.
 
 It writes `MIGRATION_REPORT.md` (`--report PATH`) with what could not be

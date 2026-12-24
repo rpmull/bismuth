@@ -1,7 +1,7 @@
 // The std.gfx side of docs/graphics.md §4's benchmarks; bgfxbench.cpp is
 // the same scenes through bgfx. Both draw on a headless device into a
 // 1280x720 color target with a depth buffer, so they need no window and
-// measure what the libraries cost, not presentation.
+// measure what the libraries cost without presentation.
 //
 //   bic build -O 3 -o gfxbench bench/gfx/gfxbench.bi
 //   ./gfxbench --backend vulkan                   # every benchmark

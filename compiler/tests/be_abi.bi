@@ -238,7 +238,7 @@ fn cStructABI(ref t.T tt, str arch) {
     exportC(ref m, "add2", [ir.I32, ir.I32], ir.I32);
     var b = m.entry();
     ref m.ret(b, ref m.op2(b, ir.OP_ADD, ir.I32, ref m.op2(b, ir.OP_MUL, ir.I32, m.param(0), ref m.ci(b, ir.I32, 100)), m.param(1)));
-    // float v3dot(V3 v) — struct in registers, received as pointer
+    // float v3dot(V3 v): struct in registers, received as pointer
     let v3dot = cfn(ref m, "v3dot", [ir.PTR], ir.F32);
     setArgInfo(ref m.m.funcs[v3dot].sig, [withHFA(structRegs(12, S, S), 3, ir.F32)]);
     b = m.entry();
@@ -248,7 +248,7 @@ fn cStructABI(ref t.T tt, str arch) {
     let z = ref m.load(b, ir.F32, ref m.ptradd(b, p, ref m.ci(b, ir.I64, 8)));
     let xy = ref m.op2(b, ir.OP_FADD, ir.F32, x, ref m.op2(b, ir.OP_FMUL, ir.F32, y, ref m.cf(b, ir.F32, f64(2.0))));
     ref m.ret(b, ref m.op2(b, ir.OP_FADD, ir.F32, xy, ref m.op2(b, ir.OP_FMUL, ir.F32, z, ref m.cf(b, ir.F32, f64(3.0)))));
-    // V3 v3gen(float s) — returns a small struct in xmm0/xmm1; last param is the buffer
+    // V3 v3gen(float s): returns a small struct in xmm0/xmm1; last param is the buffer
     let v3gen = ref m.newFunc("v3gen", [ir.F32, ir.PTR], ir.VOID);
     m.m.funcs[v3gen].abi = ir.ABI_C;
     m.m.funcs[v3gen].sig = retStruct(h.csig([ir.F32], ir.VOID), 12, S, S, 3, ir.F32);
@@ -259,7 +259,7 @@ fn cStructABI(ref t.T tt, str arch) {
     ref m.store(b, ref m.ptradd(b, buf0, ref m.ci(b, ir.I64, 4)), ref m.op2(b, ir.OP_FMUL, ir.F32, s, ref m.cf(b, ir.F32, f64(2.0))));
     ref m.store(b, ref m.ptradd(b, buf0, ref m.ci(b, ir.I64, 8)), ref m.op2(b, ir.OP_FMUL, ir.F32, s, ref m.cf(b, ir.F32, f64(3.0))));
     ref m.ret(b, -1);
-    // Big biggen(long k) — sret in rdi (x8 on arm64), returned in rax
+    // Big biggen(long k): sret in rdi (x8 on arm64), returned in rax
     let biggen = ref m.newFunc("biggen", [ir.PTR, ir.I64], ir.VOID);
     m.m.funcs[biggen].abi = ir.ABI_C;
     m.m.funcs[biggen].sig = retMem(h.csig([ir.PTR, ir.I64], ir.VOID));
@@ -272,7 +272,7 @@ fn cStructABI(ref t.T tt, str arch) {
         i += 1;
     }
     ref m.ret(b, -1);
-    // double pbig(P p, Big b) — P in regs, Big in memory
+    // double pbig(P p, Big b): P in regs, Big in memory
     let pbig = cfn(ref m, "pbig", [ir.PTR, ir.PTR], ir.F64);
     setArgInfo(ref m.m.funcs[pbig].sig, [structRegs(16, I, S), structMem(32)]);
     b = m.entry();

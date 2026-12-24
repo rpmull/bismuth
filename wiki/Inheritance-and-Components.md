@@ -1,18 +1,18 @@
 # Inheritance and components
 
-Bismuth has single inheritance between structs and virtual methods, sized
-for one job above all: the component systems game engines are built on. A
-base struct holds what every component has (an entity, an enabled flag)
-and declares hooks (`start`, `update`); each script extends it and fills
-in the hooks it needs; the engine keeps a list of components and calls the
-hooks without knowing which script is which.
+Bismuth has single inheritance between structs and virtual methods, designed
+mainly for the component systems game engines are built on. A base struct
+holds what every component has (an entity, an enabled flag) and declares
+hooks (`start`, `update`); each script extends it and fills in the hooks it
+needs; the engine keeps a list of components and calls the hooks without
+knowing which script is which.
 
-What it deliberately leaves out: classes, constructors, `protected`,
-multiple inheritance, interfaces, and anything that changes a struct
-behind your back. A struct that extends another is still a struct, built
-with a literal, copied and printed like any other.
+It deliberately leaves out classes, constructors, `protected`, multiple
+inheritance, interfaces, and anything that changes a struct implicitly. A
+struct that extends another is still a struct, built with a literal, copied
+and printed like any other.
 
-This page walks through it with one program. The rules are in the
+The rules are in the
 [language spec](../docs/spec.md#inheritance-and-virtual-methods); how
 calls compile is in the
 [compiler internals](../docs/compiler.md#inheritance-and-virtual-methods-cvirtbi-lvirtbi).
@@ -26,10 +26,10 @@ calls compile is in the
 - [Cleaning up](#cleaning-up)
 - [Values and handles](#values-and-handles)
 - [Reusing data without virtual methods](#reusing-data-without-virtual-methods)
-- [What it costs](#what-it-costs)
+- [Costs](#costs)
 - [Errors you'll meet](#errors-youll-meet)
 - [Coming from Unity, Godot or C#](#coming-from-unity-godot-or-c)
-- [When to use something else](#when-to-use-something-else)
+- [Alternatives](#alternatives)
 
 ## A base and its hooks
 
@@ -63,7 +63,7 @@ struct Component {
   (`Component { entity: 1 }` is an error) because it has none.
 - **`tick` is an ordinary method.** It isn't virtual, so nobody replaces
   it, but the hooks it calls run the component's own versions. This is
-  the "template method" pattern: the base fixes the order, the
+  the "template method" pattern, where the base fixes the order and the
   components fill in the steps.
 
 ## Extending it
@@ -286,12 +286,12 @@ if s != null { print("{s.angle:.1}"); }
 A component can define `drop`, like any struct. When the last
 `Shared<Component>` to an object goes, the object is dropped as what it
 really is: every level's `drop` runs, the most derived first, then all of
-its fields (the derived struct's own strings and lists included). There's
-no `virtual` to forget on a destructor.
+its fields (the derived struct's own strings and lists included). `drop`
+needs no `virtual` for this.
 
 ## Values and handles
 
-Inheritance never turns a struct into a smaller one behind your back:
+Inheritance never silently turns a struct into a smaller one:
 
 ```bismuth
 let t = Turbo { entity: 3 };
@@ -332,7 +332,7 @@ Such a family has no vtable at all: `Named` is laid out exactly as
 `Point` followed by `name`. Virtual methods have to start in the
 family's first struct, so a struct extending `Point` can't add one.
 
-## What it costs
+## Costs
 
 - **8 bytes per object**, the vtable pointer, and only in structs that
   have virtual methods. `sizeof(Component)` includes it.
@@ -382,7 +382,7 @@ family's first struct, so a struct extending `Point` can't add one.
 The [C++ guide](Coming-From-CPP.md#inheritance-and-virtual-functions) has
 the same mapping from `virtual`, `override` and `dynamic_cast`.
 
-## When to use something else
+## Alternatives
 
 - **A fixed set of kinds that you `match` on** (shapes, messages, AI
   states): an [`enum` with data](Language-Tour.md#enums-and-match). The
@@ -395,6 +395,6 @@ the same mapping from `virtual`, `override` and `dynamic_cast`.
 - **Sharing code between structs that aren't the same kind of thing**:
   composition, a struct field holding the shared part.
 
-Inheritance is the right tool when the things really are one kind, a
-component, an entity, a UI widget, and the engine handles them through
-their common part.
+Use inheritance when the structs are all one kind of thing (components,
+entities, UI widgets) and the engine handles them through their common
+part.

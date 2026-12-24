@@ -13,7 +13,7 @@
 //   fn newFixed(time.Instant now, int mtu) : Shared<quic.Controller> { new Fixed { bytes: 64 * mtu } }
 //   let opts = quic.Options { congestion: newFixed };
 //
-// Options holds a function rather than an object, so an Options (and the
+// Options holds a function, so an Options (and the
 // configs and servers holding one) can go to other tasks; a controller
 // is tuned for its connection after it is made, with
 // Connection.withController, which changes it under the connection's

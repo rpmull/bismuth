@@ -827,7 +827,7 @@ impl Parser {
     }
 
     // literal appends node id's text and reports true when the node matches
-    // exactly that literal and nothing else (no assertions, no choices).
+    // exactly that literal (no assertions, no choices).
     fn literal(view self, int id, ref StrBuf b) : bool {
         let nd = self.nodes[id];
         if nd.kind == N_LIT {

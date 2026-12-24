@@ -75,10 +75,10 @@ Options:
 Every parameter after the name is optional and usually passed by name:
 `short: 'v'`, `def: 4`, `required: true`. `m.isSet(name)` says whether the
 user gave a flag, for telling a default apart from the same value typed
-out. Reading a name that was never declared, or as the wrong kind, panics:
-that is a bug in the program, not something its user did.
+out. Reading a name that was never declared, or as the wrong kind, panics,
+because that is a bug in the program.
 
-## What parses
+## Syntax
 
 - `--name value` and `--name=value`; `-n value`, `-nvalue` and `-n=value`.
 - Short bools bundle: `-vk` is `-v -k`, and `-kw 640` ends in a value flag.

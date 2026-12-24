@@ -605,8 +605,8 @@ fn atomicOp(ref ir.Func f, ref Lg g, int v) {
 }
 
 // INLINE_COPY is the most bytes a copy of a known size takes as loads and
-// stores rather than a call of memcpy (word by word: every chip reads and
-// writes unaligned words of its data memory).
+// stores, word by word (every chip reads and
+// writes unaligned words of its data memory). A larger copy calls memcpy.
 const INLINE_COPY = 32;
 
 fn memOp(ref ir.Func f, ref Lg g, int v) {

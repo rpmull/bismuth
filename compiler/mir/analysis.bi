@@ -99,7 +99,7 @@ struct DomTree {
         out
     }
 
-    // walkPre uses a stack of its own, not recursion: the tree of a long
+    // walkPre uses a stack of its own and no recursion: the tree of a long
     // chain of blocks is as deep as the chain.
     fn walkPre(view self, int root, ref List<int> out) {
         ref out.push(root);
@@ -524,7 +524,7 @@ fn setDepth(ref LoopForest lf, int l, int dep) {
 // UseInfo lists, for every value, the values using it as an argument
 // (once per use) and the blocks using it as a control. The lists are kept
 // back to back (vList, cList), value v's at [vStart[v], vStart[v + 1]), so
-// building one costs a few allocations rather than two per value, and the
+// building one costs a few allocations however many values there are, and the
 // accessors return views into them.
 struct UseInfo {
     List<int> vStart;

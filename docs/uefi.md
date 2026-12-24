@@ -16,7 +16,7 @@ tools/uefi/qemu-boot.sh BOOTX64.EFI          # boot it under QEMU with OVMF
 To boot it on a machine or VM, copy it to `EFI/BOOT/BOOTX64.EFI` on a FAT
 partition (the EFI system partition) and boot with UEFI firmware.
 
-## What runs
+## Support
 
 The image imports nothing. Code is generated as for Windows x64 (UEFI's
 calling convention is Microsoft's), and std's operating-system layer is

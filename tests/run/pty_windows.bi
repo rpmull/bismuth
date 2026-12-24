@@ -1,6 +1,6 @@
 // std.os.pty on Windows: cmd.exe in a ConPTY pseudoconsole. Its output is
 // VT text (the pseudoconsole repaints the screen with escape sequences),
-// so the test looks for what cmd printed rather than comparing it all.
+// so the test looks only for what cmd printed.
 
 import std.os.pty;
 

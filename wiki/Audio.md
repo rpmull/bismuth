@@ -2,7 +2,7 @@
 
 `std.audio` plays sounds and streams through each OS's own audio API and
 mixes them on a thread of its own. Like `std.window`, it loads what it
-needs from the system at run time and adds no dependencies: no SDL, no
+needs from the system at run time and adds no dependencies such as SDL or
 OpenAL.
 
 | OS | Backend |
@@ -32,8 +32,8 @@ engine.setPan(screenX / width * 2.0 - 1.0);  // -1 left .. 1 right
 `resume`, `setVolume`, `setPan`, `setPitch`, `setLoop`, `seek`,
 `position` and `isPlaying`. A voice is a handle; once its sound ends or it
 is stopped, its methods do nothing, so keeping an old one around is safe.
-`Sound`s are shared, not copied, so playing one a hundred times costs a
-hundred small voices.
+A `Sound` is shared and never copied, so playing one a hundred times costs
+a hundred small voices.
 
 `audio.load` and `audio.decode` read WAV files (PCM at 8, 16, 24 and 32
 bits and 32- or 64-bit float), FLAC files (every bit depth from 4 to 32,
@@ -51,9 +51,8 @@ their sound's own rate with a 32.32 fixed-point position, so a looped
 sound neither drifts nor clicks at the seam, with linear interpolation or,
 with `interp: audio.Interp.Cubic`, a Catmull-Rom spline that keeps more of
 the highs when a sound is pitched down. Changes of volume and pan ramp
-over one pass. The mix is clipped, not wrapped, when voices add past full
-scale; keep the master volume (`dev.setVolume`) below 1 when many voices
-play at once.
+over one pass. The mix is clipped when voices add past full scale, so keep
+the master volume (`dev.setVolume`) below 1 when many voices play at once.
 
 ## Streams
 

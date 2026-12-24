@@ -37,7 +37,7 @@ carries over: `cmake_minimum_required` is `bimake_minimum_required`, and
 every `CMAKE_*` variable reads as its `BIMAKE_*` name (`CMAKE_BUILD_TYPE`,
 `CMAKE_CURRENT_SOURCE_DIR`, `CMAKE_SYSTEM_NAME`).
 
-## How a Bismuth target builds
+## Target builds
 
 bic compiles a program from one file: the main file, and the modules it
 imports, found beside it and in the `-I` folders. So a target's **first
@@ -87,8 +87,8 @@ are bic flags: `-O3`, `--no-lint`, `--unchecked`, `--allocator bismuth`,
 **Other systems.** `-D BIMAKE_SYSTEM_NAME=Windows` (or `Linux`, `Darwin`)
 and `-D BIMAKE_SYSTEM_PROCESSOR=arm64` build for another system with bic's
 `--target` and `--arch`; `WIN32`, `UNIX`, `APPLE` and `LINUX` follow the
-system built for. bic writes shared libraries for Linux and Windows, not
-macOS yet.
+system built for. bic writes shared libraries for Linux and Windows. It
+does not write them for macOS yet.
 
 **Up to date.** A target is rebuilt when its bic command changed, when a
 `.bi` file in its main file's folder or its import folders (and the

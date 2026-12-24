@@ -1,5 +1,5 @@
 // List.drain(a, b): removes [a, b), returns those elements in order and
-// moves the rest down; elements that own memory are moved, not copied.
+// moves the rest down; elements that own memory are moved without a copy.
 fn main() {
     var List<int> xs = [0, 1, 2, 3, 4, 5, 6, 7];
     let mid = ref xs.drain(2, 5);

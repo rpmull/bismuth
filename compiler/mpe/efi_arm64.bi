@@ -144,8 +144,8 @@ fn helpers() : List<efi.Helper> {
     // memcpy and memset for the runtime: 64 bytes a step through eight
     // general registers (no SIMD registers, so a kernel built with bic
     // can use them without saving a program's), then 16, then bytes. On
-    // a Cortex-A72 a cached 4 KiB copy takes 296 ns rather than 444 at
-    // 16 bytes a step, as fast as glibc's; a fill 292 rather than 440.
+    // a Cortex-A72 a cached 4 KiB copy takes 296 ns (444 at
+    // 16 bytes a step), as fast as glibc's; a fill 292 (440).
     // Each 64-byte step loads before it stores, so memmove may use the
     // copy whenever dst <= src. copyBytes(dst, src, n) -> dst
     ref hs.push(w("__bi_mem_copy", [

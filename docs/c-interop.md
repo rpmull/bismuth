@@ -2,19 +2,17 @@
 
 Issue #7 asked whether `import c "gfx.h" as rl link "libgfx.so";` is the
 right model for calling C from Bismuth, or an odd mix of source and build
-configuration. This document compares how other languages do it, gives
-the model Bismuth adopts and why, and records what is done and what comes
-next.
+configuration.
 
-## Where Bismuth was
+## Background
 
 `import c` ran the build machine's C preprocessor (`cc -E`) on every
 compile, parsed the declarations, and mapped C types one to one. That made
 the one-line import pleasant, and caused these problems:
 
-- **No C compiler, no build.** Every build of a program that imports a
-  header needs `cc`. Most Windows machines have none.
-- **The host's header, not the target's.** The header was preprocessed
+- **A C compiler on every build machine.** Every build of a program that
+  imports a header needs `cc`. Most Windows machines have none.
+- **The host's header for every target.** The header was preprocessed
   with the build machine's macros, and its types were laid out with Linux
   x86-64 sizes for every target. `long` was 8 bytes under
   `--target windows`, where it is 4 (LLP64), so any struct or function
@@ -30,7 +28,7 @@ the one-line import pleasant, and caused these problems:
 The standard library never used `import c`. It declares `extern c fn`s by
 hand, with `@cname` and `@link("kernel32")`.
 
-## How others do it
+## Other languages
 
 | Language | Reads C headers when | Declarations live in | Library named in | Needs a C toolchain to build |
 |---|---|---|---|---|
@@ -43,7 +41,7 @@ hand, with `@cname` and `@link("kernel32")`.
 | Nim | every compile, by the C compiler Nim emits code for | `{.importc, header: "foo.h".}` pragmas, or generated (c2nim, Futhark) | `{.dynlib: "libfoo.so".}`, picked per OS with `when defined(windows)` | yes: Nim compiles to C |
 | C# | never (ClangSharp's generator, run by hand) | `[DllImport]` / `[LibraryImport]` declarations, checked in | source: `[DllImport("foo")]`. The runtime tries `foo.dll`, `libfoo.so` and `libfoo.dylib`, and `NativeLibrary.SetDllImportResolver` overrides it | no |
 
-The pattern is clear:
+Across these languages:
 
 - **Reading headers at every compile works when the compiler carries its
   own C front end and target headers.** Zig and Swift bundle clang; Nim and
@@ -51,19 +49,19 @@ The pattern is clear:
   `@cImport` out of the language into the build system (translate-c as a
   build step), because the import ties every compile to a C front end and
   makes caching and tooling harder. bic has no C front end of its own,
-  so it borrowed the build machine's: the worst case of the model.
+  so it borrowed the build machine's, with the problems above.
 - **Languages that build without a C toolchain use declarations in their
   own syntax**, generated or hand-written, and checked in: Rust's `-sys`
   crates, Odin, Jai and C#. Generation runs once, on a machine with clang
   or cc, and the output is reviewed like code.
-- **The library's name is in source; where to find it, and how to link
-  it, is build configuration.** Rust's `#[link(name = "foo")]`, Odin's
+- **The library's name is in source, and build configuration says where to
+  find it and how to link it.** Rust's `#[link(name = "foo")]`, Odin's
   `"system:foo"`, Jai's `#foreign_library "foo"` and C#'s
   `DllImport("foo")` all name the library without its platform's prefix
   and extension. Search paths, static or dynamic linking, and versioned
   file names come from `build.rs`, the build file or the command line.
-  Which library provides `InitWindow` is a fact about the binding, like
-  its signature. Where `libgfx.so` sits on this machine is not.
+  The library that provides `InitWindow` is part of the binding, as its
+  signature is, while the place of `libgfx.so` varies by machine.
 - **Bindings are per target.** A header with `long`, `#ifdef _WIN32` or a
   platform typedef produces different declarations for each target.
   bindgen output is target-specific, Jai generates one file per OS, and
@@ -84,13 +82,13 @@ The pattern is clear:
    file. When they differ, it writes `gfx_linux.bi`, `gfx_windows.bi` and
    `gfx_darwin.bi`, and `import gfx` picks the target's file, as the
    standard library picks its per-OS files.
-3. **Source names the library, not its file.** `@link("gfx")` links
+3. **Source names the library without its file name.** `@link("gfx")` links
    `libgfx.so` on Linux, `gfx.dll` on Windows and `libgfx.dylib` on macOS.
    A Linux executable looks beside itself first (RUNPATH `$ORIGIN`), as a
    Windows one does, and `bic run` adds the program's directory to the
    loader's search path. Search paths, static linking and per-machine
    overrides belong on the command line and in the project manifest that
-   build profiles (#8) introduce, not in `.bi` files.
+   build profiles (#8) introduce, and stay out of `.bi` files.
 4. **`import c` stays as a convenience for exploring a header.** It shares
    bindgen's preprocessor run and parser, so it now uses the target's type
    sizes and macros. It accepts only a bare library name or the target's
@@ -111,7 +109,7 @@ Why this over the alternatives:
 - **Readable and reviewable.** The declarations are in the repository. A
   header update shows up as a diff of signatures and layouts, the same in
   code review as in `git blame`.
-- **Editor tooling for free.** bils sees ordinary declarations: hover,
+- **Working editor tooling.** bils sees ordinary declarations: hover,
   go-to-definition and completion work on C functions and structs without
   running a preprocessor on every keystroke.
 - **Fits the language.** The standard library already binds C this way
@@ -120,13 +118,13 @@ Why this over the alternatives:
   shortcut to it.
 - **Bundling a C front end, as Zig does, is out of reach.** It would make
   bic depend on clang, or require writing a C preprocessor and parser plus
-  target system headers. Reading headers at every compile without one is
-  the model that broke.
+  target system headers. Reading headers at every compile without one
+  has the problems above.
 - **Keeping only `import c` keeps every problem above.** A cache would
   speed it up, but builds would still need a C compiler and the host's
   headers.
 
-## What generated bindings look like
+## Generated bindings
 
 ```bismuth
 // Code generated by bic bindgen from gfx.h; DO NOT EDIT.
@@ -158,8 +156,8 @@ and, from a header whose function returns a pointer:
 
 The rules:
 
-- Only declarations from the header's own directory are emitted, not the
-  system headers it includes.
+- Only declarations from the header's own directory are emitted. The
+  system headers it includes are left out.
 - C types map by size on the target. `long` is `i64` on Linux and macOS
   and `i32` on Windows. `size_t` is `u64`, and fixed-width typedefs map to
   their Bismuth types.
@@ -525,11 +523,11 @@ and ucrt64 environments have it, and `clang --target=x86_64-w64-windows-gnu`
 (`clang++`), which needs mingw-w64's headers (llvm-mingw has them, as does
 a Linux with the `mingw-w64` package; off Windows a clang that can't find
 `stdio.h` for that target is passed over, and the build says there is no C
-compiler for Windows). zig is the easiest anywhere: one
-download, with its own headers. The sources are compiled with
+compiler for Windows). zig is the easiest to set up on any
+host, as one download with its own headers. The sources are compiled with
 `-D__MSVCRT_VERSION__=0xE00 -D__USE_MINGW_ANSI_STDIO=0` (the UCRT, which
-the Bismuth runtime uses, and its printf rather than mingw's) and `-g0`,
-keeping the unwind tables; the objects are cached apart from Linux's. All
+the Bismuth runtime uses, and the UCRT's printf in place of mingw's)
+and `-g0`, keeping the unwind tables; the objects are cached apart from Linux's. All
 three were checked against SQLite and OpenH264: the executables link, and
 their relocations, imports and unwind tables were compared with the
 objects.
@@ -607,8 +605,8 @@ Not linked: bundled libraries (`@link(static: "sqlite3")`; build the
 archive with clang), thread-local variables, `-fPIC` objects, and the
 rest of the C library (`malloc`, `printf`: the objects import them, and
 the runtime has only what std calls). A C pointer is 4 bytes where a
-Bismuth one in memory is 8, so pass pointers and numbers as arguments,
-not structs holding pointers. `tests/rt_cinterop.bi` `testStaticWeb`
+Bismuth one in memory is 8, so pass pointers and numbers as arguments
+and avoid structs that hold pointers. `tests/rt_cinterop.bi` `testStaticWeb`
 links an archive, an object and JavaScript this way and runs the program
 under node.
 

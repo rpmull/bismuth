@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------- comparators
 
 // A comparator is a struct with cmp(a, b) : int (< 0, 0, > 0). Composing
-// them as structs (Then<C, D>) rather than as nested lambdas keeps thenBy
+// them as structs (Then<C, D>), with no nested lambdas, keeps thenBy
 // chains free of captured stack frames and lets them inline.
 
 struct KeyCmp<T, K> {
