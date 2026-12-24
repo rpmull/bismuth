@@ -37,6 +37,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCRegex");
     ref s.add("TestCElfInotify");
     ref s.add("TestCLibcExtras");
+    ref s.add("TestCStreams");
     ref s.add("TestCZlib");
     ref s.add("TestCAlignasMember");
     ref s.add("TestCTwoFilesIncompletePointer");
@@ -78,6 +79,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCRegex" { TestCRegex(ref tt); return true; }
     if name == "TestCElfInotify" { TestCElfInotify(ref tt); return true; }
     if name == "TestCLibcExtras" { TestCLibcExtras(ref tt); return true; }
+    if name == "TestCStreams" { TestCStreams(ref tt); return true; }
     if name == "TestCZlib" { TestCZlib(ref tt); return true; }
     if name == "TestCAlignasMember" { TestCAlignasMember(ref tt); return true; }
     if name == "TestCTwoFilesIncompletePointer" { TestCTwoFilesIncompletePointer(ref tt); return true; }
@@ -1603,6 +1605,104 @@ static 42 43
 atexit ran
 ", 0);
 }
+
+const C_STREAMS = "#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+
+static void show(const char *what, FILE *f) \{
+    char buf[64];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    buf[n] = 0;
+    printf(\"%s %zu [%s] at %ld eof %d err %d\\n\", what, n, buf, ftell(f), feof(f) != 0, ferror(f) != 0);
+\}
+
+int main(void)
+\{
+    char name[] = \"/tmp/mcstreamXXXXXX\";
+    int fd = mkstemp(name);
+    FILE *f = fdopen(fd, \"w+\");
+    fputs(\"hello world\", f);
+    rewind(f);
+    show(\"w+\", f);
+    fseek(f, 0, SEEK_CUR);
+    fputs(\"!\", f);
+    fseek(f, -6, SEEK_END);
+    show(\"end\", f);
+    printf(\"close %d\\n\", fclose(f));
+
+    f = fopen(name, \"r+\");
+    printf(\"getc %c\", fgetc(f));
+    int c = fgetc(f);
+    printf(\"%c at %ld\\n\", c, ftell(f));
+    fseek(f, 0, SEEK_SET);
+    fputs(\"HELLO\", f);
+    fseek(f, 1, SEEK_CUR);
+    show(\"r+\", f);
+    clearerr(f);
+    printf(\"clear %d\\n\", feof(f));
+    fclose(f);
+
+    f = fopen(name, \"a+\");
+    show(\"a+\", f);
+    fseek(f, 0, SEEK_SET);
+    fputs(\" more\", f);
+    printf(\"at %ld\\n\", ftell(f));
+    fflush(f);
+    FILE *g = fopen(name, \"r\");
+    show(\"flushed\", g);
+    int put = fputc('x', g);
+    printf(\"put %d err %d\", put, ferror(g) != 0);
+    clearerr(g);
+    printf(\" %d\\n\", ferror(g));
+    fclose(g);
+    fclose(f);
+
+    errno = 0;
+    f = fopen(name, \"wx\");
+    printf(\"wx %d %d\\n\", f != 0, errno == EEXIST);
+    f = fopen(\"/nosuch/file\", \"r\");
+    printf(\"none %d %d\\n\", f != 0, errno == ENOENT);
+
+    /* more than a buffer, and a scan over the buffer's end */
+    f = fopen(name, \"w+\");
+    long sum = 0, got = 0;
+    int v, n = 0;
+    for (int i = 0; i < 20000; i++) \{ fprintf(f, \"%d \", i * 7); sum += i * 7; \}
+    fseek(f, 0, SEEK_SET);
+    while (fscanf(f, \"%d\", &v) == 1) \{ got += v; n++; \}
+    printf(\"scan %d %d eof %d\\n\", n, got == sum, feof(f) != 0);
+    long size = ftell(f);
+    char *all = malloc(size);
+    rewind(f);
+    fgetc(f);
+    size_t r = fread(all, 1, size, f);
+    printf(\"all %d %d\\n\", (long)r == size - 1, all[size - 3] == '3' && all[size - 2] == ' ');
+    free(all);
+    fclose(f);
+    remove(name);
+    return 0;
+\}
+";
+
+// TestCStreams: streams that read and write (w+, r+, a+), wx, clearerr, and
+// more than a buffer. The output is glibc's.
+fn TestCStreams(ref t.T tt) { runCHeaders(ref tt, C_STREAMS, "w+ 11 [hello world] at 11 eof 1 err 0
+end 6 [world!] at 12 eof 1 err 0
+close 0
+getc he at 2
+r+ 6 [world!] at 12 eof 1 err 0
+clear 0
+a+ 12 [HELLO world!] at 12 eof 1 err 0
+at 17
+flushed 17 [HELLO world! more] at 17 eof 1 err 0
+put -1 err 1 0
+wx 0 1
+none 0 1
+scan 20000 1 eof 1
+all 1 1
+", 0); }
 
 const C_ZLIB = "#include <stdio.h>
 #include <stdlib.h>
