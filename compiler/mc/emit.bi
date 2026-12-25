@@ -74,7 +74,7 @@ const REST_MAX = 256;
 
 // the temporaries of the written code, and the parameters that a variadic
 // function has here and not in C
-const TEMP_NAMES = ["lp", "sp", "old", "bp", "bv", "st", "va_args", "va_count"];
+const TEMP_NAMES = ["lp", "sp", "old", "bp", "bv", "bw", "st", "va_args", "va_count"];
 
 const KEYWORDS = [
     "fn", "let", "var", "const", "struct", "enum", "impl", "type", "distinct", "import", "if", "else", "for",
@@ -1857,7 +1857,8 @@ impl Emitter {
         "{t}.wrap(core.bitcast<i64>({bits} << {64 - m.bitOffset - m.bitWidth}) >> {64 - m.bitWidth})"
     }
 
-    // bitStore: a statement storing v (of the member's type) into the bit-field.
+    // bitStore: a statement storing v (of the member's type) into the
+    // bit-field. v comes first: it can store into the same unit (a.x = a.y = 1).
     fn bitStore(view self, view str sp, int r, int mi, view str v) : str {
         let m = self.prog.recs[r].members[mi];
         let ut = self.unitType(m.unitSize);
@@ -1866,7 +1867,7 @@ impl Emitter {
         let mask = ones << u64(m.bitOffset);
         let notMask = ~mask;
         let unitMask = m.unitSize >= 8 ? u64(0xffffffffffffffff) : (u64(1) << u64(m.unitSize * 8)) - 1;
-        "\{ let bp = {unitPtr}; *bp = {ut}.wrap((u64(*bp) & {notMask & unitMask}) | ((u64.wrap({v}) << {m.bitOffset}) & {mask})); \}"
+        "\{ let bw = (u64.wrap({v}) << {m.bitOffset}) & {mask}; let bp = {unitPtr}; *bp = {ut}.wrap((u64(*bp) & {notMask & unitMask}) | bw); \}"
     }
 
     // structPtr: a pointer to the struct a member access reads from.
