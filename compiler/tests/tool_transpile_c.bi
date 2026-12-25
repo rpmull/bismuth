@@ -55,6 +55,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCTwoFilesOpaqueHandle");
     ref s.add("TestCTwoFilesOtherTypes");
     ref s.add("TestCLastArray");
+    ref s.add("TestCConstructors");
     ref s.add("TestCWeakFunctions");
     ref s.add("TestCExternFunctions");
     ref s.add("TestCGeneric");
@@ -111,6 +112,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCTables" { TestCTables(ref tt); return true; }
     if name == "TestCStackAndTail" { TestCStackAndTail(ref tt); return true; }
     if name == "TestCAlign" { TestCAlign(ref tt); return true; }
+    if name == "TestCConstructors" { TestCConstructors(ref tt); return true; }
     if name == "TestCLastArray" { TestCLastArray(ref tt); return true; }
     if name == "TestCTwoFilesOtherTypes" { TestCTwoFilesOtherTypes(ref tt); return true; }
     if name == "TestCRunTimeArrays" { TestCRunTimeArrays(ref tt); return true; }
@@ -2442,6 +2444,21 @@ int main(void) \{
     return 0;
 \}
 ", "570 57 24\n", 0);
+}
+
+// TestCConstructors: constructors run before main, the lowest priority
+// first, and destructors after it, the lowest priority last.
+fn TestCConstructors(ref t.T tt) {
+    runC(ref tt, "int printf(const char *, ...);
+static int table[3];
+static void fill(void) __attribute__((constructor));
+static void fill(void) \{ printf(\"fill\\n\"); table[1] = 5; \}
+__attribute__((constructor(200))) static void second(void) \{ printf(\"second\\n\"); \}
+static void __attribute__((__constructor__(101))) first(void) \{ printf(\"first\\n\"); \}
+__attribute__((destructor)) static void early(void) \{ printf(\"early\\n\"); \}
+__attribute__((destructor(101))) void late(void) \{ printf(\"late\\n\"); \}
+int main(void) \{ printf(\"main %d\\n\", table[1]); return 3; \}
+", "first\nsecond\nfill\nmain 5\nearly\nlate\n", 3);
 }
 
 // TestCWeakFunctions: the address of a weak function that no file defines

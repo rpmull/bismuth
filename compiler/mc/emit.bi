@@ -362,7 +362,10 @@ impl Emitter {
         for nd in self.prog.nodes {
             if nd.kind == ast.ND_VAR { ref referenced.set(nd.obj, true); }
         }
-        for o in self.prog.globals { self.prog.objs[o].used = referenced.has(o); }
+        for o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            self.prog.objs[o].used = referenced.has(o) || ob.ctor >= 0 || ob.dtor >= 0;
+        }
         // definitions: one per name (static ones per C file)
         var Map<str, int> defs = Map<str, int>();
         for o in self.prog.globals {
@@ -963,6 +966,19 @@ impl Emitter {
                 ref self.cabi.set(self.prog.objs[o].biName, true);
             }
         }
+        // a constructor or destructor whose attribute stands at a declaration
+        for o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            if ob.def < 0 { continue; }
+            if ob.ctor >= 0 { self.prog.objs[ob.def].ctor = ob.ctor; }
+            if ob.dtor >= 0 { self.prog.objs[ob.def].dtor = ob.dtor; }
+        }
+        for o in self.prog.globals {
+            if self.prog.objs[o].dtor >= 0 && self.emits(o) {
+                self.prog.objs[o].fnAddrTaken = true;
+                ref self.cabi.set(self.prog.objs[o].biName, true);
+            }
+        }
         // functions declared but defined nowhere (and not libc): extern C
         for o in self.prog.globals {
             let ob = self.prog.objs[o];
@@ -1012,6 +1028,7 @@ impl Emitter {
             let ret = self.isVoid(c.ret) ? "" : " : {self.biType(c.ret)}";
             ref self.w("fn crt_{name}({ps.join(", ")}){ret} unsafe \{ crt.{name}({cargs.join(", ")}) \}\n\n");
         }
+        let startup = ref self.emitStartup();
         if self.mainObj >= 0 {
             let mo = self.prog.objs[self.mainObj];
             let mt = self.prog.types[mo.ty];
@@ -1020,12 +1037,44 @@ impl Emitter {
                 call = "{mo.biName}(crt.argc(), mem.cast<*i8>(crt.argv()))";
             }
             ref self.w("fn main() unsafe \{\n");
+            if startup != "" { ref self.w("    {startup}();\n"); }
             if self.isVoid(mt.ret) {
                 ref self.w("    {call};\n    crt.exit(0);\n\}\n");
             } else {
                 ref self.w("    let rc = {call};\n    crt.exit(i32.wrap(rc));\n\}\n");
             }
         }
+    }
+
+    // emitStartup writes the function that does what C does before main: it
+    // registers the destructors and calls the constructors, the lowest
+    // priority first. A module with no main has it too, for the program to
+    // call. It gives the function's name, or "" when there is nothing to do.
+    fn emitStartup(ref self) : str {
+        var List<(int, int, str)> steps = List<(int, int, str)>();
+        for i, o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            if !ob.isFunction || !ob.isDefinition || !self.emits(o) { continue; }
+            // destructors run in the opposite order of their registration
+            if ob.dtor >= 0 { ref steps.push((ob.dtor, i, "let _ = crt.atexit({ref self.fnValue(o)});")); }
+            if ob.ctor >= 0 {
+                let call = self.prog.types[ob.ty].params.len() == 0 ? "{ob.biName}()" : "";
+                if call == "" {
+                    ref self.err("constructor {ob.name} has parameters");
+                } else {
+                    ref steps.push((ob.ctor, i, self.isVoid(self.prog.types[ob.ty].ret) ? "{call};" : "\{ let _ = {call}; \}"));
+                }
+            }
+        }
+        if steps.len() == 0 { return ""; }
+        ref steps.stableSortByInPlace((a, b) => a.0 < b.0);
+        let name = ref self.uniqueTop("runConstructors");
+        ref self.w("// what C does before main\nfn {name}() unsafe \{\n");
+        ref self.w("    let done = core.static<u8>(\"{self.pkg}.{name}\");\n    if *done != 0 \{ return; \}\n    *done = 1;\n");
+        for s in steps { ref self.w("    {s.2}\n"); }
+        ref self.w("\}\n\n");
+        if self.mainObj < 0 { ref self.note("the module has constructors and no main: the program must call {name} first"); }
+        name
     }
 
     fn emitFunction(ref self, int o) {
