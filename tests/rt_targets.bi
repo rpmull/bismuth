@@ -293,13 +293,13 @@ fn espImageFault(view List<u8> b, int id) : str {
 }
 
 // uefiPrograms are tests/uefi's programs for --target uefi: each one but
-// the modules they import (testio, floatcases) and floats.bi (the host's
+// the modules they import (testio, floatcases, libm*) and floats.bi (the host's
 // half of floats_efi.bi).
 fn uefiPrograms(view rt.Ctx c) : List<str> {
     var out = List<str>();
     for f in rt.glob("{c.tests}/uefi", ".bi") {
         let b = rt.base(f);
-        if b == "testio.bi" || b == "floatcases.bi" || b == "floats.bi" { continue; }
+        if b == "testio.bi" || b == "floatcases.bi" || b == "floats.bi" || b == "libmcases.bi" || b == "libmhashes.bi" { continue; }
         ref out.push(f);
     }
     out
