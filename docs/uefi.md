@@ -28,6 +28,7 @@ calling convention is Microsoft's), and std's operating-system layer is
 | Input | none, unless the program installs a read hook (`std.io.stdin` reads it) |
 | Heap | `malloc` and friends are std's: size classes, page runs and 2 MiB-aligned spans, over regions the boot services give (`AllocatePages`, 8 MiB at a time). After ExitBootServices the heap uses what it holds, `uefi.heapAdd` and the grow hook |
 | C library | `memcpy` `memmove` `memset` `memcmp` `strlen` `strtod` `strtoll` `exit` `abort` are std's own; `%e`/`%f`/`%g` formatting and `strtod` are exact (glibc's results, bit for bit) |
+| Math | the C math functions (`sin` `pow` `exp2` `cbrt` `fmod` ..., and `sinf` `powf` ...) are musl's, with the same results bit for bit (`std/core/math_uefi.bi`, written by `tools/libm/genlibm.py`); the image has only the ones the program calls, and a program's own `export c fn` of the same name takes the place of one |
 | Ending | `main` returning 0 returns `EFI_SUCCESS` to the firmware (anything else `EFI_ABORTED`); `os.exit`, a panic and `abort` call the boot services' `Exit`, or the exit hook, or halt the processor once there are no boot services |
 | Clock | the clock hook; without one, time only moves forward by a step per reading, and `sleep` uses the boot services' `Stall` |
 | Threads, tasks | one thread: `spawn`, `async` and `startThread` end the program with a message saying so; `parallel for` runs its iterations on the one thread. Locks are spin locks, so code running on several processors (a kernel's) may share the heap and the output |
