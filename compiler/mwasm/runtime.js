@@ -118,6 +118,10 @@ function runsRoom() {
   rsSet(23, at); rsSet(25, cap);
   return true;
 }
+// mapRunLocked maps len bytes, which read as zeros (the heap doesn't clear
+// what it maps), or returns -1. Memory past the top is new and zero, except
+// where the top was once higher: unmapRun lowers it, but the memory never
+// shrinks, so what lies below its size may hold what was there.
 function mapRunLocked(len) {
   len = Math.ceil(len / OSPAGE) * OSPAGE;
   var n = rsGet(24);
@@ -130,9 +134,11 @@ function mapRunLocked(len) {
       return r;
     }
   }
-  var a = rsGet(1);
+  rsViews();
+  var a = rsGet(1), had = memory.buffer.byteLength;
   if (a + len > 4294967296 - PAGE || !growTo(a + len)) return -1;
   rsSet(1, a + len);
+  if (a < had) { rsViews(); u8.fill(0, a, Math.min(a + len, had)); }
   return a;
 }
 // unmapRun frees the pages [a, a + len) (a page-aligned, as munmap's);
