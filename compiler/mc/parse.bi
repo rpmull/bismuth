@@ -28,6 +28,9 @@ struct VarAttr {
     bool noInline = false;
     // __attribute__((weak))
     bool isWeak = false;
+    // __attribute__((constructor)) and ((destructor)): the priority, or -1
+    int ctor = -1;
+    int dtor = -1;
     int align = 0;
     bool autoType = false;     // __auto_type: the type comes from the initializer
     int vectorSize = 0;        // __attribute__((vector_size(n))): the vector's bytes
@@ -66,6 +69,9 @@ struct Parser {
     // an __attribute__((weak)) was skipped (a declarator skips the ones
     // after a function's parameters)
     bool sawWeak = false;
+    // so were a constructor and a destructor
+    int sawCtor = -1;
+    int sawDtor = -1;
     int mainFile = 0;                      // the C file itself, among prog.files
     int declStart = 0;                     // the top-level declaration's first token
     List<PutOff> putOff = List<PutOff>();
@@ -416,6 +422,19 @@ impl Parser {
             if s == "weak" || s == "__weak__" {
                 attr.isWeak = true;
                 self.sawWeak = true;
+            }
+            if s == "constructor" || s == "__constructor__" || s == "destructor" || s == "__destructor__" {
+                var priority = ast.NO_PRIORITY;
+                if i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
+                    priority = int(self.toks[i + 2].ival);
+                }
+                if s.contains("constructor") {
+                    attr.ctor = priority;
+                    self.sawCtor = priority;
+                } else {
+                    attr.dtor = priority;
+                    self.sawDtor = priority;
+                }
             }
             if s == "always_inline" || s == "__always_inline__" { attr.isInline = true; }
             if (s == "vector_size" || s == "__vector_size__") && i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
@@ -1017,6 +1036,8 @@ impl Parser {
     fn function(ref self, int base, VarAttr attr) {
         var name = "";
         self.sawWeak = false;
+        self.sawCtor = -1;
+        self.sawDtor = -1;
         let ty = ref self.declarator(base, ref name);
         let pnames = self.lastParamNames.clone();
         while self.isWord("__attribute__") || self.isWord("__asm__") || self.isWord("__asm") {
@@ -1027,6 +1048,8 @@ impl Parser {
             if a.isInline { attr.isInline = true; }
         }
         if self.sawWeak { attr.isWeak = true; }
+        if self.sawCtor >= 0 { attr.ctor = self.sawCtor; }
+        if self.sawDtor >= 0 { attr.dtor = self.sawDtor; }
         var fo = self.findGlobal(name);
         if fo < 0 {
             fo = ref self.prog.addObj(ast.Obj { name: name, ty: ty, isFunction: true, isStatic: attr.isStatic, isInline: attr.isInline, noInline: attr.noInline, isWeak: attr.isWeak, file: self.tok().file });
@@ -1040,6 +1063,8 @@ impl Parser {
             if attr.noInline { self.prog.objs[fo].noInline = true; }
             if attr.isWeak { self.prog.objs[fo].isWeak = true; }
         }
+        if attr.ctor >= 0 { self.prog.objs[fo].ctor = attr.ctor; }
+        if attr.dtor >= 0 { self.prog.objs[fo].dtor = attr.dtor; }
         if ref self.consume(";") { return; }
         if self.is(",") {
             // int f(void), g(void);
@@ -1061,7 +1086,8 @@ impl Parser {
         self.prog.objs[fo].ty = ty;
         self.prog.objs[fo].file = self.tok().file;
         if self.prog.objs[fo].isStatic && self.tok().file != self.mainFile && self.is("\{") {
-            let used = self.usedEarly.has(fo);
+            // nothing in the file calls a constructor
+            let used = self.usedEarly.has(fo) || self.prog.objs[fo].ctor >= 0 || self.prog.objs[fo].dtor >= 0;
             ref self.putOffOf.set(fo, self.putOff.len());
             ref self.putOff.push(PutOff { obj: fo, ty: ty, start: self.declStart, body: self.pos, names: pnames });
             if used { ref self.want(fo); }

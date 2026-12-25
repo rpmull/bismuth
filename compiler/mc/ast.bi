@@ -153,6 +153,10 @@ struct Node {
 }
 
 // An object: a variable or a function.
+// NO_PRIORITY is the priority of a constructor that gives none: after all
+// that give one.
+const NO_PRIORITY = 65535;
+
 struct Obj {
     str name = "";
     str biName = "";
@@ -166,6 +170,8 @@ struct Obj {
     bool isInline = false;
     bool noInline = false;      // __attribute__((noinline))
     bool isWeak = false;        // __attribute__((weak)): with no definition, its address is null
+    int ctor = -1;              // __attribute__((constructor)): its priority
+    int dtor = -1;              // __attribute__((destructor))
     bool isConst = false;       // const-qualified object (read-only data)
     int file = 0;
     // variables
@@ -181,6 +187,7 @@ struct Obj {
     int tu = 0;                 // the translation unit (C file) it was declared in
     bool dup = false;           // a second definition of a name already defined (not emitted)
     bool linked = false;        // a declaration whose definition is in this program
+    int def = -1;               // that definition
 }
 
 // A global initializer: a scalar expression, or the elements of an aggregate.
