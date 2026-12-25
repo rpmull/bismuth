@@ -2885,15 +2885,14 @@ const C_RUN_TIME_ARRAYS = "#include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 
-struct op \{ unsigned char first, last; struct \{ unsigned char a, b; \} mux; unsigned char code, lo, hi;; \}; /* two ';' */
+struct op \{ unsigned char first, last; struct \{ unsigned char a, b; \} mux; unsigned char code, lo, hi; \};
 /* a value after .mux.a goes to mux.b, the next one to code */
 static const struct op ops[] = \{
     \{ 1, 2, .mux.a = 3, 4, 5, 6, 7 \},
     \{ 1, 2, .mux.b = 3, .mux.a = 9, 4, 5, 6 \},
     \{ 9, 9, .mux.a = 1, .mux.b = 2, 8 \},
 \};
-struct arr \{ int x;
-; int v[4]; int y; \};
+struct arr \{ int x; int v[4]; int y; \};
 static const struct arr arrs[] = \{ \{ .v[1] = 5, 6, 7, 8 \}, \{ 1, .v[2] = 3 \} \};
 
 static int sum(const int *p, int n) \{ int s = 0; for (int i = 0; i < n; i++) s += p[i]; return s; \}
@@ -2945,5 +2944,64 @@ fn TestCRunTimeArrays(ref t.T tt) {
 4 16 0 0.0 -45392
 33
 123456789012 3 -3
+", 0);
+}
+
+const C_SMALL_GAPS = "#include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+
+/* one ';' too many */
+struct bits \{
+    unsigned a : 3, b : 5;;
+    int c;
+    ;
+\};
+enum e \{ A, B = 7 \};
+/* numbers of a table in another type than their own */
+static const signed char c[] = \{ -128, 127, 200, 0x80 \};
+static const short s[] = \{ -32768, 40000 \};
+static const unsigned char u[] = \{ 255, 256, -1 \};
+static const long l[] = \{ LONG_MIN, 0xffffffffffffffff, -1, 4294967295u \};
+static const unsigned long ul[] = \{ -1, 0xffffffffffffffffu \};
+static const enum e en[] = \{ 0, 7, B \};
+static const _Bool bl[] = \{ 2, 0 \};
+
+static void ignored(const char *format, ...) \{\}
+static void log_v(const char *format, ...)
+\{
+    va_list args;
+    va_start(args, format);
+    ignored(format, args);      /* a va_list among variable arguments */
+    vprintf(format, args);
+    va_end(args);
+\}
+
+int main(void)
+\{
+    struct bits x = \{ 0, 31, 5 \};
+    signed char n = 300;
+    unsigned y = 5000000000;
+    x.a--;
+    ++x.b;
+    int old = x.a--;
+    log_v(\"%d %d %d %d\\n\", old, x.b, x.a, --x.c);
+    if (c[0] == (signed char)128) puts(\"same\");
+    for (int i = 0; i < 4; i++) printf(\"%d %ld \", c[i], l[i]);
+    printf(\"\\n%d %d %d %d %d %lu %lu\\n\", s[0], s[1], u[0], u[1], u[2], ul[0], ul[1]);
+    printf(\"%d %d %d %d %d %u %d\\n\", en[0], en[1], en[2], bl[0], n, y, (\{ int q = 3; q * 2; \}));
+    return 0;
+\}
+";
+
+// TestCSmallGaps: what Mesa's Intel driver needed: a ';' too many in a
+// struct, -- of an unsigned bit-field, a va_list passed on as a variable
+// argument, and the numbers of tables in other types.
+fn TestCSmallGaps(ref t.T tt) {
+    runCHeaders(ref tt, C_SMALL_GAPS, "7 0 6 4
+same
+-128 -9223372036854775808 127 -1 -56 -1 -128 4294967295 
+-32768 -25536 255 0 255 18446744073709551615 18446744073709551615
+0 7 7 1 44 705032704 6
 ", 0);
 }

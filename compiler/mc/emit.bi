@@ -1841,7 +1841,7 @@ impl Emitter {
         if self.bitfieldOf(lhs, ref r, ref mi) {
             let sp = ref self.structPtr(self.prog.nodes[lhs].lhs);
             let bt = self.biType(t);
-            ref self.line("\{ let sp = {sp}; {self.bitStore("sp", r, mi, "{bt}.wrap({self.bitLoad("sp", r, mi)} + {delta < 0 ? "-1" : "1"})")} \}");
+            ref self.line("\{ let sp = {sp}; {self.bitStore("sp", r, mi, "{bt}.wrap({self.bitLoad("sp", r, mi)} {delta < 0 ? "-" : "+"} 1)")} \}");
             return;
         }
         let k = self.prog.types[t].kind;
@@ -1879,7 +1879,7 @@ impl Emitter {
         var mi = 0;
         if self.bitfieldOf(lhs, ref r, ref mi) {
             let sp = ref self.structPtr(self.prog.nodes[lhs].lhs);
-            let nv = "{bt}.wrap(old + {delta < 0 ? "-1" : "1"})";
+            let nv = "{bt}.wrap(old {delta < 0 ? "-" : "+"} 1)";
             return "\{ let sp = {sp}; let old = {self.bitLoad("sp", r, mi)}; {self.bitStore("sp", r, mi, nv)} {post ? "old" : self.bitLoad("sp", r, mi)} \}";
         }
         let a = ref self.addrOf(lhs);
@@ -2677,6 +2677,8 @@ impl Emitter {
             if self.isFnPtr(t) { return "crt.vaOfPtr(core.bitcast<*u8>({v}))"; }
             return "crt.vaOfPtr(mem.cast<u8>({v}))";
         }
+        // C's va_list is an array: the function gets its address
+        if c.kind == ast.TY_VALIST { return "crt.vaOfPtr(mem.cast<u8>(mem.addr({v})))"; }
         if c.kind == ast.TY_INT128 { return "crt.vaOfI64(core.bitcast<i64>({v}.lo()))"; }
         if c.isUnsigned { return "crt.vaOfI64(core.bitcast<i64>(u64({v})))"; }
         "crt.vaOfI64(i64({v}))"
