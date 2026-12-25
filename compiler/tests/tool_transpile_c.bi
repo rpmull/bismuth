@@ -35,6 +35,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCLocalLabels");
     ref s.add("TestCCleanup");
     ref s.add("TestCPragmaPack");
+    ref s.add("TestCTwoFilesNestedStruct");
     ref s.add("TestCVectorTypes");
     ref s.add("TestCSseHeaders");
     ref s.add("TestCRegex");
@@ -91,6 +92,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCLocalLabels" { TestCLocalLabels(ref tt); return true; }
     if name == "TestCCleanup" { TestCCleanup(ref tt); return true; }
     if name == "TestCPragmaPack" { TestCPragmaPack(ref tt); return true; }
+    if name == "TestCTwoFilesNestedStruct" { TestCTwoFilesNestedStruct(ref tt); return true; }
     if name == "TestCVectorTypes" { TestCVectorTypes(ref tt); return true; }
     if name == "TestCSseHeaders" { TestCSseHeaders(ref tt); return true; }
     if name == "TestCRegex" { TestCRegex(ref tt); return true; }
@@ -2300,6 +2302,55 @@ int count(struct db *d) \{
     for e in r.errors { ref tt.errorf("translate: {e}"); }
     if r.errors.len() > 0 { return; }
     buildRun(ref tt, dir, r.code, "42\n", 0);
+}
+
+// TestCTwoFilesNestedStruct: each file has its own Row_t and its own struct
+// node. Table_t, which has Row_ts inside, is two structs then; struct box,
+// which points to a node, is one, and each file sees its own node behind
+// the pointer (two of Linux's amdgpu headers have a WatermarkRowGeneric_t
+// in a Watermarks_t).
+fn TestCTwoFilesNestedStruct(ref t.T tt) {
+    let List<(str, str)> sources = [("a.c", "int printf(const char *, ...);
+typedef struct \{ unsigned short lo, hi; unsigned char set, pad[3]; \} Row_t;
+typedef struct \{ Row_t row[2]; unsigned end; \} Table_t;
+struct node \{ int a; int b; \};
+struct box \{ struct node *n; int k; \};
+int b_run(void);
+int main(void) \{
+    Table_t t = \{ \{ \{ 1, 2, 3, \{ 4, 5, 6 \} \}, \{ 7, 8, 9, \{ 10, 11, 12 \} \} \}, 13 \};
+    struct node n = \{ 1, 2 \};
+    struct box x = \{ &n, 3 \};
+    printf(\"%d %d %u %d %d\\n\", t.row[1].pad[2], t.row[0].set, t.end, x.n->b, x.k);
+    return b_run();
+\}
+"), ("b.c", "int printf(const char *, ...);
+typedef struct \{ unsigned short min, max; unsigned char set, type, pad[2]; \} Row_t;
+typedef struct \{ Row_t row[2]; unsigned end; \} Table_t;
+struct node \{ char a; double b; \};
+struct box \{ struct node *n; int k; \};
+static struct node sn = \{ 5, 6.25 \};
+static struct box sb = \{ &sn, 7 \};
+static struct node *get(struct box *p) \{ struct node **q = &p->n; return *q; \}
+int b_run(void) \{
+    Table_t t = \{ \{ \{ 1, 2, 3, 4, \{ 5, 6 \} \}, \{ 7, 8, 9, 10, \{ 11, 12 \} \} \}, 13 \};
+    struct node n = \{ 1, 2.5 \};
+    struct box x = \{ &n, 3 \}, y;
+    x.n->b += 1;
+    y = x;
+    printf(\"%d %d %u %.2f %d\\n\", t.row[1].type, t.row[0].max, t.end, y.n->b, y.k);
+    struct box *p = &sb;
+    p->n->b *= 2;
+    p->n = p->n;
+    printf(\"%.2f %d %.2f\\n\", sb.n->b, sb.n->a, get(&sb)->b);
+    return 0;
+\}
+")];
+    let dir = toolutil.tempDir();
+    defer toolutil.removeAll(dir);
+    let r = transpile.translate(sources, transpile.Options {});
+    for e in r.errors { ref tt.errorf("translate: {e}"); }
+    if r.errors.len() > 0 { return; }
+    buildRun(ref tt, dir, r.code, "12 3 13 2 3\n10 2 13 3.50 3\n12.50 5 12.50\n", 0);
 }
 
 const C_TRUNCATE_LOCKS = "#include <stdio.h>

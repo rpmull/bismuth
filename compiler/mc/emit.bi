@@ -31,6 +31,8 @@ struct Emitter {
     // the suffix number of the last name uniqueTop made from a base: the
     // names before it are taken, so the next search starts there
     Map<str, int> topNext = Map<str, int>();
+    Map<str, int> recCanon = Map<str, int>();   // recordKeyAt -> the first record of it
+    List<int> recFirst = List<int>();           // each record's first alike, -1 before firstLike
     // the function being emitted
     int curFn = -1;
     int tmp = 0;
@@ -246,17 +248,16 @@ impl Emitter {
     // mergeRecords makes one record of each struct that several C files
     // declare alike: their types then name the same Bismuth struct.
     fn mergeRecords(ref self) {
-        var Map<str, int> canon = Map<str, int>();
         var Map<str, int> byTag = Map<str, int>();
+        self.recFirst = List<int>();
+        for r in 0..self.prog.recs.len() { ref self.recFirst.push(-1); }
         for r in 0..self.prog.recs.len() {
             let rec = self.prog.recs[r];
             if !rec.complete { continue; }
-            let key = self.recordKey(r);
-            let c = canon.get(key);
-            if c != null {
+            let c = ref self.firstLike(r);
+            if c != r {
                 self.prog.recs[r].alias = c;
             } else {
-                ref canon.set(key, r);
                 if rec.tag != "" {
                     if byTag.has(rec.tag) { ref byTag.set(rec.tag, -1); } else { ref byTag.set(rec.tag, r); }
                 }
@@ -289,23 +290,43 @@ impl Emitter {
         }
     }
 
-    fn recordKey(view self, int r) : str { self.recordKeyAt(r, 0) }
+    // firstLike: the first complete record that is the same struct as r,
+    // which may be r. The structs inside r are compared first: C has no
+    // struct inside itself.
+    fn firstLike(ref self, int r) : int {
+        if self.recFirst[r] >= 0 { return self.recFirst[r]; }
+        for m in self.prog.recs[r].members {
+            var t = m.ty;
+            while t >= 0 && self.prog.types[t].kind == ast.TY_ARRAY { t = self.prog.types[t].base; }
+            if t < 0 { continue; }
+            let k = self.prog.types[t].kind;
+            if k != ast.TY_STRUCT && k != ast.TY_UNION { continue; }
+            let inner = self.prog.types[t].rec;
+            if self.prog.recs[inner].complete { let _ = ref self.firstLike(inner); }
+        }
+        let key = self.recordKeyAt(r, 0, true);
+        let c = self.recCanon.get(key) ?? r;
+        if c == r { ref self.recCanon.set(key, r); }
+        self.recFirst[r] = c;
+        c
+    }
 
     // recordKeyAt: what makes two records the same struct. A member's type
     // counts whole, pointer targets included: a struct of char pointers and
     // one of WCHAR pointers are two structs.
-    fn recordKeyAt(view self, int r, int depth) : str {
+    fn recordKeyAt(view self, int r, int depth, bool inside) : str {
         let rec = self.prog.recs[r];
         var b = StrBuf.new();
         ref b.write("{rec.tag}|{rec.isUnion}|{rec.size}|{rec.packed}");
         for m in rec.members {
             ref b.write("|{m.name}:{m.offset}:{m.bitWidth}:{m.bitOffset}:");
-            self.typeKey(ref b, m.ty, depth);
+            self.typeKey(ref b, m.ty, depth, inside);
         }
         b.str()
     }
 
-    fn typeKey(view self, ref StrBuf b, int ty, int depth) {
+    // inside: ty is part of the struct, and not what a pointer in it points to
+    fn typeKey(view self, ref StrBuf b, int ty, int depth, bool inside = false) {
         if ty < 0 {
             ref b.write("-");
             return;
@@ -313,20 +334,22 @@ impl Emitter {
         let t = self.prog.types[ty];
         // a struct with a tag is its tag: its size is 0 in a file where it
         // is incomplete (struct table *t) and known in another, and those
-        // must stay one record
+        // must stay one record. One that is inside is complete, and another
+        // file may have another struct of its tag
         if (t.kind == ast.TY_STRUCT || t.kind == ast.TY_UNION) && self.prog.recs[t.rec].tag != "" {
             ref b.write("{t.kind}:{self.prog.recs[t.rec].tag}");
+            if inside { ref b.write("#{self.recFirst[t.rec]}"); }
             return;
         }
         ref b.write("{t.kind}.{t.size}.{t.isUnsigned}");
         if depth > 8 { return; }
         if t.kind == ast.TY_PTR || t.kind == ast.TY_ARRAY {
             ref b.write("[{t.arrayLen}](");
-            self.typeKey(ref b, t.base, depth + 1);
+            self.typeKey(ref b, t.base, depth + 1, inside && t.kind == ast.TY_ARRAY);
             ref b.write(")");
         } else if t.kind == ast.TY_STRUCT || t.kind == ast.TY_UNION {
             let rr = self.prog.recs[t.rec];
-            if rr.tag == "" { ref b.write("\{{self.recordKeyAt(t.rec, depth + 1)}\}"); } else { ref b.write(":{rr.tag}"); }
+            if rr.tag == "" { ref b.write("\{{self.recordKeyAt(t.rec, depth + 1, inside)}\}"); } else { ref b.write(":{rr.tag}"); }
         } else if t.kind == ast.TY_FUNC {
             ref b.write("(");
             self.typeKey(ref b, t.ret, depth + 1);
@@ -877,7 +900,8 @@ impl Emitter {
     // storeTo writes the value of expression n to place (a struct copy or a scalar).
     fn storeTo(ref self, view str place, int ty, int n) {
         let v = ref self.exprV(n);
-        ref self.line("{place} = {v};");
+        let cast = self.otherPointer(self.prog.nodes[n].ty, ty);
+        ref self.line(cast ? "{place} = core.bitcast<{self.biType(ty)}>({v});" : "{place} = {v};");
     }
 
     // initValue: the whole initializer as one Bismuth value, when every part is a
@@ -2067,9 +2091,10 @@ impl Emitter {
                 let m = self.prog.recs[r].members[nd.member];
                 if self.prog.recs[r].isUnion {
                     let a = ref self.addrOf(nd.lhs);
-                    return "mem.cast<{self.biType(m.ty)}>({a})[0]";
+                    return "mem.cast<{self.biType(nd.ty)}>({a})[0]";
                 }
                 let b = ref self.place(nd.lhs);
+                if self.otherPointer(nd.ty, m.ty) { return "mem.cast<{self.biType(nd.ty)}>(mem.addr({b}.{m.biName}))[0]"; }
                 return "{b}.{m.biName}";
             },
             ast.ND_COMPOUND => {
@@ -2092,6 +2117,13 @@ impl Emitter {
                 return "\{ var t = {v}; mem.addr(t) \}[0]";
             },
         }
+    }
+
+    // otherPointer: whether a member that this C file declares as own is a
+    // pointer to another struct in the record that mergeRecords took for
+    // it: the files have two structs of one tag behind the pointer.
+    fn otherPointer(view self, int own, int taken) : bool {
+        own != taken && self.prog.types[own].kind == ast.TY_PTR && self.biType(own) != self.biType(taken)
     }
 
     // addrOf: a pointer to lvalue n.
@@ -2121,13 +2153,14 @@ impl Emitter {
                 let m = self.prog.recs[r].members[nd.member];
                 let a = ref self.addrOf(nd.lhs);
                 if self.prog.recs[r].isUnion || m.offset == 0 {
-                    return "mem.cast<{self.biType(m.ty)}>({a})";
+                    return "mem.cast<{self.biType(nd.ty)}>({a})";
                 }
                 if self.pure(nd.lhs) {
                     let p = ref self.place(nd.lhs);
+                    if self.otherPointer(nd.ty, m.ty) { return "mem.cast<{self.biType(nd.ty)}>(mem.addr({p}.{m.biName}))"; }
                     return "mem.addr({p}.{m.biName})";
                 }
-                return "mem.cast<{self.biType(m.ty)}>(mem.offset(mem.cast<u8>({a}), {m.offset}))";
+                return "mem.cast<{self.biType(nd.ty)}>(mem.offset(mem.cast<u8>({a}), {m.offset}))";
             },
             ast.ND_COMPOUND => {
                 let o = self.prog.objs[nd.obj];
