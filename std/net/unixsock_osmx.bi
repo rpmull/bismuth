@@ -8,3 +8,6 @@ const UNIX_LEN_BYTE = false;
 const UNIX_ABSTRACT = false;
 
 fn unlinkPath(str path) { let ignored = fs.remove(path); }
+
+// errBacklogFull: never, c_connect waits for room itself (osmInitConnect)
+fn errBacklogFull(int e) : bool { false }

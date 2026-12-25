@@ -1420,8 +1420,11 @@ impl Stream {
 // waitConnected waits for fd's non-blocking connect to end, until
 // deadline (0: none), and gives its error, 0 once connected. A readiness
 // report can be stale, one meant for the descriptor's last owner (#746):
-// the connect has ended once the socket has a peer or an error.
+// the connect has ended once the socket has a peer or an error. A socket
+// with neither that is always ready (no connect is under way) is asked
+// again after a pause, not in a busy loop.
 fn waitConnected(i32 fd, int deadline) : int ! NetError unsafe {
+    var pause = 0;
     loop {
         var left = 0;
         if deadline != 0 {
@@ -1436,7 +1439,35 @@ fn waitConnected(i32 fd, int deadline) : int ! NetError unsafe {
         var raw = emptyAddr();
         raw.len = 128;
         if c_getpeername(fd, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len)) == 0 { return 0; }
+        backOff(ref pause, deadline)?;
     }
+}
+
+const BACKOFF_MIN_NS = 1000000;
+const BACKOFF_MAX_NS = 50000000;
+
+// backOff waits a little before a call that gives nothing to wait on is
+// tried again: 1 ms the first time (pause 0), then twice the last pause up
+// to 50 ms, and never past deadline (0: none). A task leaves its thread
+// free meanwhile. As in waitFd, the end of the time and a cancelled task
+// are errors.
+fn backOff(ref int pause, int deadline) : void ! NetError unsafe {
+    let now = core.nowNanos();
+    if deadline != 0 && now >= deadline { return NetError.Timeout; }
+    pause = pause == 0 ? BACKOFF_MIN_NS : min(pause * 2, BACKOFF_MAX_NS);
+    let until = deadline == 0 ? now + pause : min(now + pause, deadline);
+    if !core.inTask() {
+        sleep(Duration.new(until - now));
+        return;
+    }
+    // not sleep: that unwinds a cancelled task, and the caller has a socket
+    // to close
+    if core.taskCancelled() { return NetError.Cancelled; }
+    var Parker p;
+    parkerInit(mem.addr(p));
+    let r = parkerWait(mem.addr(p), mem.null<int>(), until, true);
+    parkerDone(mem.addr(p));
+    if r == core.WAKE_CANCEL { return NetError.Cancelled; }
 }
 
 fn streamOf(i32 fd, i32 family) : Stream unsafe { Stream { b: boxNew(fd, family, false) } }
