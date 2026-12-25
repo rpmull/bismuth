@@ -55,6 +55,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCEnumLargeConstants");
     ref s.add("TestCCaseConstants");
     ref s.add("TestCFlexibleMemberInit");
+    ref s.add("TestCBitfieldChain");
     ref s.add("TestCTempNamesHygiene");
     ref s.add("TestCManyStructs");
     ref s.add("TestCManySources");
@@ -115,6 +116,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCEnumLargeConstants" { TestCEnumLargeConstants(ref tt); return true; }
     if name == "TestCCaseConstants" { TestCCaseConstants(ref tt); return true; }
     if name == "TestCFlexibleMemberInit" { TestCFlexibleMemberInit(ref tt); return true; }
+    if name == "TestCBitfieldChain" { TestCBitfieldChain(ref tt); return true; }
     if name == "TestCTempNamesHygiene" { TestCTempNamesHygiene(ref tt); return true; }
     if name == "TestCManyStructs" { TestCManyStructs(ref tt); return true; }
     if name == "TestCManySources" { TestCManySources(ref tt); return true; }
@@ -2664,6 +2666,24 @@ int main(void) \{
     printf(\"%d %d %d %d\\n\", h(~0ul), h(1ul << 63), h(-5ul), h(0xffffffff));
     return 0;
 \}", "1 2 3 0\n1 2 0\n1 2 3 0\n", 0);
+}
+
+// The value stored into a bit-field can come from a store into its neighbor.
+fn TestCBitfieldChain(ref t.T tt) {
+    runC(ref tt, "int printf(const char *fmt, ...);
+struct f \{ unsigned a : 2, b : 3, c : 3; int d : 5; unsigned long e : 40, g : 20; \};
+static struct f s;
+static int set(int v) \{ s.c = v; return v - 1; \}
+int main(void) \{
+    int bw = 6;
+    s.a = s.b = s.c = bw;
+    printf(\"%d %d %d\\n\", s.a, s.b, s.c);
+    s.b = set(3);
+    printf(\"%d %d %d\\n\", s.a, s.b, s.c);
+    printf(\"%d\\n\", s.d = s.e = s.g = 0xfffff);
+    printf(\"%d %d %d\\n\", s.d, (int)s.e, (int)s.g);
+    return 0;
+\}", "2 6 6\n2 2 3\n-1\n-1 1048575 1048575\n", 0);
 }
 
 // A static struct has space for the elements that its initializer gives to
