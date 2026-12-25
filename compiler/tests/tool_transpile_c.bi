@@ -2440,7 +2440,7 @@ int main(void)
     /* rounded once: the product alone would lose the last bits */
     volatile double q = 1.0 + 0x1p-30;
     volatile float w = 1.0f + 0x1p-12f;
-    printf(\"%a %a %.3f\\n\", fma(q, q, -1.0), (double)fmaf(w, w, -1.0f), tanhf(0.5f) + fdimf(3.0f, 1.0f));
+    printf(\"%.17g %.17g %.3f\\n\", fma(q, q, -1.0), (double)fmaf(w, w, -1.0f), tanhf(0.5f) + fdimf(3.0f, 1.0f));
     return 0;
 \}
 ";
@@ -2454,7 +2454,7 @@ char *|const char *|function|other|other
 7 0
 1 0 1 1
 0.7500 4 1.5708 0
-0x1.00000002p-29 0x1.0008p-11 2.462
+1.8626451500983188e-09 0.00048834085464477539 2.462
 ", 0);
 }
 
