@@ -851,6 +851,8 @@ impl Parser {
         while !ref self.consume("}") {
             if self.failed { return ty; }
             if self.isWord("_Static_assert") { ref self.skipStaticAssert(); continue; }
+            // one ';' too many, which GCC and Clang take
+            if ref self.consume(";") { continue; }
             var mattr = VarAttr {};
             let base = ref self.declspec(ref mattr);
             if self.is(";") {
