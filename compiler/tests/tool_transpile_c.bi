@@ -65,6 +65,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCGeneric");
     ref s.add("TestCRunTimeArrays");
     ref s.add("TestCSmallGaps");
+    ref s.add("TestCConstantBits");
     ref s.add("TestCAlign");
     ref s.add("TestCStackAndTail");
     ref s.add("TestCTables");
@@ -126,6 +127,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCTwoFilesOtherTypes" { TestCTwoFilesOtherTypes(ref tt); return true; }
     if name == "TestCRunTimeArrays" { TestCRunTimeArrays(ref tt); return true; }
     if name == "TestCSmallGaps" { TestCSmallGaps(ref tt); return true; }
+    if name == "TestCConstantBits" { TestCConstantBits(ref tt); return true; }
     if name == "TestCSetjmp" { TestCSetjmp(ref tt); return true; }
     false
 }
