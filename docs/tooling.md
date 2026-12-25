@@ -1015,6 +1015,9 @@ then rewritten into idiomatic Bismuth step by step.
   GCC 14 (C89's implicit `int f()` is not taken).
 - `__builtin_add_overflow`, `_sub_` and `_mul_` work on integers of up
   to 64 bits, of any signedness.
+- `__builtin_ctz`, `_clz`, `_ffs`, `_popcount` and `_parity` (and their
+  `l` and `ll` forms) of a constant are constants, for a `case` or an
+  enumerator.
 - The GCC `__atomic` and `__sync` builtins and `stdatomic.h` work on
   objects of 1 to 8 bytes; every operation is sequentially consistent.
   `_Atomic` is dropped: `++` and `op=` on an `_Atomic` object are not
@@ -1098,7 +1101,7 @@ then rewritten into idiomatic Bismuth step by step.
   (c2bi drops `volatile`): keep such a value behind a pointer. `fenv.h`
   has no exception flags: its environment is empty.
 - The temporaries of the code that c2bi writes (`lp`, `sp`, `old`, `bp`,
-  `bv`, `st`, `a1`, `sw1` and others) never hide a C name: a C local of
+  `bv`, `st`, `a1`, `sw1`, `va_args` and others) never hide a C name: a C local of
   the same name is renamed.
 - `--short-wchar` gives a 2-byte `wchar_t`, as `cc -fshort-wchar`: it is
   passed to the preprocessor, and `L"..."` holds UTF-16 units. Windows
