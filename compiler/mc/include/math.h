@@ -76,6 +76,8 @@ double modf(double x, double *ip);
 double copysign(double x, double y);
 double nextafter(double x, double y);
 double scalbn(double x, int n);
+double fma(double x, double y, double z);
+float fmaf(float x, float y, float z);
 float fabsf(float x);
 float sqrtf(float x);
 float floorf(float x);
@@ -99,6 +101,16 @@ static inline float log10f(float x) { return (float)log10(x); }
 static inline float sinf(float x) { return (float)sin(x); }
 static inline float cosf(float x) { return (float)cos(x); }
 static inline float tanf(float x) { return (float)tan(x); }
+static inline float sinhf(float x) { return (float)sinh(x); }
+static inline float coshf(float x) { return (float)cosh(x); }
+static inline float tanhf(float x) { return (float)tanh(x); }
+static inline float asinhf(float x) { return (float)asinh(x); }
+static inline float acoshf(float x) { return (float)acosh(x); }
+static inline float atanhf(float x) { return (float)atanh(x); }
+static inline float expm1f(float x) { return (float)expm1(x); }
+static inline float log1pf(float x) { return (float)log1p(x); }
+static inline double fdim(double x, double y) { return x <= y ? 0.0 : x - y; }
+static inline float fdimf(float x, float y) { return x <= y ? 0.0f : x - y; }
 static inline float asinf(float x) { return (float)asin(x); }
 static inline float acosf(float x) { return (float)acos(x); }
 static inline float atanf(float x) { return (float)atan(x); }

@@ -859,6 +859,10 @@ fn ldexp(f64 x, i32 e) : f64 {
 
 fn scalbn(f64 x, i32 n) : f64 { ldexp(x, n) }
 
+// fma, fmaf: x * y + z rounded once
+fn fma(f64 x, f64 y, f64 z) : f64 { x.fma(y, z) }
+fn fmaf(f32 x, f32 y, f32 z) : f32 { x.fma(y, z) }
+
 fn frexp(f64 x, *i32 e) : f64 unsafe {
     if x == 0.0 || x != x || x == inf() || x == -inf() {
         e[0] = 0;
