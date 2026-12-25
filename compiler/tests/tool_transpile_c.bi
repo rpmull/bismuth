@@ -3419,3 +3419,39 @@ same
 0 7 7 1 44 705032704 6
 ", 0);
 }
+
+const C_CONSTANT_BITS = "#include <stdio.h>
+
+#define MASK 0xff0000ull
+#define FIELD(m, v) (((v) << __builtin_ctzll(m)) & (m))
+enum e \{ SYSTEM = FIELD(MASK, 3), TOP = 63 - __builtin_clzll(MASK), LOW = __builtin_ffs(0x10) \};
+static const int table[__builtin_popcount(0xf0f)] = \{ [__builtin_parity(7)] = 5 \};
+static const int zero = __builtin_ffsl(0), all = __builtin_popcount(-1), wide = __builtin_popcountl(-1);
+
+static int pick(unsigned long v)
+\{
+    switch (v) \{
+    case FIELD(MASK, 1): return 1;
+    case FIELD(MASK, 2): return 2;
+    case SYSTEM: return 3;
+    \}
+    return 0;
+\}
+
+int main(void)
+\{
+    printf(\"%x %d %d %d %d\\n\", SYSTEM, TOP, LOW, (int)(sizeof(table) / sizeof(table[0])), table[1]);
+    printf(\"%d %d %d %d %d\\n\", pick(0x10000), pick(0x20000), pick(0x30000), pick(3), __builtin_clz(1));
+    printf(\"%d %d %d\\n\", zero, all, wide);
+    return 0;
+\}
+";
+
+// TestCConstantBits: GCC's builtins on bits in constant expressions, as
+// Linux's FIELD_PREP in a case or an enum.
+fn TestCConstantBits(ref t.T tt) {
+    runCHeaders(ref tt, C_CONSTANT_BITS, "30000 23 5 8 5
+1 2 3 0 31
+0 32 64
+", 0);
+}

@@ -440,6 +440,14 @@ impl Prog {
                 if self.isInteger(nd.ty) { return truncInt(v, sz, isU); }
                 v
             },
+            ND_BUILTIN => {
+                if nd.kids.len() != 1 { ok = false; return 0; }
+                let v = self.eval(nd.kids[0], ref ok);
+                match bitBuiltin(nd.name, v) {
+                    Ok(r) => r,
+                    Err(_) => { ok = false; 0 },
+                }
+            },
             _ => {
                 ok = false;
                 0
@@ -466,6 +474,33 @@ impl Prog {
         if x.kind == TY_STRUCT || x.kind == TY_UNION { return x.rec == y.rec; }
         x.isUnsigned == y.isUnsigned
     }
+}
+
+// bitBuiltin: GCC's builtin on the bits of the constant v, as a case label or
+// an enumerator can have it. An error for another function, or for the leading
+// or trailing zeros of 0, which C leaves open.
+fn bitBuiltin(view str name, i64 v) : i64 ! str {
+    let wide = name.endsWith("l");
+    let u = wide ? core.bitcast<u64>(v) : core.bitcast<u64>(v) & 0xffffffff;
+    let bits = wide ? 64 : 32;
+    var ones = 0;
+    var low = bits;         // the first bit that is set
+    var high = -1;          // the last
+    for i in 0..bits {
+        if (u >> u64(i)) & 1 == 0 { continue; }
+        ones += 1;
+        low = min(low, i);
+        high = i;
+    }
+    match name {
+        "__builtin_ctz" | "__builtin_ctzl" | "__builtin_ctzll" => { if u != 0 { return low; } },
+        "__builtin_clz" | "__builtin_clzl" | "__builtin_clzll" => { if u != 0 { return bits - 1 - high; } },
+        "__builtin_ffs" | "__builtin_ffsl" | "__builtin_ffsll" => { return u == 0 ? 0 : low + 1; },
+        "__builtin_popcount" | "__builtin_popcountl" | "__builtin_popcountll" => { return ones; },
+        "__builtin_parity" | "__builtin_parityl" | "__builtin_parityll" => { return ones & 1; },
+        _ => {},
+    }
+    return "not a constant";
 }
 
 // truncInt wraps v to an integer of size bytes.

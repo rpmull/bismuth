@@ -1015,6 +1015,9 @@ then rewritten into idiomatic Bismuth step by step.
   GCC 14 (C89's implicit `int f()` is not taken).
 - `__builtin_add_overflow`, `_sub_` and `_mul_` work on integers of up
   to 64 bits, of any signedness.
+- `__builtin_ctz`, `_clz`, `_ffs`, `_popcount` and `_parity` (and their
+  `l` and `ll` forms) of a constant are constants, for a `case` or an
+  enumerator.
 - The GCC `__atomic` and `__sync` builtins and `stdatomic.h` work on
   objects of 1 to 8 bytes; every operation is sequentially consistent.
   `_Atomic` is dropped: `++` and `op=` on an `_Atomic` object are not
