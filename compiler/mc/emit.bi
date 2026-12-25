@@ -1529,14 +1529,12 @@ impl Emitter {
         ref self.line("\}");
     }
 
+    // caseLit: a case's value in the type t of what the switch looks at, as C
+    // converts it: case 0x8000000b of an int is negative
     fn caseLit(view self, i64 v, int t) : str {
         let c = self.prog.types[t];
-        if c.isUnsigned {
-            let u = core.bitcast<u64>(v);
-            if c.size == 4 { return "{u & 0xffffffff}"; }
-            return "{u}";
-        }
-        "{v}"
+        let x = ast.truncInt(v, c.size, c.isUnsigned);
+        c.isUnsigned ? "{core.bitcast<u64>(x)}" : "{x}"
     }
 
     // ------------------------------------------------------------ the state machine
