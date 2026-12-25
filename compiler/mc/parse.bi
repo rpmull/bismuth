@@ -59,6 +59,9 @@ struct Parser {
     int paramDepth = 0;                    // > 0 while parsing a parameter list
     Map<str, int> vectorTypes = Map<str, int>();   // vectorOf's types, by element and size
     int innerDims = 0;                     // > 0 after an array's first dimension
+    bool vlaOk = false;                    // a local's declarator: its first dimension may be known at run time
+    int vlaLen = -1;                       // the node of that dimension
+    Map<int, int> vlas = Map<int, int>();  // such a local: the local with its length
     int tu = 0;
     // an __attribute__((weak)) was skipped (a declarator skips the ones
     // after a function's parameters)
@@ -712,6 +715,13 @@ impl Parser {
                     ref self.error("an array parameter with a run-time inner size is not supported");
                 }
                 ref self.skipTo("]");
+                ref self.expect("]");
+                let inner = ref self.arrayInner(ty);
+                return ref self.prog.arrayOf(inner, -1);
+            }
+            if self.vlaOk && self.paramDepth == 0 && self.innerDims == 0 && !ref self.constBefore("]") {
+                self.vlaOk = false;
+                self.vlaLen = ref self.expr();
                 ref self.expect("]");
                 let inner = ref self.arrayInner(ty);
                 return ref self.prog.arrayOf(inner, -1);
@@ -1372,6 +1382,19 @@ impl Parser {
             var et2 = et;
             kids[slot] = ref self.elemInitializer(ref et2);
         }
+        // a value without a designator goes to the next element of the same
+        // object: { .mux.a = 1, 2 } sets mux.b
+        if k != ast.TY_UNION {
+            let n = k == ast.TY_ARRAY ? self.prog.types[ty].arrayLen : kids.len();
+            while slot + 1 < n && self.is(",") && self.peekText(1) != "}" && self.peekText(1) != "." && self.peekText(1) != "[" {
+                ref self.next();
+                slot += 1;
+                while kids.len() <= slot { ref kids.push(-1); }
+                var et2 = k == ast.TY_ARRAY ? et : self.prog.recs[self.prog.types[ty].rec].members[slot].ty;
+                kids[slot] = ref self.elemInitializer(ref et2);
+                if self.failed { return -1; }
+            }
+        }
         let id = self.prog.inits.len();
         ref self.prog.inits.push(ast.Init { ty: ty, kids: kids });
         id
@@ -1587,8 +1610,19 @@ impl Parser {
             if !first { ref self.expect(","); }
             first = false;
             var name = "";
+            self.vlaLen = -1;
+            self.vlaOk = !attr.isStatic && !attr.isExtern;
             var ty = ref self.declarator(base, ref name);
+            self.vlaOk = false;
             ref self.skipAttrsOnly();
+            if self.vlaLen >= 0 {
+                if self.is("=") || self.prog.kind(ty) != ast.TY_ARRAY {
+                    ref self.error("{name}: this use of an array length known at run time is not supported");
+                    return;
+                }
+                ref self.vla(name, self.prog.types[ty].base, self.vlaLen, ref stmts);
+                continue;
+            }
             if attr.autoType {
                 // __auto_type x = e: x takes e's type, decayed
                 if attr.isStatic || attr.isExtern || !self.is("=") {
@@ -1641,6 +1675,35 @@ impl Parser {
             }
             if self.failed { return; }
         }
+    }
+
+    // vla declares T name[len] with a length known at run time: a pointer to
+    // memory of the function's stack frame. The memory stays until the
+    // function returns, so a declaration in a loop takes new memory only for
+    // more elements than it has (locals keep their values between the
+    // rounds of a loop, and begin as zero).
+    fn vla(ref self, view str name, int elem, int len, ref List<int> stmts) {
+        let n = ref self.convert(ref self.decay(len), ast.T_ULONG);
+        let lenVar = ref self.newLocal("{name}_len", ast.T_ULONG);
+        let capVar = ref self.newLocal("{name}_cap", ast.T_ULONG);
+        let pt = ref self.prog.pointerTo(elem);
+        let p = ref self.newLocal(name, pt);
+        ref self.vlas.set(p, lenVar);
+        ref stmts.push(ref self.exprStmt(ref self.assignNode(ref self.varNode(lenVar), n)));
+        let size = ref self.prog.addNode(ast.Node {
+            kind: ast.ND_MUL,
+            ty: ast.T_ULONG,
+            lhs: ref self.varNode(lenVar),
+            rhs: ref self.numNode(i64(self.prog.types[elem].size), ast.T_ULONG),
+        });
+        let mem = ref self.prog.addNode(ast.Node { kind: ast.ND_BUILTIN, ty: ast.T_VOIDPTR, name: "__builtin_alloca", kids: [size] });
+        let c = ref self.compare(ast.ND_LT, ref self.varNode(capVar), ref self.varNode(lenVar));
+        let List<int> grow = [
+            ref self.exprStmt(ref self.assignNode(ref self.varNode(p), mem)),
+            ref self.exprStmt(ref self.assignNode(ref self.varNode(capVar), ref self.varNode(lenVar))),
+        ];
+        let then = ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: grow });
+        ref stmts.push(ref self.prog.addNode(ast.Node { kind: ast.ND_IF, cond: c, then: then, file: self.tok().file, line: self.tok().line }));
     }
 
     fn stmt(ref self) : int {
@@ -2303,6 +2366,12 @@ impl Parser {
             } else {
                 let e = ref self.unary();
                 ty = self.ty(e);
+                let nd = self.prog.nodes[e];
+                let len = nd.kind == ast.ND_VAR ? self.vlas.get(nd.obj) ?? -1 : -1;
+                if isSize && len >= 0 {
+                    let es = ref self.numNode(i64(self.prog.types[self.prog.types[ty].base].size), ast.T_ULONG);
+                    return ref self.arith(ast.ND_MUL, ref self.varNode(len), es);
+                }
             }
             let c = self.prog.types[ty];
             return ref self.numNode(i64(isSize ? c.size : c.align), ast.T_ULONG);
@@ -2472,29 +2541,29 @@ impl Parser {
             "__builtin_strlen" => { want = [cp]; },
             "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" | "__builtin_add_overflow_p" |
                 "__builtin_sub_overflow_p" | "__builtin_mul_overflow_p" => {
-                // the operands as 64 bits of their own signedness; std.crt
-                // works out the exact result and whether *res holds it (_p:
-                // whether the type of the third operand does)
-                let ks = self.prog.nodes[n].kids.clone();
-                let onlyType = name.endsWith("_p");
-                if ks.len() != 3 || (onlyType ? !self.prog.isInteger(self.ty(ks[2])) : self.kindOf(ks[2]) != ast.TY_PTR) {
-                    ref self.error("{name} needs two integers and {onlyType ? "a third" : "a pointer"}");
-                    return;
-                }
-                for i in 0..2 {
-                    let t = self.ty(ks[i]);
-                    if !self.prog.isInteger(t) || self.prog.types[t].size > 8 {
-                        ref self.error("{name}: operands must be integers of up to 64 bits");
+                    // the operands as 64 bits of their own signedness; std.crt
+                    // works out the exact result and whether *res holds it (_p:
+                    // whether the type of the third operand does)
+                    let ks = self.prog.nodes[n].kids.clone();
+                    let onlyType = name.endsWith("_p");
+                    if ks.len() != 3 || (onlyType ? !self.prog.isInteger(self.ty(ks[2])) : self.kindOf(ks[2]) != ast.TY_PTR) {
+                        ref self.error("{name} needs two integers and {onlyType ? "a third" : "a pointer"}");
                         return;
                     }
-                    ref want.push(self.prog.types[t].isUnsigned ? ast.T_ULONG : ast.T_LONG);
-                }
-                let rt = onlyType ? self.ty(ks[2]) : self.prog.types[self.ty(ks[2])].base;
-                if !self.prog.isInteger(rt) || self.prog.types[rt].size > 8 {
-                    ref self.error("{name}: the result must be an integer of up to 64 bits");
-                    return;
-                }
-            },
+                    for i in 0..2 {
+                        let t = self.ty(ks[i]);
+                        if !self.prog.isInteger(t) || self.prog.types[t].size > 8 {
+                            ref self.error("{name}: operands must be integers of up to 64 bits");
+                            return;
+                        }
+                        ref want.push(self.prog.types[t].isUnsigned ? ast.T_ULONG : ast.T_LONG);
+                    }
+                    let rt = onlyType ? self.ty(ks[2]) : self.prog.types[self.ty(ks[2])].base;
+                    if !self.prog.isInteger(rt) || self.prog.types[rt].size > 8 {
+                        ref self.error("{name}: the result must be an integer of up to 64 bits");
+                        return;
+                    }
+                },
             _ => { return; },
         }
         let kids = self.prog.nodes[n].kids.clone();

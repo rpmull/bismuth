@@ -1066,6 +1066,9 @@ then rewritten into idiomatic Bismuth step by step.
 - An index into an array is checked, except into a struct's last member
   of the form `T x[]` or `T x[1]`: older C writes the second for an array
   as long as the memory behind the struct.
+- A local array with a length known only at run time, `T x[n]`, is memory
+  in the function's stack frame until the function returns. Such an array
+  of arrays with a run-time inner length is an error.
 - `_Generic` picks its association by the type of the first operand, the
   `const` of what a pointer points to included, and only the choice is
   evaluated.

@@ -479,6 +479,7 @@ fn strtoumax(*i8 s, **i8 end, i32 base) : u64 unsafe { strtoull(s, end, base) }
 
 fn atoi(*i8 s) : i32 unsafe { i32.wrap(strtoll(s, mem.null<*i8>(), 10i32)) }
 fn atol(*i8 s) : i64 unsafe { strtoll(s, mem.null<*i8>(), 10i32) }
+fn atoll(*i8 s) : i64 unsafe { strtoll(s, mem.null<*i8>(), 10i32) }
 
 fn matchWord(*u8 s, int i, view str w) : bool unsafe {
     var k = 0;

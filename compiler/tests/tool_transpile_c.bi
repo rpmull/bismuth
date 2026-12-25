@@ -56,6 +56,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCWeakFunctions");
     ref s.add("TestCExternFunctions");
     ref s.add("TestCGeneric");
+    ref s.add("TestCRunTimeArrays");
     ref s.add("TestCAlign");
     ref s.add("TestCStackAndTail");
     ref s.add("TestCTables");
@@ -108,6 +109,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCTables" { TestCTables(ref tt); return true; }
     if name == "TestCStackAndTail" { TestCStackAndTail(ref tt); return true; }
     if name == "TestCAlign" { TestCAlign(ref tt); return true; }
+    if name == "TestCRunTimeArrays" { TestCRunTimeArrays(ref tt); return true; }
     if name == "TestCSetjmp" { TestCSetjmp(ref tt); return true; }
     false
 }
@@ -2753,5 +2755,72 @@ fn TestCAlign(ref t.T tt) {
 one 3 1 32 24 1 70000 2 x
 two 1 0 16 0 4 5 8 y
 180422
+", 0);
+}
+
+const C_RUN_TIME_ARRAYS = "#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <math.h>
+
+struct op \{ unsigned char first, last; struct \{ unsigned char a, b; \} mux; unsigned char code, lo, hi; \};
+/* a value after .mux.a goes to mux.b, the next one to code */
+static const struct op ops[] = \{
+    \{ 1, 2, .mux.a = 3, 4, 5, 6, 7 \},
+    \{ 1, 2, .mux.b = 3, .mux.a = 9, 4, 5, 6 \},
+    \{ 9, 9, .mux.a = 1, .mux.b = 2, 8 \},
+\};
+struct arr \{ int x; int v[4]; int y; \};
+static const struct arr arrs[] = \{ \{ .v[1] = 5, 6, 7, 8 \}, \{ 1, .v[2] = 3 \} \};
+
+static int sum(const int *p, int n) \{ int s = 0; for (int i = 0; i < n; i++) s += p[i]; return s; \}
+
+static int vla(int n)
+\{
+    int a[n];
+    float f[n + 1][2];
+    int total = 0;
+    memset(a, 0, sizeof(a));
+    for (int i = 0; i < n; i++) \{ a[i] = i; f[i][1] = i / 2.0f; f[i][0] = 0; \}
+    for (int i = 0; i < 100000; i++) \{
+        char line[i % 1000 + 1];
+        line[i % 1000] = (char)i;
+        total += line[sizeof line - 1];
+    \}
+    if (n > 3) \{
+        int *p = a, (*q)[2] = 0;
+        total += p[3] + (q == 0);
+    \}
+    printf(\"%zu %zu %d %.1f %d\\n\", sizeof(a), sizeof f, sum(a, n), f[n - 1][1], total);
+    return n > 1 ? vla(n / 2) + a[n - 1] : a[0];
+\}
+
+int main(void)
+\{
+    for (int i = 0; i < 3; i++)
+        printf(\"%d %d %d %d %d %d %d\\n\", ops[i].first, ops[i].last, ops[i].mux.a, ops[i].mux.b, ops[i].code, ops[i].lo, ops[i].hi);
+    for (int i = 0; i < 2; i++)
+        printf(\"%d %d %d %d %d %d\\n\", arrs[i].x, arrs[i].v[0], arrs[i].v[1], arrs[i].v[2], arrs[i].v[3], arrs[i].y);
+    printf(\"%d\\n\", vla(20));
+    printf(\"%lld %lld %lld\\n\", atoll(\"123456789012\"), llround(2.5), llroundf(-2.5f));
+    return 0;
+\}
+";
+
+// TestCRunTimeArrays: local arrays with a length known at run time, and
+// initializers that go on after a nested designator.
+fn TestCRunTimeArrays(ref t.T tt) {
+    runCHeaders(ref tt, C_RUN_TIME_ARRAYS, "1 2 3 4 5 6 7
+1 2 9 4 5 6 0
+9 9 1 2 8 0 0
+0 0 5 6 7 8
+1 0 0 3 0 0
+80 168 190 9.5 -45388
+40 88 45 4.5 -45388
+20 48 10 2.0 -45388
+8 24 1 0.5 -45392
+4 16 0 0.0 -45392
+33
+123456789012 3 -3
 ", 0);
 }

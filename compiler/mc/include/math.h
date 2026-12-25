@@ -91,6 +91,8 @@ static inline float rintf(float x) { return (float)rint(x); }
 static inline long lrintf(float x) { return lrint(x); }
 static inline long long llrintf(float x) { return llrint(x); }
 static inline long lroundf(float x) { return lround(x); }
+static inline long long llround(double x) { return lround(x); }
+static inline long long llroundf(float x) { return lround(x); }
 static inline float nearbyintf(float x) { return (float)nearbyint(x); }
 static inline float fmodf(float x, float y) { return (float)fmod(x, y); }
 static inline float expf(float x) { return (float)exp(x); }

@@ -88,7 +88,7 @@ const KEYWORDS = [
 
 // libc names std.crt provides, with the C headers' types (mc/include).
 const CRT_FUNCS = [
-    "malloc", "calloc", "realloc", "free", "abort", "exit", "atoi", "atol", "strtol", "strtoll", "strtoul",
+    "malloc", "calloc", "realloc", "free", "abort", "exit", "atoi", "atol", "atoll", "strtol", "strtoll", "strtoul",
     "strtoull", "strtod", "atof", "abs", "labs", "llabs", "qsort", "getenv", "rand", "srand",
     "malloc_usable_size", "memcpy", "memmove", "memset", "memcmp", "memchr", "strlen", "strnlen", "strcmp",
     "strncmp", "strcpy", "strncpy", "strcat", "strncat", "strchr", "strrchr", "strstr", "strdup", "strspn",
@@ -675,7 +675,7 @@ impl Emitter {
         let size = self.prog.types[ob.ty].size;
         var im = Image { data: List<u8>.withCapacity(size) };
         for i in 0..size { ref im.data.push(0); }
-        ref self.fillImage(ref im, "p[0]", ob.ty, ob.init, 0);
+        self.fillImage(ref im, "p[0]", ob.ty, ob.init, 0);
         if !im.ok { return false; }
         let t = self.biType(ob.ty);
         // elements as wide as the variable's alignment allows
