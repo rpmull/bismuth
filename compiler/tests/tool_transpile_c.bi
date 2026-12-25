@@ -2428,6 +2428,9 @@ int main(void)
     printf(\"%s|%s|%s|%s|%s\\n\", name(text), name(s), name(f), name(&d), name((short)1));
     printf(\"%d\", _Generic(count(), int: 7, default: count()));
     printf(\" %d\\n\", calls);
+    unsigned char u = 200, v = 100;
+    printf(\"%d %d %d %d\\n\", __builtin_add_overflow_p(u, v, (unsigned char)0), __builtin_add_overflow_p(u, v, (short)0),
+           __builtin_sub_overflow_p(v, u, 0u), __builtin_mul_overflow_p(1L << 40, 1L << 23, 0L));
     int e;
     fenv_t env;
     float m = frexpf(12.0f, &e);
@@ -2443,6 +2446,7 @@ fn TestCGeneric(ref t.T tt) {
 int|unsigned|long|float|double|int
 char *|const char *|function|other|other
 7 0
+1 0 1 1
 0.7500 4 1.5708 0
 ", 0);
 }

@@ -2366,12 +2366,15 @@ impl Parser {
             "__builtin_memcmp" => { want = [ast.T_VOIDPTR, ast.T_VOIDPTR, ast.T_ULONG]; },
             "__builtin_strcmp" => { want = [cp, cp]; },
             "__builtin_strlen" => { want = [cp]; },
-            "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => {
+            "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" | "__builtin_add_overflow_p" |
+                "__builtin_sub_overflow_p" | "__builtin_mul_overflow_p" => {
                 // the operands as 64 bits of their own signedness; std.crt
-                // works out the exact result and whether *res holds it
+                // works out the exact result and whether *res holds it (_p:
+                // whether the type of the third operand does)
                 let ks = self.prog.nodes[n].kids.clone();
-                if ks.len() != 3 || self.kindOf(ks[2]) != ast.TY_PTR {
-                    ref self.error("{name} needs two integers and a pointer");
+                let onlyType = name.endsWith("_p");
+                if ks.len() != 3 || (onlyType ? !self.prog.isInteger(self.ty(ks[2])) : self.kindOf(ks[2]) != ast.TY_PTR) {
+                    ref self.error("{name} needs two integers and {onlyType ? "a third" : "a pointer"}");
                     return;
                 }
                 for i in 0..2 {
@@ -2879,6 +2882,7 @@ fn builtinResult(view str name) : int {
         "__builtin_memcmp" | "__builtin_strcmp" => ast.T_INT,
         "__builtin_strlen" => ast.T_ULONG,
         "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => ast.T_BOOL,
+        "__builtin_add_overflow_p" | "__builtin_sub_overflow_p" | "__builtin_mul_overflow_p" => ast.T_BOOL,
         _ => -2,
     }
 }

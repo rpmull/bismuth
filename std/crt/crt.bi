@@ -4555,3 +4555,10 @@ fn overflowOp(int op, i64 a, bool aU, i64 b, bool bU, int rsize, bool rU, *u8 re
     }
     fits ? 0 : 1
 }
+
+// overflowP is __builtin_add_overflow_p and its two likes: overflowOp's
+// answer alone.
+fn overflowP(int op, i64 a, bool aU, i64 b, bool bU, int rsize, bool rU) : u8 unsafe {
+    var u64 res = 0;
+    overflowOp(op, a, aU, b, bU, rsize, rU, mem.cast<u8>(mem.addr(res)))
+}

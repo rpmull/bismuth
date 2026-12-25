@@ -2368,6 +2368,14 @@ impl Emitter {
                 let rt = self.prog.types[self.prog.types[self.prog.nodes[nd.kids[2]].ty].base];
                 "crt.overflowOp({op}, core.bitcast<i64>({a[0]}), {ta.isUnsigned}, core.bitcast<i64>({a[1]}), {tb.isUnsigned}, {rt.size}, {rt.isUnsigned}, mem.cast<u8>({a[2]}))"
             },
+            // the same, with only the type of the third operand: 1 when it does not hold the result
+            "__builtin_add_overflow_p" | "__builtin_sub_overflow_p" | "__builtin_mul_overflow_p" => {
+                let op = name == "__builtin_add_overflow_p" ? 0 : (name == "__builtin_sub_overflow_p" ? 1 : 2);
+                let ta = self.prog.types[self.prog.nodes[nd.kids[0]].ty];
+                let tb = self.prog.types[self.prog.nodes[nd.kids[1]].ty];
+                let rt = self.prog.types[self.prog.nodes[nd.kids[2]].ty];
+                "crt.overflowP({op}, core.bitcast<i64>({a[0]}), {ta.isUnsigned}, core.bitcast<i64>({a[1]}), {tb.isUnsigned}, {rt.size}, {rt.isUnsigned})"
+            },
             _ => {
                 ref self.err("unsupported builtin {name}");
                 "0"
