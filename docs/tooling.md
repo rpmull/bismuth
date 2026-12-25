@@ -1056,6 +1056,9 @@ then rewritten into idiomatic Bismuth step by step.
 - Two anonymous structs or unions are one Bismuth struct only when their
   members have the same types, pointer targets included: a struct of
   `char *` and one of `wchar_t *` stay two.
+- A `static` function of a header that the C file does not use is left
+  out, its body unread: a program of many files holds only the inline
+  functions it calls.
 - `_Generic` picks its association by the type of the first operand, the
   `const` of what a pointer points to included, and only the choice is
   evaluated.

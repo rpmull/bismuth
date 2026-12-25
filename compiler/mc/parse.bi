@@ -33,6 +33,18 @@ struct VarAttr {
     int vectorSize = 0;        // __attribute__((vector_size(n))): the vector's bytes
 }
 
+// PutOff is a header's static function whose body is parsed only when the
+// file uses the function: a program of many C files would otherwise hold
+// every inline function of every header once for each file.
+struct PutOff {
+    int obj = -1;
+    int ty = -1;
+    int start = 0;                         // the definition's first token
+    int body = 0;                          // its "{"
+    List<str> names = List<str>();         // the parameters
+    bool wanted = false;
+}
+
 struct Parser {
     List<lex.Token> toks;
     int pos = 0;
@@ -51,11 +63,22 @@ struct Parser {
     // an __attribute__((weak)) was skipped (a declarator skips the ones
     // after a function's parameters)
     bool sawWeak = false;
+    int mainFile = 0;                      // the C file itself, among prog.files
+    int declStart = 0;                     // the top-level declaration's first token
+    List<PutOff> putOff = List<PutOff>();
+    Map<int, int> putOffOf = Map<int, int>();   // by object
+    List<int> wanted = List<int>();        // the ones of putOff to parse
+    Map<int, bool> usedEarly = Map<int, bool>();   // functions used before their definition
 }
+
+// mainFileOf: the C file among a lexer's files: the first that a line
+// marker names, or the input itself when there are no markers.
+fn mainFileOf(view lex.Lexer lx) : int { lx.files.len() > 1 ? 1 : 0 }
 
 fn newParser(view lex.Lexer lx) : Parser {
     var p = Parser { toks: lx.toks, prog: ast.newProg() };
     p.prog.files = lx.files;
+    p.mainFile = mainFileOf(lx);
     ref p.scopes.push(Scope {});
     p
 }
@@ -67,6 +90,7 @@ fn newParserWith(view lex.Lexer lx, ast.Prog prog, int tu) : Parser {
     let off = p.prog.files.len();
     for f in lx.files { ref p.prog.files.push(f); }
     for i in 0..p.toks.len() { p.toks[i].file += off; }
+    p.mainFile = off + mainFileOf(lx);
     p.tu = tu;
     ref p.scopes.push(Scope {});
     p
@@ -82,9 +106,11 @@ fn parseProgram(ref Parser p) {
     while p.tok().kind != lex.TK_EOF {
         let start = p.pos;
         let globals0 = p.prog.globals.len();
+        p.declStart = start;
         ref p.topLevel();
         if p.failed { ref p.recover(start, globals0); }
     }
+    ref p.parsePutOff();
     for i in firstObj..p.prog.objs.len() { p.prog.objs[i].tu = p.tu; }
 }
 
@@ -109,6 +135,31 @@ impl Parser {
             return;
         }
         ref self.globalVariable(base, attr);
+    }
+
+    // parsePutOff parses the bodies put off that the file uses, and the ones
+    // those use, and forgets the others. A body sees all of the file's
+    // declarations here, which changes nothing in a file that is C.
+    fn parsePutOff(ref self) {
+        var i = 0;
+        while i < self.wanted.len() {
+            let d = self.putOff[self.wanted[i]];
+            i += 1;
+            let globals0 = self.prog.globals.len();
+            self.pos = d.body;
+            ref self.functionBody(d.obj, d.ty, d.names);
+            if self.failed { ref self.recover(d.start, globals0); }
+        }
+        if self.wanted.len() == self.putOff.len() { return; }
+        for d in self.putOff {
+            if !d.wanted { self.prog.objs[d.obj].isDefinition = false; }
+        }
+        var List<int> kept = List<int>();
+        for o in self.prog.globals {
+            let d = self.putOffOf.get(o);
+            if d == null || self.putOff[d].wanted { ref kept.push(o); }
+        }
+        self.prog.globals = kept;
     }
 
     // recover after an error in the top-level declaration that starts at
@@ -997,6 +1048,44 @@ impl Parser {
         self.prog.objs[fo].isDefinition = true;
         self.prog.objs[fo].ty = ty;
         self.prog.objs[fo].file = self.tok().file;
+        if self.prog.objs[fo].isStatic && self.tok().file != self.mainFile && self.is("\{") {
+            let used = self.usedEarly.has(fo);
+            ref self.putOffOf.set(fo, self.putOff.len());
+            ref self.putOff.push(PutOff { obj: fo, ty: ty, start: self.declStart, body: self.pos, names: pnames });
+            if used { ref self.want(fo); }
+            ref self.skipBraces();
+            return;
+        }
+        ref self.functionBody(fo, ty, pnames);
+    }
+
+    // want: the file uses function o. When its body was put off, it is one
+    // to parse; when it is not defined yet, it will not be put off for good.
+    fn want(ref self, int o) {
+        let d = self.putOffOf.get(o);
+        if d == null {
+            if !self.prog.objs[o].isDefinition { ref self.usedEarly.set(o, true); }
+            return;
+        }
+        if self.putOff[d].wanted { return; }
+        self.putOff[d].wanted = true;
+        ref self.wanted.push(d);
+    }
+
+    // skipBraces moves past the "{" here and what it encloses.
+    fn skipBraces(ref self) {
+        var depth = 0;
+        while self.tok().kind != lex.TK_EOF {
+            if self.is("\{") { depth += 1; }
+            if self.is("\}") { depth -= 1; }
+            ref self.next();
+            if depth == 0 { return; }
+        }
+    }
+
+    // functionBody parses the body of function fo, of type ty.
+    fn functionBody(ref self, int fo, int ty, view List<str> pnames) {
+        let name = self.prog.objs[fo].name;
         self.curFn = fo;
         ref self.enterScope();
         let ft = self.prog.types[ty];
@@ -1767,6 +1856,7 @@ impl Parser {
     }
 
     fn varNode(ref self, int o) : int {
+        if self.prog.objs[o].isFunction { ref self.want(o); }
         ref self.prog.addNode(ast.Node { kind: ast.ND_VAR, ty: self.prog.objs[o].ty, obj: o })
     }
 

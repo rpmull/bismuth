@@ -56,6 +56,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCWeakFunctions");
     ref s.add("TestCExternFunctions");
     ref s.add("TestCGeneric");
+    ref s.add("TestCHeaderFunctions");
     ref s.add("TestCSetjmp");
 }
 
@@ -100,6 +101,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCWeakFunctions" { TestCWeakFunctions(ref tt); return true; }
     if name == "TestCExternFunctions" { TestCExternFunctions(ref tt); return true; }
     if name == "TestCGeneric" { TestCGeneric(ref tt); return true; }
+    if name == "TestCHeaderFunctions" { TestCHeaderFunctions(ref tt); return true; }
     if name == "TestCSetjmp" { TestCSetjmp(ref tt); return true; }
     false
 }
@@ -2528,4 +2530,45 @@ fn TestCSetjmp(ref t.T tt) {
 123: six 6 at 0, 6.00
 166
 ", 0);
+}
+
+const C_HEADER_FUNCTIONS = "# 1 \"main.c\"
+int printf(const char *fmt, ...);
+# 1 \"tools.h\" 1
+struct box \{ int n; \};
+static int late(int x);
+static int early(int x) \{ return late(x) + 1; \}
+static inline int inner(int x) \{ return x * 3; \}
+static inline int outer(struct box *b)
+\{
+    static int calls;
+    if (b->n < 0) \{ printf(\"%s\\n\", __func__); \}
+    return inner(b->n) + ++calls;
+\}
+static int late(int x) \{ return x * 100; \}
+static int fact(int n) \{ return n < 2 ? 1 : n * fact(n - 1); \}
+static inline int spare_inner(int x) \{ return x; \}
+static inline int spare(int x) \{ return spare_inner(x) + __builtin_no_such_thing(x); \}
+static int by_pointer(int x) \{ return -x; \}
+# 5 \"main.c\" 2
+static int (*const table[])(int) = \{ by_pointer \};
+int main(void)
+\{
+    struct box b = \{ 5 \};
+    int a = outer(&b);
+    b.n = -1;
+    printf(\"%d %d %d %d %d\\n\", a, outer(&b), early(2), fact(5), table[0](7));
+    return 0;
+\}
+";
+
+// TestCHeaderFunctions: a header's static functions are translated when the
+// file uses them, whatever the order, and left out unread when it does not.
+fn TestCHeaderFunctions(ref t.T tt) {
+    runC(ref tt, C_HEADER_FUNCTIONS, "outer
+16 -1 201 120 -7
+", 0);
+    let List<(str, str)> sources = [("main.c", C_HEADER_FUNCTIONS)];
+    let r = transpile.translate(sources, transpile.Options {});
+    if r.code.contains("spare") { ref tt.errorf("an unused header function was written out"); }
 }
