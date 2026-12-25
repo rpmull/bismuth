@@ -847,6 +847,7 @@ impl Parser {
                 if mattr.align > self.prog.types[m.ty].align {
                     var ct = self.prog.types[m.ty];
                     ct.align = mattr.align;
+                    ct.raised = true;
                     m.ty = ref self.prog.addType(ct);
                 }
                 ref members.push(m);
@@ -857,6 +858,7 @@ impl Parser {
         }
         while self.isWord("__attribute__") || self.isWord("__attribute") { ref self.skipAttribute(ref attr, ref packed); }
         layoutRecord(ref self.prog, r, members, isUnion, packed);
+        if attr.align > self.prog.recs[r].align { self.prog.recs[r].size = alignTo(self.prog.recs[r].size, attr.align); }
         self.prog.types[ty].size = self.prog.recs[r].size;
         self.prog.types[ty].align = attr.align > 0 ? max(attr.align, self.prog.recs[r].align) : self.prog.recs[r].align;
         self.prog.recs[r].align = self.prog.types[ty].align;

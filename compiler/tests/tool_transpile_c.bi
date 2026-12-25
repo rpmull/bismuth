@@ -56,6 +56,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCWeakFunctions");
     ref s.add("TestCExternFunctions");
     ref s.add("TestCGeneric");
+    ref s.add("TestCAlign");
     ref s.add("TestCStackAndTail");
     ref s.add("TestCTables");
     ref s.add("TestCHeaderFunctions");
@@ -106,6 +107,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCHeaderFunctions" { TestCHeaderFunctions(ref tt); return true; }
     if name == "TestCTables" { TestCTables(ref tt); return true; }
     if name == "TestCStackAndTail" { TestCStackAndTail(ref tt); return true; }
+    if name == "TestCAlign" { TestCAlign(ref tt); return true; }
     if name == "TestCSetjmp" { TestCSetjmp(ref tt); return true; }
     false
 }
@@ -2694,5 +2696,62 @@ int main(void)
 fn TestCStackAndTail(ref t.T tt) {
     runCHeaders(ref tt, C_STACK_AND_TAIL, "30 9
 24576
+", 0);
+}
+
+const C_ALIGN = "#include <stdio.h>
+#include <stddef.h>
+#include <string.h>
+
+/* structs whose alignment no plain field shows */
+struct chan \{ unsigned type : 5; unsigned norm : 1; unsigned pure : 1; unsigned size : 9; unsigned shift : 16; \};
+struct three \{ unsigned a : 17; \};
+struct desc \{ int format; const char *name; unsigned n : 3; unsigned arr : 1; struct chan ch[4]; unsigned char sw[4]; struct three t; char end; \};
+struct __attribute__((aligned(16))) wide \{ int a; char b; \};
+union __attribute__((aligned(32))) uwide \{ int a; char b[5]; \};
+struct part \{ char c; _Alignas(8) char d; char e; \};
+struct all \{ char c; struct wide w; char d; union uwide u; struct part p; \};
+struct __attribute__((packed)) tight \{ char c; struct chan ch; short s; \};
+
+static const struct desc table[] = \{
+    \{ 1, \"one\", 3, 1, \{ \{ 1, 0, 1, 32, 0 \}, \{ 2, 1, 0, 8, 24 \} \}, \{ 1, 2, 3, 4 \}, \{ 70000 \}, 'x' \},
+    \{ 2, \"two\", 1, 0, \{ \{ 4, 1, 1, 16, 7 \} \}, \{ 9, 8 \}, \{ 5 \}, 'y' \},
+\};
+
+int main(void)
+\{
+    printf(\"%zu %zu %zu %zu %zu %zu %zu %zu\\n\", sizeof(struct chan), sizeof(struct three), sizeof(struct desc),
+           sizeof(struct wide), sizeof(union uwide), sizeof(struct part), sizeof(struct all), sizeof(struct tight));
+    printf(\"%zu %zu %zu %zu %zu %zu\\n\", offsetof(struct desc, ch), offsetof(struct desc, t), offsetof(struct all, w),
+           offsetof(struct all, u), offsetof(struct part, d), offsetof(struct tight, s));
+    static struct all a;
+    static struct desc d;
+    static struct tight t;
+    /* the same distances between real addresses */
+    printf(\"%d %d %d %d %d %d\\n\", (int)((char *)d.ch - (char *)&d), (int)((char *)&d.t - (char *)&d),
+           (int)((char *)&a.w - (char *)&a), (int)((char *)&a.u - (char *)&a), (int)((char *)&a.p.d - (char *)&a.p),
+           (int)((char *)&t.s - (char *)&t));
+    printf(\"%d %d\\n\", (int)((size_t)&a.u % 32), (int)((char *)(&a + 1) - (char *)&a));
+    for (int i = 0; i < 2; i++) \{
+        const struct desc *p = &table[i];
+        printf(\"%s %u %u %u %u %u %u %d %c\\n\", p->name, p->n, p->arr, p->ch[0].size, p->ch[1].shift, p->ch[0].type, p->t.a, p->sw[1], p->end);
+    \}
+    unsigned w;
+    memcpy(&w, (const char *)&table[0] + offsetof(struct desc, ch) + 4, 4);
+    printf(\"%x\\n\", w);
+    return 0;
+\}
+";
+
+// TestCAlign: structs of only bit-fields, aligned(n) and _Alignas members
+// lie in memory as in C.
+fn TestCAlign(ref t.T tt) {
+    runCHeaders(ref tt, C_ALIGN, "4 4 48 16 32 16 128 7
+20 40 16 64 8 5
+20 40 16 64 8 5
+0 128
+one 3 1 32 24 1 70000 2 x
+two 1 0 16 0 4 5 8 y
+180422
 ", 0);
 }

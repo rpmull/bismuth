@@ -33,6 +33,7 @@ struct CType {
     int rec = -1;           // struct or union: index into Prog.recs
     bool isEnum = false;
     bool isVector = false;  // GCC vector_size: a struct with one array member
+    bool raised = false;    // a member's type with more alignment from _Alignas
 }
 
 struct Member {

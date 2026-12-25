@@ -550,7 +550,8 @@ impl Emitter {
                     ref names.write(m.name == "" ? "(anonymous)" : m.name);
                 }
                 ref self.w("// union of {names.str()}\n");
-                ref self.w("struct {rec.biName} \{\n    [{n}]{ut} raw = [0; {n}];\n\}\n\n");
+                let lead = rec.align > 8 ? "@align({rec.align}) " : "";
+                ref self.w("struct {rec.biName} \{\n    {lead}[{n}]{ut} raw = [0; {n}];\n\}\n\n");
                 continue;
             }
             ref self.w("struct {rec.biName}{rec.packed ? " packed" : ""} \{\n");
@@ -559,6 +560,15 @@ impl Emitter {
             var pad = 0;
             var i = 0;
             let ms = rec.members;
+            // the first field carries the alignment that the fields do not
+            // give: that of bit-fields' types and of aligned(n)
+            var fieldAlign = 1;
+            if !rec.packed {
+                for m in ms {
+                    if !m.isBitfield { fieldAlign = max(fieldAlign, self.prog.types[m.ty].align); }
+                }
+            }
+            var lead = rec.align > fieldAlign ? "@align({rec.align}) " : "";
             while i < ms.len() {
                 let m = ms[i];
                 if m.isBitfield {
@@ -581,7 +591,8 @@ impl Emitter {
                         pad += 1;
                     }
                     if hi > lo {
-                        ref self.w("    [{hi - lo}]u8 bits{lo} = [0; {hi - lo}];\n");
+                        ref self.w("    {lead}[{hi - lo}]u8 bits{lo} = [0; {hi - lo}];\n");
+                        lead = "";
                         cursor = hi;
                     }
                     i = j;
@@ -593,7 +604,9 @@ impl Emitter {
                     ref self.w("    [{m.offset - cursor}]u8 pad{pad} = [0; {m.offset - cursor}];\n");
                     pad += 1;
                 }
-                ref self.w("    {self.biType(m.ty)} {m.biName} = {self.zeroOf(m.ty)};\n");
+                if lead == "" && mt.raised && !rec.packed { lead = "@align({mt.align}) "; }
+                ref self.w("    {lead}{self.biType(m.ty)} {m.biName} = {self.zeroOf(m.ty)};\n");
+                lead = "";
                 cursor = m.offset + mt.size;
                 i += 1;
             }
