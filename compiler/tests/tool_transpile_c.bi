@@ -53,6 +53,9 @@ fn register(ref t.Suite s) {
     ref s.add("TestCManyStructs");
     ref s.add("TestCManySources");
     ref s.add("TestCTwoFilesOpaqueHandle");
+    ref s.add("TestCTwoFilesOtherTypes");
+    ref s.add("TestCLastArray");
+    ref s.add("TestCConstructors");
     ref s.add("TestCWeakFunctions");
     ref s.add("TestCExternFunctions");
     ref s.add("TestCGeneric");
@@ -109,6 +112,9 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCTables" { TestCTables(ref tt); return true; }
     if name == "TestCStackAndTail" { TestCStackAndTail(ref tt); return true; }
     if name == "TestCAlign" { TestCAlign(ref tt); return true; }
+    if name == "TestCConstructors" { TestCConstructors(ref tt); return true; }
+    if name == "TestCLastArray" { TestCLastArray(ref tt); return true; }
+    if name == "TestCTwoFilesOtherTypes" { TestCTwoFilesOtherTypes(ref tt); return true; }
     if name == "TestCRunTimeArrays" { TestCRunTimeArrays(ref tt); return true; }
     if name == "TestCSetjmp" { TestCSetjmp(ref tt); return true; }
     false
@@ -2337,6 +2343,122 @@ Any pick(Handle h) \{ return (Any)h; \}
     for e in r.errors { ref tt.errorf("translate: {e}"); }
     if r.errors.len() > 0 { return; }
     buildRun(ref tt, dir, r.code, "42 1\n", 0);
+}
+
+// TestCTwoFilesOtherTypes: a file that declares another file's functions
+// and variables with other types of the same size, as C made from another
+// language does (ryan/osmx#385: LLVM IR has only one pointer type), and
+// the constants and the 128-bit shifts of such C. A declaration that the
+// definition cannot be called by is an error.
+fn TestCTwoFilesOtherTypes(ref t.T tt) {
+    let first = "int printf(const char *, ...);
+typedef unsigned char u8;
+typedef unsigned int u32;
+typedef unsigned __int128 u128;
+u8 *push(u8 *list, u32 value, u32 kind);
+u32 total(u8 *list);
+void drop(u8 *list);
+void visit(u8 *list, u8 *each, u8 *arg);
+u32 *scale(u32 *by, ...);
+extern u8 *last;
+static int shown(u8 *arg, int v) \{ return printf(\"%d %d\\n\", *(int *)arg, v); \}
+u32 all(int on) \{ return on ? -1u : -2u; \}
+int main(void) \{
+    int tag = 7;
+    u8 *l = push(push(0, 3u, 1u), 4u, 2u);
+    visit(l, (u8 *)shown, (u8 *)&tag);
+    printf(\"%u %d %u %u\\n\", total(l), last == l, all(1), all(0));
+    u32 by = 3;
+    printf(\"%u\\n\", *scale(&by, 5));
+    drop(l);
+    u128 v = (u128)0x1234 << 64;
+    v >>= (u128)8;
+    v <<= 4;
+    printf(\"%llx %llx\\n\", (unsigned long long)(v >> 64), (unsigned long long)v);
+    return 0;
+\}
+";
+    let second = "typedef __builtin_va_list va_list;
+enum kind \{ NONE, ONE, TWO \};
+struct node \{ struct node *next; int value; enum kind kind; \};
+static struct node pool[4];
+static int used;
+struct node *last;
+struct node *push(struct node *list, int value, enum kind kind) \{
+    struct node *n = &pool[used++];
+    n->next = list; n->value = value; n->kind = kind;
+    return last = n;
+\}
+int total(const struct node *list) \{
+    int t = 0;
+    for (; list; list = list->next) t += list->value * list->kind;
+    return t;
+\}
+int drop(struct node *list) \{ used = 0; return list != 0; \}
+void visit(struct node *list, int (*each)(void *, int), void *arg) \{
+    for (; list; list = list->next) each(arg, list->value);
+\}
+int *scale(int *by, ...) \{
+    va_list ap;
+    __builtin_va_start(ap, by);
+    *by *= __builtin_va_arg(ap, int);
+    __builtin_va_end(ap);
+    return by;
+\}
+";
+    let List<(str, str)> sources = [("a.c", first), ("b.c", second)];
+    let dir = toolutil.tempDir();
+    defer toolutil.removeAll(dir);
+    let r = transpile.translate(sources, transpile.Options {});
+    for e in r.errors { ref tt.errorf("translate: {e}"); }
+    if r.errors.len() > 0 { return; }
+    buildRun(ref tt, dir, r.code, "7 4\n7 3\n11 1 4294967295 4294967294\n15\n123 4000000000000000\n", 0);
+
+    let List<(str, str)> bad = [("a.c", "int f(double);\nint main(void) \{ return f(1.0); \}\n"),
+        ("b.c", "int f(long x) \{ return (int)x; \}\n")];
+    let rb = transpile.translate(bad, transpile.Options {});
+    if rb.errors.len() != 1 || !rb.errors[0].contains("function f is declared as") {
+        ref tt.errorf("a declaration with another calling convention: {rb.errors}");
+    }
+}
+
+// TestCLastArray: the last array of a struct goes on in the memory behind
+// the struct when a pointer leads to it (Mesa's struct ac_pm4_state).
+fn TestCLastArray(ref t.T tt) {
+    runC(ref tt, "int printf(const char *, ...);
+void *calloc(unsigned long, unsigned long);
+void free(void *);
+struct words \{ int used, max; unsigned w[4]; \};
+static struct words *make(int max) \{
+    struct words *s = calloc(1, sizeof(*s) + 4 * (max - 4));
+    s->max = max;
+    return s;
+\}
+int main(void) \{
+    struct words *s = make(20);
+    unsigned sum = 0;
+    while (s->used < s->max) \{ s->w[s->used] = s->used * 3; s->used++; \}
+    for (int i = 0; i < s->used; i++) sum += s->w[i];
+    printf(\"%u %u %d\\n\", sum, s->w[19], (int)sizeof(*s));
+    free(s);
+    return 0;
+\}
+", "570 57 24\n", 0);
+}
+
+// TestCConstructors: constructors run before main, the lowest priority
+// first, and destructors after it, the lowest priority last.
+fn TestCConstructors(ref t.T tt) {
+    runC(ref tt, "int printf(const char *, ...);
+static int table[3];
+static void fill(void) __attribute__((constructor));
+static void fill(void) \{ printf(\"fill\\n\"); table[1] = 5; \}
+__attribute__((constructor(200))) static void second(void) \{ printf(\"second\\n\"); \}
+static void __attribute__((__constructor__(101))) first(void) \{ printf(\"first\\n\"); \}
+__attribute__((destructor)) static void early(void) \{ printf(\"early\\n\"); \}
+__attribute__((destructor(101))) void late(void) \{ printf(\"late\\n\"); \}
+int main(void) \{ printf(\"main %d\\n\", table[1]); return 3; \}
+", "first\nsecond\nfill\nmain 5\nearly\nlate\n", 3);
 }
 
 // TestCWeakFunctions: the address of a weak function that no file defines

@@ -1063,9 +1063,18 @@ then rewritten into idiomatic Bismuth step by step.
   bytes that the variable has in memory (`g_x_data`), and functions
   (`g_x_fill`) that store the addresses in it; a smaller one is a store
   for each scalar.
-- An index into an array is checked, except into a struct's last member
-  of the form `T x[]` or `T x[1]`: older C writes the second for an array
-  as long as the memory behind the struct.
+- An index into an array is checked, except into a struct's last member.
+  C code uses such an array for as long as the memory behind the struct
+  is: `T x[]` and `T x[1]` always, and an array of any length when a
+  pointer leads to the struct (`p->x[i]`), as GCC and Clang take it.
+- C files may declare one function or variable with different types, when
+  the machine passes them in the same way (`u8 *` for `struct node *`,
+  `int` for an enum): the call converts each argument and the result.
+  A declaration that the definition cannot be called by is an error.
+- `__attribute__((constructor))` functions run before `main`, and
+  `destructor` ones at `exit`, in the order of their priorities. A module
+  without a `main` has them in `runConstructors()`, which the program must
+  call first (a note says so).
 - A local array with a length known only at run time, `T x[n]`, is memory
   in the function's stack frame until the function returns. Such an array
   of arrays with a run-time inner length is an error.

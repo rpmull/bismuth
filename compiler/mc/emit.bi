@@ -27,6 +27,7 @@ struct Emitter {
     Map<str, bool> topNames = Map<str, bool>();
     // functions declared weak that no file defines: their address is null
     Map<str, bool> weakNull = Map<str, bool>();
+    Map<str, bool> badDecls = Map<str, bool>();     // declarations with an error, "file:name"
     // the suffix number of the last name uniqueTop made from a base: the
     // names before it are taken, so the next search starts there
     Map<str, int> topNext = Map<str, int>();
@@ -361,7 +362,10 @@ impl Emitter {
         for nd in self.prog.nodes {
             if nd.kind == ast.ND_VAR { ref referenced.set(nd.obj, true); }
         }
-        for o in self.prog.globals { self.prog.objs[o].used = referenced.has(o); }
+        for o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            self.prog.objs[o].used = referenced.has(o) || ob.ctor >= 0 || ob.dtor >= 0;
+        }
         // definitions: one per name (static ones per C file)
         var Map<str, int> defs = Map<str, int>();
         for o in self.prog.globals {
@@ -395,6 +399,7 @@ impl Emitter {
             if d != null {
                 self.prog.objs[o].biName = self.prog.objs[d].biName;
                 self.prog.objs[o].linked = true;
+                self.prog.objs[o].def = d;
                 if ob.used { self.prog.objs[d].used = true; }
                 continue;
             }
@@ -961,6 +966,19 @@ impl Emitter {
                 ref self.cabi.set(self.prog.objs[o].biName, true);
             }
         }
+        // a constructor or destructor whose attribute stands at a declaration
+        for o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            if ob.def < 0 { continue; }
+            if ob.ctor >= 0 { self.prog.objs[ob.def].ctor = ob.ctor; }
+            if ob.dtor >= 0 { self.prog.objs[ob.def].dtor = ob.dtor; }
+        }
+        for o in self.prog.globals {
+            if self.prog.objs[o].dtor >= 0 && self.emits(o) {
+                self.prog.objs[o].fnAddrTaken = true;
+                ref self.cabi.set(self.prog.objs[o].biName, true);
+            }
+        }
         // functions declared but defined nowhere (and not libc): extern C
         for o in self.prog.globals {
             let ob = self.prog.objs[o];
@@ -1010,6 +1028,7 @@ impl Emitter {
             let ret = self.isVoid(c.ret) ? "" : " : {self.biType(c.ret)}";
             ref self.w("fn crt_{name}({ps.join(", ")}){ret} unsafe \{ crt.{name}({cargs.join(", ")}) \}\n\n");
         }
+        let startup = ref self.emitStartup();
         if self.mainObj >= 0 {
             let mo = self.prog.objs[self.mainObj];
             let mt = self.prog.types[mo.ty];
@@ -1018,12 +1037,44 @@ impl Emitter {
                 call = "{mo.biName}(crt.argc(), mem.cast<*i8>(crt.argv()))";
             }
             ref self.w("fn main() unsafe \{\n");
+            if startup != "" { ref self.w("    {startup}();\n"); }
             if self.isVoid(mt.ret) {
                 ref self.w("    {call};\n    crt.exit(0);\n\}\n");
             } else {
                 ref self.w("    let rc = {call};\n    crt.exit(i32.wrap(rc));\n\}\n");
             }
         }
+    }
+
+    // emitStartup writes the function that does what C does before main: it
+    // registers the destructors and calls the constructors, the lowest
+    // priority first. A module with no main has it too, for the program to
+    // call. It gives the function's name, or "" when there is nothing to do.
+    fn emitStartup(ref self) : str {
+        var List<(int, int, str)> steps = List<(int, int, str)>();
+        for i, o in self.prog.globals {
+            let ob = self.prog.objs[o];
+            if !ob.isFunction || !ob.isDefinition || !self.emits(o) { continue; }
+            // destructors run in the opposite order of their registration
+            if ob.dtor >= 0 { ref steps.push((ob.dtor, i, "let _ = crt.atexit({ref self.fnValue(o)});")); }
+            if ob.ctor >= 0 {
+                let call = self.prog.types[ob.ty].params.len() == 0 ? "{ob.biName}()" : "";
+                if call == "" {
+                    ref self.err("constructor {ob.name} has parameters");
+                } else {
+                    ref steps.push((ob.ctor, i, self.isVoid(self.prog.types[ob.ty].ret) ? "{call};" : "\{ let _ = {call}; \}"));
+                }
+            }
+        }
+        if steps.len() == 0 { return ""; }
+        ref steps.stableSortByInPlace((a, b) => a.0 < b.0);
+        let name = ref self.uniqueTop("runConstructors");
+        ref self.w("// what C does before main\nfn {name}() unsafe \{\n");
+        ref self.w("    let done = core.static<u8>(\"{self.pkg}.{name}\");\n    if *done != 0 \{ return; \}\n    *done = 1;\n");
+        for s in steps { ref self.w("    {s.2}\n"); }
+        ref self.w("\}\n\n");
+        if self.mainObj < 0 { ref self.note("the module has constructors and no main: the program must call {name} first"); }
+        name
     }
 
     fn emitFunction(ref self, int o) {
@@ -1871,7 +1922,8 @@ impl Emitter {
         let rv0 = ref self.exprV(nd.rhs);
         var rv = rv0;
         if op == ast.ND_SHL || op == ast.ND_SHR {
-            rv = self.conv(rv0, self.prog.nodes[nd.rhs].ty, opTy);
+            let to = self.prog.types[opTy].kind == ast.TY_INT128 ? ast.T_LONG : opTy;
+            rv = self.conv(rv0, self.prog.nodes[nd.rhs].ty, to);
         }
         let ov = self.conv(old, lt, opTy);
         let res = self.binText(op, ov, rv, opTy);
@@ -1939,14 +1991,29 @@ impl Emitter {
 
     // ------------------------------------------------------------ places
 
-    // openEnded: a struct's last member of type T[1], which older C writes
-    // for an array as long as the memory behind the struct is: an index
-    // into it has no bound to check.
+    // openEnded: the last member of a struct is an array that C code may
+    // use for as long as the memory behind the struct is, so an index into
+    // it has no bound to check. Older C writes T[1] for such an array. When
+    // a pointer leads to the struct, the array can have any length: C
+    // compilers take it so too (gcc's -fstrict-flex-arrays=0).
     fn openEnded(view self, int n) : bool {
         let nd = self.prog.nodes[n];
-        if nd.kind != ast.ND_MEMBER || self.prog.types[nd.ty].arrayLen != 1 { return false; }
-        let rec = self.prog.recs[self.prog.types[self.prog.nodes[nd.lhs].ty].rec];
+        if nd.kind != ast.ND_MEMBER { return false; }
+        let base = self.prog.nodes[nd.lhs];
+        if self.prog.types[nd.ty].arrayLen != 1 && base.kind != ast.ND_DEREF { return false; }
+        let rec = self.prog.recs[self.prog.types[base.ty].rec];
         !rec.isUnion && nd.member == rec.members.len() - 1
+    }
+
+    // globalPtr: a pointer to global variable o, of the type that this C
+    // file gave it. Another file may define it with another type.
+    fn globalPtr(view self, int o) : str {
+        let ob = self.prog.objs[o];
+        if ob.def >= 0 && self.prog.types[ob.ty].kind != ast.TY_ARRAY {
+            let t = self.biType(ob.ty);
+            if self.biType(self.prog.objs[ob.def].ty) != t { return "mem.cast<{t}>({ob.biName}())"; }
+        }
+        "{ob.biName}()"
     }
 
     // place: an assignable Bismuth place for lvalue n (no bit-fields).
@@ -1956,8 +2023,7 @@ impl Emitter {
             ast.ND_VAR => {
                 let o = self.prog.objs[nd.obj];
                 if o.isLocal { return o.biName; }
-                if o.isBuiltin { return "{o.biName}()[0]"; }
-                return "{o.biName}()[0]";
+                return "{self.globalPtr(nd.obj)}[0]";
             },
             ast.ND_DEREF => {
                 let p = ref self.exprV(nd.lhs);
@@ -2017,7 +2083,7 @@ impl Emitter {
             ast.ND_VAR => {
                 let o = self.prog.objs[nd.obj];
                 if o.isFunction { return ref self.fnValue(nd.obj); }
-                if !o.isLocal { return "{o.biName}()"; }
+                if !o.isLocal { return self.globalPtr(nd.obj); }
                 return "mem.addr({o.biName})";
             },
             ast.ND_DEREF => { return ref self.exprV(nd.lhs); },
@@ -2166,7 +2232,7 @@ impl Emitter {
                 let o = self.prog.objs[nd.obj];
                 if o.isFunction { return ref self.fnValue(nd.obj); }
                 if o.isLocal { return o.biName; }
-                return "{o.biName}()[0]";
+                return "{self.globalPtr(nd.obj)}[0]";
             },
             ast.ND_MEMBER => {
                 var r = 0;
@@ -2184,6 +2250,10 @@ impl Emitter {
                 let v = ref self.exprV(nd.lhs);
                 let c = self.prog.types[nd.ty];
                 if c.kind == ast.TY_INT128 { return "{self.biType(nd.ty)}.neg({v})"; }
+                if c.isUnsigned && self.prog.nodes[nd.lhs].kind == ast.ND_NUM {
+                    // -1u: a constant of the language must fit its type
+                    return self.unsignedText(0 - self.prog.nodes[nd.lhs].ival, nd.ty);
+                }
                 if c.isUnsigned { return "(0 - {v})"; }
                 return "(-{v})";
             },
@@ -2330,6 +2400,18 @@ impl Emitter {
         "{self.biType(t)}.wrap(crt.vaI64({ap}))"
     }
 
+    // unsignedText: the low bits of v as a literal of unsigned type t
+    fn unsignedText(view self, int v, int t) : str {
+        var u = core.bitcast<u64>(v);
+        match self.prog.types[t].size {
+            4 => { u = u & 0xffffffff; },
+            2 => { u = u & 0xffff; },
+            1 => { u = u & 0xff; },
+            _ => {},
+        }
+        "{u}{self.biType(t)}"
+    }
+
     fn numText(view self, int n) : str {
         let nd = self.prog.nodes[n];
         let c = self.prog.types[nd.ty];
@@ -2337,13 +2419,7 @@ impl Emitter {
         if c.kind == ast.TY_FLOAT { return f32Text(f32(nd.fval)); }
         if c.kind == ast.TY_INT128 { return "{self.biType(nd.ty)}.from(i64({nd.ival}))"; }
         let suffix = self.biType(nd.ty);
-        if c.isUnsigned {
-            var u = core.bitcast<u64>(nd.ival);
-            if c.size == 4 { u = u & 0xffffffff; }
-            if c.size == 2 { u = u & 0xffff; }
-            if c.size == 1 { u = u & 0xff; }
-            return "{u}{suffix}";
-        }
+        if c.isUnsigned { return self.unsignedText(nd.ival, nd.ty); }
         if nd.ival == -9223372036854775807 - 1 { return "i64.min"; }
         if nd.ival < 0 { return "({nd.ival}{suffix})"; }
         "{nd.ival}{suffix}"
@@ -2454,15 +2530,68 @@ impl Emitter {
 
     // ------------------------------------------------------------ calls
 
+    // defTypeOf: the type that the definition of function o has, when it is
+    // in another C file and says other parameters or another result than
+    // the declaration that this call goes by (-1: none). C files may do
+    // that as long as the machine's calling convention sees no difference
+    // (u8 * and struct node *, int and an enum).
+    fn defTypeOf(view self, int o) : int {
+        let ob = self.prog.objs[o];
+        if ob.def < 0 { return -1; }
+        let dt = self.prog.objs[ob.def].ty;
+        let a = self.prog.types[ob.ty];
+        let b = self.prog.types[dt];
+        if a.oldStyle || b.oldStyle { return -1; }
+        if a.params.len() != b.params.len() || a.variadic != b.variadic { return dt; }
+        var same = self.sameText(a.ret, b.ret);
+        for i, p in a.params { same = same && self.sameText(p, b.params[i]); }
+        same ? -1 : dt
+    }
+
+    fn sameText(view self, int a, int b) : bool {
+        a == b || self.isVoid(a) == self.isVoid(b) && self.biType(a) == self.biType(b)
+    }
+
+    // passesAs: whether a value of type a is passed as one of type b is.
+    fn passesAs(view self, int a, int b) : bool {
+        if self.sameText(a, b) { return true; }
+        let x = self.prog.types[a];
+        let y = self.prog.types[b];
+        if self.isRecord(a) || self.isRecord(b) || self.isVoid(a) || self.isVoid(b) { return false; }
+        let fx = x.kind == ast.TY_FLOAT || x.kind == ast.TY_DOUBLE;
+        let fy = y.kind == ast.TY_FLOAT || y.kind == ast.TY_DOUBLE;
+        x.size == y.size && fx == fy
+    }
+
+    // checkDef: an error for a call by a declaration that the definition
+    // (of type dt) does not work with.
+    fn checkDef(ref self, int o, int dt) {
+        let ob = self.prog.objs[o];
+        let a = self.prog.types[ob.ty];
+        let b = self.prog.types[dt];
+        var ok = a.params.len() == b.params.len() && a.variadic == b.variadic;
+        // a result that the declaration leaves out is dropped
+        if ok && !self.isVoid(a.ret) { ok = self.passesAs(b.ret, a.ret); }
+        if ok { for i, p in a.params { ok = ok && self.passesAs(p, b.params[i]); } }
+        let key = "{ob.tu}:{ob.name}";
+        if !ok && !self.badDecls.has(key) {
+            ref self.badDecls.set(key, true);
+            ref self.err("function {ob.name} is declared as {self.fnPtrType(ob.ty)} in one C file and defined as {self.fnPtrType(dt)} in another");
+        }
+    }
+
     fn callText(ref self, int n) : str {
         let nd = self.prog.nodes[n];
         let ft = self.prog.types[nd.fnTy];
         let callee = self.prog.nodes[nd.lhs];
         var fnText = "";
         var lower = false;
+        var defTy = -1;     // the definition's own type, when it is another
         if callee.kind == ast.ND_VAR && self.prog.objs[callee.obj].isFunction {
             fnText = self.prog.objs[callee.obj].biName;
             lower = self.cabi.has(fnText) && self.lowered(nd.fnTy);
+            defTy = self.defTypeOf(callee.obj);
+            if defTy >= 0 { ref self.checkDef(callee.obj, defTy); }
         } else {
             let v = ref self.exprV(nd.lhs);
             fnText = "({v})";
@@ -2483,14 +2612,20 @@ impl Emitter {
         }
         var i = 0;
         while i < nd.kids.len() && i < ft.params.len() {
-            let v = ref self.exprV(nd.kids[i]);
+            var v = ref self.exprV(nd.kids[i]);
+            var pt = ft.params[i];
+            if defTy >= 0 && i < self.prog.types[defTy].params.len() {
+                let dp = self.prog.types[defTy].params[i];
+                v = self.conv(v, pt, dp);
+                pt = dp;
+            }
             if lower {
                 let t = ref self.newTmp("a");
-                if self.isRecord(ft.params[i]) {
-                    ref pre.push("var {self.biType(ft.params[i])} {t} = {v};");
+                if self.isRecord(pt) {
+                    ref pre.push("var {self.biType(pt)} {t} = {v};");
                     ref args.push("mem.addr({t})");
                 } else {
-                    ref pre.push("let {self.biType(ft.params[i])} {t} = {v};");
+                    ref pre.push("let {self.biType(pt)} {t} = {v};");
                     ref args.push(t);
                 }
             } else {
@@ -2523,7 +2658,11 @@ impl Emitter {
                 ref pre.push("var [{va.len()}]crt.Va {vt} = [{va.join(", ")}];");
             }
         }
-        let call = "{fnText}({args.join(", ")})";
+        var call = "{fnText}({args.join(", ")})";
+        if defTy >= 0 && !self.isVoid(self.prog.types[defTy].ret) {
+            call = self.isVoid(ft.ret) ? "let _ = {call};" : self.conv(call, self.prog.types[defTy].ret, ft.ret);
+            if self.isVoid(ft.ret) && pre.len() == 0 { return "\{ {call} \}"; }
+        }
         if sret != "" { return "\{ {pre.join(" ")} {call}; {sret} \}"; }
         if pre.len() > 0 { return "\{ {pre.join(" ")} {call} \}"; }
         call
