@@ -54,6 +54,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCManySources");
     ref s.add("TestCTwoFilesOpaqueHandle");
     ref s.add("TestCTwoFilesOtherTypes");
+    ref s.add("TestCLastArray");
     ref s.add("TestCWeakFunctions");
     ref s.add("TestCExternFunctions");
     ref s.add("TestCGeneric");
@@ -110,6 +111,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCTables" { TestCTables(ref tt); return true; }
     if name == "TestCStackAndTail" { TestCStackAndTail(ref tt); return true; }
     if name == "TestCAlign" { TestCAlign(ref tt); return true; }
+    if name == "TestCLastArray" { TestCLastArray(ref tt); return true; }
     if name == "TestCTwoFilesOtherTypes" { TestCTwoFilesOtherTypes(ref tt); return true; }
     if name == "TestCRunTimeArrays" { TestCRunTimeArrays(ref tt); return true; }
     if name == "TestCSetjmp" { TestCSetjmp(ref tt); return true; }
@@ -2416,6 +2418,30 @@ int *scale(int *by, ...) \{
     if rb.errors.len() != 1 || !rb.errors[0].contains("function f is declared as") {
         ref tt.errorf("a declaration with another calling convention: {rb.errors}");
     }
+}
+
+// TestCLastArray: the last array of a struct goes on in the memory behind
+// the struct when a pointer leads to it (Mesa's struct ac_pm4_state).
+fn TestCLastArray(ref t.T tt) {
+    runC(ref tt, "int printf(const char *, ...);
+void *calloc(unsigned long, unsigned long);
+void free(void *);
+struct words \{ int used, max; unsigned w[4]; \};
+static struct words *make(int max) \{
+    struct words *s = calloc(1, sizeof(*s) + 4 * (max - 4));
+    s->max = max;
+    return s;
+\}
+int main(void) \{
+    struct words *s = make(20);
+    unsigned sum = 0;
+    while (s->used < s->max) \{ s->w[s->used] = s->used * 3; s->used++; \}
+    for (int i = 0; i < s->used; i++) sum += s->w[i];
+    printf(\"%u %u %d\\n\", sum, s->w[19], (int)sizeof(*s));
+    free(s);
+    return 0;
+\}
+", "570 57 24\n", 0);
 }
 
 // TestCWeakFunctions: the address of a weak function that no file defines

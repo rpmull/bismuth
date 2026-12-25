@@ -1942,13 +1942,17 @@ impl Emitter {
 
     // ------------------------------------------------------------ places
 
-    // openEnded: a struct's last member of type T[1], which older C writes
-    // for an array as long as the memory behind the struct is: an index
-    // into it has no bound to check.
+    // openEnded: the last member of a struct is an array that C code may
+    // use for as long as the memory behind the struct is, so an index into
+    // it has no bound to check. Older C writes T[1] for such an array. When
+    // a pointer leads to the struct, the array can have any length: C
+    // compilers take it so too (gcc's -fstrict-flex-arrays=0).
     fn openEnded(view self, int n) : bool {
         let nd = self.prog.nodes[n];
-        if nd.kind != ast.ND_MEMBER || self.prog.types[nd.ty].arrayLen != 1 { return false; }
-        let rec = self.prog.recs[self.prog.types[self.prog.nodes[nd.lhs].ty].rec];
+        if nd.kind != ast.ND_MEMBER { return false; }
+        let base = self.prog.nodes[nd.lhs];
+        if self.prog.types[nd.ty].arrayLen != 1 && base.kind != ast.ND_DEREF { return false; }
+        let rec = self.prog.recs[self.prog.types[base.ty].rec];
         !rec.isUnion && nd.member == rec.members.len() - 1
     }
 
