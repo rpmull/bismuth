@@ -1084,7 +1084,7 @@ fn TestCRuntimeOffsetof(ref t.T tt) {
 // builtins. gcc's output, with __typeof__ of the value for __typeof_unqual__.
 fn TestCLocalLabels(ref t.T tt) {
     runCHeaders(ref tt, C_LOCAL_LABELS, "4005
-4006
+5006
 101999 304 909
 6 7 10 0 1 1 12
 1 0 B
