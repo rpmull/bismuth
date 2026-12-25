@@ -9,3 +9,6 @@ const UNIX_LEN_BYTE = false;
 const UNIX_ABSTRACT = false;
 
 fn unlinkPath(str path) unsafe { c_unlink(path.cstr()); }
+
+// errBacklogFull: never, a connect that has to wait is in progress
+fn errBacklogFull(int e) : bool { false }

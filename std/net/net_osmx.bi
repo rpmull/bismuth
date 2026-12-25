@@ -299,9 +299,8 @@ fn osmInitNonBlock(i32 fd, bool on) unsafe {
 fn osmInitConnect(i32 fd, *u8 addr, u32 len) : i32 unsafe {
     let r = osmInitNamed(OSM_SOCK_CONNECT, fd, addr, len);
     if r == i32(0) || sockErr() != ERR_AGAIN { return r; }
-    // the listener's backlog is full: on Linux that is EAGAIN, which std
-    // takes for a connection in progress. Wait for room instead, as a
-    // blocking connect does (init answers once there is).
+    // the listener's backlog is full: wait for room, as a blocking connect
+    // does (init answers once there is)
     osmInitNonBlock(fd, false);
     let r2 = osmInitNamed(OSM_SOCK_CONNECT, fd, addr, len);
     let e = sockErr();

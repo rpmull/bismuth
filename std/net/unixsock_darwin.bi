@@ -9,3 +9,6 @@ const UNIX_LEN_BYTE = true;
 const UNIX_ABSTRACT = false;
 
 fn unlinkPath(str path) unsafe { c_unlink(path.cstr()); }
+
+// errBacklogFull: never, macOS refuses a connect past the backlog
+fn errBacklogFull(int e) : bool { false }
