@@ -1097,17 +1097,24 @@ impl Lower {
             ref self.genEntry(mainFi);
         }
         ref self.drainQueues();
-        if self.c.targetOS() == "esp" { ref self.genRuntime(); }
+        if self.c.targetOS() == "esp" || self.c.targetOS() == "uefi" || self.c.targetOS() == "osmx" { ref self.genRuntime(); }
         lunwind.prune(ref self);
         ref self.markThreadedIfExported();
         for l in self.c.links { ref self.m.libs.push(l); }
     }
 
-    // genRuntime lowers what a program for an ESP32 chip has in place of a C
-    // library: std.core's exported functions that the module calls, and
-    // those the backend calls for what the chip has no instructions for,
-    // whose names start with __, and exit, where main ends.
+    // genRuntime lowers what a program has in place of a C library: std.core's
+    // exported functions that the module calls (on uefi and osmx the math
+    // functions: sys_uefi.bi keeps the others), unless the program exports
+    // one of that name itself. For an ESP32 chip also those the backend calls
+    // for what the chip has no instructions for, whose names start with __,
+    // and exit, where main ends.
     fn genRuntime(ref self) {
+        let esp = self.c.targetOS() == "esp";
+        var own = util.StrMap.new();
+        for f in self.m.funcs {
+            if f.linkage == ir.LINK_EXPORT { ref own.put(f.name, 1); }
+        }
         var defs = util.StrMap.new();
         for s in 0..self.c.syName.len() {
             if self.c.syKind[s] != checker.S_FUNC || self.c.syFn[s] < 0 { continue; }
@@ -1116,8 +1123,9 @@ impl Lower {
             if m < 0 || !self.c.mIsStd[m] || self.c.tr.f[fd] & ast.FN_EXPORTC == 0 { continue; }
             var n = ldebug.cNameOf(ref self, fd);
             if n == "" { n = self.c.tr.s[fd]; }
+            if own.get(n) >= 0 { continue; }
             ref defs.put(n, fd);
-            if n.startsWith("__") || n == "exit" { ref self.exported(fd); }
+            if esp && (n.startsWith("__") || n == "exit") { ref self.exported(fd); }
         }
         var i = 0;
         loop {

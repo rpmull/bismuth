@@ -96,7 +96,6 @@ fn sysInit() unsafe {
     keep[13] = core.bitcast<int>(core.fnAddr(efiAbort));
     keep[14] = core.bitcast<int>(core.fnAddr(efiMemchr));
     keep[15] = core.bitcast<int>(core.fnAddr(efiStrerror));
-    efiKeepMath();
     st[0] = 0;
     st[1] = 0;
     if mem.isNull(mem.cast<u8>(pair)) { return; }

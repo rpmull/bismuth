@@ -1,4 +1,12 @@
-/* prints a hash per function and block over special values and random bits */
+/* A hash of each math function's results over special values and random
+ * inputs, to compare one libm with another:
+ *
+ *   zig cc -target x86_64-linux-musl -static -O1 -fno-builtin -w check.c -o musl -lm
+ *   cc -O1 -fno-builtin -w check.c libm-work/libm.c libm-work/shim.c -o ours -lm
+ *
+ * must print the same (libm-work is genlibm.py's). With -DBI -DN=5000 the
+ * first writes tests/uefi/libmhashes.bi, which libmcases.bi compares the
+ * Bismuth functions with on UEFI. */
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -22,13 +30,26 @@ static uint64_t h; static void mix(uint64_t v){ h=(h^v)*0x100000001b3ull; h^=h>>
 #ifndef N
 #define N 200000
 #endif
-#define ONE(f) for(int k=-1;k<6;k++){ h=0; s=1234+k; if(k<0){ for(int i=0;i<NS+2;i++){ double x=i<NS?sp[i]:D(i==NS?0x7ff0000000000000ull:0xfff0000000000000ull); mix(U(f(x))); if(VERB)printf("  %s %016llx = %016llx\n",#f,(unsigned long long)U(x),(unsigned long long)U(f(x)));} } else for(int i=0;i<N;i++) mix(U(f(gen(k)))); printf("%s %d %016llx\n",#f,k,(unsigned long long)h);}
-#define TWO(f) for(int k=-1;k<6;k++){ h=0; s=1234+k; if(k<0){ for(int i=0;i<NS+2;i++)for(int j=0;j<NS+2;j++){ double x=i<NS?sp[i]:D(i==NS?0x7ff0000000000000ull:0xfff0000000000000ull),y=j<NS?sp[j]:D(j==NS?0x7ff0000000000000ull:0xfff0000000000000ull); mix(U(f(x,y)));} } else for(int i=0;i<N;i++){ double x=gen(k); double y=gen(i&1?k:2); mix(U(f(x,y)));} printf("%s %d %016llx\n",#f,k,(unsigned long long)h);}
-#define ONEF(f) for(int k=-1;k<6;k++){ h=0; s=1234+k; if(k<0){ for(int i=0;i<NS+2;i++){ float x=i<NS?(float)sp[i]:F(i==NS?0x7f800000u:0xff800000u); mix(V(f(x)));} } else for(int i=0;i<N;i++) mix(V(f(genf(k)))); printf("%s %d %016llx\n",#f,k,(unsigned long long)h);}
-#define TWOF(f) for(int k=-1;k<6;k++){ h=0; s=1234+k; if(k<0){ for(int i=0;i<NS+2;i++)for(int j=0;j<NS+2;j++){ float x=i<NS?(float)sp[i]:F(i==NS?0x7f800000u:0xff800000u),y=j<NS?(float)sp[j]:F(j==NS?0x7f800000u:0xff800000u); mix(V(f(x,y)));} } else for(int i=0;i<N;i++){ float x=genf(k); float y=genf(i&1?k:2); mix(V(f(x,y)));} printf("%s %d %016llx\n",#f,k,(unsigned long long)h);}
+static void out(const char *f,int k){
+#ifdef BI
+ printf(k<0?"    0x%016llx,":k<5?" 0x%016llx,":" 0x%016llx, // %s\n",(unsigned long long)h,f);
+#else
+ printf("%s %d %016llx\n",f,k,(unsigned long long)h);
+#endif
+}
+#define ONE(f) for(int k=-1;k<6;k++){ h=0; s=1234+k; if(k<0){ for(int i=0;i<NS+2;i++){ double x=i<NS?sp[i]:D(i==NS?0x7ff0000000000000ull:0xfff0000000000000ull); mix(U(f(x))); if(VERB)printf("  %s %016llx = %016llx\n",#f,(unsigned long long)U(x),(unsigned long long)U(f(x)));} } else for(int i=0;i<N;i++) mix(U(f(gen(k)))); out(#f,k);}
+#define TWO(f) for(int k=-1;k<6;k++){ h=0; s=1234+k; if(k<0){ for(int i=0;i<NS+2;i++)for(int j=0;j<NS+2;j++){ double x=i<NS?sp[i]:D(i==NS?0x7ff0000000000000ull:0xfff0000000000000ull),y=j<NS?sp[j]:D(j==NS?0x7ff0000000000000ull:0xfff0000000000000ull); mix(U(f(x,y)));} } else for(int i=0;i<N;i++){ double x=gen(k); double y=gen(i&1?k:2); mix(U(f(x,y)));} out(#f,k);}
+#define ONEF(f) for(int k=-1;k<6;k++){ h=0; s=1234+k; if(k<0){ for(int i=0;i<NS+2;i++){ float x=i<NS?(float)sp[i]:F(i==NS?0x7f800000u:0xff800000u); mix(V(f(x)));} } else for(int i=0;i<N;i++) mix(V(f(genf(k)))); out(#f,k);}
+#define TWOF(f) for(int k=-1;k<6;k++){ h=0; s=1234+k; if(k<0){ for(int i=0;i<NS+2;i++)for(int j=0;j<NS+2;j++){ float x=i<NS?(float)sp[i]:F(i==NS?0x7f800000u:0xff800000u),y=j<NS?(float)sp[j]:F(j==NS?0x7f800000u:0xff800000u); mix(V(f(x,y)));} } else for(int i=0;i<N;i++){ float x=genf(k); float y=genf(i&1?k:2); mix(V(f(x,y)));} out(#f,k);}
 #ifndef VERB
 #define VERB 0
 #endif
 int main(void){
+#ifdef BI
+ printf("// The hashes of musl 1.2.5's math functions (tools/libm/check.c -DBI); DO NOT EDIT.\nconst INPUTS = %d;\n\nconst [294]u64 HASHES = [\n",N);
+#endif
 #include "calls.h"
+#ifdef BI
+ printf("];\n");
+#endif
  return 0; }
