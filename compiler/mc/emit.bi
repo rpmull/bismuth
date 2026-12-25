@@ -27,6 +27,7 @@ struct Emitter {
     Map<str, bool> topNames = Map<str, bool>();
     // functions declared weak that no file defines: their address is null
     Map<str, bool> weakNull = Map<str, bool>();
+    Map<str, bool> badDecls = Map<str, bool>();     // declarations with an error, "file:name"
     // the suffix number of the last name uniqueTop made from a base: the
     // names before it are taken, so the next search starts there
     Map<str, int> topNext = Map<str, int>();
@@ -395,6 +396,7 @@ impl Emitter {
             if d != null {
                 self.prog.objs[o].biName = self.prog.objs[d].biName;
                 self.prog.objs[o].linked = true;
+                self.prog.objs[o].def = d;
                 if ob.used { self.prog.objs[d].used = true; }
                 continue;
             }
@@ -1871,7 +1873,8 @@ impl Emitter {
         let rv0 = ref self.exprV(nd.rhs);
         var rv = rv0;
         if op == ast.ND_SHL || op == ast.ND_SHR {
-            rv = self.conv(rv0, self.prog.nodes[nd.rhs].ty, opTy);
+            let to = self.prog.types[opTy].kind == ast.TY_INT128 ? ast.T_LONG : opTy;
+            rv = self.conv(rv0, self.prog.nodes[nd.rhs].ty, to);
         }
         let ov = self.conv(old, lt, opTy);
         let res = self.binText(op, ov, rv, opTy);
@@ -1949,6 +1952,17 @@ impl Emitter {
         !rec.isUnion && nd.member == rec.members.len() - 1
     }
 
+    // globalPtr: a pointer to global variable o, of the type that this C
+    // file gave it. Another file may define it with another type.
+    fn globalPtr(view self, int o) : str {
+        let ob = self.prog.objs[o];
+        if ob.def >= 0 && self.prog.types[ob.ty].kind != ast.TY_ARRAY {
+            let t = self.biType(ob.ty);
+            if self.biType(self.prog.objs[ob.def].ty) != t { return "mem.cast<{t}>({ob.biName}())"; }
+        }
+        "{ob.biName}()"
+    }
+
     // place: an assignable Bismuth place for lvalue n (no bit-fields).
     fn place(ref self, int n) : str {
         let nd = self.prog.nodes[n];
@@ -1956,8 +1970,7 @@ impl Emitter {
             ast.ND_VAR => {
                 let o = self.prog.objs[nd.obj];
                 if o.isLocal { return o.biName; }
-                if o.isBuiltin { return "{o.biName}()[0]"; }
-                return "{o.biName}()[0]";
+                return "{self.globalPtr(nd.obj)}[0]";
             },
             ast.ND_DEREF => {
                 let p = ref self.exprV(nd.lhs);
@@ -2017,7 +2030,7 @@ impl Emitter {
             ast.ND_VAR => {
                 let o = self.prog.objs[nd.obj];
                 if o.isFunction { return ref self.fnValue(nd.obj); }
-                if !o.isLocal { return "{o.biName}()"; }
+                if !o.isLocal { return self.globalPtr(nd.obj); }
                 return "mem.addr({o.biName})";
             },
             ast.ND_DEREF => { return ref self.exprV(nd.lhs); },
@@ -2166,7 +2179,7 @@ impl Emitter {
                 let o = self.prog.objs[nd.obj];
                 if o.isFunction { return ref self.fnValue(nd.obj); }
                 if o.isLocal { return o.biName; }
-                return "{o.biName}()[0]";
+                return "{self.globalPtr(nd.obj)}[0]";
             },
             ast.ND_MEMBER => {
                 var r = 0;
@@ -2184,6 +2197,10 @@ impl Emitter {
                 let v = ref self.exprV(nd.lhs);
                 let c = self.prog.types[nd.ty];
                 if c.kind == ast.TY_INT128 { return "{self.biType(nd.ty)}.neg({v})"; }
+                if c.isUnsigned && self.prog.nodes[nd.lhs].kind == ast.ND_NUM {
+                    // -1u: a constant of the language must fit its type
+                    return self.unsignedText(0 - self.prog.nodes[nd.lhs].ival, nd.ty);
+                }
                 if c.isUnsigned { return "(0 - {v})"; }
                 return "(-{v})";
             },
@@ -2330,6 +2347,18 @@ impl Emitter {
         "{self.biType(t)}.wrap(crt.vaI64({ap}))"
     }
 
+    // unsignedText: the low bits of v as a literal of unsigned type t
+    fn unsignedText(view self, int v, int t) : str {
+        var u = core.bitcast<u64>(v);
+        match self.prog.types[t].size {
+            4 => { u = u & 0xffffffff; },
+            2 => { u = u & 0xffff; },
+            1 => { u = u & 0xff; },
+            _ => {},
+        }
+        "{u}{self.biType(t)}"
+    }
+
     fn numText(view self, int n) : str {
         let nd = self.prog.nodes[n];
         let c = self.prog.types[nd.ty];
@@ -2337,13 +2366,7 @@ impl Emitter {
         if c.kind == ast.TY_FLOAT { return f32Text(f32(nd.fval)); }
         if c.kind == ast.TY_INT128 { return "{self.biType(nd.ty)}.from(i64({nd.ival}))"; }
         let suffix = self.biType(nd.ty);
-        if c.isUnsigned {
-            var u = core.bitcast<u64>(nd.ival);
-            if c.size == 4 { u = u & 0xffffffff; }
-            if c.size == 2 { u = u & 0xffff; }
-            if c.size == 1 { u = u & 0xff; }
-            return "{u}{suffix}";
-        }
+        if c.isUnsigned { return self.unsignedText(nd.ival, nd.ty); }
         if nd.ival == -9223372036854775807 - 1 { return "i64.min"; }
         if nd.ival < 0 { return "({nd.ival}{suffix})"; }
         "{nd.ival}{suffix}"
@@ -2454,15 +2477,68 @@ impl Emitter {
 
     // ------------------------------------------------------------ calls
 
+    // defTypeOf: the type that the definition of function o has, when it is
+    // in another C file and says other parameters or another result than
+    // the declaration that this call goes by (-1: none). C files may do
+    // that as long as the machine's calling convention sees no difference
+    // (u8 * and struct node *, int and an enum).
+    fn defTypeOf(view self, int o) : int {
+        let ob = self.prog.objs[o];
+        if ob.def < 0 { return -1; }
+        let dt = self.prog.objs[ob.def].ty;
+        let a = self.prog.types[ob.ty];
+        let b = self.prog.types[dt];
+        if a.oldStyle || b.oldStyle { return -1; }
+        if a.params.len() != b.params.len() || a.variadic != b.variadic { return dt; }
+        var same = self.sameText(a.ret, b.ret);
+        for i, p in a.params { same = same && self.sameText(p, b.params[i]); }
+        same ? -1 : dt
+    }
+
+    fn sameText(view self, int a, int b) : bool {
+        a == b || self.isVoid(a) == self.isVoid(b) && self.biType(a) == self.biType(b)
+    }
+
+    // passesAs: whether a value of type a is passed as one of type b is.
+    fn passesAs(view self, int a, int b) : bool {
+        if self.sameText(a, b) { return true; }
+        let x = self.prog.types[a];
+        let y = self.prog.types[b];
+        if self.isRecord(a) || self.isRecord(b) || self.isVoid(a) || self.isVoid(b) { return false; }
+        let fx = x.kind == ast.TY_FLOAT || x.kind == ast.TY_DOUBLE;
+        let fy = y.kind == ast.TY_FLOAT || y.kind == ast.TY_DOUBLE;
+        x.size == y.size && fx == fy
+    }
+
+    // checkDef: an error for a call by a declaration that the definition
+    // (of type dt) does not work with.
+    fn checkDef(ref self, int o, int dt) {
+        let ob = self.prog.objs[o];
+        let a = self.prog.types[ob.ty];
+        let b = self.prog.types[dt];
+        var ok = a.params.len() == b.params.len() && a.variadic == b.variadic;
+        // a result that the declaration leaves out is dropped
+        if ok && !self.isVoid(a.ret) { ok = self.passesAs(b.ret, a.ret); }
+        if ok { for i, p in a.params { ok = ok && self.passesAs(p, b.params[i]); } }
+        let key = "{ob.tu}:{ob.name}";
+        if !ok && !self.badDecls.has(key) {
+            ref self.badDecls.set(key, true);
+            ref self.err("function {ob.name} is declared as {self.fnPtrType(ob.ty)} in one C file and defined as {self.fnPtrType(dt)} in another");
+        }
+    }
+
     fn callText(ref self, int n) : str {
         let nd = self.prog.nodes[n];
         let ft = self.prog.types[nd.fnTy];
         let callee = self.prog.nodes[nd.lhs];
         var fnText = "";
         var lower = false;
+        var defTy = -1;     // the definition's own type, when it is another
         if callee.kind == ast.ND_VAR && self.prog.objs[callee.obj].isFunction {
             fnText = self.prog.objs[callee.obj].biName;
             lower = self.cabi.has(fnText) && self.lowered(nd.fnTy);
+            defTy = self.defTypeOf(callee.obj);
+            if defTy >= 0 { ref self.checkDef(callee.obj, defTy); }
         } else {
             let v = ref self.exprV(nd.lhs);
             fnText = "({v})";
@@ -2483,14 +2559,20 @@ impl Emitter {
         }
         var i = 0;
         while i < nd.kids.len() && i < ft.params.len() {
-            let v = ref self.exprV(nd.kids[i]);
+            var v = ref self.exprV(nd.kids[i]);
+            var pt = ft.params[i];
+            if defTy >= 0 && i < self.prog.types[defTy].params.len() {
+                let dp = self.prog.types[defTy].params[i];
+                v = self.conv(v, pt, dp);
+                pt = dp;
+            }
             if lower {
                 let t = ref self.newTmp("a");
-                if self.isRecord(ft.params[i]) {
-                    ref pre.push("var {self.biType(ft.params[i])} {t} = {v};");
+                if self.isRecord(pt) {
+                    ref pre.push("var {self.biType(pt)} {t} = {v};");
                     ref args.push("mem.addr({t})");
                 } else {
-                    ref pre.push("let {self.biType(ft.params[i])} {t} = {v};");
+                    ref pre.push("let {self.biType(pt)} {t} = {v};");
                     ref args.push(t);
                 }
             } else {
@@ -2523,7 +2605,11 @@ impl Emitter {
                 ref pre.push("var [{va.len()}]crt.Va {vt} = [{va.join(", ")}];");
             }
         }
-        let call = "{fnText}({args.join(", ")})";
+        var call = "{fnText}({args.join(", ")})";
+        if defTy >= 0 && !self.isVoid(self.prog.types[defTy].ret) {
+            call = self.isVoid(ft.ret) ? "let _ = {call};" : self.conv(call, self.prog.types[defTy].ret, ft.ret);
+            if self.isVoid(ft.ret) && pre.len() == 0 { return "\{ {call} \}"; }
+        }
         if sret != "" { return "\{ {pre.join(" ")} {call}; {sret} \}"; }
         if pre.len() > 0 { return "\{ {pre.join(" ")} {call} \}"; }
         call

@@ -181,6 +181,7 @@ struct Obj {
     int tu = 0;                 // the translation unit (C file) it was declared in
     bool dup = false;           // a second definition of a name already defined (not emitted)
     bool linked = false;        // a declaration whose definition is in this program
+    int def = -1;               // that definition
 }
 
 // A global initializer: a scalar expression, or the elements of an aggregate.
