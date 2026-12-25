@@ -2636,7 +2636,7 @@ int main(void)
     printf(\"%d %lu\\n\", n, sum);
     printf(\"%s %s %d %d %.1f\\n\", table[13].name, table[1].next->name, table[13].fn(4), table[60].c, table[61].u.f);
     long s = 0;
-    for (int i = 0; i < 640; i++) s = s * 7 + numbers[0][i];
+    for (int i = 0; i < 640; i++) s = s * 7 + numbers[i / 320][i % 320];
     numbers[1][3]++;
     double f = 0;
     for (int i = 0; i < 600; i++) f = f / 2 + floats[i];
