@@ -2385,7 +2385,7 @@ impl Parser {
                     }
                     ref want.push(self.prog.types[t].isUnsigned ? ast.T_ULONG : ast.T_LONG);
                 }
-                let rt = self.prog.types[self.ty(ks[2])].base;
+                let rt = onlyType ? self.ty(ks[2]) : self.prog.types[self.ty(ks[2])].base;
                 if !self.prog.isInteger(rt) || self.prog.types[rt].size > 8 {
                     ref self.error("{name}: the result must be an integer of up to 64 bits");
                     return;
