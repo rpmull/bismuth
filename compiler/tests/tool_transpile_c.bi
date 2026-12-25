@@ -56,6 +56,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCWeakFunctions");
     ref s.add("TestCExternFunctions");
     ref s.add("TestCGeneric");
+    ref s.add("TestCTables");
     ref s.add("TestCHeaderFunctions");
     ref s.add("TestCSetjmp");
 }
@@ -102,6 +103,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCExternFunctions" { TestCExternFunctions(ref tt); return true; }
     if name == "TestCGeneric" { TestCGeneric(ref tt); return true; }
     if name == "TestCHeaderFunctions" { TestCHeaderFunctions(ref tt); return true; }
+    if name == "TestCTables" { TestCTables(ref tt); return true; }
     if name == "TestCSetjmp" { TestCSetjmp(ref tt); return true; }
     false
 }
@@ -2574,4 +2576,80 @@ fn TestCHeaderFunctions(ref t.T tt) {
     let List<(str, str)> sources = [("main.c", C_HEADER_FUNCTIONS)];
     let r = transpile.translate(sources, transpile.Options {});
     if r.code.contains("spare") { ref tt.errorf("an unused header function was written out"); }
+}
+
+const C_TABLES = "#include <stdio.h>
+#include <string.h>
+
+typedef int (*op)(int);
+static int twice(int x) \{ return 2 * x; \}
+static int minus(int x) \{ return -x; \}
+enum kind \{ FIRST = 7, SECOND \};
+
+struct row \{
+    const char *name;
+    op fn;
+    unsigned a : 3, b : 12;
+    int c : 5;
+    _Bool on : 1, off : 1;
+    float f;
+    double d;
+    union \{ int i; float f; short s[2]; \} u;
+    short sh[3];
+    _Bool flag;
+    enum kind k;
+    const struct row *next;
+    long long big;
+    unsigned char text[6];
+\};
+
+static const struct row last = \{ \"last\" \};
+
+#define ROW(n) \{ \"row \" #n, n & 1 ? twice : minus, n, n * 65, n % 16 - 8, 1, 0, n / 4.0f, -(double)n * 0.1, \\
+    \{ .s = \{ n, -n \} \}, \{ n, ~n, sizeof(struct row) \}, n > 9, n & 2 ? FIRST : SECOND, n % 3 ? &last : 0, \\
+    0x123456789abLL * n - 5, \"ab\" \}
+#define ROW8(n) ROW(n), ROW(n + 1), ROW(n + 2), ROW(n + 3), ROW(n + 4), ROW(n + 5), ROW(n + 6), ROW(n + 7)
+static const struct row table[] = \{
+    ROW8(0), ROW8(8), ROW8(16), ROW8(24), ROW8(32), ROW8(40), ROW8(48), [60] = ROW(1000), \{ .u.f = 1.5f, .d = 3 \}
+\};
+
+#define N8(n) n, n + 1, n - 2, n * 3, n ^ 4, -n, ~n, n << 5
+#define N64(n) N8(n), N8(n + 8), N8(n + 16), N8(n + 24), N8(n + 32), N8(n + 40), N8(n + 48), N8(n + 56)
+static short numbers[2][320] = \{
+    \{ N64(0), N64(64), N64(128), N64(192), N64(256) \}, \{ N64(1), N64(65), N64(129), N64(193) \}
+\};
+static const float floats[600] = \{ N64(0), N64(1), N64(2), N64(3), N64(4), N64(5), N64(6), N64(7), N64((0.5f == 0.5 ? 9 : 8)), 0.1f, -2.5, 1e10 \};
+
+int main(void)
+\{
+    unsigned long sum = 0;
+    int n = sizeof table / sizeof table[0];
+    for (int i = 0; i < n; i++) \{
+        const struct row *r = &table[i];
+        long v = r->a + r->b * 3 + r->c * 5 + r->on * 7 + r->off * 11 + (long)(r->f * 8) + (long)(r->d * 100) + r->u.i +
+                 r->sh[0] + r->sh[1] * 3 + (r->sh[2] == sizeof *r) + r->flag * 13 + r->k * 17 + r->big + (r->next == &last) * 19;
+        for (int k = 0; k < 6; k++) v = v * 3 + r->text[k];
+        if (r->fn) v += r->fn(i);
+        if (r->name) v += strlen(r->name) * 23 + r->name[strlen(r->name) - 1];
+        sum = sum * 31 + v;
+    \}
+    printf(\"%d %lu\\n\", n, sum);
+    printf(\"%s %s %d %d %.1f\\n\", table[13].name, table[1].next->name, table[13].fn(4), table[60].c, table[61].u.f);
+    long s = 0;
+    for (int i = 0; i < 640; i++) s = s * 7 + numbers[0][i];
+    numbers[1][3]++;
+    double f = 0;
+    for (int i = 0; i < 600; i++) f = f / 2 + floats[i];
+    printf(\"%ld %d %d %.6f\\n\", s, numbers[1][3], numbers[1][319], f);
+    return 0;
+\}
+";
+
+// TestCTables: large initializers, written as the bytes they have in memory
+// and stores of the addresses in them.
+fn TestCTables(ref t.T tt) {
+    runCHeaders(ref tt, C_TABLES, "62 10129630922002131112
+row 8 + 5 last 8 0 1.5
+-1414448171092701816 4 0 4768.371709
+", 0);
 }
