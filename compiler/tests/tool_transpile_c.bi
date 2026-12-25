@@ -3384,6 +3384,15 @@ static const enum e en[] = \{ 0, 7, B \};
 static const _Bool bl[] = \{ 2, 0 \};
 
 static void ignored(const char *format, ...) \{\}
+static int sum(int va_count, ...)
+\{
+    int n = 0;
+    va_list va_args;            /* the names of the module's own parameters */
+    va_start(va_args, va_count);
+    while (va_count--) n += va_arg(va_args, int);
+    va_end(va_args);
+    return n;
+\}
 static void log_v(const char *format, ...)
 \{
     va_list args;
@@ -3402,7 +3411,7 @@ int main(void)
     ++x.b;
     int old = x.a--;
     log_v(\"%d %d %d %d\\n\", old, x.b, x.a, --x.c);
-    if (c[0] == (signed char)128) puts(\"same\");
+    if (c[0] == (signed char)128 && sum(3, 1, 20, 300) == 321) puts(\"same\");
     for (int i = 0; i < 4; i++) printf(\"%d %ld \", c[i], l[i]);
     printf(\"\\n%d %d %d %d %d %lu %lu\\n\", s[0], s[1], u[0], u[1], u[2], ul[0], ul[1]);
     printf(\"%d %d %d %d %d %u %d\\n\", en[0], en[1], en[2], bl[0], n, y, (\{ int q = 3; q * 2; \}));

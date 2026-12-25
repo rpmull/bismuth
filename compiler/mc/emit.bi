@@ -72,7 +72,9 @@ const IMAGE_MIN = 512;
 // REST_MAX is the most stores of an image's other parts in one function.
 const REST_MAX = 256;
 
-const TEMP_NAMES = ["lp", "sp", "old", "bp", "bv", "st"];
+// the temporaries of the written code, and the parameters that a variadic
+// function has here and not in C
+const TEMP_NAMES = ["lp", "sp", "old", "bp", "bv", "st", "va_args", "va_count"];
 
 const KEYWORDS = [
     "fn", "let", "var", "const", "struct", "enum", "impl", "type", "distinct", "import", "if", "else", "for",

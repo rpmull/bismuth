@@ -1101,7 +1101,7 @@ then rewritten into idiomatic Bismuth step by step.
   (c2bi drops `volatile`): keep such a value behind a pointer. `fenv.h`
   has no exception flags: its environment is empty.
 - The temporaries of the code that c2bi writes (`lp`, `sp`, `old`, `bp`,
-  `bv`, `st`, `a1`, `sw1` and others) never hide a C name: a C local of
+  `bv`, `st`, `a1`, `sw1`, `va_args` and others) never hide a C name: a C local of
   the same name is renamed.
 - `--short-wchar` gives a 2-byte `wchar_t`, as `cc -fshort-wchar`: it is
   passed to the preprocessor, and `L"..."` holds UTF-16 units. Windows
