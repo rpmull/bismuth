@@ -54,6 +54,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCAnonRecordsPointerTypes");
     ref s.add("TestCEnumLargeConstants");
     ref s.add("TestCCaseConstants");
+    ref s.add("TestCFlexibleMemberInit");
     ref s.add("TestCTempNamesHygiene");
     ref s.add("TestCManyStructs");
     ref s.add("TestCManySources");
@@ -113,6 +114,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCAnonRecordsPointerTypes" { TestCAnonRecordsPointerTypes(ref tt); return true; }
     if name == "TestCEnumLargeConstants" { TestCEnumLargeConstants(ref tt); return true; }
     if name == "TestCCaseConstants" { TestCCaseConstants(ref tt); return true; }
+    if name == "TestCFlexibleMemberInit" { TestCFlexibleMemberInit(ref tt); return true; }
     if name == "TestCTempNamesHygiene" { TestCTempNamesHygiene(ref tt); return true; }
     if name == "TestCManyStructs" { TestCManyStructs(ref tt); return true; }
     if name == "TestCManySources" { TestCManySources(ref tt); return true; }
@@ -2662,6 +2664,38 @@ int main(void) \{
     printf(\"%d %d %d %d\\n\", h(~0ul), h(1ul << 63), h(-5ul), h(0xffffffff));
     return 0;
 \}", "1 2 3 0\n1 2 0\n1 2 3 0\n", 0);
+}
+
+// A static struct has space for the elements that its initializer gives to
+// a last member with no length, and they do not touch the next variable.
+// C compilers drop the elements of an array of length 0.
+fn TestCFlexibleMemberInit(ref t.T tt) {
+    runC(ref tt, "int printf(const char *fmt, ...);
+struct page \{ unsigned char shift; const char *name; \};
+struct func \{ int a; unsigned long b; struct page page[]; \};
+struct text \{ int n; char s[]; \};
+struct old \{ int n; struct page v[0]; \};
+static const struct func one = \{ 1, 2, \{ \{ 47, \"p47\" \}, \{ 38, \"p38\" \}, \{ 12, \"p12\" \}, \{\} \} \};
+static int after = 5;
+static struct func two = \{ .a = 3, .page = \{ [1] = \{ 21, \"p21\" \} \} \};
+static struct text t = \{ 4, \"flex\" \};
+struct old o = \{ 3, \{ \{ 7, \"lost\" \} \} \};
+static struct func none = \{ 9, 9 \};
+static int walk(const struct func *f) \{
+    const struct page *p = f->page;
+    int n = 0;
+    while (p[n].shift) \{ printf(\"%d %s, \", p[n].shift, p[n].name); n++; \}
+    return n;
+\}
+int main(void) \{
+    static struct func in = \{ 6, 7, \{ \{ 16, \"p16\" \}, \{\} \} \};
+    printf(\"%d\\n\", walk(&one));
+    printf(\"%d\\n\", walk(&in));
+    printf(\"%d %d %s %d\\n\", after, two.page[0].shift, two.page[1].name, none.a);
+    printf(\"%s %d\\n\", t.s, o.n);
+    printf(\"%d %d\\n\", (int)sizeof(one), (int)sizeof(t));
+    return 0;
+\}", "47 p47, 38 p38, 12 p12, 3\n16 p16, 1\n5 0 p21 9\nflex 3\n16 4\n", 0);
 }
 
 // C locals with the names of the emitter's temporaries (lp, sp, old, st,

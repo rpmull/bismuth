@@ -657,13 +657,15 @@ impl Emitter {
             let ob = self.prog.objs[o];
             if ob.isFunction || !self.emits(o) { continue; }
             let t = self.biType(ob.ty);
-            if ob.init >= 0 && self.leaves(ob.init, IMAGE_MIN) >= IMAGE_MIN && ref self.emitImage(o) { continue; }
+            let room = ref self.flexRoom(o);
+            if ob.init >= 0 && room == "" && self.leaves(ob.init, IMAGE_MIN) >= IMAGE_MIN && ref self.emitImage(o) { continue; }
             ref self.w("fn {ob.biName}() : *{t} unsafe \{\n");
             if ob.init < 0 {
                 ref self.w("    core.static<{t}>(\"{self.pkg}.{ob.biName}\")\n\}\n\n");
                 continue;
             }
-            ref self.w("    let p = core.static<{t}>(\"{self.pkg}.{ob.biName}\");\n");
+            let store = room == "" ? "core.static<{t}>(\"{self.pkg}.{ob.biName}\")" : "mem.cast<{t}>(core.static<{room}>(\"{self.pkg}.{ob.biName}\"))";
+            ref self.w("    let p = {store};\n");
             ref self.w("    let done = core.static<u8>(\"{self.pkg}.{ob.biName}.init\");\n");
             ref self.w("    if *done == 0 \{\n        *done = 1;\n");
             self.ind = 2;
@@ -682,6 +684,27 @@ impl Emitter {
                 ref self.w("fn {ob.biName}() : *{t} unsafe \{ core.static<{t}>(\"{self.pkg}.{ob.biName}\") \}\n\n");
             }
         }
+    }
+
+    // flexRoom writes the type of the storage of variable o when o is a
+    // struct whose initializer gives elements to its last member, an array
+    // with no length: the struct and then space for them. It gives the
+    // type's name, or "".
+    fn flexRoom(ref self, int o) : str {
+        let ob = self.prog.objs[o];
+        if ob.init < 0 || self.prog.types[ob.ty].kind != ast.TY_STRUCT { return ""; }
+        let rec = self.prog.recs[self.prog.types[ob.ty].rec];
+        let last = rec.members.len() - 1;
+        let it = self.prog.inits[ob.init];
+        if last < 0 || last >= it.kids.len() || it.kids[last] < 0 { return ""; }
+        let mt = self.prog.types[rec.members[last].ty];
+        if mt.kind != ast.TY_ARRAY || mt.arrayLen >= 0 { return ""; }
+        let n = self.prog.types[self.prog.inits[it.kids[last]].ty].arrayLen;
+        if n <= 0 { return ""; }
+        let room = ref self.uniqueTop("{ob.biName}_room");
+        ref self.w("struct {room} \{\n    {self.biType(ob.ty)} head = {self.zeroOf(ob.ty)};\n");
+        ref self.w("    [{n}]{self.biType(mt.base)} tail = [{self.zeroOf(mt.base)}; {n}];\n\}\n\n");
+        room
     }
 
     // leaves counts the scalars that init sets, up to about max.
@@ -861,6 +884,11 @@ impl Emitter {
     fn initInto(ref self, str place, int ty, int init) {
         if init < 0 { return; }
         let it = self.prog.inits[init];
+        // the elements of an array with no length are behind the struct (flexRoom)
+        if it.expr < 0 && self.prog.types[ty].kind == ast.TY_ARRAY && self.prog.types[ty].arrayLen < 0 && self.prog.types[it.ty].arrayLen > 0 {
+            ref self.initInto("mem.cast<{self.biType(it.ty)}>(mem.addr({place}))[0]", it.ty, init);
+            return;
+        }
         let whole = ref self.initValue(ty, init);
         if whole != null {
             ref self.line("{place} = {whole};");
@@ -873,7 +901,9 @@ impl Emitter {
         }
         if k == ast.TY_ARRAY {
             let et = self.prog.types[ty].base;
+            let n = self.prog.types[ty].arrayLen;
             for i, kid in it.kids {
+                if n >= 0 && i >= n { break; }
                 if kid >= 0 { ref self.initInto("{place}[{i}]", et, kid); }
             }
             return;
