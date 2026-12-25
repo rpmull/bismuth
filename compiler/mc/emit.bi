@@ -2131,13 +2131,14 @@ impl Emitter {
 
     // stmtsText: statements as one line (inside a block expression).
     fn stmtsText(ref self, view List<int> stmts) : str {
-        let saved = self.out;
+        // moved, not copied: it holds the module so far
+        var saved = mem.take(self.out);
         let savedInd = self.ind;
         self.out = StrBuf.new();
         self.ind = 0;
         for s in stmts { ref self.stmt(s); }
         var text = self.out.str().replace("\n", " ");
-        self.out = saved;
+        self.out = mem.take(saved);
         self.ind = savedInd;
         text
     }
@@ -2359,13 +2360,14 @@ impl Emitter {
 
     // voidText: n evaluated for effects, as statements on one line.
     fn voidText(ref self, int n) : str {
-        let saved = self.out;
+        // moved, not copied: it holds the module so far
+        var saved = mem.take(self.out);
         let savedInd = self.ind;
         self.out = StrBuf.new();
         self.ind = 0;
         ref self.exprStmt(n);
         let text = self.out.str().replace("\n", " ");
-        self.out = saved;
+        self.out = mem.take(saved);
         self.ind = savedInd;
         text
     }
