@@ -1063,6 +1063,9 @@ then rewritten into idiomatic Bismuth step by step.
   bytes that the variable has in memory (`g_x_data`), and functions
   (`g_x_fill`) that store the addresses in it; a smaller one is a store
   for each scalar.
+- An index into an array is checked, except into a struct's last member
+  of the form `T x[]` or `T x[1]`: older C writes the second for an array
+  as long as the memory behind the struct.
 - `_Generic` picks its association by the type of the first operand, the
   `const` of what a pointer points to included, and only the choice is
   evaluated.

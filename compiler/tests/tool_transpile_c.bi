@@ -56,6 +56,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCWeakFunctions");
     ref s.add("TestCExternFunctions");
     ref s.add("TestCGeneric");
+    ref s.add("TestCStackAndTail");
     ref s.add("TestCTables");
     ref s.add("TestCHeaderFunctions");
     ref s.add("TestCSetjmp");
@@ -104,6 +105,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCGeneric" { TestCGeneric(ref tt); return true; }
     if name == "TestCHeaderFunctions" { TestCHeaderFunctions(ref tt); return true; }
     if name == "TestCTables" { TestCTables(ref tt); return true; }
+    if name == "TestCStackAndTail" { TestCStackAndTail(ref tt); return true; }
     if name == "TestCSetjmp" { TestCSetjmp(ref tt); return true; }
     false
 }
@@ -2651,5 +2653,42 @@ fn TestCTables(ref t.T tt) {
     runCHeaders(ref tt, C_TABLES, "62 10129630922002131112
 row 8 + 5 last 8 0 1.5
 -1414448171092701816 4 0 4768.371709
+", 0);
+}
+
+const C_STACK_AND_TAIL = "#include <stdio.h>
+#include <stdlib.h>
+
+struct chain \{ int n; int link[1]; \};
+
+/* a local array whose address leaves the function, in a function small
+   enough to be inlined into each of the 32 calls of a recursive one */
+static void fill(int *a, int n) \{ for (int i = 0; i < 1024; i++) a[i] = n + i; \}
+static void (*volatile filler)(int *, int) = fill;
+static int probe(int n) \{ int a[1024]; filler(a, n); return a[n & 1023]; \}
+#define P4(n) probe(n) + probe(n + 1) + probe(n + 2) + probe(n + 3)
+#define P16(n) P4(n) + P4(n + 4) + P4(n + 8) + P4(n + 12)
+static int (*volatile again)(int);
+static int walk(int n) \{ return n <= 0 ? 0 : (P16(n) + P16(n + 16) + again(n - 1)) & 0xffff; \}
+
+int main(void)
+\{
+    struct chain *c = malloc(sizeof *c + 4 * sizeof(int));
+    c->n = 5;
+    for (int i = 0; i < c->n; i++) c->link[i] = i * i;
+    int sum = 0, *p = &c->link[3];
+    for (int i = 0; i < c->n; i++) sum += c->link[i];
+    printf(\"%d %d\\n\", sum, *p);
+    again = walk;
+    printf(\"%d\\n\", walk(400));
+    return 0;
+\}
+";
+
+// TestCStackAndTail: a last member int x[1] that is longer in memory, and a
+// recursion whose stack stays small though the inliner could make it large.
+fn TestCStackAndTail(ref t.T tt) {
+    runCHeaders(ref tt, C_STACK_AND_TAIL, "30 9
+24576
 ", 0);
 }

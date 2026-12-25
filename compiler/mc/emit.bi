@@ -1926,6 +1926,16 @@ impl Emitter {
 
     // ------------------------------------------------------------ places
 
+    // openEnded: a struct's last member of type T[1], which older C writes
+    // for an array as long as the memory behind the struct is: an index
+    // into it has no bound to check.
+    fn openEnded(view self, int n) : bool {
+        let nd = self.prog.nodes[n];
+        if nd.kind != ast.ND_MEMBER || self.prog.types[nd.ty].arrayLen != 1 { return false; }
+        let rec = self.prog.recs[self.prog.types[self.prog.nodes[nd.lhs].ty].rec];
+        !rec.isUnion && nd.member == rec.members.len() - 1
+    }
+
     // place: an assignable Bismuth place for lvalue n (no bit-fields).
     fn place(ref self, int n) : str {
         let nd = self.prog.nodes[n];
@@ -1944,7 +1954,7 @@ impl Emitter {
                 let bt = self.prog.nodes[nd.lhs].ty;
                 let i = ref self.exprV(nd.rhs);
                 if self.prog.types[bt].kind == ast.TY_ARRAY {
-                    if self.prog.types[bt].arrayLen > 0 {
+                    if self.prog.types[bt].arrayLen > 0 && !self.openEnded(nd.lhs) {
                         let b = ref self.place(nd.lhs);
                         return "{b}[{i}]";
                     }
