@@ -2439,6 +2439,9 @@ int main(void)
     unsigned char u = 200, v = 100;
     printf(\"%d %d %d %d\\n\", __builtin_add_overflow_p(u, v, (unsigned char)0), __builtin_add_overflow_p(u, v, (short)0),
            __builtin_sub_overflow_p(v, u, 0u), __builtin_mul_overflow_p(1L << 40, 1L << 23, 0L));
+    /* a bit-field narrower than int is an int in arithmetic */
+    struct \{ unsigned a : 3; unsigned long w : 20; unsigned f : 32; signed char c : 4; \} b = \{ 3, 5, 1, 1 \};
+    printf(\"%d %d %d %d %d\\n\", b.a - 5 < 0, b.w - 6 < 0, b.f - 2 < 0, b.c - 2 < 0, -b.a / 2);
     int e;
     fenv_t env;
     float m = frexpf(12.0f, &e);
@@ -2460,6 +2463,7 @@ char *|const char *|function|other|other
 5 6
 7 0
 1 0 1 1
+1 1 0 1 -1
 0.7500 4 1.5708 0
 1.8626451500983188e-09 0.00048834085464477539 2.462
 ", 0);

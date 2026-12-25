@@ -1723,7 +1723,7 @@ impl Parser {
                     var c = ref self.expr();
                     ref self.expect(")");
                     // the controlling expression is promoted
-                    c = ref self.convert(c, self.promote(self.prog.nodes[c].ty));
+                    c = ref self.convert(c, self.promote(self.valTy(c)));
                     let sw = ref self.prog.addNode(ast.Node { kind: ast.ND_SWITCH, cond: c, file: file, line: line });
                     ref self.curSwitch.push(sw);
                     let b = ref self.stmt();
@@ -1874,6 +1874,18 @@ impl Parser {
         t
     }
 
+    // valTy is the type of node n's value in arithmetic. A bit-field that is
+    // narrower than int, unsigned too, is an int there (C11 6.3.1.1): with
+    // unsigned a : 3, s.a - 5 is negative.
+    fn valTy(view self, int n) : int {
+        let nd = self.prog.nodes[n];
+        if nd.kind != ast.ND_MEMBER { return nd.ty; }
+        let m = self.prog.recs[self.prog.types[self.prog.nodes[nd.lhs].ty].rec].members[nd.member];
+        if !m.isBitfield || !self.prog.isInteger(nd.ty) || m.bitWidth > 32 { return nd.ty; }
+        if m.bitWidth < 32 { return ast.T_INT; }
+        self.prog.types[nd.ty].isUnsigned ? ast.T_UINT : ast.T_INT
+    }
+
     // commonType: the usual arithmetic conversions.
     fn commonType(view self, int a, int b) : int {
         let x = self.prog.types[a];
@@ -1921,7 +1933,7 @@ impl Parser {
     fn arith(ref self, int kind, int a0, int b0) : int {
         let a = ref self.decay(a0);
         let b = ref self.decay(b0);
-        let ct = self.commonType(self.ty(a), self.ty(b));
+        let ct = self.commonType(self.valTy(a), self.valTy(b));
         let ca = ref self.convert(a, ct);
         let cb = ref self.convert(b, ct);
         ref self.prog.addNode(ast.Node { kind: kind, ty: ct, lhs: ca, rhs: cb })
@@ -1943,7 +1955,7 @@ impl Parser {
             }
             return ref self.prog.addNode(ast.Node { kind: kind, ty: ast.T_INT, lhs: ca, rhs: cb });
         }
-        let ct = self.commonType(ta, tb);
+        let ct = self.commonType(self.valTy(a), self.valTy(b));
         let ca = ref self.convert(a, ct);
         let cb = ref self.convert(b, ct);
         ref self.prog.addNode(ast.Node { kind: kind, ty: ast.T_INT, lhs: ca, rhs: cb })
@@ -1952,9 +1964,9 @@ impl Parser {
     fn shift(ref self, int kind, int a0, int b0) : int {
         let a = ref self.decay(a0);
         let b = ref self.decay(b0);
-        let pt = self.promote(self.ty(a));
+        let pt = self.promote(self.valTy(a));
         let ca = ref self.convert(a, pt);
-        let cb = ref self.convert(b, self.promote(self.ty(b)));
+        let cb = ref self.convert(b, self.promote(self.valTy(b)));
         ref self.prog.addNode(ast.Node { kind: kind, ty: pt, lhs: ca, rhs: cb })
     }
 
@@ -2000,13 +2012,13 @@ impl Parser {
         }
         var opTy = -1;
         if kind == ast.ND_SHL || kind == ast.ND_SHR {
-            opTy = self.promote(lt);
-            let rb = ref self.convert(rhs, self.promote(self.ty(rhs)));
+            opTy = self.promote(self.valTy(lhs));
+            let rb = ref self.convert(rhs, self.promote(self.valTy(rhs)));
             let n = ref self.prog.addNode(ast.Node { kind: ast.ND_OPASSIGN, ty: lt, lhs: lhs, rhs: rb, ival: i64(kind) });
             self.prog.nodes[n].fnTy = opTy;
             return n;
         }
-        opTy = self.commonType(lt, self.ty(rhs));
+        opTy = self.commonType(self.valTy(lhs), self.valTy(rhs));
         let rb = ref self.convert(rhs, opTy);
         let n = ref self.prog.addNode(ast.Node { kind: ast.ND_OPASSIGN, ty: lt, lhs: lhs, rhs: rb, ival: i64(kind) });
         self.prog.nodes[n].fnTy = opTy;    // the type the operation is computed in
@@ -2078,7 +2090,7 @@ impl Parser {
         if self.prog.kind(tt) == ast.TY_VOID || self.prog.kind(et) == ast.TY_VOID {
             rt = ast.T_VOID;
         } else if self.prog.isNumeric(tt) && self.prog.isNumeric(et) {
-            rt = self.commonType(tt, et);
+            rt = self.commonType(self.valTy(th), self.valTy(el));
             a = ref self.convert(th, rt);
             b = ref self.convert(el, rt);
         } else if self.prog.isPtr(tt) && !self.prog.isPtr(et) {
@@ -2228,11 +2240,11 @@ impl Parser {
     }
 
     fn unary(ref self) : int {
-        if ref self.consume("+") { let e = ref self.castExpr(); let d = ref self.decay(e); return ref self.convert(d, self.promote(self.ty(d))); }
+        if ref self.consume("+") { let e = ref self.castExpr(); let d = ref self.decay(e); return ref self.convert(d, self.promote(self.valTy(d))); }
         if ref self.consume("-") {
             let e = ref self.castExpr();
             let d = ref self.decay(e);
-            let pt = self.promote(self.ty(d));
+            let pt = self.promote(self.valTy(d));
             let c = ref self.convert(d, pt);
             return ref self.prog.addNode(ast.Node { kind: ast.ND_NEG, ty: pt, lhs: c });
         }
@@ -2259,7 +2271,7 @@ impl Parser {
         }
         if ref self.consume("~") {
             let e = ref self.castExpr();
-            let pt = self.promote(self.ty(e));
+            let pt = self.promote(self.valTy(e));
             let c = ref self.convert(e, pt);
             return ref self.prog.addNode(ast.Node { kind: ast.ND_BITNOT, ty: pt, lhs: c });
         }
@@ -2420,7 +2432,7 @@ impl Parser {
                 if self.prog.types[at].kind == ast.TY_FLOAT {
                     ref args.push(ref self.convert(a, ast.T_DOUBLE));
                 } else if self.prog.isInteger(at) {
-                    ref args.push(ref self.convert(a, self.promote(at)));
+                    ref args.push(ref self.convert(a, self.promote(self.valTy(a))));
                 } else {
                     ref args.push(a);
                 }
