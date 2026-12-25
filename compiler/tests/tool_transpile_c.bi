@@ -2885,14 +2885,15 @@ const C_RUN_TIME_ARRAYS = "#include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 
-struct op \{ unsigned char first, last; struct \{ unsigned char a, b; \} mux; unsigned char code, lo, hi; \};
+struct op \{ unsigned char first, last; struct \{ unsigned char a, b; \} mux; unsigned char code, lo, hi;; \}; /* two ';' */
 /* a value after .mux.a goes to mux.b, the next one to code */
 static const struct op ops[] = \{
     \{ 1, 2, .mux.a = 3, 4, 5, 6, 7 \},
     \{ 1, 2, .mux.b = 3, .mux.a = 9, 4, 5, 6 \},
     \{ 9, 9, .mux.a = 1, .mux.b = 2, 8 \},
 \};
-struct arr \{ int x; int v[4]; int y; \};
+struct arr \{ int x;
+; int v[4]; int y; \};
 static const struct arr arrs[] = \{ \{ .v[1] = 5, 6, 7, 8 \}, \{ 1, .v[2] = 3 \} \};
 
 static int sum(const int *p, int n) \{ int s = 0; for (int i = 0; i < n; i++) s += p[i]; return s; \}
