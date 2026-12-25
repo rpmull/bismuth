@@ -43,6 +43,8 @@ struct Member {
     bool isBitfield = false;
     int bitOffset = 0;      // within the storage unit at offset
     int bitWidth = 0;
+    bool packed = false;    // its own __attribute__((packed))
+    int align = 0;          // its own __attribute__((aligned(n))) or _Alignas
     int unitSize = 0;       // the storage unit of a bit-field: 1, 2, 4 or 8 bytes
     str biName = "";        // the field's Bismuth name ("" for bit-fields: they live in a unit field)
 }

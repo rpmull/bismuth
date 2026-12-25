@@ -574,6 +574,7 @@ impl Emitter {
                 }
             }
             var lead = rec.align > fieldAlign ? "@align({rec.align}) " : "";
+            let leads = lead != "";
             while i < ms.len() {
                 let m = ms[i];
                 if m.isBitfield {
@@ -615,7 +616,8 @@ impl Emitter {
                 cursor = m.offset + mt.size;
                 i += 1;
             }
-            let natSize = alignUp(cursor, rec.align);
+            // a packed struct has the alignment that its first field asks for
+            let natSize = alignUp(cursor, rec.packed && !leads ? 1 : rec.align);
             if rec.size > natSize {
                 ref self.w("    [{rec.size - cursor}]u8 pad{pad} = [0; {rec.size - cursor}];\n");
             }

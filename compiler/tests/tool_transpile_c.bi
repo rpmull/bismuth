@@ -34,6 +34,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCRuntimeOffsetof");
     ref s.add("TestCLocalLabels");
     ref s.add("TestCCleanup");
+    ref s.add("TestCPragmaPack");
     ref s.add("TestCVectorTypes");
     ref s.add("TestCSseHeaders");
     ref s.add("TestCRegex");
@@ -89,6 +90,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCRuntimeOffsetof" { TestCRuntimeOffsetof(ref tt); return true; }
     if name == "TestCLocalLabels" { TestCLocalLabels(ref tt); return true; }
     if name == "TestCCleanup" { TestCCleanup(ref tt); return true; }
+    if name == "TestCPragmaPack" { TestCPragmaPack(ref tt); return true; }
     if name == "TestCVectorTypes" { TestCVectorTypes(ref tt); return true; }
     if name == "TestCSseHeaders" { TestCSseHeaders(ref tt); return true; }
     if name == "TestCRegex" { TestCRegex(ref tt); return true; }
@@ -1184,6 +1186,88 @@ unlock a
 0 0
 ", 0);
 }
+
+// TestCPragmaPack: struct layouts under #pragma pack, and with packed and
+// aligned on a member. gcc's output, which is clang's too.
+fn TestCPragmaPack(ref t.T tt) {
+    runCHeaders(ref tt, C_PRAGMA_PACK, "24 24 8
+p1 14 1 5 13 1
+un 1 3
+al1 5 1 1
+p2 16 2 6 14 2
+p4 40 4 12 16 4
+12 10
+holds 64 4 44 45 60
+own 24 1 8 16
+all 16 1 8 12
+all4 12 1 9
+big 32 16 outer 20 4 16
+115d555555df9b57018877
+115d555555ab99
+11050000abaaaa2a55990000
+2aaaaaab abcdef 2aaaaaab 55 2aaaaaab
+0100000002000000000000000300000004000000050000000600000000000000
+3 7 11 12 14
+28
+", 0);
+}
+
+const C_PRAGMA_PACK = "#include <stdio.h>
+#include <string.h>
+#include <stddef.h>
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned u32; typedef unsigned long long u64;
+struct natural \{ u8 a; u32 b; u64 c; u8 d; \};
+#pragma pack(1)
+struct p1 \{ u8 a; u32 b; u64 c; u8 d; \};
+struct bits1 \{ u8 a; u32 x : 3; u32 y : 30; u32 z : 24; u16 w; \};
+union un1 \{ u32 x : 3; u8 b; \};
+union un1b \{ u32 x : 17; u8 b; \};
+struct al1 \{ u8 a; u32 b __attribute__((aligned(8))); \};
+#pragma pack(push, 2)
+struct p2 \{ u8 a; u32 b; u64 c; u8 d; \};
+#pragma pack(push)
+#pragma pack(4)
+struct p4 \{ u8 a; u64 c; u8 d; struct natural n; \};
+#pragma pack(pop)
+struct p2b \{ u8 a; u64 c; u8 d; \};
+#pragma pack(pop)
+struct p1b \{ u8 a; u64 c; u8 d; \};
+#pragma pack()
+struct natural2 \{ u8 a; u32 b; u64 c; u8 d; \};
+struct holds \{ u8 k; struct p4 p; u8 l; struct p1 q; u32 m; \};
+struct own \{ u8 a; u32 b __attribute__((packed)); u32 c; u16 d __attribute__((aligned(sizeof(long)))); \};
+struct all \{ u8 a; u32 b; u32 c __attribute__((aligned(4))); u8 d; \} __attribute__((packed));
+struct all4 \{ u8 a; u64 b; u8 d; \} __attribute__((packed, aligned(4)));
+struct bitsp \{ u8 a; u32 x : 3; u32 y : 30; u32 z : 7; u8 q; \} __attribute__((packed));
+struct bits \{ u8 a; u32 x : 3; u32 y : 30; u16 z : 7; u8 q; \};
+struct big \{ char c; int v __attribute__((aligned)); \};
+struct outer \{ u8 x; struct all4 y; u8 z; \};
+#define O(s, m) (int)offsetof(struct s, m)
+static void dump(const void *p, size_t n) \{ const u8 *b = p; for (size_t i = 0; i < n; i++) printf(\"%02x\", b[i]); printf(\"\\n\"); \}
+int main(void) \{
+    printf(\"%d %d %d\\n\", (int)sizeof(struct natural), (int)sizeof(struct natural2), O(natural2, c));
+    printf(\"p1 %d %d %d %d %d\\n\", (int)sizeof(struct p1), O(p1, b), O(p1, c), O(p1, d), (int)_Alignof(struct p1));
+    printf(\"un %d %d\\n\", (int)sizeof(union un1), (int)sizeof(union un1b));
+    printf(\"al1 %d %d %d\\n\", (int)sizeof(struct al1), O(al1, b), (int)_Alignof(struct al1));
+    printf(\"p2 %d %d %d %d %d\\n\", (int)sizeof(struct p2), O(p2, b), O(p2, c), O(p2, d), (int)_Alignof(struct p2));
+    printf(\"p4 %d %d %d %d %d\\n\", (int)sizeof(struct p4), O(p4, c), O(p4, d), O(p4, n), (int)_Alignof(struct p4));
+    printf(\"%d %d\\n\", (int)sizeof(struct p2b), (int)sizeof(struct p1b));
+    printf(\"holds %d %d %d %d %d\\n\", (int)sizeof(struct holds), O(holds, p), O(holds, l), O(holds, q), O(holds, m));
+    printf(\"own %d %d %d %d\\n\", (int)sizeof(struct own), O(own, b), O(own, c), O(own, d));
+    printf(\"all %d %d %d %d\\n\", (int)sizeof(struct all), O(all, b), O(all, c), O(all, d));
+    printf(\"all4 %d %d %d\\n\", (int)sizeof(struct all4), O(all4, b), O(all4, d));
+    printf(\"big %d %d outer %d %d %d\\n\", (int)sizeof(struct big), O(big, v), (int)sizeof(struct outer), O(outer, y), O(outer, z));
+    struct bits1 b1; memset(&b1, 0, sizeof b1); b1.a = 0x11; b1.x = 5; b1.y = 0x2aaaaaab; b1.z = 0xabcdef; b1.w = 0x7788; dump(&b1, sizeof b1);
+    struct bitsp bp; memset(&bp, 0, sizeof bp); bp.a = 0x11; bp.x = 5; bp.y = 0x2aaaaaab; bp.z = 0x55; bp.q = 0x99; dump(&bp, sizeof bp);
+    struct bits bn; memset(&bn, 0, sizeof bn); bn.a = 0x11; bn.x = 5; bn.y = 0x2aaaaaab; bn.z = 0x55; bn.q = 0x99; dump(&bn, sizeof bn);
+    printf(\"%x %x %x %x %x\\n\", b1.y, b1.z, bp.y, bp.z, bn.y);
+    static struct p4 s = \{ 1, 2, 3, \{ 4, 5, 6, 7 \} \}; dump(&s, sizeof s - 8);
+    static struct holds h = \{ 1, \{ 2, 3, 4, \{ 5, 6, 7, 8 \} \}, 9, \{ 10, 11, 12, 13 \}, 14 \};
+    struct holds g = h; printf(\"%d %d %d %d %d\\n\", (int)g.p.c, (int)g.p.n.c, g.q.b, (int)g.q.c, g.m);
+    printf(\"%d\\n\", h.m + *(u8 *)&((char *)&h)[offsetof(struct holds, m)]);
+    return 0;
+\}
+";
 
 const C_CLEANUP = "#include <stdio.h>
 #include <stdlib.h>

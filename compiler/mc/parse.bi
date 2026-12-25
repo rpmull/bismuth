@@ -67,6 +67,9 @@ struct PutOff {
 
 struct Parser {
     List<lex.Token> toks;
+    List<lex.PackAt> packs = List<lex.PackAt>();
+    int sawAlign = 0;                      // from an aligned attribute that was skipped, as sawCleanup
+    bool sawPacked = false;
     int pos = 0;
     ast.Prog prog;
     List<Scope> scopes = List<Scope>();
@@ -110,7 +113,7 @@ struct Parser {
 fn mainFileOf(view lex.Lexer lx) : int { lx.files.len() > 1 ? 1 : 0 }
 
 fn newParser(view lex.Lexer lx) : Parser {
-    var p = Parser { toks: lx.toks, prog: ast.newProg() };
+    var p = Parser { toks: lx.toks, packs: lx.packs, prog: ast.newProg() };
     p.prog.files = lx.files;
     p.mainFile = mainFileOf(lx);
     ref p.scopes.push(Scope {});
@@ -120,7 +123,7 @@ fn newParser(view lex.Lexer lx) : Parser {
 // newParserWith parses another translation unit into prog (its objects
 // carry tu): one program of several C files.
 fn newParserWith(view lex.Lexer lx, ast.Prog prog, int tu) : Parser {
-    var p = Parser { toks: lx.toks, prog: mem.take(prog) };
+    var p = Parser { toks: lx.toks, packs: lx.packs, prog: mem.take(prog) };
     let off = p.prog.files.len();
     for f in lx.files { ref p.prog.files.push(f); }
     for i in 0..p.toks.len() { p.toks[i].file += off; }
@@ -444,7 +447,10 @@ impl Parser {
         var i = start;
         while i < end {
             let s = self.toks[i].text;
-            if s == "packed" || s == "__packed__" { packed = true; }
+            if s == "packed" || s == "__packed__" {
+                packed = true;
+                self.sawPacked = true;
+            }
             if (s == "cleanup" || s == "__cleanup__") && i + 2 < end && self.toks[i + 1].text == "(" {
                 attr.cleanup = self.toks[i + 2].text;
                 self.sawCleanup = attr.cleanup;
@@ -471,8 +477,17 @@ impl Parser {
             if (s == "vector_size" || s == "__vector_size__") && i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
                 attr.vectorSize = int(self.toks[i + 2].ival);
             }
-            if (s == "aligned" || s == "__aligned__") && i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
-                attr.align = int(self.toks[i + 2].ival);
+            if s == "aligned" || s == "__aligned__" {
+                var n = 16;     // GCC's largest useful alignment on x86-64 and AArch64
+                if self.toks[i + 1].text == "(" {
+                    self.pos = i + 2;
+                    n = int(ref self.constExpr());
+                    if self.failed { return; }
+                    i = self.pos;
+                    self.pos = end;
+                }
+                attr.align = n;
+                self.sawAlign = n;
             }
             i += 1;
         }
@@ -636,7 +651,7 @@ impl Parser {
         let at = ref self.prog.arrayOf(elem, n / esize);
         var List<ast.Member> members = List<ast.Member>();
         ref members.push(ast.Member { name: "mc_v", ty: at });
-        layoutRecord(ref self.prog, r, members, false, false);
+        layoutRecord(ref self.prog, r, members, false, false, 0);
         let align = min(n, 16);
         self.prog.recs[r].align = max(align, self.prog.recs[r].align);
         let ty = ref self.prog.addType(ast.CType { kind: ast.TY_STRUCT, size: self.prog.recs[r].size, align: self.prog.recs[r].align, rec: r, isVector: true });
@@ -846,6 +861,17 @@ impl Parser {
 
     // ------------------------------------------------------------ struct, union, enum
 
+    // packAt: the limit that #pragma pack sets at token i (0: none)
+    fn packAt(view self, int i) : int {
+        var lo = 0;
+        var hi = self.packs.len();      // the first one after i
+        while lo < hi {
+            let m = (lo + hi) / 2;
+            if self.packs[m].tok <= i { lo = m + 1; } else { hi = m; }
+        }
+        lo == 0 ? 0 : self.packs[lo - 1].align
+    }
+
     fn structDecl(ref self, bool isUnion) : int {
         var attr = VarAttr {};
         var packed = false;
@@ -887,7 +913,10 @@ impl Parser {
             // one ';' too many, which GCC and Clang take
             if ref self.consume(";") { continue; }
             var mattr = VarAttr {};
+            self.sawPacked = false;
             let base = ref self.declspec(ref mattr);
+            // an attribute after a struct's braces is the struct's
+            let mpacked = self.sawPacked && self.prog.kind(base) != ast.TY_STRUCT && self.prog.kind(base) != ast.TY_UNION;
             if self.is(";") {
                 // an anonymous struct or union member
                 ref self.next();
@@ -897,6 +926,8 @@ impl Parser {
             loop {
                 var name = "";
                 var mt = base;
+                self.sawAlign = 0;
+                self.sawPacked = false;
                 if !self.is(":") { mt = ref self.declarator(base, ref name); }
                 var m = ast.Member { name: name, ty: mt };
                 if ref self.consume(":") {
@@ -908,9 +939,12 @@ impl Parser {
                 // _Alignas on a member aligns that member only: it gets its own
                 // copy of the type, as the type (unsigned int, a struct) is
                 // shared with every other use of it
-                if mattr.align > self.prog.types[m.ty].align {
+                m.packed = self.sawPacked || mpacked;
+                let own = max(mattr.align, self.sawAlign);
+                m.align = own;
+                if own > self.prog.types[m.ty].align {
                     var ct = self.prog.types[m.ty];
-                    ct.align = mattr.align;
+                    ct.align = own;
                     ct.raised = true;
                     m.ty = ref self.prog.addType(ct);
                 }
@@ -921,7 +955,7 @@ impl Parser {
             }
         }
         while self.isWord("__attribute__") || self.isWord("__attribute") { ref self.skipAttribute(ref attr, ref packed); }
-        layoutRecord(ref self.prog, r, members, isUnion, packed);
+        layoutRecord(ref self.prog, r, members, isUnion, packed, self.packAt(self.pos - 1));
         if attr.align > self.prog.recs[r].align { self.prog.recs[r].size = alignTo(self.prog.recs[r].size, attr.align); }
         self.prog.types[ty].size = self.prog.recs[r].size;
         self.prog.types[ty].align = attr.align > 0 ? max(attr.align, self.prog.recs[r].align) : self.prog.recs[r].align;
@@ -3256,14 +3290,18 @@ fn builtinResult(view str name) : int {
 
 // layoutRecord places the members of a struct or union (SysV rules,
 // bit-fields included) and records them in prog.recs[r].
-fn layoutRecord(ref ast.Prog prog, int r, List<ast.Member> members0, bool isUnion, bool packed) {
+fn layoutRecord(ref ast.Prog prog, int r, List<ast.Member> members0, bool isUnion, bool packed, int limit) {
     var members = members0;
     var bits = 0;           // the next free bit of a struct
     var align = 1;
     var size = 0;
+    var tight = packed;     // a member is where its type's alignment does not allow it
     for i in 0..members.len() {
         let mt = prog.types[members[i].ty];
-        let malign = packed ? 1 : mt.align;
+        let own = packed || members[i].packed;
+        var malign = own ? max(members[i].align, 1) : mt.align;
+        if limit > 0 { malign = min(malign, limit); }
+        if malign < mt.align { tight = true; }
         if members[i].isBitfield {
             let usz = mt.size;
             members[i].unitSize = usz;
@@ -3271,21 +3309,28 @@ fn layoutRecord(ref ast.Prog prog, int r, List<ast.Member> members0, bool isUnio
             if isUnion {
                 members[i].offset = 0;
                 members[i].bitOffset = 0;
-                if usz > size { size = usz; }
-                if !packed && mt.align > align { align = mt.align; }
+                size = max(size, malign < mt.align ? (w + 7) / 8 : usz);
+                align = max(align, malign);
                 continue;
             }
             if w == 0 {
                 bits = alignTo(bits, usz * 8);
                 continue;
             }
-            if !packed && bits / (usz * 8) != (bits + w - 1) / (usz * 8) { bits = alignTo(bits, usz * 8); }
+            // it stays inside one unit of its type, but packed or under
+            // #pragma pack (of any n) it follows the last bit
+            let free = own || limit > 0;
+            if !free && bits / (usz * 8) != (bits + w - 1) / (usz * 8) { bits = alignTo(bits, usz * 8); }
             var off = (bits / 8) / usz * usz;
-            if packed { off = bits / 8; }
+            if free {
+                off = bits / 8;
+                let need = bits - off * 8 + w;
+                members[i].unitSize = need <= 8 ? 1 : need <= 16 ? 2 : need <= 32 ? 4 : 8;
+            }
             members[i].offset = off;
             members[i].bitOffset = bits - off * 8;
             bits += w;
-            if !packed && mt.align > align { align = mt.align; }
+            align = max(align, malign);
             continue;
         }
         if isUnion {
@@ -3297,6 +3342,16 @@ fn layoutRecord(ref ast.Prog prog, int r, List<ast.Member> members0, bool isUnio
             bits += mt.size * 8;
         }
         if malign > align { align = malign; }
+    }
+    if (tight || limit > 0) && !isUnion {
+        // a unit stays inside the struct
+        let end = alignTo(alignTo(bits, 8) / 8, align);
+        for i in 0..members.len() {
+            let m = members[i];
+            if !m.isBitfield || m.bitWidth == 0 || m.offset + m.unitSize <= end || m.unitSize > end { continue; }
+            members[i].offset = end - m.unitSize;
+            members[i].bitOffset = m.bitOffset + (m.offset - members[i].offset) * 8;
+        }
     }
     // bit-fields whose storage units overlap are read and written through
     // the widest of them. A 1-bit `uint8_t` flag declared after a 31-bit
@@ -3327,7 +3382,7 @@ fn layoutRecord(ref ast.Prog prog, int r, List<ast.Member> members0, bool isUnio
     prog.recs[r].members = members;
     prog.recs[r].isUnion = isUnion;
     prog.recs[r].complete = true;
-    prog.recs[r].packed = packed;
+    prog.recs[r].packed = tight;
 }
 
 fn alignTo(int n, int a) : int {

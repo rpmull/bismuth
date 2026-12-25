@@ -27,8 +27,16 @@ struct Token {
     int charWidth = 1;          // 1, or 2/4 for u"" U"" L""
 }
 
+// PackAt: from token tok on, #pragma pack holds members to align bytes (0: no limit).
+struct PackAt {
+    int tok = 0;
+    int align = 0;
+}
+
 struct Lexer {
     List<Token> toks = List<Token>();
+    List<PackAt> packs = List<PackAt>();
+    List<int> packStack = List<int>();
     List<str> files = List<str>();
     str err = "";
 }
@@ -52,6 +60,21 @@ fn fileIndex(ref Lexer lx, str name) : int {
     }
     ref lx.files.push(name);
     lx.files.len() - 1
+}
+
+// pragmaPack takes what is between the parentheses of a #pragma pack:
+// nothing, n, push, push and n, or pop. A name after push or pop is ignored.
+fn pragmaPack(ref Lexer lx, view str args) {
+    var align = lx.packs.len() > 0 ? lx.packs[lx.packs.len() - 1].align : 0;
+    let words = args.split(",");
+    if args.trim() == "" { align = 0; }
+    for w0 in words {
+        let w = w0.trim();
+        if w == "push" { ref lx.packStack.push(align); }
+        if w == "pop" { align = ref lx.packStack.pop() ?? 0; }
+        if w != "" && isDigit(int(w.byteAt(0))) { align = w.parseInt().or(0); }
+    }
+    ref lx.packs.push(PackAt { tok: lx.toks.len(), align: align });
 }
 
 // tokenize splits preprocessed C into tokens, with a 4-byte wchar_t.
@@ -85,6 +108,16 @@ fn tokenizeWith(view str src, int wcharWidth) : Lexer {
             var j = i + 1;
             while j < n && src.byteAt(j) != 10 { j += 1; }
             var text = src.sub(i + 1, j).trim();
+            if text.startsWith("pragma") {
+                let p = text.sub(6, text.len()).trim();
+                let open = p.find("(");
+                let close = p.rfind(")");
+                if p.startsWith("pack") && open != null && close != null && p.sub(4, open).trim() == "" {
+                    pragmaPack(ref lx, p.sub(open + 1, close));
+                }
+                i = j;
+                continue;
+            }
             if text.startsWith("line") { text = text.sub(4, text.len()).trim(); }
             var k = 0;
             var num = 0;
