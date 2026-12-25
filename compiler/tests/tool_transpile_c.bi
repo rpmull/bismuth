@@ -1083,7 +1083,9 @@ fn TestCRuntimeOffsetof(ref t.T tt) {
 // the state machine, __typeof_unqual__, __builtin_object_size and the ctype
 // builtins. gcc's output, with __typeof__ of the value for __typeof_unqual__.
 fn TestCLocalLabels(ref t.T tt) {
-    runCHeaders(ref tt, C_LOCAL_LABELS, "101999 304 909
+    runCHeaders(ref tt, C_LOCAL_LABELS, "4005
+4006
+101999 304 909
 6 7 10 0 1 1 12
 1 0 B
 ", 0);
@@ -1127,7 +1129,16 @@ again:  ;
     return k;
 \}
 struct s \{ const int c; char b[8]; \};
+struct lock \{ int owner, turns; \};
+struct limit \{ struct lock lock; int n; \};
+/* a compound literal in a static local (DEFINE_RATELIMIT_STATE) */
+static int limit(void) \{
+    static struct limit l = \{ .lock = (struct lock)\{ .turns = 3 \}, .n = 5 \};
+    return ++l.lock.turns * 1000 + l.n++;
+\}
 int main(void) \{
+    printf(\"%d\\n\", limit());
+    printf(\"%d\\n\", limit());
     const int x = 4;
     __typeof_unqual__(x) y = x;
     typeof_unqual(const long) z = 6;

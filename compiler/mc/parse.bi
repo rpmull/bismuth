@@ -64,6 +64,7 @@ struct Parser {
     Map<str, int> vectorTypes = Map<str, int>();   // vectorOf's types, by element and size
     int innerDims = 0;                     // > 0 after an array's first dimension
     bool vlaOk = false;                    // a local's declarator: its first dimension may be known at run time
+    bool staticInit = false;               // in a static local's initializer: a compound literal there is static too
     int vlaLen = -1;                       // the node of that dimension
     Map<int, int> vlas = Map<int, int>();  // such a local: the local with its length
     int tu = 0;
@@ -205,6 +206,7 @@ impl Parser {
         }
         while self.scopes.len() > 1 { ref self.scopes.pop(); }
         self.curSwitch = List<int>();
+        self.staticInit = false;
         self.failed = false;
         self.pos = start;
         ref self.skipDeclaration();
@@ -1716,7 +1718,10 @@ impl Parser {
                 if self.prog.types[ty].isConst { self.prog.objs[o].isConst = true; }
                 ref self.pushVar(name, VarScope { obj: o });
                 if ref self.consume("=") {
+                    let outer = self.staticInit;
+                    self.staticInit = true;
                     let init = ref self.initializer(ref ty);
+                    self.staticInit = outer;
                     self.prog.objs[o].ty = ty;
                     self.prog.objs[o].init = init;
                 }
@@ -2472,7 +2477,7 @@ impl Parser {
             ref self.next();
             var ty = ref self.typename();
             ref self.expect(")");
-            if self.curFn < 0 {
+            if self.curFn < 0 || self.staticInit {
                 let init = ref self.initializer(ref ty);
                 self.anon += 1;
                 let o = ref self.prog.addObj(ast.Obj { name: "__lit{self.anon}", ty: ty, isStatic: true, isDefinition: true, init: init });
