@@ -32,6 +32,9 @@ fn register(ref t.Suite s) {
     ref s.add("TestCOverflowSignals");
     ref s.add("TestCDirsParser");
     ref s.add("TestCRuntimeOffsetof");
+    ref s.add("TestCLocalLabels");
+    ref s.add("TestCCleanup");
+    ref s.add("TestCPragmaPack");
     ref s.add("TestCVectorTypes");
     ref s.add("TestCSseHeaders");
     ref s.add("TestCRegex");
@@ -85,6 +88,9 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCOverflowSignals" { TestCOverflowSignals(ref tt); return true; }
     if name == "TestCDirsParser" { TestCDirsParser(ref tt); return true; }
     if name == "TestCRuntimeOffsetof" { TestCRuntimeOffsetof(ref tt); return true; }
+    if name == "TestCLocalLabels" { TestCLocalLabels(ref tt); return true; }
+    if name == "TestCCleanup" { TestCCleanup(ref tt); return true; }
+    if name == "TestCPragmaPack" { TestCPragmaPack(ref tt); return true; }
     if name == "TestCVectorTypes" { TestCVectorTypes(ref tt); return true; }
     if name == "TestCSseHeaders" { TestCSseHeaders(ref tt); return true; }
     if name == "TestCRegex" { TestCRegex(ref tt); return true; }
@@ -1075,6 +1081,361 @@ fn TestCRuntimeOffsetof(ref t.T tt) {
 -1 1
 ", 0);
 }
+
+// TestCLocalLabels: GNU C of Linux's headers: __label__ in a statement
+// expression whose value has the label (wait_event), beside gotos that need
+// the state machine, __typeof_unqual__, __builtin_object_size and the ctype
+// builtins. gcc's output, with __typeof__ of the value for __typeof_unqual__.
+fn TestCLocalLabels(ref t.T tt) {
+    runCHeaders(ref tt, C_LOCAL_LABELS, "4005
+5006
+101999 304 909
+6 7 10 0 1 1 12
+1 0 B
+", 0);
+}
+
+// TestCCleanup: __attribute__((cleanup(f))) at each way out of a scope, and
+// Linux's guard and scoped_guard. gcc's output, which is clang's too.
+fn TestCCleanup(ref t.T tt) {
+    runCHeaders(ref tt, C_CLEANUP, "bye 100
+bye 2
+= 1
+bye 7
+bye 100
+bye 7
+= 14
+bye 8
+bye 100
+bye 50
+= 50
+body 0
+bye 0
+bye 10
+body 2
+bye 20
+bye 30
+lock a
+bye 1000
+held 1
+unlock a
+lock a
+bye 1001
+unlock a
+lock a
+two
+held 1
+unlock a
+lock a
+unlock a
+held 0
+bye 0
+bye 1
+lock b
+in
+inner 1
+unlock b
+bye 2
+free 1
+= 900
+bye 0
+bye 1
+lock b
+inner 1
+unlock b
+bye 2
+free 1
+= 900
+bye 0
+bye 1
+lock b
+unlock b
+bye 2
+free 1
+= 200
+lock a
+lock b
+unlock b
+unlock a
+= 120
+lock a
+unlock a
+= 41
+lock a
+lock b
+unlock b
+unlock a
+= 20
+lock a
+bye 3
+unlock a
+lock b
+unlock b
+= 30
+lock a
+bye 6
+unlock a
+lock b
+unlock b
+= 110
+lock a
+fell
+unlock a
+lock a
+unlock a
+0 0
+", 0);
+}
+
+// TestCPragmaPack: struct layouts under #pragma pack, and with packed and
+// aligned on a member. gcc's output, which is clang's too.
+fn TestCPragmaPack(ref t.T tt) {
+    runCHeaders(ref tt, C_PRAGMA_PACK, "24 24 8
+p1 14 1 5 13 1
+un 1 3
+al1 5 1 1
+p2 16 2 6 14 2
+p4 40 4 12 16 4
+12 10
+holds 64 4 44 45 60
+own 24 1 8 16
+all 16 1 8 12
+all4 12 1 9
+big 32 16 outer 20 4 16
+115d555555df9b57018877
+115d555555ab99
+11050000abaaaa2a55990000
+2aaaaaab abcdef 2aaaaaab 55 2aaaaaab
+0100000002000000000000000300000004000000050000000600000000000000
+3 7 11 12 14
+28
+", 0);
+}
+
+const C_PRAGMA_PACK = "#include <stdio.h>
+#include <string.h>
+#include <stddef.h>
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned u32; typedef unsigned long long u64;
+struct natural \{ u8 a; u32 b; u64 c; u8 d; \};
+#pragma pack(1)
+struct p1 \{ u8 a; u32 b; u64 c; u8 d; \};
+struct bits1 \{ u8 a; u32 x : 3; u32 y : 30; u32 z : 24; u16 w; \};
+union un1 \{ u32 x : 3; u8 b; \};
+union un1b \{ u32 x : 17; u8 b; \};
+struct al1 \{ u8 a; u32 b __attribute__((aligned(8))); \};
+#pragma pack(push, 2)
+struct p2 \{ u8 a; u32 b; u64 c; u8 d; \};
+#pragma pack(push)
+#pragma pack(4)
+struct p4 \{ u8 a; u64 c; u8 d; struct natural n; \};
+#pragma pack(pop)
+struct p2b \{ u8 a; u64 c; u8 d; \};
+#pragma pack(pop)
+struct p1b \{ u8 a; u64 c; u8 d; \};
+#pragma pack()
+struct natural2 \{ u8 a; u32 b; u64 c; u8 d; \};
+struct holds \{ u8 k; struct p4 p; u8 l; struct p1 q; u32 m; \};
+struct own \{ u8 a; u32 b __attribute__((packed)); u32 c; u16 d __attribute__((aligned(sizeof(long)))); \};
+struct all \{ u8 a; u32 b; u32 c __attribute__((aligned(4))); u8 d; \} __attribute__((packed));
+struct all4 \{ u8 a; u64 b; u8 d; \} __attribute__((packed, aligned(4)));
+struct bitsp \{ u8 a; u32 x : 3; u32 y : 30; u32 z : 7; u8 q; \} __attribute__((packed));
+struct bits \{ u8 a; u32 x : 3; u32 y : 30; u16 z : 7; u8 q; \};
+struct big \{ char c; int v __attribute__((aligned)); \};
+struct outer \{ u8 x; struct all4 y; u8 z; \};
+#define O(s, m) (int)offsetof(struct s, m)
+static void dump(const void *p, size_t n) \{ const u8 *b = p; for (size_t i = 0; i < n; i++) printf(\"%02x\", b[i]); printf(\"\\n\"); \}
+int main(void) \{
+    printf(\"%d %d %d\\n\", (int)sizeof(struct natural), (int)sizeof(struct natural2), O(natural2, c));
+    printf(\"p1 %d %d %d %d %d\\n\", (int)sizeof(struct p1), O(p1, b), O(p1, c), O(p1, d), (int)_Alignof(struct p1));
+    printf(\"un %d %d\\n\", (int)sizeof(union un1), (int)sizeof(union un1b));
+    printf(\"al1 %d %d %d\\n\", (int)sizeof(struct al1), O(al1, b), (int)_Alignof(struct al1));
+    printf(\"p2 %d %d %d %d %d\\n\", (int)sizeof(struct p2), O(p2, b), O(p2, c), O(p2, d), (int)_Alignof(struct p2));
+    printf(\"p4 %d %d %d %d %d\\n\", (int)sizeof(struct p4), O(p4, c), O(p4, d), O(p4, n), (int)_Alignof(struct p4));
+    printf(\"%d %d\\n\", (int)sizeof(struct p2b), (int)sizeof(struct p1b));
+    printf(\"holds %d %d %d %d %d\\n\", (int)sizeof(struct holds), O(holds, p), O(holds, l), O(holds, q), O(holds, m));
+    printf(\"own %d %d %d %d\\n\", (int)sizeof(struct own), O(own, b), O(own, c), O(own, d));
+    printf(\"all %d %d %d %d\\n\", (int)sizeof(struct all), O(all, b), O(all, c), O(all, d));
+    printf(\"all4 %d %d %d\\n\", (int)sizeof(struct all4), O(all4, b), O(all4, d));
+    printf(\"big %d %d outer %d %d %d\\n\", (int)sizeof(struct big), O(big, v), (int)sizeof(struct outer), O(outer, y), O(outer, z));
+    struct bits1 b1; memset(&b1, 0, sizeof b1); b1.a = 0x11; b1.x = 5; b1.y = 0x2aaaaaab; b1.z = 0xabcdef; b1.w = 0x7788; dump(&b1, sizeof b1);
+    struct bitsp bp; memset(&bp, 0, sizeof bp); bp.a = 0x11; bp.x = 5; bp.y = 0x2aaaaaab; bp.z = 0x55; bp.q = 0x99; dump(&bp, sizeof bp);
+    struct bits bn; memset(&bn, 0, sizeof bn); bn.a = 0x11; bn.x = 5; bn.y = 0x2aaaaaab; bn.z = 0x55; bn.q = 0x99; dump(&bn, sizeof bn);
+    printf(\"%x %x %x %x %x\\n\", b1.y, b1.z, bp.y, bp.z, bn.y);
+    static struct p4 s = \{ 1, 2, 3, \{ 4, 5, 6, 7 \} \}; dump(&s, sizeof s - 8);
+    static struct holds h = \{ 1, \{ 2, 3, 4, \{ 5, 6, 7, 8 \} \}, 9, \{ 10, 11, 12, 13 \}, 14 \};
+    struct holds g = h; printf(\"%d %d %d %d %d\\n\", (int)g.p.c, (int)g.p.n.c, g.q.b, (int)g.q.c, g.m);
+    printf(\"%d\\n\", h.m + *(u8 *)&((char *)&h)[offsetof(struct holds, m)]);
+    return 0;
+\}
+";
+
+const C_CLEANUP = "#include <stdio.h>
+#include <stdlib.h>
+#define cleanup(f) __attribute__((__cleanup__(f)))
+struct lock \{ int held; char name; \};
+static void bye(int *p) \{ printf(\"bye %d\\n\", *p); \}
+static void unlock(struct lock **l) \{ (*l)->held--; printf(\"unlock %c\\n\", (*l)->name); \}
+static struct lock *lock(struct lock *l) \{ l->held++; printf(\"lock %c\\n\", l->name); return l; \}
+static void free_ptr(void *p) \{ void **q = p; printf(\"free %d\\n\", *q != NULL); free(*q); \}
+typedef struct lock *class_t;
+static inline __attribute__((always_inline)) int is_locked(class_t *l) \{ return *l != NULL; \}
+/* Linux's scoped_guard */
+#define scoped_(label, l) \\
+    for (class_t scope cleanup(unlock) = lock(l); is_locked(&scope) || !0; (\{ goto label; \})) \\
+        if (0) \{ \\
+label: \\
+            break; \\
+        \} else
+#define guard(l) class_t guard_##l cleanup(unlock) = lock(&l)
+static struct lock a = \{0, 'a'\}, b = \{0, 'b'\};
+static int ret(int n) \{
+    int x cleanup(bye) = n;
+    cleanup(bye) int y = 100;
+    if (n == 1) return x++;                 /* the value before the cleanups */
+    \{ int z cleanup(bye) = 7; if (n == 2) return z + (x += 5); z++; \}
+    x = 50;
+    return x;
+\}
+static void loops(void) \{
+    for (int i = 0; i < 5; i++) \{
+        int t cleanup(bye) = i * 10;
+        if (i == 1) continue;
+        if (i == 3) break;
+        printf(\"body %d\\n\", i);
+    \}
+    int n = 0;
+    while (1) \{
+        guard(a);
+        switch (n++) \{
+        case 0: \{ int s cleanup(bye) = 1000; break; \}
+        case 1: \{ int s cleanup(bye) = 1001; continue; \}
+        case 2: printf(\"two\\n\"); break;
+        default: goto done;
+        \}
+        printf(\"held %d\\n\", a.held);
+    \}
+done:
+    printf(\"held %d\\n\", a.held);
+\}
+static int jumps(int n) \{
+    int tries = 0;
+    char *m cleanup(free_ptr) = NULL;
+again: ;
+    int v cleanup(bye) = tries;
+    if (tries++ < 2) goto again;
+    m = malloc(4);
+    \{
+        guard(b);
+        if (n > 1) goto out;
+        if (n > 0) goto inner;
+        printf(\"in\\n\");
+inner:
+        printf(\"inner %d\\n\", b.held);
+    \}
+    n = 9;
+out:
+    return n * 100 + b.held;
+\}
+static int scoped(int n) \{
+    int r = 0;
+    scoped_(l1, &a) \{
+        r = a.held;
+        if (n == 1) return r + 40;
+        scoped_(l2, &b) r += b.held;
+        if (n == 2) break;
+        r += 10;
+    \}
+    return r * 10 + a.held + b.held;
+\}
+static int value(int n) \{
+    int k = (\{ guard(a); int q cleanup(bye) = n; q = a.held + n; q; \});
+    k += (\{ __label__ out; guard(b); int v = n; if (n > 3) goto out; v = 0; out: v; \});
+    return k * 10 + a.held + b.held;
+\}
+static void empty(int n) \{
+    guard(a);
+    if (n) return;
+    printf(\"fell\\n\");
+\}
+int main(void) \{
+    printf(\"= %d\\n\", ret(1));
+    printf(\"= %d\\n\", ret(2));
+    printf(\"= %d\\n\", ret(3));
+    loops();
+    for (int i = 0; i < 3; i++) printf(\"= %d\\n\", jumps(i));
+    for (int i = 0; i < 3; i++) printf(\"= %d\\n\", scoped(i));
+    printf(\"= %d\\n\", value(2));
+    printf(\"= %d\\n\", value(5));
+    empty(0);
+    empty(1);
+    printf(\"%d %d\\n\", a.held, b.held);
+    return 0;
+\}
+";
+
+const C_LOCAL_LABELS = "#include <stdio.h>
+#define WAIT(cond, max) (\{ \\
+    __label__ out; \\
+    long ret = 0; \\
+    for (;;) \{ \\
+        if (cond) break; \\
+        if (ret == (max)) \{ ret = -1; goto out; \} \\
+        ret++; \\
+    \} \\
+    ret += 100; \\
+out: ret; \})
+static int calls;
+static int step(int n) \{ return ++calls >= n; \}
+static int twice(void) \{
+    calls = 0;
+    int a = WAIT(step(3), 10);
+    int b = 5;
+    if (!a) return 7;
+    b = WAIT(step(100), 4);
+    WAIT(step(1), 1);
+    return a * 1000 + b;
+\}
+/* a goto that needs the state machine around one */
+static int back(int n) \{
+    int k = 0;
+again:
+    calls = 0;
+    k += WAIT(step(2), 9);
+    if (--n) goto again;
+    \{
+        __label__ again;
+        if (k > 500) goto again;
+        k++;
+again:  ;
+    \}
+    return k;
+\}
+struct s \{ const int c; char b[8]; \};
+struct lock \{ int owner, turns; \};
+struct limit \{ struct lock lock; int n; \};
+/* a compound literal in a static local (DEFINE_RATELIMIT_STATE) */
+static int limit(void) \{
+    static struct limit l = \{ .lock = (struct lock)\{ .turns = 3 \}, .n = 5 \};
+    return ++l.lock.turns * 1000 + l.n++;
+\}
+int main(void) \{
+    printf(\"%d\\n\", limit());
+    printf(\"%d\\n\", limit());
+    const int x = 4;
+    __typeof_unqual__(x) y = x;
+    typeof_unqual(const long) z = 6;
+    struct s v = \{1, \"ab7\"\};
+    __typeof_unqual__(v.c) w = v.c;
+    y += 2; z++; w += 9;
+    int side = 0;
+    unsigned long most = __builtin_object_size((side++, &v), 0), least = __builtin_object_size(&v, 2);
+    printf(\"%d %d %d\\n\", twice(), back(3), back(9));
+    printf(\"%d %ld %d %d %d %d %d\\n\", y, z, w, side, most >= sizeof v, least <= sizeof v,
+           (int)sizeof(__typeof_unqual__(int[3])));
+    printf(\"%d %d %c\\n\", !!__builtin_isdigit(v.b[2]), !!__builtin_isdigit(v.b[0]), __builtin_toupper(v.b[1]));
+    return 0;
+\}
+";
 
 const C_AUTO_TYPE = "#include <stdio.h>
 #include <errno.h>

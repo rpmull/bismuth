@@ -998,6 +998,17 @@ then rewritten into idiomatic Bismuth step by step.
   (`int n, T a[n]`); a run-time size in a later dimension (`int a[n][m]`)
   is an error, as its stride is not known until run time. `__auto_type`
   works on a local with an initializer.
+- `__attribute__((cleanup(f)))` on a local calls `f(&local)` where the
+  local's scope ends: at the block's end, and at a `return` (after its
+  value is taken), `break`, `continue` or `goto` out of it.
+- `__label__` makes a label that belongs to its block, so a macro with a
+  label may be used twice in a function. A statement expression with labels
+  inside (`({ ...; goto out; ...; out: x; })`) works when its gotos jump
+  forward to them. `__builtin_object_size` always gives GCC's answer for
+  an object that it doesn't know.
+- `#pragma pack` (`n`, nothing, `push` and `pop`) lays structs out as GCC
+  does, bit-fields included. A member may have its own `packed` or
+  `aligned(n)`.
 - `_Alignas` on a struct member aligns that member only, as in GCC; the
   member's type keeps its own alignment everywhere else.
 - A call to a function with no declaration is an error, as in C99 and

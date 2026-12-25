@@ -574,6 +574,7 @@ impl Emitter {
                 }
             }
             var lead = rec.align > fieldAlign ? "@align({rec.align}) " : "";
+            let leads = lead != "";
             while i < ms.len() {
                 let m = ms[i];
                 if m.isBitfield {
@@ -615,7 +616,8 @@ impl Emitter {
                 cursor = m.offset + mt.size;
                 i += 1;
             }
-            let natSize = alignUp(cursor, rec.align);
+            // a packed struct has the alignment that its first field asks for
+            let natSize = alignUp(cursor, rec.packed && !leads ? 1 : rec.align);
             if rec.size > natSize {
                 ref self.w("    [{rec.size - cursor}]u8 pad{pad} = [0; {rec.size - cursor}];\n");
             }
@@ -1259,6 +1261,8 @@ impl Emitter {
                 let r1 = nextRegion;
                 nextRegion += 1;
                 self.collectRegion(nd.body, r1, ref path, ref gotos, ref labels, ref ok, ref nextRegion);
+                self.collectExpr(nd.cond, ref ok);
+                self.collectExpr(nd.inc, ref ok);
             },
             ast.ND_SWITCH => {
                 // the body is one region; every case must be at its top level
@@ -1281,12 +1285,15 @@ impl Emitter {
         }
     }
 
-    // collectExpr: statement expressions with labels inside are not supported structurally.
-    fn collectExpr(view self, int n, ref bool ok) {
+    // collectExpr: a statement expression may have labels inside when its own
+    // gotos are structured.
+    fn collectExpr(view self, int n0, ref bool ok) {
+        var n = n0;
+        while n >= 0 && self.prog.nodes[n].kind == ast.ND_CAST && self.isVoid(self.prog.nodes[n].ty) { n = self.prog.nodes[n].lhs; }
         if n < 0 { return; }
         let nd = self.prog.nodes[n];
         if nd.kind == ast.ND_STMT_EXPR {
-            if self.hasLabelOrGoto(nd.body) { ok = false; }
+            if self.hasLabelOrGoto(nd.body) && !self.gotosStructured(nd.body) { ok = false; }
         }
     }
 
@@ -1626,7 +1633,7 @@ impl Emitter {
                 ref sm.start(next);
                 if nd.inc >= 0 {
                     let es = ref self.prog.addNode(ast.Node { kind: ast.ND_EXPR_STMT, lhs: nd.inc });
-                    ref sm.add(SmOp { kind: SM_STMT, node: es });
+                    ref self.smLower(ref sm, es, -1, -1);
                 }
                 ref sm.add(SmOp { kind: SM_JUMP, target: top });
                 ref sm.start(end);
@@ -1675,6 +1682,17 @@ impl Emitter {
             ast.ND_RETURN => {
                 ref sm.add(SmOp { kind: SM_RETURN, node: n });
                 ref sm.start(ref sm.newState());
+            },
+            ast.ND_EXPR_STMT => {
+                // ({ goto out; }) (Linux's scoped_guard): its gotos are the function's
+                var e = nd.lhs;
+                while self.prog.nodes[e].kind == ast.ND_CAST && self.isVoid(self.prog.nodes[e].ty) { e = self.prog.nodes[e].lhs; }
+                let x = self.prog.nodes[e];
+                if x.kind == ast.ND_STMT_EXPR && self.hasLabelOrGoto(x.body) && !self.gotosStructured(x.body) {
+                    ref self.smLower(ref sm, x.body, brk, cont);
+                } else {
+                    ref sm.add(SmOp { kind: SM_STMT, node: n });
+                }
             },
             _ => { ref sm.add(SmOp { kind: SM_STMT, node: n }); },
         }
@@ -2726,6 +2744,8 @@ impl Emitter {
             "__builtin_memcmp" => "crt.memcmp({a.join(", ")})",
             "__builtin_strcmp" => "crt.strcmp({a.join(", ")})",
             "__builtin_strlen" => "crt.strlen({a.join(", ")})",
+            "__builtin_isdigit" | "__builtin_isalpha" | "__builtin_isalnum" | "__builtin_isspace" | "__builtin_isxdigit" |
+                "__builtin_isupper" | "__builtin_islower" | "__builtin_toupper" | "__builtin_tolower" => "crt.{name.sub(10, name.len())}(i32.wrap({a0}))",
             "__builtin_alloca" => "core.stackAlloc(core.bitcast<int>(u64.wrap({a0})))",
             "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => {
                 let op = name == "__builtin_add_overflow" ? 0 : (name == "__builtin_sub_overflow" ? 1 : 2);

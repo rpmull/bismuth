@@ -17,9 +17,26 @@ struct VarScope {
 struct Scope {
     Map<str, VarScope> vars = Map<str, VarScope>();
     Map<str, int> tags = Map<str, int>();
+    Map<str, str> labels = Map<str, str>();   // GNU __label__: a block's own labels, and the names they get
+}
+
+// Cleanup: a local with __attribute__((cleanup(f))): f(&var) runs where the
+// local's scope ends.
+struct Cleanup {
+    int local = 0;
+    int func = 0;
+}
+
+// Jump: a goto with cleanups around it: a block that gets the ones to run
+// when the function's labels are known.
+struct Jump {
+    int block = 0;
+    str label = "";
+    List<Cleanup> active = List<Cleanup>();
 }
 
 struct VarAttr {
+    str cleanup = "";
     bool isTypedef = false;
     bool isStatic = false;
     bool isExtern = false;
@@ -50,6 +67,9 @@ struct PutOff {
 
 struct Parser {
     List<lex.Token> toks;
+    List<lex.PackAt> packs = List<lex.PackAt>();
+    int sawAlign = 0;                      // from an aligned attribute that was skipped, as sawCleanup
+    bool sawPacked = false;
     int pos = 0;
     ast.Prog prog;
     List<Scope> scopes = List<Scope>();
@@ -63,6 +83,14 @@ struct Parser {
     Map<str, int> vectorTypes = Map<str, int>();   // vectorOf's types, by element and size
     int innerDims = 0;                     // > 0 after an array's first dimension
     bool vlaOk = false;                    // a local's declarator: its first dimension may be known at run time
+    bool staticInit = false;               // in a static local's initializer: a compound literal there is static too
+    List<Cleanup> cleanups = List<Cleanup>();   // of the scopes that are open, the innermost last
+    int breakBase = 0;                     // how many of them a break and a continue leave alone
+    int contBase = 0;
+    List<Jump> jumps = List<Jump>();       // this function's gotos, and the cleanups open at its labels
+    Map<str, List<Cleanup>> labelCleanups = Map<str, List<Cleanup>>();
+    str sawCleanup = "";                   // the function of a cleanup attribute that was skipped
+    bool valueBlock = false;               // the next block is a statement expression's
     int vlaLen = -1;                       // the node of that dimension
     Map<int, int> vlas = Map<int, int>();  // such a local: the local with its length
     int tu = 0;
@@ -85,7 +113,7 @@ struct Parser {
 fn mainFileOf(view lex.Lexer lx) : int { lx.files.len() > 1 ? 1 : 0 }
 
 fn newParser(view lex.Lexer lx) : Parser {
-    var p = Parser { toks: lx.toks, prog: ast.newProg() };
+    var p = Parser { toks: lx.toks, packs: lx.packs, prog: ast.newProg() };
     p.prog.files = lx.files;
     p.mainFile = mainFileOf(lx);
     ref p.scopes.push(Scope {});
@@ -95,7 +123,7 @@ fn newParser(view lex.Lexer lx) : Parser {
 // newParserWith parses another translation unit into prog (its objects
 // carry tu): one program of several C files.
 fn newParserWith(view lex.Lexer lx, ast.Prog prog, int tu) : Parser {
-    var p = Parser { toks: lx.toks, prog: mem.take(prog) };
+    var p = Parser { toks: lx.toks, packs: lx.packs, prog: mem.take(prog) };
     let off = p.prog.files.len();
     for f in lx.files { ref p.prog.files.push(f); }
     for i in 0..p.toks.len() { p.toks[i].file += off; }
@@ -204,6 +232,7 @@ impl Parser {
         }
         while self.scopes.len() > 1 { ref self.scopes.pop(); }
         self.curSwitch = List<int>();
+        self.staticInit = false;
         self.failed = false;
         self.pos = start;
         ref self.skipDeclaration();
@@ -398,7 +427,8 @@ impl Parser {
                 "__signed__" | "__signed" | "struct" | "union" | "enum" | "typedef" | "static" | "extern" | "inline" |
                 "__inline" | "__inline__" | "const" | "__const" | "volatile" | "__volatile" | "__volatile__" | "restrict" | "__restrict" |
                 "__restrict__" | "register" | "auto" | "_Noreturn" | "_Thread_local" | "__thread" | "_Alignas" |
-                "__attribute__" | "__attribute" | "typeof" | "__typeof__" | "__typeof" | "__int128" | "__int128_t" |
+                "__attribute__" | "__attribute" | "typeof" | "__typeof__" | "__typeof" | "typeof_unqual" | "__typeof_unqual__" |
+                "__typeof_unqual" | "__int128" | "__int128_t" |
                 "__uint128_t" | "__builtin_va_list" | "__builtin_ms_va_list" | "__extension__" | "_Atomic" | "__auto_type" |
                 "_Float32" | "_Float32x" | "_Float64" | "_Float64x" | "_Float128" | "_Float128x" | "__float128" => true,
             _ => false,
@@ -417,7 +447,14 @@ impl Parser {
         var i = start;
         while i < end {
             let s = self.toks[i].text;
-            if s == "packed" || s == "__packed__" { packed = true; }
+            if s == "packed" || s == "__packed__" {
+                packed = true;
+                self.sawPacked = true;
+            }
+            if (s == "cleanup" || s == "__cleanup__") && i + 2 < end && self.toks[i + 1].text == "(" {
+                attr.cleanup = self.toks[i + 2].text;
+                self.sawCleanup = attr.cleanup;
+            }
             if s == "noinline" || s == "__noinline__" { attr.noInline = true; }
             if s == "weak" || s == "__weak__" {
                 attr.isWeak = true;
@@ -440,8 +477,17 @@ impl Parser {
             if (s == "vector_size" || s == "__vector_size__") && i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
                 attr.vectorSize = int(self.toks[i + 2].ival);
             }
-            if (s == "aligned" || s == "__aligned__") && i + 2 < end && self.toks[i + 1].text == "(" && self.toks[i + 2].kind == lex.TK_NUM {
-                attr.align = int(self.toks[i + 2].ival);
+            if s == "aligned" || s == "__aligned__" {
+                var n = 16;     // GCC's largest useful alignment on x86-64 and AArch64
+                if self.toks[i + 1].text == "(" {
+                    self.pos = i + 2;
+                    n = int(ref self.constExpr());
+                    if self.failed { return; }
+                    i = self.pos;
+                    self.pos = end;
+                }
+                attr.align = n;
+                self.sawAlign = n;
             }
             i += 1;
         }
@@ -508,7 +554,8 @@ impl Parser {
                 ty = ref self.enumDecl();
                 continue;
             }
-            if w == "typeof" || w == "__typeof__" || w == "__typeof" {
+            let unqual = w == "typeof_unqual" || w == "__typeof_unqual__" || w == "__typeof_unqual";
+            if unqual || w == "typeof" || w == "__typeof__" || w == "__typeof" {
                 if ty >= 0 { break; }
                 ref self.next();
                 ref self.expect("(");
@@ -518,6 +565,7 @@ impl Parser {
                     let e = ref self.expr();
                     ty = self.prog.nodes[e].ty;
                 }
+                if unqual { ty = ref self.prog.unqual(ty); }
                 ref self.expect(")");
                 continue;
             }
@@ -603,7 +651,7 @@ impl Parser {
         let at = ref self.prog.arrayOf(elem, n / esize);
         var List<ast.Member> members = List<ast.Member>();
         ref members.push(ast.Member { name: "mc_v", ty: at });
-        layoutRecord(ref self.prog, r, members, false, false);
+        layoutRecord(ref self.prog, r, members, false, false, 0);
         let align = min(n, 16);
         self.prog.recs[r].align = max(align, self.prog.recs[r].align);
         let ty = ref self.prog.addType(ast.CType { kind: ast.TY_STRUCT, size: self.prog.recs[r].size, align: self.prog.recs[r].align, rec: r, isVector: true });
@@ -696,7 +744,7 @@ impl Parser {
         match t.text {
             "void" | "_Bool" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" |
                 "struct" | "union" | "enum" | "const" | "volatile" | "register" | "__int128" | "__builtin_va_list" |
-                "__builtin_ms_va_list" | "typeof" | "__typeof__" | "restrict" | "__restrict" | "_Bool" | "__extension__" |
+                "__builtin_ms_va_list" | "typeof" | "__typeof__" | "typeof_unqual" | "__typeof_unqual__" | "restrict" | "__restrict" | "_Bool" | "__extension__" |
                 "__signed__" | "_Float32" | "_Float32x" | "_Float64" | "_Float64x" | "_Float128" | "_Float128x" |
                 "__float128" => true,
             _ => self.isTypedefName(t.text),
@@ -813,6 +861,17 @@ impl Parser {
 
     // ------------------------------------------------------------ struct, union, enum
 
+    // packAt: the limit that #pragma pack sets at token i (0: none)
+    fn packAt(view self, int i) : int {
+        var lo = 0;
+        var hi = self.packs.len();      // the first one after i
+        while lo < hi {
+            let m = (lo + hi) / 2;
+            if self.packs[m].tok <= i { lo = m + 1; } else { hi = m; }
+        }
+        lo == 0 ? 0 : self.packs[lo - 1].align
+    }
+
     fn structDecl(ref self, bool isUnion) : int {
         var attr = VarAttr {};
         var packed = false;
@@ -854,7 +913,10 @@ impl Parser {
             // one ';' too many, which GCC and Clang take
             if ref self.consume(";") { continue; }
             var mattr = VarAttr {};
+            self.sawPacked = false;
             let base = ref self.declspec(ref mattr);
+            // an attribute after a struct's braces is the struct's
+            let mpacked = self.sawPacked && self.prog.kind(base) != ast.TY_STRUCT && self.prog.kind(base) != ast.TY_UNION;
             if self.is(";") {
                 // an anonymous struct or union member
                 ref self.next();
@@ -864,6 +926,8 @@ impl Parser {
             loop {
                 var name = "";
                 var mt = base;
+                self.sawAlign = 0;
+                self.sawPacked = false;
                 if !self.is(":") { mt = ref self.declarator(base, ref name); }
                 var m = ast.Member { name: name, ty: mt };
                 if ref self.consume(":") {
@@ -875,9 +939,12 @@ impl Parser {
                 // _Alignas on a member aligns that member only: it gets its own
                 // copy of the type, as the type (unsigned int, a struct) is
                 // shared with every other use of it
-                if mattr.align > self.prog.types[m.ty].align {
+                m.packed = self.sawPacked || mpacked;
+                let own = max(mattr.align, self.sawAlign);
+                m.align = own;
+                if own > self.prog.types[m.ty].align {
                     var ct = self.prog.types[m.ty];
-                    ct.align = mattr.align;
+                    ct.align = own;
                     ct.raised = true;
                     m.ty = ref self.prog.addType(ct);
                 }
@@ -888,7 +955,7 @@ impl Parser {
             }
         }
         while self.isWord("__attribute__") || self.isWord("__attribute") { ref self.skipAttribute(ref attr, ref packed); }
-        layoutRecord(ref self.prog, r, members, isUnion, packed);
+        layoutRecord(ref self.prog, r, members, isUnion, packed, self.packAt(self.pos - 1));
         if attr.align > self.prog.recs[r].align { self.prog.recs[r].size = alignTo(self.prog.recs[r].size, attr.align); }
         self.prog.types[ty].size = self.prog.recs[r].size;
         self.prog.types[ty].align = attr.align > 0 ? max(attr.align, self.prog.recs[r].align) : self.prog.recs[r].align;
@@ -1127,6 +1194,12 @@ impl Parser {
     fn functionBody(ref self, int fo, int ty, view List<str> pnames) {
         let name = self.prog.objs[fo].name;
         self.curFn = fo;
+        self.cleanups = List<Cleanup>();
+        self.breakBase = 0;
+        self.contBase = 0;
+        self.jumps = List<Jump>();
+        self.labelCleanups = Map<str, List<Cleanup>>();
+        self.valueBlock = false;
         ref self.enterScope();
         let ft = self.prog.types[ty];
         var List<int> params = List<int>();
@@ -1146,6 +1219,7 @@ impl Parser {
         let body = ref self.compoundStmt();
         // a failed body is left to recover, which keeps the function declared
         if self.failed { return; }
+        ref self.gotoCleanups();
         self.prog.objs[fo].body = body;
         ref self.leaveScope();
         self.curFn = -1;
@@ -1578,6 +1652,155 @@ impl Parser {
         }
     }
 
+    // labelName: the name that the label written as name gets. The labels of
+    // a function share one space, but __label__ makes one that is its block's
+    // own (a macro's label, when the function uses the macro twice).
+    fn labelName(view self, view str name) : str {
+        var i = self.scopes.len() - 1;
+        while i > 0 {
+            let l = self.scopes[i].labels.get(name);
+            if l != null { return l; }
+            i -= 1;
+        }
+        name
+    }
+
+    // localLabels: __label__ a, b;
+    fn localLabels(ref self) {
+        ref self.next();
+        loop {
+            let name = ref self.ident();
+            if self.failed { return; }
+            self.anon += 1;
+            let top = self.scopes.len() - 1;
+            ref self.scopes[top].labels.set(name, "{name}__{self.anon}");
+            if !ref self.consume(",") { break; }
+        }
+        ref self.expect(";");
+    }
+
+    // ------------------------------------------------------------ cleanups
+
+    // addCleanup: the local o was declared with cleanup(name)
+    fn addCleanup(ref self, view str name, int o) {
+        if name == "" { return; }
+        let v = self.findVar(name);
+        if v == null || v.obj < 0 || !self.prog.objs[v.obj].isFunction || self.prog.types[self.prog.objs[v.obj].ty].params.len() != 1 {
+            ref self.error("cleanup({name}): not a function with one parameter");
+            return;
+        }
+        ref self.cleanups.push(Cleanup { local: o, func: v.obj });
+    }
+
+    // cleanupCalls: the calls of list's cleanups from index from on, the last first
+    fn cleanupCalls(ref self, view List<Cleanup> list, int from, ref List<int> out) {
+        var i = list.len() - 1;
+        while i >= from {
+            let c = list[i];
+            let ft = self.prog.objs[c.func].ty;
+            let pt = ref self.prog.pointerTo(self.prog.objs[c.local].ty);
+            let a = ref self.prog.addNode(ast.Node { kind: ast.ND_ADDR, ty: pt, lhs: ref self.varNode(c.local) });
+            let arg = ref self.convert(a, self.prog.types[ft].params[0]);
+            self.prog.objs[c.func].used = true;
+            let call = ref self.prog.addNode(ast.Node {
+                kind: ast.ND_CALL,
+                ty: self.prog.types[ft].ret,
+                lhs: ref self.varNode(c.func),
+                kids: [arg],
+                fnTy: ft,
+                line: self.tok().line,
+            });
+            ref out.push(ref self.exprStmt(call));
+            i -= 1;
+        }
+    }
+
+    // jumpOut: the statement n, which leaves the scopes whose cleanups start
+    // at from
+    fn jumpOut(ref self, int n, int from) : int {
+        if self.cleanups.len() <= from { return n; }
+        var List<int> kids = List<int>();
+        ref self.cleanupCalls(self.cleanups.clone(), from, ref kids);
+        ref kids.push(n);
+        ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: kids })
+    }
+
+    // returnStmt: return e (e < 0: nothing); the value is taken before the
+    // cleanups
+    fn returnStmt(ref self, int e, int file, int line) : int {
+        if self.cleanups.len() == 0 { return ref self.prog.addNode(ast.Node { kind: ast.ND_RETURN, lhs: e, file: file, line: line }); }
+        var List<int> kids = List<int>();
+        var v = e;
+        if e >= 0 && self.prog.kind(self.ty(e)) == ast.TY_VOID {
+            ref kids.push(ref self.exprStmt(e));
+            v = -1;
+        } else if e >= 0 {
+            self.anon += 1;
+            let o = ref self.newLocal("__ret{self.anon}", ref self.prog.unqual(self.ty(e)));
+            ref kids.push(ref self.exprStmt(ref self.assignNode(ref self.varNode(o), e)));
+            v = ref self.varNode(o);
+        }
+        ref self.cleanupCalls(self.cleanups.clone(), 0, ref kids);
+        ref kids.push(ref self.prog.addNode(ast.Node { kind: ast.ND_RETURN, lhs: v, file: file, line: line }));
+        ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: kids })
+    }
+
+    // gotoCleanups: each goto runs the cleanups that are open at it and not
+    // at its label
+    fn gotoCleanups(ref self) {
+        let jumps = self.jumps;
+        for j in jumps {
+            let at = self.labelCleanups.get(j.label) ?? List<Cleanup>();
+            var k = 0;
+            while k < at.len() && k < j.active.len() && at[k].local == j.active[k].local { k += 1; }
+            if k == j.active.len() { continue; }
+            var List<int> kids = List<int>();
+            ref self.cleanupCalls(j.active, k, ref kids);
+            ref kids.push(self.prog.nodes[j.block].kids[0]);
+            self.prog.nodes[j.block].kids = kids;
+        }
+    }
+
+    // endsInJump: control does not reach what follows the statement n
+    fn endsInJump(view self, int n) : bool {
+        let nd = self.prog.nodes[n];
+        if nd.kind == ast.ND_BLOCK { return nd.kids.len() > 0 && self.endsInJump(nd.kids[nd.kids.len() - 1]); }
+        nd.kind == ast.ND_RETURN || nd.kind == ast.ND_BREAK || nd.kind == ast.ND_CONTINUE || nd.kind == ast.ND_GOTO
+    }
+
+    // endCleanups closes a scope: the cleanups from base on run after the
+    // statements kids, whose last one's value a statement expression has
+    fn endCleanups(ref self, int base, bool value, ref List<int> kids) {
+        if self.cleanups.len() <= base { return; }
+        let list = self.cleanups.clone();
+        ref self.cleanups.truncate(base);
+        if kids.len() > 0 && self.endsInJump(kids[kids.len() - 1]) { return; }
+        var v = -1;
+        if value && kids.len() > 0 {
+            let last = self.prog.nodes[kids[kids.len() - 1]];
+            if last.kind == ast.ND_EXPR_STMT && self.prog.kind(self.ty(last.lhs)) != ast.TY_VOID {
+                let e = ref self.decay(last.lhs);
+                self.anon += 1;
+                v = ref self.newLocal("__val{self.anon}", ref self.prog.unqual(self.ty(e)));
+                kids[kids.len() - 1] = ref self.exprStmt(ref self.assignNode(ref self.varNode(v), e));
+            }
+        }
+        ref self.cleanupCalls(list, base, ref kids);
+        if v >= 0 { ref kids.push(ref self.exprStmt(ref self.varNode(v))); }
+    }
+
+    // loopBody: the statement that a loop repeats
+    fn loopBody(ref self) : int {
+        let b = self.breakBase;
+        let c = self.contBase;
+        self.breakBase = self.cleanups.len();
+        self.contBase = self.cleanups.len();
+        let n = ref self.stmt();
+        self.breakBase = b;
+        self.contBase = c;
+        n
+    }
+
     // ------------------------------------------------------------ statements
 
     fn exprStmt(ref self, int e) : int {
@@ -1586,10 +1809,14 @@ impl Parser {
 
     fn compoundStmt(ref self) : int {
         var List<int> kids = List<int>();
+        let value = self.valueBlock;
+        self.valueBlock = false;
+        let base = self.cleanups.len();
         ref self.enterScope();
         while !ref self.consume("}") {
             if self.failed { break; }
             if self.isWord("_Static_assert") { ref self.skipStaticAssert(); continue; }
+            if self.isWord("__label__") { ref self.localLabels(); continue; }
             if self.isAttrStmt() {
                 ref self.skipAttrsOnly();
                 ref self.expect(";");
@@ -1627,6 +1854,17 @@ impl Parser {
             }
             ref kids.push(ref self.stmt());
         }
+        if value {
+            // ({ ...; out: x; }) has the value x: the label stands alone
+            while kids.len() > 0 {
+                let l = kids[kids.len() - 1];
+                let inner = self.prog.nodes[l].body;
+                if self.prog.nodes[l].kind != ast.ND_LABEL || self.prog.nodes[inner].kind == ast.ND_EMPTY { break; }
+                self.prog.nodes[l].body = ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY });
+                ref kids.push(inner);
+            }
+        }
+        ref self.endCleanups(base, value, ref kids);
         ref self.leaveScope();
         ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: kids })
     }
@@ -1640,9 +1878,11 @@ impl Parser {
             var name = "";
             self.vlaLen = -1;
             self.vlaOk = !attr.isStatic && !attr.isExtern;
+            self.sawCleanup = "";
             var ty = ref self.declarator(base, ref name);
             self.vlaOk = false;
             ref self.skipAttrsOnly();
+            let cleanup = self.sawCleanup != "" ? self.sawCleanup : attr.cleanup;
             if self.vlaLen >= 0 {
                 if self.is("=") || self.prog.kind(ty) != ast.TY_ARRAY {
                     ref self.error("{name}: this use of an array length known at run time is not supported");
@@ -1663,6 +1903,7 @@ impl Parser {
                 let o = ref self.newLocal(name, vt);
                 let a = ref self.prog.addNode(ast.Node { kind: ast.ND_ASSIGN, ty: vt, lhs: ref self.varNode(o), rhs: ref self.convert(e, vt) });
                 ref stmts.push(ref self.exprStmt(a));
+                ref self.addCleanup(cleanup, o);
                 if self.failed { return; }
                 continue;
             }
@@ -1684,7 +1925,10 @@ impl Parser {
                 if self.prog.types[ty].isConst { self.prog.objs[o].isConst = true; }
                 ref self.pushVar(name, VarScope { obj: o });
                 if ref self.consume("=") {
+                    let outer = self.staticInit;
+                    self.staticInit = true;
                     let init = ref self.initializer(ref ty);
+                    self.staticInit = outer;
                     self.prog.objs[o].ty = ty;
                     self.prog.objs[o].init = init;
                 }
@@ -1697,8 +1941,10 @@ impl Parser {
                 let init = ref self.initializer(ref ty);
                 self.prog.objs[o].ty = ty;
                 ref self.localInit(o, init, ref stmts);
+                ref self.addCleanup(cleanup, o);
             } else {
                 let o = ref self.newLocal(name, ty);
+                ref self.addCleanup(cleanup, o);
                 // a fresh local each time its block is entered: zero is fine (C leaves it undefined)
             }
             if self.failed { return; }
@@ -1744,13 +1990,13 @@ impl Parser {
             match t.text {
                 "return" => {
                     ref self.next();
-                    if ref self.consume(";") { return ref self.prog.addNode(ast.Node { kind: ast.ND_RETURN, file: file, line: line }); }
+                    if ref self.consume(";") { return ref self.returnStmt(-1, file, line); }
                     let e0 = ref self.expr();
                     ref self.expect(";");
                     let rt = self.prog.types[self.prog.objs[self.curFn].ty].ret;
                     var e = e0;
                     if self.prog.types[rt].kind != ast.TY_VOID { e = ref self.convert(e0, rt); }
-                    return ref self.prog.addNode(ast.Node { kind: ast.ND_RETURN, lhs: e, file: file, line: line });
+                    return ref self.returnStmt(e, file, line);
                 },
                 "if" => {
                     ref self.next();
@@ -1770,12 +2016,12 @@ impl Parser {
                     ref self.expect("(");
                     let c = ref self.expr();
                     ref self.expect(")");
-                    let b = ref self.stmt();
+                    let b = ref self.loopBody();
                     return ref self.prog.addNode(ast.Node { kind: ast.ND_FOR, cond: c, body: b, file: file, line: line });
                 },
                 "do" => {
                     ref self.next();
-                    let b = ref self.stmt();
+                    let b = ref self.loopBody();
                     if !self.isWord("while") { ref self.error("expected while"); return -1; }
                     ref self.next();
                     ref self.expect("(");
@@ -1788,6 +2034,7 @@ impl Parser {
                     ref self.next();
                     ref self.expect("(");
                     ref self.enterScope();
+                    let cleanBase = self.cleanups.len();
                     var init = -1;
                     if self.isTypename() {
                         var attr = VarAttr {};
@@ -1806,9 +2053,12 @@ impl Parser {
                     var inc = -1;
                     if !self.is(")") { inc = ref self.expr(); }
                     ref self.expect(")");
-                    let b = ref self.stmt();
+                    let b = ref self.loopBody();
+                    let n = ref self.prog.addNode(ast.Node { kind: ast.ND_FOR, init: init, cond: c, inc: inc, body: b, file: file, line: line });
+                    var List<int> all = [n];
+                    ref self.endCleanups(cleanBase, false, ref all);
                     ref self.leaveScope();
-                    return ref self.prog.addNode(ast.Node { kind: ast.ND_FOR, init: init, cond: c, inc: inc, body: b, file: file, line: line });
+                    return all.len() == 1 ? n : ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: all });
                 },
                 "switch" => {
                     ref self.next();
@@ -1819,7 +2069,10 @@ impl Parser {
                     c = ref self.convert(c, self.promote(self.valTy(c)));
                     let sw = ref self.prog.addNode(ast.Node { kind: ast.ND_SWITCH, cond: c, file: file, line: line });
                     ref self.curSwitch.push(sw);
+                    let base = self.breakBase;
+                    self.breakBase = self.cleanups.len();
                     let b = ref self.stmt();
+                    self.breakBase = base;
                     ref self.curSwitch.pop();
                     self.prog.nodes[sw].body = b;
                     return sw;
@@ -1854,12 +2107,14 @@ impl Parser {
                 "break" => {
                     ref self.next();
                     ref self.expect(";");
-                    return ref self.prog.addNode(ast.Node { kind: ast.ND_BREAK, file: file, line: line });
+                    let n = ref self.prog.addNode(ast.Node { kind: ast.ND_BREAK, file: file, line: line });
+                    return ref self.jumpOut(n, self.breakBase);
                 },
                 "continue" => {
                     ref self.next();
                     ref self.expect(";");
-                    return ref self.prog.addNode(ast.Node { kind: ast.ND_CONTINUE, file: file, line: line });
+                    let n = ref self.prog.addNode(ast.Node { kind: ast.ND_CONTINUE, file: file, line: line });
+                    return ref self.jumpOut(n, self.contBase);
                 },
                 "goto" => {
                     ref self.next();
@@ -1871,7 +2126,12 @@ impl Parser {
                     }
                     let lbl = ref self.ident();
                     ref self.expect(";");
-                    return ref self.prog.addNode(ast.Node { kind: ast.ND_GOTO, name: lbl, file: file, line: line });
+                    let to = self.labelName(lbl);
+                    let n = ref self.prog.addNode(ast.Node { kind: ast.ND_GOTO, name: to, file: file, line: line });
+                    if self.cleanups.len() == 0 { return n; }
+                    let b = ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: [n] });
+                    ref self.jumps.push(Jump { block: b, label: to, active: self.cleanups.clone() });
+                    return b;
                 },
                 "__asm__" | "asm" | "__asm" => {
                     ref self.next();
@@ -1888,13 +2148,14 @@ impl Parser {
                 ref self.next();
                 ref self.next();
                 ref self.skipAttrsOnly();
+                if self.cleanups.len() > 0 { ref self.labelCleanups.set(self.labelName(t.text), self.cleanups.clone()); }
                 var b = -1;
                 if self.is("}") {
                     b = ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY });
                 } else {
                     b = ref self.caseBody();
                 }
-                return ref self.prog.addNode(ast.Node { kind: ast.ND_LABEL, name: t.text, body: b, file: file, line: line });
+                return ref self.prog.addNode(ast.Node { kind: ast.ND_LABEL, name: self.labelName(t.text), body: b, file: file, line: line });
             }
         }
         let e = ref self.expr();
@@ -2440,7 +2701,7 @@ impl Parser {
             ref self.next();
             var ty = ref self.typename();
             ref self.expect(")");
-            if self.curFn < 0 {
+            if self.curFn < 0 || self.staticInit {
                 let init = ref self.initializer(ref ty);
                 self.anon += 1;
                 let o = ref self.prog.addObj(ast.Obj { name: "__lit{self.anon}", ty: ty, isStatic: true, isDefinition: true, init: init });
@@ -2729,6 +2990,7 @@ impl Parser {
             if self.is("\{") {
                 // GNU statement expression
                 ref self.next();
+                self.valueBlock = true;
                 let b = ref self.compoundStmt();
                 ref self.expect(")");
                 var ty = ast.T_VOID;
@@ -2875,6 +3137,17 @@ impl Parser {
                     self.eval(e, ref ok);
                     return ref self.numNode(ok ? 1 : 0, ast.T_INT);
                 },
+                "__builtin_object_size" | "__builtin_dynamic_object_size" => {
+                    // GCC's answer when it can't tell: the most, or for a
+                    // type with bit 1 set the least. The pointer is not evaluated
+                    ref self.next();
+                    ref self.expect("(");
+                    ref self.assign();
+                    ref self.expect(",");
+                    let k = ref self.constExpr();
+                    ref self.expect(")");
+                    return ref self.numNode((k & 2) != 0 ? 0 : -1, ast.T_ULONG);
+                },
                 "__builtin_expect" | "__builtin_expect_with_probability" => {
                     ref self.next();
                     ref self.expect("(");
@@ -3006,6 +3279,8 @@ fn builtinResult(view str name) : int {
         "__builtin_inff" | "__builtin_huge_valf" | "__builtin_nanf" | "__builtin_fabsf" => ast.T_FLOAT,
         "__builtin_memcpy" | "__builtin_memmove" | "__builtin_memset" => ast.T_VOIDPTR,
         "__builtin_memcmp" | "__builtin_strcmp" => ast.T_INT,
+        "__builtin_isdigit" | "__builtin_isalpha" | "__builtin_isalnum" | "__builtin_isspace" | "__builtin_isxdigit" |
+            "__builtin_isupper" | "__builtin_islower" | "__builtin_toupper" | "__builtin_tolower" => ast.T_INT,
         "__builtin_strlen" => ast.T_ULONG,
         "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => ast.T_BOOL,
         "__builtin_add_overflow_p" | "__builtin_sub_overflow_p" | "__builtin_mul_overflow_p" => ast.T_BOOL,
@@ -3015,14 +3290,18 @@ fn builtinResult(view str name) : int {
 
 // layoutRecord places the members of a struct or union (SysV rules,
 // bit-fields included) and records them in prog.recs[r].
-fn layoutRecord(ref ast.Prog prog, int r, List<ast.Member> members0, bool isUnion, bool packed) {
+fn layoutRecord(ref ast.Prog prog, int r, List<ast.Member> members0, bool isUnion, bool packed, int limit) {
     var members = members0;
     var bits = 0;           // the next free bit of a struct
     var align = 1;
     var size = 0;
+    var tight = packed;     // a member is where its type's alignment does not allow it
     for i in 0..members.len() {
         let mt = prog.types[members[i].ty];
-        let malign = packed ? 1 : mt.align;
+        let own = packed || members[i].packed;
+        var malign = own ? max(members[i].align, 1) : mt.align;
+        if limit > 0 { malign = min(malign, limit); }
+        if malign < mt.align { tight = true; }
         if members[i].isBitfield {
             let usz = mt.size;
             members[i].unitSize = usz;
@@ -3030,21 +3309,28 @@ fn layoutRecord(ref ast.Prog prog, int r, List<ast.Member> members0, bool isUnio
             if isUnion {
                 members[i].offset = 0;
                 members[i].bitOffset = 0;
-                if usz > size { size = usz; }
-                if !packed && mt.align > align { align = mt.align; }
+                size = max(size, malign < mt.align ? (w + 7) / 8 : usz);
+                align = max(align, malign);
                 continue;
             }
             if w == 0 {
                 bits = alignTo(bits, usz * 8);
                 continue;
             }
-            if !packed && bits / (usz * 8) != (bits + w - 1) / (usz * 8) { bits = alignTo(bits, usz * 8); }
+            // it stays inside one unit of its type, but packed or under
+            // #pragma pack (of any n) it follows the last bit
+            let free = own || limit > 0;
+            if !free && bits / (usz * 8) != (bits + w - 1) / (usz * 8) { bits = alignTo(bits, usz * 8); }
             var off = (bits / 8) / usz * usz;
-            if packed { off = bits / 8; }
+            if free {
+                off = bits / 8;
+                let need = bits - off * 8 + w;
+                members[i].unitSize = need <= 8 ? 1 : need <= 16 ? 2 : need <= 32 ? 4 : 8;
+            }
             members[i].offset = off;
             members[i].bitOffset = bits - off * 8;
             bits += w;
-            if !packed && mt.align > align { align = mt.align; }
+            align = max(align, malign);
             continue;
         }
         if isUnion {
@@ -3056,6 +3342,16 @@ fn layoutRecord(ref ast.Prog prog, int r, List<ast.Member> members0, bool isUnio
             bits += mt.size * 8;
         }
         if malign > align { align = malign; }
+    }
+    if (tight || limit > 0) && !isUnion {
+        // a unit stays inside the struct
+        let end = alignTo(alignTo(bits, 8) / 8, align);
+        for i in 0..members.len() {
+            let m = members[i];
+            if !m.isBitfield || m.bitWidth == 0 || m.offset + m.unitSize <= end || m.unitSize > end { continue; }
+            members[i].offset = end - m.unitSize;
+            members[i].bitOffset = m.bitOffset + (m.offset - members[i].offset) * 8;
+        }
     }
     // bit-fields whose storage units overlap are read and written through
     // the widest of them. A 1-bit `uint8_t` flag declared after a 31-bit
@@ -3086,7 +3382,7 @@ fn layoutRecord(ref ast.Prog prog, int r, List<ast.Member> members0, bool isUnio
     prog.recs[r].members = members;
     prog.recs[r].isUnion = isUnion;
     prog.recs[r].complete = true;
-    prog.recs[r].packed = packed;
+    prog.recs[r].packed = tight;
 }
 
 fn alignTo(int n, int a) : int {
