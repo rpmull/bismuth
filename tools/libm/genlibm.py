@@ -211,7 +211,13 @@ def finish(bi, words, musl):
         bi = a + 'const [%d]u64 %s = [\n%s];\n\nfn efi%s() : %s unsafe { mem.cast<%s>(mem.addr(%s[0])) }\n' % (
             len(ws), const, rows, 'Tab' + camel(name), m.group(1), m.group(1)[1:], const) + b
         bi = re.sub(r'\bg_%s\(\)' % name, 'efiTab%s()' % camel(name), bi)
-    # std's names
+    # the functions PRELUDE defines, which c2bi has as stubs
+    for m in reversed(list(re.finditer(r'(?m)^(//.*\n)*fn m_\w+\(', bi))):
+        a, b = drop(bi, m.start())
+        bi = a + b.lstrip('\n')
+    bi = re.sub(r'\bm_(\w+)\(', lambda m: 'efi%s(' % camel(m.group(1)), bi)
+    bi = bi.replace('crt.ftoi_i32(', 'i32(')
+    # std's names (c2bi ends a name that is also Bismuth's with _)
     for n in re.findall(r'(?m)^struct (\w+)', bi):
         bi = re.sub(r'\b%s\b' % n, 'Efi' + camel(n), bi)
     public = {f for f in FILES if not f.startswith('__')} - INTERNAL
@@ -221,9 +227,10 @@ def finish(bi, words, musl):
         # (efiRound is another function of std.core's)
         new = 'efi' + ('K' + camel(n[3:]) if n.startswith('c__') else camel(re.sub('^round', 'math_round', n)))
         bi = re.sub(r'(?<![\w.])%s(?=\()' % n, new, bi)
-        if n in public:
-            bi = bi.replace('fn %s(' % new, '@cname("%s") export c fn %s(' % (n, new), 1)
-    bi = re.sub(r'\bm_(inf|nan|bits|float|abs|sqrt)', lambda m: 'efi' + m.group(1).capitalize(), bi)
+        if n.rstrip('_') in public:
+            bi = bi.replace('fn %s(' % new, '@cname("%s") export c fn %s(' % (n.rstrip('_'), new), 1)
+            public.remove(n.rstrip('_'))
+    assert not public, public
     # C's conversions of constants
     bi = re.sub(r'\b([ui](?:32|64))\.wrap\((\d+)i32\)', lambda m: '%s(%s)' % m.groups(), bi)
     bi = re.sub(r'\bf64\((\d+)i32\)', r'\1.0f64', bi)
