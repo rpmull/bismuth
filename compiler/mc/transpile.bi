@@ -156,31 +156,48 @@ struct Result {
     List<str> notes = List<str>();
 }
 
-// translate parses each preprocessed source (name, text) into one program and emits it.
-fn translate(view List<(str, str)> sources, view Options o) : Result {
-    var r = Result {};
-    var prog = ast.newProg();
-    var List<str> names = List<str>();
-    for i, s in sources {
-        let lx = lex.tokenizeWith(s.1, o.shortWchar ? 2 : 4);
-        // the program moves into the parser and back: a copy of it for
-        // each source is quadratic in a module of many sources
-        var p = parse.newParserWith(lx, mem.take(prog), i + 1);
-        parse.parseProgram(ref p);
-        prog = mem.take(p.prog);
-        for e in prog.errors { ref r.errors.push("{s.0}: {e}"); }
-        prog.errors = List<str>();
-        for x in prog.notes { ref r.notes.push("{s.0}: {x}"); }
-        prog.notes = List<str>();
-        ref names.push(s.0);
-    }
-    var e = emit.newEmitter(prog, o.pkg);
+// Job is one program made of several C files. Each one is parsed and let
+// go before the next is read: the preprocessed text of a big module's files
+// can be several GB, as each one has all of its headers.
+struct Job {
+    ast.Prog prog;
+    List<str> names = List<str>();
+    Result r = Result {};
+}
+
+fn newJob() : Job { Job { prog: ast.newProg() } }
+
+// addSource parses one preprocessed file into j.
+fn addSource(ref Job j, view str name, view str text, view Options o) {
+    let lx = lex.tokenizeWith(text, o.shortWchar ? 2 : 4);
+    // the program moves into the parser and back: a copy of it for
+    // each source is quadratic in a module of many sources
+    var p = parse.newParserWith(lx, mem.take(j.prog), j.names.len() + 1);
+    parse.parseProgram(ref p);
+    j.prog = mem.take(p.prog);
+    for e in j.prog.errors { ref j.r.errors.push("{name}: {e}"); }
+    j.prog.errors = List<str>();
+    for x in j.prog.notes { ref j.r.notes.push("{name}: {x}"); }
+    j.prog.notes = List<str>();
+    ref j.names.push(name);
+}
+
+// finishJob emits the program of the files added to j.
+fn finishJob(ref Job j, view Options o) : Result {
+    var e = emit.newEmitter(mem.take(j.prog), o.pkg);
     e.crtImport = o.crt;
     e.externPrefixes = o.externs.clone();
-    r.code = ref emit.emitProgram(ref e, names);
-    for x in e.errors { ref r.errors.push(x); }
-    for x in e.notes { ref r.notes.push(x); }
-    r
+    j.r.code = ref emit.emitProgram(ref e, j.names);
+    for x in e.errors { ref j.r.errors.push(x); }
+    for x in e.notes { ref j.r.notes.push(x); }
+    mem.take(j.r)
+}
+
+// translate parses each preprocessed source (name, text) into one program and emits it.
+fn translate(view List<(str, str)> sources, view Options o) : Result {
+    var j = newJob();
+    for s in sources { addSource(ref j, s.0, s.1, o); }
+    finishJob(ref j, o)
 }
 
 fn report(view Result r, view Options o) : str {
@@ -247,12 +264,12 @@ fn cMain(view List<str> argv) : int {
         return 2;
     }
     if o.out == "" { o.out = "{o.pkg}.bi"; }
-    var List<(str, str)> sources = List<(str, str)>();
+    var j = newJob();
     var incDir = "";
     for path in o.inputs {
         if path.endsWith(".i") {
             match fs.readText(path) {
-                Ok(t) => { ref sources.push((path, t)); },
+                Ok(t) => { addSource(ref j, path, t, o); },
                 Err(e) => {
                     eprint("bic c2bi: cannot read {path}: {e}");
                     return 1;
@@ -270,7 +287,7 @@ fn cMain(view List<str> argv) : int {
             }
         }
         match preprocess(o, incDir, path) {
-            Ok(t) => { ref sources.push((path, t)); },
+            Ok(t) => { addSource(ref j, path, t, o); },
             Err(e) => {
                 eprint("bic c2bi: {e}");
                 return 1;
@@ -278,7 +295,7 @@ fn cMain(view List<str> argv) : int {
         }
     }
     if incDir != "" { let _ = fs.removeAll(incDir); }
-    let r = translate(sources, o);
+    let r = finishJob(ref j, o);
     match fs.write(o.out, r.code) {
         Ok(v) => {},
         Err(e) => {

@@ -851,6 +851,8 @@ impl Parser {
         while !ref self.consume("}") {
             if self.failed { return ty; }
             if self.isWord("_Static_assert") { ref self.skipStaticAssert(); continue; }
+            // one ';' too many, which GCC and Clang take
+            if ref self.consume(";") { continue; }
             var mattr = VarAttr {};
             let base = ref self.declspec(ref mattr);
             if self.is(";") {
@@ -2003,6 +2005,14 @@ impl Parser {
             return n;
         }
         if (tk == ast.TY_STRUCT || tk == ast.TY_UNION) && (fk == tk) { return n; }
+        // a number just made becomes one of type ty itself: tables have
+        // millions of them
+        if n == self.prog.nodes.len() - 1 && self.prog.nodes[n].kind == ast.ND_NUM &&
+            fk >= ast.TY_CHAR && fk <= ast.TY_LONG && tk >= ast.TY_CHAR && tk <= ast.TY_LONG {
+            self.prog.nodes[n].ival = ast.truncInt(self.prog.nodes[n].ival, self.prog.types[ty].size, self.prog.types[ty].isUnsigned);
+            self.prog.nodes[n].ty = ty;
+            return n;
+        }
         ref self.prog.addNode(ast.Node { kind: ast.ND_CAST, ty: ty, lhs: n })
     }
 
