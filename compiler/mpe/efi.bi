@@ -100,7 +100,7 @@ fn helpers() : List<Helper> {
     ref hs.push(Helper { name: "__bi_longjmp", code: longjmpCode() });
     // the names std.crt calls (libc's, elsewhere)
     ref hs.push(Helper { name: "_setjmp", code: setjmpCode() });
-    ref hs.push(Helper { name: "longjmp", code: longjmpCode() });
+    ref hs.push(Helper { name: "_longjmp", code: longjmpCode() });
     // port I/O: (u16 port) : value, (u16 port, value)
     ref hs.push(h("__bi_cpu_inb", [137, 202, 236, 15, 182, 192, 195]));          // mov edx, ecx; in al, dx; movzx eax, al
     ref hs.push(h("__bi_cpu_inw", [137, 202, 102, 237, 15, 183, 192, 195]));     // mov edx, ecx; in ax, dx; movzx eax, ax

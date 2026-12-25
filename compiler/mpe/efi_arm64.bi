@@ -105,7 +105,7 @@ fn helpers() : List<efi.Helper> {
         ]));
     }
     // longjmp(buf x0, val x1): back to setjmp, which returns val (1 for 0)
-    for name in ["__bi_longjmp", "longjmp"] {
+    for name in ["__bi_longjmp", "_longjmp"] {
         ref hs.push(w(name, [
             0xa9405013, // ldp x19, x20, [x0, #0]
             0xa9415815, // ldp x21, x22, [x0, #16]

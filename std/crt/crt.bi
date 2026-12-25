@@ -84,7 +84,7 @@ fn abort() : never unsafe {
 // it). On OSMX and UEFI bic links its own two. env is C's jmp_buf, 512
 // bytes.
 @cname("_setjmp") unsafe extern c fn _setjmp(*i64 env) : i32;
-@cname("longjmp") unsafe extern c fn longjmp(*i64 env, i32 val);
+@cname("_longjmp") unsafe extern c fn longjmp(*i64 env, i32 val);
 
 fn __mc_assert_fail(*i8 expr, *i8 file, i32 line, *i8 func) : never unsafe {
     let msg = "{cstr(file)}:{line}: {cstr(func)}: Assertion `{cstr(expr)}' failed.\n";
