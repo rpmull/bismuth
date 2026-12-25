@@ -6,3 +6,5 @@ const UNIX_LEN_BYTE = false;
 const UNIX_ABSTRACT = false;
 
 fn unlinkPath(str path) {}
+
+fn errBacklogFull(int e) : bool { false }

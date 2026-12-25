@@ -57,7 +57,9 @@ fn setNonBlocking(i32 fd) unsafe {
 fn sockErr() : int unsafe { int(core.errnoPtr()[0]) }
 
 fn errWouldBlock(int e) : bool { e == EAGAIN || e == EINTR }
-fn errInProgress(int e) : bool { e == EINPROGRESS || e == EAGAIN || e == EINTR }
+// not EAGAIN: a connect that fails with it has not begun (Linux: a Unix
+// socket's listener has a full backlog), and never ends
+fn errInProgress(int e) : bool { e == EINPROGRESS || e == EINTR }
 
 // sockaddr family: a u16 on Linux, the second byte on macOS (after sin_len).
 fn saFamily(*u8 sa) : i32 unsafe { SA_FAMILY_BYTE ? i32(sa[1]) : i32(mem.cast<u16>(sa)[0]) }

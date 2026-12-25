@@ -1,0 +1,8 @@
+queued: connected
+queued: connected
+queued: connected
+full, 50 ms: NetError.Timeout
+waiting uses the processor: false
+connected past the backlog: 0
+cancelled: NetError.Cancelled
+connected once accepted: 12 of 12, 15 accepted

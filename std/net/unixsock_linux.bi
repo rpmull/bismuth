@@ -8,3 +8,6 @@ const UNIX_LEN_BYTE = false;
 const UNIX_ABSTRACT = true;
 
 fn unlinkPath(str path) unsafe { c_unlink(path.cstr()); }
+
+// errBacklogFull: a non-blocking connect found the listener's backlog full
+fn errBacklogFull(int e) : bool { e == EAGAIN }

@@ -35,20 +35,34 @@ fn unixAddr(str path) : Addr ! NetError unsafe {
     a
 }
 
-// unixConnect connects to the Unix domain socket at path.
+// unixConnect connects to the Unix domain socket at path. While the
+// listener's backlog is full it waits for room, for at most timeout (0.s:
+// no limit).
 async fn unixConnect(str path, Duration timeout = 10.s) : Stream ! NetError unsafe {
     let a = unixAddr(path)?;
+    let deadline = timeout.nanos > 0 ? core.nowNanos() + timeout.nanos : 0;
     let fd = c_socket(a.family, a.kind, 0);
     if fd < 0 { return NetError.Io("socket failed"); }
     sockInit(fd);
     setNonBlocking(fd);
-    if c_connect(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 {
+    var pause = 0;
+    while c_connect(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 {
         let e = sockErr();
+        if errBacklogFull(e) {
+            // nothing is in progress and no poller reports room: dial again
+            match backOff(ref pause, deadline) {
+                Ok(v) => { continue; },
+                Err(err) => {
+                    c_close(fd);
+                    return err;
+                },
+            }
+        }
         if !errInProgress(e) {
             c_close(fd);
             return NetError.Refused(path);
         }
-        let soErr = match waitConnected(fd, timeout.nanos > 0 ? core.nowNanos() + timeout.nanos : 0) {
+        let soErr = match waitConnected(fd, deadline) {
             Ok(v) => v,
             Err(err) => {
                 c_close(fd);
@@ -59,6 +73,7 @@ async fn unixConnect(str path, Duration timeout = 10.s) : Stream ! NetError unsa
             c_close(fd);
             return NetError.Refused(path);
         }
+        break;
     }
     streamOf(fd, a.family)
 }
