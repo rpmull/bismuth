@@ -32,6 +32,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCOverflowSignals");
     ref s.add("TestCDirsParser");
     ref s.add("TestCRuntimeOffsetof");
+    ref s.add("TestCLocalLabels");
     ref s.add("TestCVectorTypes");
     ref s.add("TestCSseHeaders");
     ref s.add("TestCRegex");
@@ -85,6 +86,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCOverflowSignals" { TestCOverflowSignals(ref tt); return true; }
     if name == "TestCDirsParser" { TestCDirsParser(ref tt); return true; }
     if name == "TestCRuntimeOffsetof" { TestCRuntimeOffsetof(ref tt); return true; }
+    if name == "TestCLocalLabels" { TestCLocalLabels(ref tt); return true; }
     if name == "TestCVectorTypes" { TestCVectorTypes(ref tt); return true; }
     if name == "TestCSseHeaders" { TestCSseHeaders(ref tt); return true; }
     if name == "TestCRegex" { TestCRegex(ref tt); return true; }
@@ -1075,6 +1077,72 @@ fn TestCRuntimeOffsetof(ref t.T tt) {
 -1 1
 ", 0);
 }
+
+// TestCLocalLabels: GNU C of Linux's headers: __label__ in a statement
+// expression whose value has the label (wait_event), beside gotos that need
+// the state machine, __typeof_unqual__, __builtin_object_size and the ctype
+// builtins. gcc's output, with __typeof__ of the value for __typeof_unqual__.
+fn TestCLocalLabels(ref t.T tt) {
+    runCHeaders(ref tt, C_LOCAL_LABELS, "101999 304 909
+6 7 10 0 1 1 12
+1 0 B
+", 0);
+}
+
+const C_LOCAL_LABELS = "#include <stdio.h>
+#define WAIT(cond, max) (\{ \\
+    __label__ out; \\
+    long ret = 0; \\
+    for (;;) \{ \\
+        if (cond) break; \\
+        if (ret == (max)) \{ ret = -1; goto out; \} \\
+        ret++; \\
+    \} \\
+    ret += 100; \\
+out: ret; \})
+static int calls;
+static int step(int n) \{ return ++calls >= n; \}
+static int twice(void) \{
+    calls = 0;
+    int a = WAIT(step(3), 10);
+    int b = 5;
+    if (!a) return 7;
+    b = WAIT(step(100), 4);
+    WAIT(step(1), 1);
+    return a * 1000 + b;
+\}
+/* a goto that needs the state machine around one */
+static int back(int n) \{
+    int k = 0;
+again:
+    calls = 0;
+    k += WAIT(step(2), 9);
+    if (--n) goto again;
+    \{
+        __label__ again;
+        if (k > 500) goto again;
+        k++;
+again:  ;
+    \}
+    return k;
+\}
+struct s \{ const int c; char b[8]; \};
+int main(void) \{
+    const int x = 4;
+    __typeof_unqual__(x) y = x;
+    typeof_unqual(const long) z = 6;
+    struct s v = \{1, \"ab7\"\};
+    __typeof_unqual__(v.c) w = v.c;
+    y += 2; z++; w += 9;
+    int side = 0;
+    unsigned long most = __builtin_object_size((side++, &v), 0), least = __builtin_object_size(&v, 2);
+    printf(\"%d %d %d\\n\", twice(), back(3), back(9));
+    printf(\"%d %ld %d %d %d %d %d\\n\", y, z, w, side, most >= sizeof v, least <= sizeof v,
+           (int)sizeof(__typeof_unqual__(int[3])));
+    printf(\"%d %d %c\\n\", !!__builtin_isdigit(v.b[2]), !!__builtin_isdigit(v.b[0]), __builtin_toupper(v.b[1]));
+    return 0;
+\}
+";
 
 const C_AUTO_TYPE = "#include <stdio.h>
 #include <errno.h>

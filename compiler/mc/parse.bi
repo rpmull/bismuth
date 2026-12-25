@@ -17,6 +17,7 @@ struct VarScope {
 struct Scope {
     Map<str, VarScope> vars = Map<str, VarScope>();
     Map<str, int> tags = Map<str, int>();
+    Map<str, str> labels = Map<str, str>();   // GNU __label__: a block's own labels, and the names they get
 }
 
 struct VarAttr {
@@ -398,7 +399,8 @@ impl Parser {
                 "__signed__" | "__signed" | "struct" | "union" | "enum" | "typedef" | "static" | "extern" | "inline" |
                 "__inline" | "__inline__" | "const" | "__const" | "volatile" | "__volatile" | "__volatile__" | "restrict" | "__restrict" |
                 "__restrict__" | "register" | "auto" | "_Noreturn" | "_Thread_local" | "__thread" | "_Alignas" |
-                "__attribute__" | "__attribute" | "typeof" | "__typeof__" | "__typeof" | "__int128" | "__int128_t" |
+                "__attribute__" | "__attribute" | "typeof" | "__typeof__" | "__typeof" | "typeof_unqual" | "__typeof_unqual__" |
+                "__typeof_unqual" | "__int128" | "__int128_t" |
                 "__uint128_t" | "__builtin_va_list" | "__builtin_ms_va_list" | "__extension__" | "_Atomic" | "__auto_type" |
                 "_Float32" | "_Float32x" | "_Float64" | "_Float64x" | "_Float128" | "_Float128x" | "__float128" => true,
             _ => false,
@@ -508,7 +510,8 @@ impl Parser {
                 ty = ref self.enumDecl();
                 continue;
             }
-            if w == "typeof" || w == "__typeof__" || w == "__typeof" {
+            let unqual = w == "typeof_unqual" || w == "__typeof_unqual__" || w == "__typeof_unqual";
+            if unqual || w == "typeof" || w == "__typeof__" || w == "__typeof" {
                 if ty >= 0 { break; }
                 ref self.next();
                 ref self.expect("(");
@@ -518,6 +521,7 @@ impl Parser {
                     let e = ref self.expr();
                     ty = self.prog.nodes[e].ty;
                 }
+                if unqual { ty = ref self.prog.unqual(ty); }
                 ref self.expect(")");
                 continue;
             }
@@ -696,7 +700,7 @@ impl Parser {
         match t.text {
             "void" | "_Bool" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" |
                 "struct" | "union" | "enum" | "const" | "volatile" | "register" | "__int128" | "__builtin_va_list" |
-                "__builtin_ms_va_list" | "typeof" | "__typeof__" | "restrict" | "__restrict" | "_Bool" | "__extension__" |
+                "__builtin_ms_va_list" | "typeof" | "__typeof__" | "typeof_unqual" | "__typeof_unqual__" | "restrict" | "__restrict" | "_Bool" | "__extension__" |
                 "__signed__" | "_Float32" | "_Float32x" | "_Float64" | "_Float64x" | "_Float128" | "_Float128x" |
                 "__float128" => true,
             _ => self.isTypedefName(t.text),
@@ -1578,6 +1582,33 @@ impl Parser {
         }
     }
 
+    // labelName: the name that the label written as name gets. The labels of
+    // a function share one space, but __label__ makes one that is its block's
+    // own (a macro's label, when the function uses the macro twice).
+    fn labelName(view self, view str name) : str {
+        var i = self.scopes.len() - 1;
+        while i > 0 {
+            let l = self.scopes[i].labels.get(name);
+            if l != null { return l; }
+            i -= 1;
+        }
+        name
+    }
+
+    // localLabels: __label__ a, b;
+    fn localLabels(ref self) {
+        ref self.next();
+        loop {
+            let name = ref self.ident();
+            if self.failed { return; }
+            self.anon += 1;
+            let top = self.scopes.len() - 1;
+            ref self.scopes[top].labels.set(name, "{name}__{self.anon}");
+            if !ref self.consume(",") { break; }
+        }
+        ref self.expect(";");
+    }
+
     // ------------------------------------------------------------ statements
 
     fn exprStmt(ref self, int e) : int {
@@ -1590,6 +1621,7 @@ impl Parser {
         while !ref self.consume("}") {
             if self.failed { break; }
             if self.isWord("_Static_assert") { ref self.skipStaticAssert(); continue; }
+            if self.isWord("__label__") { ref self.localLabels(); continue; }
             if self.isAttrStmt() {
                 ref self.skipAttrsOnly();
                 ref self.expect(";");
@@ -1871,7 +1903,7 @@ impl Parser {
                     }
                     let lbl = ref self.ident();
                     ref self.expect(";");
-                    return ref self.prog.addNode(ast.Node { kind: ast.ND_GOTO, name: lbl, file: file, line: line });
+                    return ref self.prog.addNode(ast.Node { kind: ast.ND_GOTO, name: self.labelName(lbl), file: file, line: line });
                 },
                 "__asm__" | "asm" | "__asm" => {
                     ref self.next();
@@ -1894,7 +1926,7 @@ impl Parser {
                 } else {
                     b = ref self.caseBody();
                 }
-                return ref self.prog.addNode(ast.Node { kind: ast.ND_LABEL, name: t.text, body: b, file: file, line: line });
+                return ref self.prog.addNode(ast.Node { kind: ast.ND_LABEL, name: self.labelName(t.text), body: b, file: file, line: line });
             }
         }
         let e = ref self.expr();
@@ -2732,6 +2764,16 @@ impl Parser {
                 let b = ref self.compoundStmt();
                 ref self.expect(")");
                 var ty = ast.T_VOID;
+                // ({ ...; out: x; }) has the value x: the label stands alone
+                loop {
+                    let n = self.prog.nodes[b].kids.len();
+                    if n == 0 { break; }
+                    let l = self.prog.nodes[b].kids[n - 1];
+                    let inner = self.prog.nodes[l].body;
+                    if self.prog.nodes[l].kind != ast.ND_LABEL || self.prog.nodes[inner].kind == ast.ND_EMPTY { break; }
+                    self.prog.nodes[l].body = ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY });
+                    ref self.prog.nodes[b].kids.push(inner);
+                }
                 let kids = self.prog.nodes[b].kids;
                 if kids.len() > 0 {
                     let last = kids[kids.len() - 1];
@@ -2875,6 +2917,17 @@ impl Parser {
                     self.eval(e, ref ok);
                     return ref self.numNode(ok ? 1 : 0, ast.T_INT);
                 },
+                "__builtin_object_size" | "__builtin_dynamic_object_size" => {
+                    // GCC's answer when it can't tell: the most, or for a
+                    // type with bit 1 set the least. The pointer is not evaluated
+                    ref self.next();
+                    ref self.expect("(");
+                    ref self.assign();
+                    ref self.expect(",");
+                    let k = ref self.constExpr();
+                    ref self.expect(")");
+                    return ref self.numNode((k & 2) != 0 ? 0 : -1, ast.T_ULONG);
+                },
                 "__builtin_expect" | "__builtin_expect_with_probability" => {
                     ref self.next();
                     ref self.expect("(");
@@ -3006,6 +3059,8 @@ fn builtinResult(view str name) : int {
         "__builtin_inff" | "__builtin_huge_valf" | "__builtin_nanf" | "__builtin_fabsf" => ast.T_FLOAT,
         "__builtin_memcpy" | "__builtin_memmove" | "__builtin_memset" => ast.T_VOIDPTR,
         "__builtin_memcmp" | "__builtin_strcmp" => ast.T_INT,
+        "__builtin_isdigit" | "__builtin_isalpha" | "__builtin_isalnum" | "__builtin_isspace" | "__builtin_isxdigit" |
+            "__builtin_isupper" | "__builtin_islower" | "__builtin_toupper" | "__builtin_tolower" => ast.T_INT,
         "__builtin_strlen" => ast.T_ULONG,
         "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => ast.T_BOOL,
         "__builtin_add_overflow_p" | "__builtin_sub_overflow_p" | "__builtin_mul_overflow_p" => ast.T_BOOL,

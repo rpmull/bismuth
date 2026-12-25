@@ -1281,12 +1281,13 @@ impl Emitter {
         }
     }
 
-    // collectExpr: statement expressions with labels inside are not supported structurally.
+    // collectExpr: a statement expression may have labels inside when its own
+    // gotos are structured.
     fn collectExpr(view self, int n, ref bool ok) {
         if n < 0 { return; }
         let nd = self.prog.nodes[n];
         if nd.kind == ast.ND_STMT_EXPR {
-            if self.hasLabelOrGoto(nd.body) { ok = false; }
+            if self.hasLabelOrGoto(nd.body) && !self.gotosStructured(nd.body) { ok = false; }
         }
     }
 
@@ -2726,6 +2727,8 @@ impl Emitter {
             "__builtin_memcmp" => "crt.memcmp({a.join(", ")})",
             "__builtin_strcmp" => "crt.strcmp({a.join(", ")})",
             "__builtin_strlen" => "crt.strlen({a.join(", ")})",
+            "__builtin_isdigit" | "__builtin_isalpha" | "__builtin_isalnum" | "__builtin_isspace" | "__builtin_isxdigit" |
+                "__builtin_isupper" | "__builtin_islower" | "__builtin_toupper" | "__builtin_tolower" => "crt.{name.sub(10, name.len())}(i32.wrap({a0}))",
             "__builtin_alloca" => "core.stackAlloc(core.bitcast<int>(u64.wrap({a0})))",
             "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => {
                 let op = name == "__builtin_add_overflow" ? 0 : (name == "__builtin_sub_overflow" ? 1 : 2);
