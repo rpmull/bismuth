@@ -85,40 +85,45 @@ fn stubARM64(str entry) : efi.Stub {
 fn helpers() : List<efi.Helper> {
     var hs = List<efi.Helper>();
     // setjmp(buf x0): x19..x28, fp, lr, sp, d8..d15; returns 0
-    ref hs.push(w("__bi_setjmp", [
-        0xa9005013, // stp x19, x20, [x0, #0]
-        0xa9015815, // stp x21, x22, [x0, #16]
-        0xa9026017, // stp x23, x24, [x0, #32]
-        0xa9036819, // stp x25, x26, [x0, #48]
-        0xa904701b, // stp x27, x28, [x0, #64]
-        0xa905781d, // stp x29, x30, [x0, #80]
-        0x910003e9, // mov x9, sp
-        0xf9003009, // str x9, [x0, #96]
-        0x6d072408, // stp d8, d9, [x0, #112]
-        0x6d082c0a, // stp d10, d11, [x0, #128]
-        0x6d09340c, // stp d12, d13, [x0, #144]
-        0x6d0a3c0e, // stp d14, d15, [x0, #160]
-        0xd2800000, // mov x0, #0
-        0xd65f03c0, // ret
-    ]));
+    // under the runtime's names and the ones std.crt calls (libc's, elsewhere)
+    for name in ["__bi_setjmp", "_setjmp"] {
+        ref hs.push(w(name, [
+            0xa9005013, // stp x19, x20, [x0, #0]
+            0xa9015815, // stp x21, x22, [x0, #16]
+            0xa9026017, // stp x23, x24, [x0, #32]
+            0xa9036819, // stp x25, x26, [x0, #48]
+            0xa904701b, // stp x27, x28, [x0, #64]
+            0xa905781d, // stp x29, x30, [x0, #80]
+            0x910003e9, // mov x9, sp
+            0xf9003009, // str x9, [x0, #96]
+            0x6d072408, // stp d8, d9, [x0, #112]
+            0x6d082c0a, // stp d10, d11, [x0, #128]
+            0x6d09340c, // stp d12, d13, [x0, #144]
+            0x6d0a3c0e, // stp d14, d15, [x0, #160]
+            0xd2800000, // mov x0, #0
+            0xd65f03c0, // ret
+        ]));
+    }
     // longjmp(buf x0, val x1): back to setjmp, which returns val (1 for 0)
-    ref hs.push(w("__bi_longjmp", [
-        0xa9405013, // ldp x19, x20, [x0, #0]
-        0xa9415815, // ldp x21, x22, [x0, #16]
-        0xa9426017, // ldp x23, x24, [x0, #32]
-        0xa9436819, // ldp x25, x26, [x0, #48]
-        0xa944701b, // ldp x27, x28, [x0, #64]
-        0xa945781d, // ldp x29, x30, [x0, #80]
-        0xf9403009, // ldr x9, [x0, #96]
-        0x9100013f, // mov sp, x9
-        0x6d472408, // ldp d8, d9, [x0, #112]
-        0x6d482c0a, // ldp d10, d11, [x0, #128]
-        0x6d49340c, // ldp d12, d13, [x0, #144]
-        0x6d4a3c0e, // ldp d14, d15, [x0, #160]
-        0xf100003f, // cmp x1, #0
-        0x9a9f1420, // csinc x0, x1, xzr, ne
-        0xd65f03c0, // ret
-    ]));
+    for name in ["__bi_longjmp", "longjmp"] {
+        ref hs.push(w(name, [
+            0xa9405013, // ldp x19, x20, [x0, #0]
+            0xa9415815, // ldp x21, x22, [x0, #16]
+            0xa9426017, // ldp x23, x24, [x0, #32]
+            0xa9436819, // ldp x25, x26, [x0, #48]
+            0xa944701b, // ldp x27, x28, [x0, #64]
+            0xa945781d, // ldp x29, x30, [x0, #80]
+            0xf9403009, // ldr x9, [x0, #96]
+            0x9100013f, // mov sp, x9
+            0x6d472408, // ldp d8, d9, [x0, #112]
+            0x6d482c0a, // ldp d10, d11, [x0, #128]
+            0x6d49340c, // ldp d12, d13, [x0, #144]
+            0x6d4a3c0e, // ldp d14, d15, [x0, #160]
+            0xf100003f, // cmp x1, #0
+            0x9a9f1420, // csinc x0, x1, xzr, ne
+            0xd65f03c0, // ret
+        ]));
+    }
     // no port I/O on AArch64: reads give 0
     ref hs.push(w("__bi_cpu_inb", [0xd2800000, 0xd65f03c0]));    // mov x0, #0; ret
     ref hs.push(w("__bi_cpu_inw", [0xd2800000, 0xd65f03c0]));    // mov x0, #0; ret

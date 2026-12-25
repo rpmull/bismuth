@@ -356,6 +356,16 @@ impl Prog {
         }
     }
 
+    // sameQualType is sameType that also compares the const of the types
+    // themselves and of what pointers point to: _Generic tells them apart.
+    fn sameQualType(view self, int a, int b) : bool {
+        let x = self.types[a];
+        let y = self.types[b];
+        if x.isConst != y.isConst { return false; }
+        if x.kind == TY_PTR && y.kind == TY_PTR { return self.sameQualType(x.base, y.base); }
+        self.sameType(a, b)
+    }
+
     // sameScalar: the same Bismuth representation (ignores const and pointee types).
     fn sameRepr(view self, int a, int b) : bool {
         let x = self.types[a];

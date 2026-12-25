@@ -76,7 +76,7 @@ const CRT_FUNCS = [
     "log1p", "log2", "pow", "sqrt", "cbrt", "hypot", "ceil", "floor", "round", "trunc", "rint", "nearbyint",
     "lrint", "lround", "llrint", "fabs", "fmod", "fmax", "fmin", "frexp", "ldexp", "modf", "copysign",
     "nextafter", "scalbn", "fabsf", "sqrtf", "floorf", "ceilf", "roundf", "truncf", "fminf", "fmaxf", "powf",
-    "fesetround", "fegetround", "__mc_errno", "time", "clock", "clock_gettime", "localtime_r", "gmtime_r",
+    "fesetround", "fegetround", "_setjmp", "longjmp", "__mc_errno", "time", "clock", "clock_gettime", "localtime_r", "gmtime_r",
     "mktime", "gettimeofday", "isalpha", "isdigit", "isalnum", "isspace", "isupper", "islower", "isxdigit",
     "isprint", "toupper", "tolower", "strtoimax", "strtoumax", "alloca",
     // time.h, POSIX

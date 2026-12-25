@@ -5,6 +5,11 @@
 #define HUGE_VAL (__builtin_huge_val())
 #define HUGE_VALF (__builtin_huge_valf())
 #define M_PI 3.14159265358979323846
+#define M_PI_2 1.57079632679489661923
+#define M_PI_4 0.78539816339744830962
+#define M_1_PI 0.31830988618379067154
+#define M_2_PI 0.63661977236758134308
+#define M_2_SQRTPI 1.12837916709551257390
 #define M_E 2.7182818284590452354
 #define M_LN2 0.69314718055994530942
 #define M_LN10 2.30258509299404568402
@@ -102,4 +107,6 @@ static inline float hypotf(float x, float y) { return (float)hypot(x, y); }
 static inline float cbrtf(float x) { return (float)cbrt(x); }
 static inline float copysignf(float x, float y) { return (float)copysign(x, y); }
 static inline float ldexpf(float x, int e) { return (float)ldexp(x, e); }
+static inline float frexpf(float x, int *e) { return (float)frexp(x, e); }
+static inline float scalbnf(float x, int n) { return (float)scalbn(x, n); }
 #endif

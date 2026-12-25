@@ -55,6 +55,8 @@ fn register(ref t.Suite s) {
     ref s.add("TestCTwoFilesOpaqueHandle");
     ref s.add("TestCWeakFunctions");
     ref s.add("TestCExternFunctions");
+    ref s.add("TestCGeneric");
+    ref s.add("TestCSetjmp");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -97,6 +99,8 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCTwoFilesOpaqueHandle" { TestCTwoFilesOpaqueHandle(ref tt); return true; }
     if name == "TestCWeakFunctions" { TestCWeakFunctions(ref tt); return true; }
     if name == "TestCExternFunctions" { TestCExternFunctions(ref tt); return true; }
+    if name == "TestCGeneric" { TestCGeneric(ref tt); return true; }
+    if name == "TestCSetjmp" { TestCSetjmp(ref tt); return true; }
     false
 }
 
@@ -2394,4 +2398,125 @@ int main(void) \{ return glue_v(1, 2); \}
     var refused = false;
     for e in v.errors { if e.contains("glue_v is variadic") { refused = true; } }
     if !refused { ref tt.errorf("a variadic extern function was not refused: {v.errors}"); }
+}
+
+const C_GENERIC = "#include <stdio.h>
+#include <math.h>
+#include <fenv.h>
+
+struct def \{ int n; \};
+static int *mut(struct def *d) \{ return &d->n; \}
+static const int *con(const struct def *d) \{ return &d->n; \}
+#define value(d) _Generic((d), const struct def *: con, struct def *: mut)(d)
+#define name(x) _Generic((x), int: \"int\", unsigned: \"unsigned\", long: \"long\", float: \"float\", double: \"double\", \\
+    char *: \"char *\", const char *: \"const char *\", void (*)(void): \"function\", default: \"other\")
+
+static int calls;
+static int count(void) \{ return ++calls; \}
+static void f(void) \{\}
+static int read(const struct def *d) \{ return *value(d); \}
+
+int main(void)
+\{
+    struct def d = \{ 41 \};
+    *value(&d) += 1;
+    printf(\"%d %d\\n\", d.n, read(&d));
+    char text[4] = \"abc\";
+    const int k = 3;
+    const char *s = text;
+    printf(\"%s|%s|%s|%s|%s|%s\\n\", name(1), name(1u), name(1L), name(1.0f), name(1.0), name(k));
+    printf(\"%s|%s|%s|%s|%s\\n\", name(text), name(s), name(f), name(&d), name((short)1));
+    printf(\"%d\", _Generic(count(), int: 7, default: count()));
+    printf(\" %d\\n\", calls);
+    int e;
+    fenv_t env;
+    float m = frexpf(12.0f, &e);
+    printf(\"%.4f %d %.4f %d\\n\", m, e, M_PI_2, feholdexcept(&env) + fesetenv(&env));
+    return 0;
+\}
+";
+
+// TestCGeneric: _Generic picks by the control's type, const included, and
+// evaluates only its choice; math.h's and fenv.h's names that Mesa uses.
+fn TestCGeneric(ref t.T tt) {
+    runCHeaders(ref tt, C_GENERIC, "42 42
+int|unsigned|long|float|double|int
+char *|const char *|function|other|other
+7 0
+0.7500 4 1.5708 0
+", 0);
+}
+
+const C_SETJMP = "#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct state \{ jmp_buf fail; int depth; char why[32]; \};
+
+static _Noreturn void fail(struct state *s, const char *why, int code)
+\{
+    strcpy(s->why, why);
+    longjmp(s->fail, code);
+\}
+
+static int parse(struct state *s, const char *p, int depth)
+\{
+    int sum = 0;
+    s->depth = depth;
+    for (; *p; p++) \{
+        if (*p == '(') sum += parse(s, p + 1, depth + 1);
+        else if (*p == '!') fail(s, \"bang\", 7);
+        else if (*p == '0') fail(s, \"zero\", 0);
+        else sum += *p - '0';
+    \}
+    return sum;
+\}
+
+/* more values than registers, needed only when it fails: what they were
+   must be there after the jump */
+static long run(const char *text, long a, long b, long c, long d, long e, double x)
+\{
+    struct state *s = calloc(1, sizeof *s);
+    long f = a * 3 + b, g = b * 5 + c, h = c * 7 + d, i = d * 11 + e, j = e * 13 + a, k = a ^ c, l = b ^ d;
+    double y = x * 0.5, z = x * 0.25;
+    int r = setjmp(s->fail);
+    if (r) \{
+        printf(\"%s: %s %d at %d, %.2f\\n\", text, s->why, r, s->depth, y + z);
+        free(s);
+        return f + g + h + i + j + k + l;
+    \}
+    long v = parse(s, text, 0);
+    long t[8];
+    for (int n = 0; n < 8; n++) t[n] = v * n + a;
+    for (int n = 1; n < 8; n++) t[n] += t[n - 1] * b;
+    printf(\"%s: %ld %ld\\n\", text, v, t[7]);
+    if (v == 6) fail(s, \"six\", 6);
+    free(s);
+    return v;
+\}
+
+int main(void)
+\{
+    printf(\"%ld\\n\", run(\"12\", 1, 2, 3, 4, 5, 8.0));
+    printf(\"%ld\\n\", run(\"1(2(3!\", 1, 2, 3, 4, 5, 8.0));
+    printf(\"%ld\\n\", run(\"10\", 1, 2, 3, 4, 5, 8.0));
+    printf(\"%ld\\n\", run(\"123\", 1, 2, 3, 4, 5, 8.0));
+    return 0;
+\}
+";
+
+// TestCSetjmp: longjmp out of nested calls, with values that only the code
+// after the jump needs.
+fn TestCSetjmp(ref t.T tt) {
+    runCHeaders(ref tt, C_SETJMP, "12: 3 996
+3
+1(2(3!: bang 7 at 2, 6.00
+166
+10: zero 1 at 0, 6.00
+166
+123: 6 1737
+123: six 6 at 0, 6.00
+166
+", 0);
 }

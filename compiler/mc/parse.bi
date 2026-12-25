@@ -2650,6 +2650,10 @@ impl Parser {
                     ref self.expect(")");
                     return ref self.numNode(self.prog.sameType(a, b) ? 1 : 0, ast.T_INT);
                 },
+                "_Generic" => {
+                    ref self.next();
+                    return ref self.genericSelection();
+                },
                 "__builtin_constant_p" => {
                     ref self.next();
                     ref self.expect("(");
@@ -2728,6 +2732,43 @@ impl Parser {
         }
         ref self.error("expected an expression, found '{t.text}'");
         ref self.numNode(0, ast.T_INT)
+    }
+
+    // genericSelection: _Generic(control, type: value, ..., default: value)
+    // (C11 6.5.1.1). The control is not evaluated; its type is taken as a
+    // value's (an array is a pointer, an object's own const is gone), and
+    // what a pointer points to keeps its const.
+    fn genericSelection(ref self) : int {
+        ref self.expect("(");
+        let c = ref self.assign();
+        var ct = self.ty(c);
+        let k = self.prog.types[ct];
+        if k.kind == ast.TY_ARRAY { ct = ref self.prog.pointerTo(k.base); }
+        if k.kind == ast.TY_FUNC { ct = ref self.prog.pointerTo(ct); }
+        ct = ref self.prog.unqual(ct);
+        var chosen = -1;
+        var dflt = -1;
+        while ref self.consume(",") {
+            var hit = false;
+            var isDefault = false;
+            if self.isWord("default") {
+                ref self.next();
+                isDefault = true;
+            } else {
+                let t = ref self.typename();
+                hit = self.prog.sameQualType(ct, t);
+            }
+            ref self.expect(":");
+            let e = ref self.assign();
+            if isDefault { dflt = e; } else if hit && chosen < 0 { chosen = e; }
+        }
+        ref self.expect(")");
+        if chosen < 0 { chosen = dflt; }
+        if chosen < 0 {
+            ref self.error("_Generic: no association for the type of its first operand, and no default");
+            return ref self.numNode(0, ast.T_INT);
+        }
+        chosen
     }
 
     // ------------------------------------------------------------ constant evaluation
