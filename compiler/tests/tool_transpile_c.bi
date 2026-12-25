@@ -53,6 +53,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCWideStringJoin");
     ref s.add("TestCAnonRecordsPointerTypes");
     ref s.add("TestCEnumLargeConstants");
+    ref s.add("TestCCaseConstants");
     ref s.add("TestCTempNamesHygiene");
     ref s.add("TestCManyStructs");
     ref s.add("TestCManySources");
@@ -111,6 +112,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCWideStringJoin" { TestCWideStringJoin(ref tt); return true; }
     if name == "TestCAnonRecordsPointerTypes" { TestCAnonRecordsPointerTypes(ref tt); return true; }
     if name == "TestCEnumLargeConstants" { TestCEnumLargeConstants(ref tt); return true; }
+    if name == "TestCCaseConstants" { TestCCaseConstants(ref tt); return true; }
     if name == "TestCTempNamesHygiene" { TestCTempNamesHygiene(ref tt); return true; }
     if name == "TestCManyStructs" { TestCManyStructs(ref tt); return true; }
     if name == "TestCManySources" { TestCManySources(ref tt); return true; }
@@ -2637,6 +2639,29 @@ int main(void) \{
     printf(\"%u %d %d %ld\\n\", r, (int)sizeof(B), B > 0, (long)D);
     return 0;
 \}", "2147484160 4 1 4294967296\n", 0);
+}
+
+// A case's constant takes the type of the switch's value (nouveau compares
+// an int with classes such as 0x8000000b).
+fn TestCCaseConstants(ref t.T tt) {
+    runC(ref tt, "int printf(const char *fmt, ...);
+static int f(int v) \{
+    switch (v) \{ case 0x8000000b: return 1; case 0xfffffff0 ... 0xffffffff: return 2; case 7: return 3; default: return 0; \}
+\}
+static int g(unsigned v) \{
+    switch (v) \{ case -1: return 1; case 0x80000000: return 2; default: return 0; \}
+\}
+static int h(unsigned long v) \{
+    switch (v) \{ case -1: goto one; case 0x8000000000000000: return 2; case -5: return 3; default: return 0; \}
+one:
+    return 1;
+\}
+int main(void) \{
+    printf(\"%d %d %d %d\\n\", f((int)0x8000000b), f(-3), f(7), f(8));
+    printf(\"%d %d %d\\n\", g(0xffffffff), g(1u << 31), g(1));
+    printf(\"%d %d %d %d\\n\", h(~0ul), h(1ul << 63), h(-5ul), h(0xffffffff));
+    return 0;
+\}", "1 2 3 0\n1 2 0\n1 2 3 0\n", 0);
 }
 
 // C locals with the names of the emitter's temporaries (lp, sp, old, st,
