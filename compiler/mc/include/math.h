@@ -5,6 +5,11 @@
 #define HUGE_VAL (__builtin_huge_val())
 #define HUGE_VALF (__builtin_huge_valf())
 #define M_PI 3.14159265358979323846
+#define M_PI_2 1.57079632679489661923
+#define M_PI_4 0.78539816339744830962
+#define M_1_PI 0.31830988618379067154
+#define M_2_PI 0.63661977236758134308
+#define M_2_SQRTPI 1.12837916709551257390
 #define M_E 2.7182818284590452354
 #define M_LN2 0.69314718055994530942
 #define M_LN10 2.30258509299404568402
@@ -71,6 +76,8 @@ double modf(double x, double *ip);
 double copysign(double x, double y);
 double nextafter(double x, double y);
 double scalbn(double x, int n);
+double fma(double x, double y, double z);
+float fmaf(float x, float y, float z);
 float fabsf(float x);
 float sqrtf(float x);
 float floorf(float x);
@@ -84,6 +91,8 @@ static inline float rintf(float x) { return (float)rint(x); }
 static inline long lrintf(float x) { return lrint(x); }
 static inline long long llrintf(float x) { return llrint(x); }
 static inline long lroundf(float x) { return lround(x); }
+static inline long long llround(double x) { return lround(x); }
+static inline long long llroundf(float x) { return lround(x); }
 static inline float nearbyintf(float x) { return (float)nearbyint(x); }
 static inline float fmodf(float x, float y) { return (float)fmod(x, y); }
 static inline float expf(float x) { return (float)exp(x); }
@@ -94,6 +103,16 @@ static inline float log10f(float x) { return (float)log10(x); }
 static inline float sinf(float x) { return (float)sin(x); }
 static inline float cosf(float x) { return (float)cos(x); }
 static inline float tanf(float x) { return (float)tan(x); }
+static inline float sinhf(float x) { return (float)sinh(x); }
+static inline float coshf(float x) { return (float)cosh(x); }
+static inline float tanhf(float x) { return (float)tanh(x); }
+static inline float asinhf(float x) { return (float)asinh(x); }
+static inline float acoshf(float x) { return (float)acosh(x); }
+static inline float atanhf(float x) { return (float)atanh(x); }
+static inline float expm1f(float x) { return (float)expm1(x); }
+static inline float log1pf(float x) { return (float)log1p(x); }
+static inline double fdim(double x, double y) { return x <= y ? 0.0 : x - y; }
+static inline float fdimf(float x, float y) { return x <= y ? 0.0f : x - y; }
 static inline float asinf(float x) { return (float)asin(x); }
 static inline float acosf(float x) { return (float)acos(x); }
 static inline float atanf(float x) { return (float)atan(x); }
@@ -102,4 +121,6 @@ static inline float hypotf(float x, float y) { return (float)hypot(x, y); }
 static inline float cbrtf(float x) { return (float)cbrt(x); }
 static inline float copysignf(float x, float y) { return (float)copysign(x, y); }
 static inline float ldexpf(float x, int e) { return (float)ldexp(x, e); }
+static inline float frexpf(float x, int *e) { return (float)frexp(x, e); }
+static inline float scalbnf(float x, int n) { return (float)scalbn(x, n); }
 #endif

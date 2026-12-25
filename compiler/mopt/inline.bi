@@ -150,18 +150,32 @@ fn ownEffects(view opt.Ctx c, view ir.Func f, ref Effects e) {
     }
 }
 
+// hasCycle walks f's blocks depth first with a stack of its own: a function
+// of many thousand blocks one after the other (a translated C table of
+// opcodes) would run out of the thread's.
 fn hasCycle(view ir.Func f) : bool {
     var state = util.ints(f.numBlocks(), 0);
-    cycleVisit(f, ref state, f.entry())
-}
-
-fn cycleVisit(view ir.Func f, ref List<int> state, int b) : bool {
-    state[b] = 1;
-    for s in f.bSuccs[b] {
+    var List<int> stack = [f.entry()];
+    var List<int> at = [0];
+    state[f.entry()] = 1;
+    while stack.len() > 0 {
+        let t = stack.len() - 1;
+        let b = stack[t];
+        if at[t] == f.bSuccs[b].len() {
+            state[b] = 2;
+            ref stack.pop();
+            ref at.pop();
+            continue;
+        }
+        let s = f.bSuccs[b][at[t]];
+        at[t] += 1;
         if state[s] == 1 { return true; }
-        if state[s] == 0 && cycleVisit(f, ref state, s) { return true; }
+        if state[s] == 0 {
+            state[s] = 1;
+            ref stack.push(s);
+            ref at.push(0);
+        }
     }
-    state[b] = 2;
     false
 }
 
@@ -825,6 +839,23 @@ fn inlineIntoCurWith(ref opt.Ctx c, ref ir.Func f, ref Graph g) : bool {
     changed
 }
 
+// A callee with more than LARGE_FRAME bytes of locals is not inlined when
+// the caller's would grow by more than FRAME_GROWTH: each copy has locals of
+// its own, whose addresses keep them from sharing a slot. A recursive
+// function of Mesa's NIR took 32 copies of one with 4 KB, and 135 KB of
+// stack for each level.
+const LARGE_FRAME = 1024;
+const FRAME_GROWTH = 8192;
+
+// frameSize is the bytes of f's locals (allocas are in the entry block).
+fn frameSize(view ir.Func f) : int {
+    var n = 0;
+    for v in f.bValues[f.entry()] {
+        if f.vOp[v] == ir.OP_ALLOCA { n += f.vAuxInt[v]; }
+    }
+    n
+}
+
 // inlineInto inlines the calls in f the budget bud allows. It leaves what
 // that changes of g's call-site counts in sites, and marks f punned when
 // a callee it took is.
@@ -832,6 +863,8 @@ fn inlineInto(view opt.Ctx c, ref ir.Func f, view Graph g, ref Sites sites, view
     var changed = false;
     var depth = util.IntMap.new();
     var size = funcSize(c, f);
+    let frame0 = frameSize(f);
+    var frame = frame0;
     var round = 0;
     while round < 8 {
         let dom = analysis.dominators(f);
@@ -888,6 +921,9 @@ fn inlineInto(view opt.Ctx c, ref ir.Func f, view Graph g, ref Sites sites, view
             }
             let hinted = c.m.funcs[ci].inlineHint && cs <= b.hint;
             if cs > b.tiny && (cs > limit || (size + cs > b.maxCaller && !hinted)) { continue; }
+            let cframe = frameSize(c.m.funcs[ci]);
+            if cframe > LARGE_FRAME && frame + cframe > frame0 + FRAME_GROWTH { continue; }
+            frame += cframe;
             if c.typeBasedAlias && c.isPunning(cname) { f.punned = true; }
             let recursive = selfRecursive(c.m.funcs[ci]);
             let dcv = depthOf(depth, cv);

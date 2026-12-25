@@ -33,6 +33,18 @@ struct VarAttr {
     int vectorSize = 0;        // __attribute__((vector_size(n))): the vector's bytes
 }
 
+// PutOff is a header's static function whose body is parsed only when the
+// file uses the function: a program of many C files would otherwise hold
+// every inline function of every header once for each file.
+struct PutOff {
+    int obj = -1;
+    int ty = -1;
+    int start = 0;                         // the definition's first token
+    int body = 0;                          // its "{"
+    List<str> names = List<str>();         // the parameters
+    bool wanted = false;
+}
+
 struct Parser {
     List<lex.Token> toks;
     int pos = 0;
@@ -47,15 +59,29 @@ struct Parser {
     int paramDepth = 0;                    // > 0 while parsing a parameter list
     Map<str, int> vectorTypes = Map<str, int>();   // vectorOf's types, by element and size
     int innerDims = 0;                     // > 0 after an array's first dimension
+    bool vlaOk = false;                    // a local's declarator: its first dimension may be known at run time
+    int vlaLen = -1;                       // the node of that dimension
+    Map<int, int> vlas = Map<int, int>();  // such a local: the local with its length
     int tu = 0;
     // an __attribute__((weak)) was skipped (a declarator skips the ones
     // after a function's parameters)
     bool sawWeak = false;
+    int mainFile = 0;                      // the C file itself, among prog.files
+    int declStart = 0;                     // the top-level declaration's first token
+    List<PutOff> putOff = List<PutOff>();
+    Map<int, int> putOffOf = Map<int, int>();   // by object
+    List<int> wanted = List<int>();        // the ones of putOff to parse
+    Map<int, bool> usedEarly = Map<int, bool>();   // functions used before their definition
 }
+
+// mainFileOf: the C file among a lexer's files: the first that a line
+// marker names, or the input itself when there are no markers.
+fn mainFileOf(view lex.Lexer lx) : int { lx.files.len() > 1 ? 1 : 0 }
 
 fn newParser(view lex.Lexer lx) : Parser {
     var p = Parser { toks: lx.toks, prog: ast.newProg() };
     p.prog.files = lx.files;
+    p.mainFile = mainFileOf(lx);
     ref p.scopes.push(Scope {});
     p
 }
@@ -67,6 +93,7 @@ fn newParserWith(view lex.Lexer lx, ast.Prog prog, int tu) : Parser {
     let off = p.prog.files.len();
     for f in lx.files { ref p.prog.files.push(f); }
     for i in 0..p.toks.len() { p.toks[i].file += off; }
+    p.mainFile = off + mainFileOf(lx);
     p.tu = tu;
     ref p.scopes.push(Scope {});
     p
@@ -82,9 +109,11 @@ fn parseProgram(ref Parser p) {
     while p.tok().kind != lex.TK_EOF {
         let start = p.pos;
         let globals0 = p.prog.globals.len();
+        p.declStart = start;
         ref p.topLevel();
         if p.failed { ref p.recover(start, globals0); }
     }
+    ref p.parsePutOff();
     for i in firstObj..p.prog.objs.len() { p.prog.objs[i].tu = p.tu; }
 }
 
@@ -109,6 +138,31 @@ impl Parser {
             return;
         }
         ref self.globalVariable(base, attr);
+    }
+
+    // parsePutOff parses the bodies put off that the file uses, and the ones
+    // those use, and forgets the others. A body sees all of the file's
+    // declarations here, which changes nothing in a file that is C.
+    fn parsePutOff(ref self) {
+        var i = 0;
+        while i < self.wanted.len() {
+            let d = self.putOff[self.wanted[i]];
+            i += 1;
+            let globals0 = self.prog.globals.len();
+            self.pos = d.body;
+            ref self.functionBody(d.obj, d.ty, d.names);
+            if self.failed { ref self.recover(d.start, globals0); }
+        }
+        if self.wanted.len() == self.putOff.len() { return; }
+        for d in self.putOff {
+            if !d.wanted { self.prog.objs[d.obj].isDefinition = false; }
+        }
+        var List<int> kept = List<int>();
+        for o in self.prog.globals {
+            let d = self.putOffOf.get(o);
+            if d == null || self.putOff[d].wanted { ref kept.push(o); }
+        }
+        self.prog.globals = kept;
     }
 
     // recover after an error in the top-level declaration that starts at
@@ -665,6 +719,13 @@ impl Parser {
                 let inner = ref self.arrayInner(ty);
                 return ref self.prog.arrayOf(inner, -1);
             }
+            if self.vlaOk && self.paramDepth == 0 && self.innerDims == 0 && !ref self.constBefore("]") {
+                self.vlaOk = false;
+                self.vlaLen = ref self.expr();
+                ref self.expect("]");
+                let inner = ref self.arrayInner(ty);
+                return ref self.prog.arrayOf(inner, -1);
+            }
             let n = ref self.constExpr();
             ref self.expect("]");
             let inner = ref self.arrayInner(ty);
@@ -796,6 +857,7 @@ impl Parser {
                 if mattr.align > self.prog.types[m.ty].align {
                     var ct = self.prog.types[m.ty];
                     ct.align = mattr.align;
+                    ct.raised = true;
                     m.ty = ref self.prog.addType(ct);
                 }
                 ref members.push(m);
@@ -806,6 +868,7 @@ impl Parser {
         }
         while self.isWord("__attribute__") || self.isWord("__attribute") { ref self.skipAttribute(ref attr, ref packed); }
         layoutRecord(ref self.prog, r, members, isUnion, packed);
+        if attr.align > self.prog.recs[r].align { self.prog.recs[r].size = alignTo(self.prog.recs[r].size, attr.align); }
         self.prog.types[ty].size = self.prog.recs[r].size;
         self.prog.types[ty].align = attr.align > 0 ? max(attr.align, self.prog.recs[r].align) : self.prog.recs[r].align;
         self.prog.recs[r].align = self.prog.types[ty].align;
@@ -997,6 +1060,44 @@ impl Parser {
         self.prog.objs[fo].isDefinition = true;
         self.prog.objs[fo].ty = ty;
         self.prog.objs[fo].file = self.tok().file;
+        if self.prog.objs[fo].isStatic && self.tok().file != self.mainFile && self.is("\{") {
+            let used = self.usedEarly.has(fo);
+            ref self.putOffOf.set(fo, self.putOff.len());
+            ref self.putOff.push(PutOff { obj: fo, ty: ty, start: self.declStart, body: self.pos, names: pnames });
+            if used { ref self.want(fo); }
+            ref self.skipBraces();
+            return;
+        }
+        ref self.functionBody(fo, ty, pnames);
+    }
+
+    // want: the file uses function o. When its body was put off, it is one
+    // to parse; when it is not defined yet, it will not be put off for good.
+    fn want(ref self, int o) {
+        let d = self.putOffOf.get(o);
+        if d == null {
+            if !self.prog.objs[o].isDefinition { ref self.usedEarly.set(o, true); }
+            return;
+        }
+        if self.putOff[d].wanted { return; }
+        self.putOff[d].wanted = true;
+        ref self.wanted.push(d);
+    }
+
+    // skipBraces moves past the "{" here and what it encloses.
+    fn skipBraces(ref self) {
+        var depth = 0;
+        while self.tok().kind != lex.TK_EOF {
+            if self.is("\{") { depth += 1; }
+            if self.is("\}") { depth -= 1; }
+            ref self.next();
+            if depth == 0 { return; }
+        }
+    }
+
+    // functionBody parses the body of function fo, of type ty.
+    fn functionBody(ref self, int fo, int ty, view List<str> pnames) {
+        let name = self.prog.objs[fo].name;
         self.curFn = fo;
         ref self.enterScope();
         let ft = self.prog.types[ty];
@@ -1281,6 +1382,19 @@ impl Parser {
             var et2 = et;
             kids[slot] = ref self.elemInitializer(ref et2);
         }
+        // a value without a designator goes to the next element of the same
+        // object: { .mux.a = 1, 2 } sets mux.b
+        if k != ast.TY_UNION {
+            let n = k == ast.TY_ARRAY ? self.prog.types[ty].arrayLen : kids.len();
+            while slot + 1 < n && self.is(",") && self.peekText(1) != "}" && self.peekText(1) != "." && self.peekText(1) != "[" {
+                ref self.next();
+                slot += 1;
+                while kids.len() <= slot { ref kids.push(-1); }
+                var et2 = k == ast.TY_ARRAY ? et : self.prog.recs[self.prog.types[ty].rec].members[slot].ty;
+                kids[slot] = ref self.elemInitializer(ref et2);
+                if self.failed { return -1; }
+            }
+        }
         let id = self.prog.inits.len();
         ref self.prog.inits.push(ast.Init { ty: ty, kids: kids });
         id
@@ -1496,8 +1610,19 @@ impl Parser {
             if !first { ref self.expect(","); }
             first = false;
             var name = "";
+            self.vlaLen = -1;
+            self.vlaOk = !attr.isStatic && !attr.isExtern;
             var ty = ref self.declarator(base, ref name);
+            self.vlaOk = false;
             ref self.skipAttrsOnly();
+            if self.vlaLen >= 0 {
+                if self.is("=") || self.prog.kind(ty) != ast.TY_ARRAY {
+                    ref self.error("{name}: this use of an array length known at run time is not supported");
+                    return;
+                }
+                ref self.vla(name, self.prog.types[ty].base, self.vlaLen, ref stmts);
+                continue;
+            }
             if attr.autoType {
                 // __auto_type x = e: x takes e's type, decayed
                 if attr.isStatic || attr.isExtern || !self.is("=") {
@@ -1550,6 +1675,35 @@ impl Parser {
             }
             if self.failed { return; }
         }
+    }
+
+    // vla declares T name[len] with a length known at run time: a pointer to
+    // memory of the function's stack frame. The memory stays until the
+    // function returns, so a declaration in a loop takes new memory only for
+    // more elements than it has (locals keep their values between the
+    // rounds of a loop, and begin as zero).
+    fn vla(ref self, view str name, int elem, int len, ref List<int> stmts) {
+        let n = ref self.convert(ref self.decay(len), ast.T_ULONG);
+        let lenVar = ref self.newLocal("{name}_len", ast.T_ULONG);
+        let capVar = ref self.newLocal("{name}_cap", ast.T_ULONG);
+        let pt = ref self.prog.pointerTo(elem);
+        let p = ref self.newLocal(name, pt);
+        ref self.vlas.set(p, lenVar);
+        ref stmts.push(ref self.exprStmt(ref self.assignNode(ref self.varNode(lenVar), n)));
+        let size = ref self.prog.addNode(ast.Node {
+            kind: ast.ND_MUL,
+            ty: ast.T_ULONG,
+            lhs: ref self.varNode(lenVar),
+            rhs: ref self.numNode(i64(self.prog.types[elem].size), ast.T_ULONG),
+        });
+        let mem = ref self.prog.addNode(ast.Node { kind: ast.ND_BUILTIN, ty: ast.T_VOIDPTR, name: "__builtin_alloca", kids: [size] });
+        let c = ref self.compare(ast.ND_LT, ref self.varNode(capVar), ref self.varNode(lenVar));
+        let List<int> grow = [
+            ref self.exprStmt(ref self.assignNode(ref self.varNode(p), mem)),
+            ref self.exprStmt(ref self.assignNode(ref self.varNode(capVar), ref self.varNode(lenVar))),
+        ];
+        let then = ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: grow });
+        ref stmts.push(ref self.prog.addNode(ast.Node { kind: ast.ND_IF, cond: c, then: then, file: self.tok().file, line: self.tok().line }));
     }
 
     fn stmt(ref self) : int {
@@ -1634,7 +1788,7 @@ impl Parser {
                     var c = ref self.expr();
                     ref self.expect(")");
                     // the controlling expression is promoted
-                    c = ref self.convert(c, self.promote(self.prog.nodes[c].ty));
+                    c = ref self.convert(c, self.promote(self.valTy(c)));
                     let sw = ref self.prog.addNode(ast.Node { kind: ast.ND_SWITCH, cond: c, file: file, line: line });
                     ref self.curSwitch.push(sw);
                     let b = ref self.stmt();
@@ -1767,6 +1921,7 @@ impl Parser {
     }
 
     fn varNode(ref self, int o) : int {
+        if self.prog.objs[o].isFunction { ref self.want(o); }
         ref self.prog.addNode(ast.Node { kind: ast.ND_VAR, ty: self.prog.objs[o].ty, obj: o })
     }
 
@@ -1782,6 +1937,18 @@ impl Parser {
         if c.kind == ast.TY_LONG { return c.isUnsigned ? ast.T_ULONG : ast.T_LONG; }
         if c.kind == ast.TY_INT128 { return c.isUnsigned ? ast.T_UINT128 : ast.T_INT128; }
         t
+    }
+
+    // valTy is the type of node n's value in arithmetic. A bit-field that is
+    // narrower than int, unsigned too, is an int there (C11 6.3.1.1): with
+    // unsigned a : 3, s.a - 5 is negative.
+    fn valTy(view self, int n) : int {
+        let nd = self.prog.nodes[n];
+        if nd.kind != ast.ND_MEMBER { return nd.ty; }
+        let m = self.prog.recs[self.prog.types[self.prog.nodes[nd.lhs].ty].rec].members[nd.member];
+        if !m.isBitfield || !self.prog.isInteger(nd.ty) || m.bitWidth > 32 { return nd.ty; }
+        if m.bitWidth < 32 { return ast.T_INT; }
+        self.prog.types[nd.ty].isUnsigned ? ast.T_UINT : ast.T_INT
     }
 
     // commonType: the usual arithmetic conversions.
@@ -1831,7 +1998,7 @@ impl Parser {
     fn arith(ref self, int kind, int a0, int b0) : int {
         let a = ref self.decay(a0);
         let b = ref self.decay(b0);
-        let ct = self.commonType(self.ty(a), self.ty(b));
+        let ct = self.commonType(self.valTy(a), self.valTy(b));
         let ca = ref self.convert(a, ct);
         let cb = ref self.convert(b, ct);
         ref self.prog.addNode(ast.Node { kind: kind, ty: ct, lhs: ca, rhs: cb })
@@ -1853,7 +2020,7 @@ impl Parser {
             }
             return ref self.prog.addNode(ast.Node { kind: kind, ty: ast.T_INT, lhs: ca, rhs: cb });
         }
-        let ct = self.commonType(ta, tb);
+        let ct = self.commonType(self.valTy(a), self.valTy(b));
         let ca = ref self.convert(a, ct);
         let cb = ref self.convert(b, ct);
         ref self.prog.addNode(ast.Node { kind: kind, ty: ast.T_INT, lhs: ca, rhs: cb })
@@ -1862,9 +2029,9 @@ impl Parser {
     fn shift(ref self, int kind, int a0, int b0) : int {
         let a = ref self.decay(a0);
         let b = ref self.decay(b0);
-        let pt = self.promote(self.ty(a));
+        let pt = self.promote(self.valTy(a));
         let ca = ref self.convert(a, pt);
-        let cb = ref self.convert(b, self.promote(self.ty(b)));
+        let cb = ref self.convert(b, self.promote(self.valTy(b)));
         ref self.prog.addNode(ast.Node { kind: kind, ty: pt, lhs: ca, rhs: cb })
     }
 
@@ -1910,13 +2077,13 @@ impl Parser {
         }
         var opTy = -1;
         if kind == ast.ND_SHL || kind == ast.ND_SHR {
-            opTy = self.promote(lt);
-            let rb = ref self.convert(rhs, self.promote(self.ty(rhs)));
+            opTy = self.promote(self.valTy(lhs));
+            let rb = ref self.convert(rhs, self.promote(self.valTy(rhs)));
             let n = ref self.prog.addNode(ast.Node { kind: ast.ND_OPASSIGN, ty: lt, lhs: lhs, rhs: rb, ival: i64(kind) });
             self.prog.nodes[n].fnTy = opTy;
             return n;
         }
-        opTy = self.commonType(lt, self.ty(rhs));
+        opTy = self.commonType(self.valTy(lhs), self.valTy(rhs));
         let rb = ref self.convert(rhs, opTy);
         let n = ref self.prog.addNode(ast.Node { kind: ast.ND_OPASSIGN, ty: lt, lhs: lhs, rhs: rb, ival: i64(kind) });
         self.prog.nodes[n].fnTy = opTy;    // the type the operation is computed in
@@ -1988,7 +2155,7 @@ impl Parser {
         if self.prog.kind(tt) == ast.TY_VOID || self.prog.kind(et) == ast.TY_VOID {
             rt = ast.T_VOID;
         } else if self.prog.isNumeric(tt) && self.prog.isNumeric(et) {
-            rt = self.commonType(tt, et);
+            rt = self.commonType(self.valTy(th), self.valTy(el));
             a = ref self.convert(th, rt);
             b = ref self.convert(el, rt);
         } else if self.prog.isPtr(tt) && !self.prog.isPtr(et) {
@@ -2138,11 +2305,11 @@ impl Parser {
     }
 
     fn unary(ref self) : int {
-        if ref self.consume("+") { let e = ref self.castExpr(); let d = ref self.decay(e); return ref self.convert(d, self.promote(self.ty(d))); }
+        if ref self.consume("+") { let e = ref self.castExpr(); let d = ref self.decay(e); return ref self.convert(d, self.promote(self.valTy(d))); }
         if ref self.consume("-") {
             let e = ref self.castExpr();
             let d = ref self.decay(e);
-            let pt = self.promote(self.ty(d));
+            let pt = self.promote(self.valTy(d));
             let c = ref self.convert(d, pt);
             return ref self.prog.addNode(ast.Node { kind: ast.ND_NEG, ty: pt, lhs: c });
         }
@@ -2169,7 +2336,7 @@ impl Parser {
         }
         if ref self.consume("~") {
             let e = ref self.castExpr();
-            let pt = self.promote(self.ty(e));
+            let pt = self.promote(self.valTy(e));
             let c = ref self.convert(e, pt);
             return ref self.prog.addNode(ast.Node { kind: ast.ND_BITNOT, ty: pt, lhs: c });
         }
@@ -2199,6 +2366,12 @@ impl Parser {
             } else {
                 let e = ref self.unary();
                 ty = self.ty(e);
+                let nd = self.prog.nodes[e];
+                let len = nd.kind == ast.ND_VAR ? self.vlas.get(nd.obj) ?? -1 : -1;
+                if isSize && len >= 0 {
+                    let es = ref self.numNode(i64(self.prog.types[self.prog.types[ty].base].size), ast.T_ULONG);
+                    return ref self.arith(ast.ND_MUL, ref self.varNode(len), es);
+                }
             }
             let c = self.prog.types[ty];
             return ref self.numNode(i64(isSize ? c.size : c.align), ast.T_ULONG);
@@ -2330,7 +2503,7 @@ impl Parser {
                 if self.prog.types[at].kind == ast.TY_FLOAT {
                     ref args.push(ref self.convert(a, ast.T_DOUBLE));
                 } else if self.prog.isInteger(at) {
-                    ref args.push(ref self.convert(a, self.promote(at)));
+                    ref args.push(ref self.convert(a, self.promote(self.valTy(a))));
                 } else {
                     ref args.push(a);
                 }
@@ -2366,28 +2539,31 @@ impl Parser {
             "__builtin_memcmp" => { want = [ast.T_VOIDPTR, ast.T_VOIDPTR, ast.T_ULONG]; },
             "__builtin_strcmp" => { want = [cp, cp]; },
             "__builtin_strlen" => { want = [cp]; },
-            "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => {
-                // the operands as 64 bits of their own signedness; std.crt
-                // works out the exact result and whether *res holds it
-                let ks = self.prog.nodes[n].kids.clone();
-                if ks.len() != 3 || self.kindOf(ks[2]) != ast.TY_PTR {
-                    ref self.error("{name} needs two integers and a pointer");
-                    return;
-                }
-                for i in 0..2 {
-                    let t = self.ty(ks[i]);
-                    if !self.prog.isInteger(t) || self.prog.types[t].size > 8 {
-                        ref self.error("{name}: operands must be integers of up to 64 bits");
+            "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" | "__builtin_add_overflow_p" |
+                "__builtin_sub_overflow_p" | "__builtin_mul_overflow_p" => {
+                    // the operands as 64 bits of their own signedness; std.crt
+                    // works out the exact result and whether *res holds it (_p:
+                    // whether the type of the third operand does)
+                    let ks = self.prog.nodes[n].kids.clone();
+                    let onlyType = name.endsWith("_p");
+                    if ks.len() != 3 || (onlyType ? !self.prog.isInteger(self.ty(ks[2])) : self.kindOf(ks[2]) != ast.TY_PTR) {
+                        ref self.error("{name} needs two integers and {onlyType ? "a third" : "a pointer"}");
                         return;
                     }
-                    ref want.push(self.prog.types[t].isUnsigned ? ast.T_ULONG : ast.T_LONG);
-                }
-                let rt = self.prog.types[self.ty(ks[2])].base;
-                if !self.prog.isInteger(rt) || self.prog.types[rt].size > 8 {
-                    ref self.error("{name}: the result must be an integer of up to 64 bits");
-                    return;
-                }
-            },
+                    for i in 0..2 {
+                        let t = self.ty(ks[i]);
+                        if !self.prog.isInteger(t) || self.prog.types[t].size > 8 {
+                            ref self.error("{name}: operands must be integers of up to 64 bits");
+                            return;
+                        }
+                        ref want.push(self.prog.types[t].isUnsigned ? ast.T_ULONG : ast.T_LONG);
+                    }
+                    let rt = onlyType ? self.ty(ks[2]) : self.prog.types[self.ty(ks[2])].base;
+                    if !self.prog.isInteger(rt) || self.prog.types[rt].size > 8 {
+                        ref self.error("{name}: the result must be an integer of up to 64 bits");
+                        return;
+                    }
+                },
             _ => { return; },
         }
         let kids = self.prog.nodes[n].kids.clone();
@@ -2650,6 +2826,10 @@ impl Parser {
                     ref self.expect(")");
                     return ref self.numNode(self.prog.sameType(a, b) ? 1 : 0, ast.T_INT);
                 },
+                "_Generic" => {
+                    ref self.next();
+                    return ref self.genericSelection();
+                },
                 "__builtin_constant_p" => {
                     ref self.next();
                     ref self.expect("(");
@@ -2730,92 +2910,46 @@ impl Parser {
         ref self.numNode(0, ast.T_INT)
     }
 
+    // genericSelection: _Generic(control, type: value, ..., default: value)
+    // (C11 6.5.1.1). The control is not evaluated; its type is taken as a
+    // value's (an array is a pointer, an object's own const is gone), and
+    // what a pointer points to keeps its const.
+    fn genericSelection(ref self) : int {
+        ref self.expect("(");
+        let c = ref self.assign();
+        var ct = self.ty(c);
+        let k = self.prog.types[ct];
+        if k.kind == ast.TY_ARRAY { ct = ref self.prog.pointerTo(k.base); }
+        if k.kind == ast.TY_FUNC { ct = ref self.prog.pointerTo(ct); }
+        ct = ref self.prog.unqual(ct);
+        var chosen = -1;
+        var dflt = -1;
+        while ref self.consume(",") {
+            var hit = false;
+            var isDefault = false;
+            if self.isWord("default") {
+                ref self.next();
+                isDefault = true;
+            } else {
+                let t = ref self.typename();
+                hit = self.prog.sameQualType(ct, t);
+            }
+            ref self.expect(":");
+            let e = ref self.assign();
+            if isDefault { dflt = e; } else if hit && chosen < 0 { chosen = e; }
+        }
+        ref self.expect(")");
+        if chosen < 0 { chosen = dflt; }
+        if chosen < 0 {
+            ref self.error("_Generic: no association for the type of its first operand, and no default");
+            return ref self.numNode(0, ast.T_INT);
+        }
+        chosen
+    }
+
     // ------------------------------------------------------------ constant evaluation
 
-    fn eval(view self, int n, ref bool ok) : i64 {
-        let nd = self.prog.nodes[n];
-        let isU = self.prog.types[nd.ty].isUnsigned;
-        let sz = self.prog.types[nd.ty].size;
-        match nd.kind {
-            ast.ND_NUM => {
-                if self.prog.isFlonum(nd.ty) { return i64(nd.fval); }
-                return nd.ival;
-            },
-            ast.ND_ADD => truncInt(self.eval(nd.lhs, ref ok) + self.eval(nd.rhs, ref ok), sz, isU),
-            ast.ND_SUB => truncInt(self.eval(nd.lhs, ref ok) - self.eval(nd.rhs, ref ok), sz, isU),
-            ast.ND_MUL => truncInt(self.eval(nd.lhs, ref ok) * self.eval(nd.rhs, ref ok), sz, isU),
-            ast.ND_DIV => {
-                let b = self.eval(nd.rhs, ref ok);
-                if b == 0 { ok = false; return 0; }
-                let a = self.eval(nd.lhs, ref ok);
-                if isU { return truncInt(core.bitcast<i64>(core.bitcast<u64>(a) / core.bitcast<u64>(b)), sz, isU); }
-                truncInt(a / b, sz, isU)
-            },
-            ast.ND_MOD => {
-                let b = self.eval(nd.rhs, ref ok);
-                if b == 0 { ok = false; return 0; }
-                let a = self.eval(nd.lhs, ref ok);
-                if isU { return truncInt(core.bitcast<i64>(core.bitcast<u64>(a) % core.bitcast<u64>(b)), sz, isU); }
-                truncInt(a % b, sz, isU)
-            },
-            ast.ND_NEG => truncInt(-self.eval(nd.lhs, ref ok), sz, isU),
-            ast.ND_BITAND => self.eval(nd.lhs, ref ok) & self.eval(nd.rhs, ref ok),
-            ast.ND_BITOR => self.eval(nd.lhs, ref ok) | self.eval(nd.rhs, ref ok),
-            ast.ND_BITXOR => self.eval(nd.lhs, ref ok) ^ self.eval(nd.rhs, ref ok),
-            ast.ND_BITNOT => truncInt(~self.eval(nd.lhs, ref ok), sz, isU),
-            ast.ND_SHL => truncInt(self.eval(nd.lhs, ref ok) << self.eval(nd.rhs, ref ok), sz, isU),
-            ast.ND_SHR => {
-                let a = self.eval(nd.lhs, ref ok);
-                let b = self.eval(nd.rhs, ref ok);
-                if isU {
-                    var u = core.bitcast<u64>(a);
-                    if sz == 4 { u = u & 0xffffffff; }
-                    return core.bitcast<i64>(u >> u64(b));
-                }
-                a >> b
-            },
-            ast.ND_EQ => self.eval(nd.lhs, ref ok) == self.eval(nd.rhs, ref ok) ? 1 : 0,
-            ast.ND_NE => self.eval(nd.lhs, ref ok) != self.eval(nd.rhs, ref ok) ? 1 : 0,
-            ast.ND_LT => {
-                let a = self.eval(nd.lhs, ref ok);
-                let b = self.eval(nd.rhs, ref ok);
-                if self.prog.types[self.prog.nodes[nd.lhs].ty].isUnsigned { return core.bitcast<u64>(a) < core.bitcast<u64>(b) ? 1 : 0; }
-                a < b ? 1 : 0
-            },
-            ast.ND_LE => {
-                let a = self.eval(nd.lhs, ref ok);
-                let b = self.eval(nd.rhs, ref ok);
-                if self.prog.types[self.prog.nodes[nd.lhs].ty].isUnsigned { return core.bitcast<u64>(a) <= core.bitcast<u64>(b) ? 1 : 0; }
-                a <= b ? 1 : 0
-            },
-            ast.ND_LOGAND => (self.eval(nd.lhs, ref ok) != 0 && self.eval(nd.rhs, ref ok) != 0) ? 1 : 0,
-            ast.ND_LOGOR => (self.eval(nd.lhs, ref ok) != 0 || self.eval(nd.rhs, ref ok) != 0) ? 1 : 0,
-            ast.ND_NOT => self.eval(nd.lhs, ref ok) == 0 ? 1 : 0,
-            ast.ND_COND => self.eval(nd.cond, ref ok) != 0 ? self.eval(nd.then, ref ok) : self.eval(nd.els, ref ok),
-            ast.ND_COMMA => { self.eval(nd.lhs, ref ok); self.eval(nd.rhs, ref ok) },
-            ast.ND_CAST => {
-                let inner = self.prog.nodes[nd.lhs];
-                if self.prog.isFlonum(inner.ty) && inner.kind == ast.ND_NUM { return truncInt(i64(inner.fval), sz, isU); }
-                let v = self.eval(nd.lhs, ref ok);
-                if self.prog.isInteger(nd.ty) { return truncInt(v, sz, isU); }
-                v
-            },
-            _ => {
-                ok = false;
-                0
-            },
-        }
-    }
-}
-
-// truncInt wraps v to an integer of size bytes.
-fn truncInt(i64 v, int size, bool isUnsigned) : i64 {
-    if size >= 8 { return v; }
-    let bits = size * 8;
-    let mask = (i64(1) << i64(bits)) - 1;
-    var r = v & mask;
-    if !isUnsigned && (r >> i64(bits - 1)) != 0 { r = r - (i64(1) << i64(bits)); }
-    r
+    fn eval(view self, int n, ref bool ok) : i64 { self.prog.eval(n, ref ok) }
 }
 
 // builtinResult: the result type of a __builtin_ function, -1 when it is the
@@ -2838,6 +2972,7 @@ fn builtinResult(view str name) : int {
         "__builtin_memcmp" | "__builtin_strcmp" => ast.T_INT,
         "__builtin_strlen" => ast.T_ULONG,
         "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => ast.T_BOOL,
+        "__builtin_add_overflow_p" | "__builtin_sub_overflow_p" | "__builtin_mul_overflow_p" => ast.T_BOOL,
         _ => -2,
     }
 }

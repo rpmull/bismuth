@@ -1056,6 +1056,27 @@ then rewritten into idiomatic Bismuth step by step.
 - Two anonymous structs or unions are one Bismuth struct only when their
   members have the same types, pointer targets included: a struct of
   `char *` and one of `wchar_t *` stay two.
+- A `static` function of a header that the C file does not use is left
+  out, its body unread: a program of many files holds only the inline
+  functions it calls.
+- An initializer of 512 or more scalars is one read-only array of the
+  bytes that the variable has in memory (`g_x_data`), and functions
+  (`g_x_fill`) that store the addresses in it; a smaller one is a store
+  for each scalar.
+- An index into an array is checked, except into a struct's last member
+  of the form `T x[]` or `T x[1]`: older C writes the second for an array
+  as long as the memory behind the struct.
+- A local array with a length known only at run time, `T x[n]`, is memory
+  in the function's stack frame until the function returns. Such an array
+  of arrays with a run-time inner length is an error.
+- `_Generic` picks its association by the type of the first operand, the
+  `const` of what a pointer points to included, and only the choice is
+  evaluated.
+- `setjmp` and `longjmp` are libc's (bic's own on OSMX and UEFI; they are
+  not there for Windows). A local that the function changes between
+  `setjmp` and the jump has no certain value after it, `volatile` or not
+  (c2bi drops `volatile`): keep such a value behind a pointer. `fenv.h`
+  has no exception flags: its environment is empty.
 - The temporaries of the code that c2bi writes (`lp`, `sp`, `old`, `bp`,
   `bv`, `st`, `a1`, `sw1` and others) never hide a C name: a C local of
   the same name is renamed.

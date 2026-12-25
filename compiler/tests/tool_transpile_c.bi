@@ -55,6 +55,13 @@ fn register(ref t.Suite s) {
     ref s.add("TestCTwoFilesOpaqueHandle");
     ref s.add("TestCWeakFunctions");
     ref s.add("TestCExternFunctions");
+    ref s.add("TestCGeneric");
+    ref s.add("TestCRunTimeArrays");
+    ref s.add("TestCAlign");
+    ref s.add("TestCStackAndTail");
+    ref s.add("TestCTables");
+    ref s.add("TestCHeaderFunctions");
+    ref s.add("TestCSetjmp");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -97,6 +104,13 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCTwoFilesOpaqueHandle" { TestCTwoFilesOpaqueHandle(ref tt); return true; }
     if name == "TestCWeakFunctions" { TestCWeakFunctions(ref tt); return true; }
     if name == "TestCExternFunctions" { TestCExternFunctions(ref tt); return true; }
+    if name == "TestCGeneric" { TestCGeneric(ref tt); return true; }
+    if name == "TestCHeaderFunctions" { TestCHeaderFunctions(ref tt); return true; }
+    if name == "TestCTables" { TestCTables(ref tt); return true; }
+    if name == "TestCStackAndTail" { TestCStackAndTail(ref tt); return true; }
+    if name == "TestCAlign" { TestCAlign(ref tt); return true; }
+    if name == "TestCRunTimeArrays" { TestCRunTimeArrays(ref tt); return true; }
+    if name == "TestCSetjmp" { TestCSetjmp(ref tt); return true; }
     false
 }
 
@@ -2394,4 +2408,419 @@ int main(void) \{ return glue_v(1, 2); \}
     var refused = false;
     for e in v.errors { if e.contains("glue_v is variadic") { refused = true; } }
     if !refused { ref tt.errorf("a variadic extern function was not refused: {v.errors}"); }
+}
+
+const C_GENERIC = "#include <stdio.h>
+#include <math.h>
+#include <fenv.h>
+
+struct def \{ int n; \};
+static int *mut(struct def *d) \{ return &d->n; \}
+static const int *con(const struct def *d) \{ return &d->n; \}
+#define value(d) _Generic((d), const struct def *: con, struct def *: mut)(d)
+#define name(x) _Generic((x), int: \"int\", unsigned: \"unsigned\", long: \"long\", float: \"float\", double: \"double\", \\
+    char *: \"char *\", const char *: \"const char *\", void (*)(void): \"function\", default: \"other\")
+
+static int calls;
+static int count(void) \{ return ++calls; \}
+static void f(void) \{\}
+static int read(const struct def *d) \{ return *value(d); \}
+
+int main(void)
+\{
+    struct def d = \{ 41 \};
+    *value(&d) += 1;
+    printf(\"%d %d\\n\", d.n, read(&d));
+    char text[4] = \"abc\";
+    const int k = 3;
+    const char *s = text;
+    printf(\"%s|%s|%s|%s|%s|%s\\n\", name(1), name(1u), name(1L), name(1.0f), name(1.0), name(k));
+    printf(\"%s|%s|%s|%s|%s\\n\", name(text), name(s), name(f), name(&d), name((short)1));
+    struct pair \{ int _, x; \} _ = \{ 5, 6 \};
+    printf(\"%d %d\\n\", _._, _.x);
+    printf(\"%d\", _Generic(count(), int: 7, default: count()));
+    printf(\" %d\\n\", calls);
+    unsigned char u = 200, v = 100;
+    printf(\"%d %d %d %d\\n\", __builtin_add_overflow_p(u, v, (unsigned char)0), __builtin_add_overflow_p(u, v, (short)0),
+           __builtin_sub_overflow_p(v, u, 0u), __builtin_mul_overflow_p(1L << 40, 1L << 23, 0L));
+    /* a bit-field narrower than int is an int in arithmetic */
+    struct \{ unsigned a : 3; unsigned long w : 20; unsigned f : 32; signed char c : 4; \} b = \{ 3, 5, 1, 1 \};
+    printf(\"%d %d %d %d %d\\n\", b.a - 5 < 0, b.w - 6 < 0, b.f - 2 < 0, b.c - 2 < 0, -b.a / 2);
+    int e;
+    fenv_t env;
+    float m = frexpf(12.0f, &e);
+    printf(\"%.4f %d %.4f %d\\n\", m, e, M_PI_2, feholdexcept(&env) + fesetenv(&env));
+    /* rounded once: the product alone would lose the last bits */
+    volatile double q = 1.0 + 0x1p-30;
+    volatile float w = 1.0f + 0x1p-12f;
+    printf(\"%.17g %.17g %.3f\\n\", fma(q, q, -1.0), (double)fmaf(w, w, -1.0f), tanhf(0.5f) + fdimf(3.0f, 1.0f));
+    return 0;
+\}
+";
+
+// TestCGeneric: _Generic picks by the control's type, const included, and
+// evaluates only its choice; math.h's and fenv.h's names that Mesa uses.
+fn TestCGeneric(ref t.T tt) {
+    runCHeaders(ref tt, C_GENERIC, "42 42
+int|unsigned|long|float|double|int
+char *|const char *|function|other|other
+5 6
+7 0
+1 0 1 1
+1 1 0 1 -1
+0.7500 4 1.5708 0
+1.8626451500983188e-09 0.00048834085464477539 2.462
+", 0);
+}
+
+const C_SETJMP = "#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct state \{ jmp_buf fail; int depth; char why[32]; \};
+
+static _Noreturn void fail(struct state *s, const char *why, int code)
+\{
+    strcpy(s->why, why);
+    longjmp(s->fail, code);
+\}
+
+static int parse(struct state *s, const char *p, int depth)
+\{
+    int sum = 0;
+    s->depth = depth;
+    for (; *p; p++) \{
+        if (*p == '(') sum += parse(s, p + 1, depth + 1);
+        else if (*p == '!') fail(s, \"bang\", 7);
+        else if (*p == '0') fail(s, \"zero\", 0);
+        else sum += *p - '0';
+    \}
+    return sum;
+\}
+
+/* more values than registers, needed only when it fails: what they were
+   must be there after the jump */
+static long run(const char *text, long a, long b, long c, long d, long e, double x)
+\{
+    struct state *s = calloc(1, sizeof *s);
+    long f = a * 3 + b, g = b * 5 + c, h = c * 7 + d, i = d * 11 + e, j = e * 13 + a, k = a ^ c, l = b ^ d;
+    double y = x * 0.5, z = x * 0.25;
+    int r = setjmp(s->fail);
+    if (r) \{
+        printf(\"%s: %s %d at %d, %.2f\\n\", text, s->why, r, s->depth, y + z);
+        free(s);
+        return f + g + h + i + j + k + l;
+    \}
+    long v = parse(s, text, 0);
+    long t[8];
+    for (int n = 0; n < 8; n++) t[n] = v * n + a;
+    for (int n = 1; n < 8; n++) t[n] += t[n - 1] * b;
+    printf(\"%s: %ld %ld\\n\", text, v, t[7]);
+    if (v == 6) fail(s, \"six\", 6);
+    free(s);
+    return v;
+\}
+
+int main(void)
+\{
+    printf(\"%ld\\n\", run(\"12\", 1, 2, 3, 4, 5, 8.0));
+    printf(\"%ld\\n\", run(\"1(2(3!\", 1, 2, 3, 4, 5, 8.0));
+    printf(\"%ld\\n\", run(\"10\", 1, 2, 3, 4, 5, 8.0));
+    printf(\"%ld\\n\", run(\"123\", 1, 2, 3, 4, 5, 8.0));
+    return 0;
+\}
+";
+
+// TestCSetjmp: longjmp out of nested calls, with values that only the code
+// after the jump needs.
+fn TestCSetjmp(ref t.T tt) {
+    runCHeaders(ref tt, C_SETJMP, "12: 3 996
+3
+1(2(3!: bang 7 at 2, 6.00
+166
+10: zero 1 at 0, 6.00
+166
+123: 6 1737
+123: six 6 at 0, 6.00
+166
+", 0);
+}
+
+const C_HEADER_FUNCTIONS = "# 1 \"main.c\"
+int printf(const char *fmt, ...);
+# 1 \"tools.h\" 1
+struct box \{ int n; \};
+static int late(int x);
+static int early(int x) \{ return late(x) + 1; \}
+static inline int inner(int x) \{ return x * 3; \}
+static inline int outer(struct box *b)
+\{
+    static int calls;
+    if (b->n < 0) \{ printf(\"%s\\n\", __func__); \}
+    return inner(b->n) + ++calls;
+\}
+static int late(int x) \{ return x * 100; \}
+static int fact(int n) \{ return n < 2 ? 1 : n * fact(n - 1); \}
+static inline int spare_inner(int x) \{ return x; \}
+static inline int spare(int x) \{ return spare_inner(x) + __builtin_no_such_thing(x); \}
+static int by_pointer(int x) \{ return -x; \}
+# 5 \"main.c\" 2
+static int (*const table[])(int) = \{ by_pointer \};
+int main(void)
+\{
+    struct box b = \{ 5 \};
+    int a = outer(&b);
+    b.n = -1;
+    printf(\"%d %d %d %d %d\\n\", a, outer(&b), early(2), fact(5), table[0](7));
+    return 0;
+\}
+";
+
+// TestCHeaderFunctions: a header's static functions are translated when the
+// file uses them, whatever the order, and left out unread when it does not.
+fn TestCHeaderFunctions(ref t.T tt) {
+    runC(ref tt, C_HEADER_FUNCTIONS, "outer
+16 -1 201 120 -7
+", 0);
+    let List<(str, str)> sources = [("main.c", C_HEADER_FUNCTIONS)];
+    let r = transpile.translate(sources, transpile.Options {});
+    if r.code.contains("spare") { ref tt.errorf("an unused header function was written out"); }
+}
+
+const C_TABLES = "#include <stdio.h>
+#include <string.h>
+
+typedef int (*op)(int);
+static int twice(int x) \{ return 2 * x; \}
+static int minus(int x) \{ return -x; \}
+enum kind \{ FIRST = 7, SECOND \};
+
+struct row \{
+    const char *name;
+    op fn;
+    unsigned a : 3, b : 12;
+    int c : 5;
+    _Bool on : 1, off : 1;
+    float f;
+    double d;
+    union \{ int i; float f; short s[2]; \} u;
+    short sh[3];
+    _Bool flag;
+    enum kind k;
+    const struct row *next;
+    long long big;
+    unsigned char text[6];
+\};
+
+static const struct row last = \{ \"last\" \};
+
+#define ROW(n) \{ \"row \" #n, n & 1 ? twice : minus, n, n * 65, n % 16 - 8, 1, 0, n / 4.0f, -(double)n * 0.1, \\
+    \{ .s = \{ n, -n \} \}, \{ n, ~n, sizeof(struct row) \}, n > 9, n & 2 ? FIRST : SECOND, n % 3 ? &last : 0, \\
+    0x123456789abLL * n - 5, \"ab\" \}
+#define ROW8(n) ROW(n), ROW(n + 1), ROW(n + 2), ROW(n + 3), ROW(n + 4), ROW(n + 5), ROW(n + 6), ROW(n + 7)
+static const struct row table[] = \{
+    ROW8(0), ROW8(8), ROW8(16), ROW8(24), ROW8(32), ROW8(40), ROW8(48), [60] = ROW(1000), \{ .u.f = 1.5f, .d = 3 \}
+\};
+
+#define N8(n) n, n + 1, n - 2, n * 3, n ^ 4, -n, ~n, n << 5
+#define N64(n) N8(n), N8(n + 8), N8(n + 16), N8(n + 24), N8(n + 32), N8(n + 40), N8(n + 48), N8(n + 56)
+static short numbers[2][320] = \{
+    \{ N64(0), N64(64), N64(128), N64(192), N64(256) \}, \{ N64(1), N64(65), N64(129), N64(193) \}
+\};
+static const float floats[600] = \{ N64(0), N64(1), N64(2), N64(3), N64(4), N64(5), N64(6), N64(7), N64((0.5f == 0.5 ? 9 : 8)), 0.1f, -2.5, 1e10 \};
+
+int main(void)
+\{
+    unsigned long sum = 0;
+    int n = sizeof table / sizeof table[0];
+    for (int i = 0; i < n; i++) \{
+        const struct row *r = &table[i];
+        long v = r->a + r->b * 3 + r->c * 5 + r->on * 7 + r->off * 11 + (long)(r->f * 8) + (long)(r->d * 100) + r->u.i +
+                 r->sh[0] + r->sh[1] * 3 + (r->sh[2] == sizeof *r) + r->flag * 13 + r->k * 17 + r->big + (r->next == &last) * 19;
+        for (int k = 0; k < 6; k++) v = v * 3 + r->text[k];
+        if (r->fn) v += r->fn(i);
+        if (r->name) v += strlen(r->name) * 23 + r->name[strlen(r->name) - 1];
+        sum = sum * 31 + v;
+    \}
+    printf(\"%d %lu\\n\", n, sum);
+    printf(\"%s %s %d %d %.1f\\n\", table[13].name, table[1].next->name, table[13].fn(4), table[60].c, table[61].u.f);
+    long s = 0;
+    for (int i = 0; i < 640; i++) s = s * 7 + numbers[i / 320][i % 320];
+    numbers[1][3]++;
+    double f = 0;
+    for (int i = 0; i < 600; i++) f = f / 2 + floats[i];
+    printf(\"%ld %d %d %.6f\\n\", s, numbers[1][3], numbers[1][319], f);
+    return 0;
+\}
+";
+
+// TestCTables: large initializers, written as the bytes they have in memory
+// and stores of the addresses in them.
+fn TestCTables(ref t.T tt) {
+    runCHeaders(ref tt, C_TABLES, "62 10129630922002131112
+row 8 + 5 last 8 0 1.5
+-1414448171092701816 4 0 4768.371709
+", 0);
+}
+
+const C_STACK_AND_TAIL = "#include <stdio.h>
+#include <stdlib.h>
+
+struct chain \{ int n; int link[1]; \};
+
+/* a local array whose address leaves the function, in a function small
+   enough to be inlined into each of the 32 calls of a recursive one */
+static void fill(int *a, int n) \{ for (int i = 0; i < 1024; i++) a[i] = n + i; \}
+static void (*volatile filler)(int *, int) = fill;
+static int probe(int n) \{ int a[1024]; filler(a, n); return a[n & 1023]; \}
+#define P4(n) probe(n) + probe(n + 1) + probe(n + 2) + probe(n + 3)
+#define P16(n) P4(n) + P4(n + 4) + P4(n + 8) + P4(n + 12)
+static int (*volatile again)(int);
+static int walk(int n) \{ return n <= 0 ? 0 : (P16(n) + P16(n + 16) + again(n - 1)) & 0xffff; \}
+
+int main(void)
+\{
+    struct chain *c = malloc(sizeof *c + 4 * sizeof(int));
+    c->n = 5;
+    for (int i = 0; i < c->n; i++) c->link[i] = i * i;
+    int sum = 0, *p = &c->link[3];
+    for (int i = 0; i < c->n; i++) sum += c->link[i];
+    printf(\"%d %d\\n\", sum, *p);
+    again = walk;
+    printf(\"%d\\n\", walk(400));
+    return 0;
+\}
+";
+
+// TestCStackAndTail: a last member int x[1] that is longer in memory, and a
+// recursion whose stack stays small though the inliner could make it large.
+fn TestCStackAndTail(ref t.T tt) {
+    runCHeaders(ref tt, C_STACK_AND_TAIL, "30 9
+24576
+", 0);
+}
+
+const C_ALIGN = "#include <stdio.h>
+#include <stddef.h>
+#include <string.h>
+
+/* structs whose alignment no plain field shows */
+struct chan \{ unsigned type : 5; unsigned norm : 1; unsigned pure : 1; unsigned size : 9; unsigned shift : 16; \};
+struct three \{ unsigned a : 17; \};
+struct desc \{ int format; const char *name; unsigned n : 3; unsigned arr : 1; struct chan ch[4]; unsigned char sw[4]; struct three t; char end; \};
+struct __attribute__((aligned(16))) wide \{ int a; char b; \};
+union __attribute__((aligned(32))) uwide \{ int a; char b[5]; \};
+struct part \{ char c; _Alignas(8) char d; char e; \};
+struct all \{ char c; struct wide w; char d; union uwide u; struct part p; \};
+struct __attribute__((packed)) tight \{ char c; struct chan ch; short s; \};
+
+static const struct desc table[] = \{
+    \{ 1, \"one\", 3, 1, \{ \{ 1, 0, 1, 32, 0 \}, \{ 2, 1, 0, 8, 24 \} \}, \{ 1, 2, 3, 4 \}, \{ 70000 \}, 'x' \},
+    \{ 2, \"two\", 1, 0, \{ \{ 4, 1, 1, 16, 7 \} \}, \{ 9, 8 \}, \{ 5 \}, 'y' \},
+\};
+
+int main(void)
+\{
+    printf(\"%zu %zu %zu %zu %zu %zu %zu %zu\\n\", sizeof(struct chan), sizeof(struct three), sizeof(struct desc),
+           sizeof(struct wide), sizeof(union uwide), sizeof(struct part), sizeof(struct all), sizeof(struct tight));
+    printf(\"%zu %zu %zu %zu %zu %zu\\n\", offsetof(struct desc, ch), offsetof(struct desc, t), offsetof(struct all, w),
+           offsetof(struct all, u), offsetof(struct part, d), offsetof(struct tight, s));
+    static struct all a;
+    static struct desc d;
+    static struct tight t;
+    /* the same distances between real addresses */
+    printf(\"%d %d %d %d %d %d\\n\", (int)((char *)d.ch - (char *)&d), (int)((char *)&d.t - (char *)&d),
+           (int)((char *)&a.w - (char *)&a), (int)((char *)&a.u - (char *)&a), (int)((char *)&a.p.d - (char *)&a.p),
+           (int)((char *)&t.s - (char *)&t));
+    printf(\"%d %d\\n\", (int)((size_t)&a.u % 32), (int)((char *)(&a + 1) - (char *)&a));
+    for (int i = 0; i < 2; i++) \{
+        const struct desc *p = &table[i];
+        printf(\"%s %u %u %u %u %u %u %d %c\\n\", p->name, p->n, p->arr, p->ch[0].size, p->ch[1].shift, p->ch[0].type, p->t.a, p->sw[1], p->end);
+    \}
+    unsigned w;
+    memcpy(&w, (const char *)&table[0] + offsetof(struct desc, ch) + 4, 4);
+    printf(\"%x\\n\", w);
+    return 0;
+\}
+";
+
+// TestCAlign: structs of only bit-fields, aligned(n) and _Alignas members
+// lie in memory as in C.
+fn TestCAlign(ref t.T tt) {
+    runCHeaders(ref tt, C_ALIGN, "4 4 48 16 32 16 128 7
+20 40 16 64 8 5
+20 40 16 64 8 5
+0 128
+one 3 1 32 24 1 70000 2 x
+two 1 0 16 0 4 5 8 y
+180422
+", 0);
+}
+
+const C_RUN_TIME_ARRAYS = "#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <math.h>
+
+struct op \{ unsigned char first, last; struct \{ unsigned char a, b; \} mux; unsigned char code, lo, hi; \};
+/* a value after .mux.a goes to mux.b, the next one to code */
+static const struct op ops[] = \{
+    \{ 1, 2, .mux.a = 3, 4, 5, 6, 7 \},
+    \{ 1, 2, .mux.b = 3, .mux.a = 9, 4, 5, 6 \},
+    \{ 9, 9, .mux.a = 1, .mux.b = 2, 8 \},
+\};
+struct arr \{ int x; int v[4]; int y; \};
+static const struct arr arrs[] = \{ \{ .v[1] = 5, 6, 7, 8 \}, \{ 1, .v[2] = 3 \} \};
+
+static int sum(const int *p, int n) \{ int s = 0; for (int i = 0; i < n; i++) s += p[i]; return s; \}
+
+static int vla(int n)
+\{
+    int a[n];
+    float f[n + 1][2];
+    int total = 0;
+    memset(a, 0, sizeof(a));
+    for (int i = 0; i < n; i++) \{ a[i] = i; f[i][1] = i / 2.0f; f[i][0] = 0; \}
+    for (int i = 0; i < 100000; i++) \{
+        char line[i % 1000 + 1];
+        line[i % 1000] = (char)i;
+        total += line[sizeof line - 1];
+    \}
+    if (n > 3) \{
+        int *p = a, (*q)[2] = 0;
+        total += p[3] + (q == 0);
+    \}
+    printf(\"%zu %zu %d %.1f %d\\n\", sizeof(a), sizeof f, sum(a, n), f[n - 1][1], total);
+    return n > 1 ? vla(n / 2) + a[n - 1] : a[0];
+\}
+
+int main(void)
+\{
+    for (int i = 0; i < 3; i++)
+        printf(\"%d %d %d %d %d %d %d\\n\", ops[i].first, ops[i].last, ops[i].mux.a, ops[i].mux.b, ops[i].code, ops[i].lo, ops[i].hi);
+    for (int i = 0; i < 2; i++)
+        printf(\"%d %d %d %d %d %d\\n\", arrs[i].x, arrs[i].v[0], arrs[i].v[1], arrs[i].v[2], arrs[i].v[3], arrs[i].y);
+    printf(\"%d\\n\", vla(20));
+    printf(\"%lld %lld %lld\\n\", atoll(\"123456789012\"), llround(2.5), llroundf(-2.5f));
+    return 0;
+\}
+";
+
+// TestCRunTimeArrays: local arrays with a length known at run time, and
+// initializers that go on after a nested designator.
+fn TestCRunTimeArrays(ref t.T tt) {
+    runCHeaders(ref tt, C_RUN_TIME_ARRAYS, "1 2 3 4 5 6 7
+1 2 9 4 5 6 0
+9 9 1 2 8 0 0
+0 0 5 6 7 8
+1 0 0 3 0 0
+80 168 190 9.5 -45388
+40 88 45 4.5 -45388
+20 48 10 2.0 -45388
+8 24 1 0.5 -45392
+4 16 0 0.0 -45392
+33
+123456789012 3 -3
+", 0);
 }

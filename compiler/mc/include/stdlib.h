@@ -13,6 +13,7 @@ void abort(void);
 void exit(int status);
 int atoi(const char *s);
 long atol(const char *s);
+long long atoll(const char *s);
 long strtol(const char *s, char **end, int base);
 long long strtoll(const char *s, char **end, int base);
 unsigned long strtoul(const char *s, char **end, int base);

@@ -63,6 +63,7 @@ fn headers() : List<(str, str)> {
     ref h.push(("pwd.h", core.includeStr("include/pwd.h")));
     ref h.push(("regex.h", core.includeStr("include/regex.h")));
     ref h.push(("sched.h", core.includeStr("include/sched.h")));
+    ref h.push(("setjmp.h", core.includeStr("include/setjmp.h")));
     ref h.push(("signal.h", core.includeStr("include/signal.h")));
     ref h.push(("smmintrin.h", core.includeStr("include/smmintrin.h")));
     ref h.push(("stdalign.h", core.includeStr("include/stdalign.h")));

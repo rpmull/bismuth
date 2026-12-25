@@ -33,6 +33,7 @@ struct CType {
     int rec = -1;           // struct or union: index into Prog.recs
     bool isEnum = false;
     bool isVector = false;  // GCC vector_size: a struct with one array member
+    bool raised = false;    // a member's type with more alignment from _Alignas
 }
 
 struct Member {
@@ -356,6 +357,97 @@ impl Prog {
         }
     }
 
+    // eval is the value of the integer constant expression n; ok turns
+    // false when it is none.
+    fn eval(view self, int n, ref bool ok) : i64 {
+        let nd = self.nodes[n];
+        let isU = self.types[nd.ty].isUnsigned;
+        let sz = self.types[nd.ty].size;
+        match nd.kind {
+            ND_NUM => {
+                if self.isFlonum(nd.ty) { return i64(nd.fval); }
+                return nd.ival;
+            },
+            ND_ADD => truncInt(self.eval(nd.lhs, ref ok) + self.eval(nd.rhs, ref ok), sz, isU),
+            ND_SUB => truncInt(self.eval(nd.lhs, ref ok) - self.eval(nd.rhs, ref ok), sz, isU),
+            ND_MUL => truncInt(self.eval(nd.lhs, ref ok) * self.eval(nd.rhs, ref ok), sz, isU),
+            ND_DIV => {
+                let b = self.eval(nd.rhs, ref ok);
+                if b == 0 { ok = false; return 0; }
+                let a = self.eval(nd.lhs, ref ok);
+                if isU { return truncInt(core.bitcast<i64>(core.bitcast<u64>(a) / core.bitcast<u64>(b)), sz, isU); }
+                truncInt(a / b, sz, isU)
+            },
+            ND_MOD => {
+                let b = self.eval(nd.rhs, ref ok);
+                if b == 0 { ok = false; return 0; }
+                let a = self.eval(nd.lhs, ref ok);
+                if isU { return truncInt(core.bitcast<i64>(core.bitcast<u64>(a) % core.bitcast<u64>(b)), sz, isU); }
+                truncInt(a % b, sz, isU)
+            },
+            ND_NEG => truncInt(-self.eval(nd.lhs, ref ok), sz, isU),
+            ND_BITAND => self.eval(nd.lhs, ref ok) & self.eval(nd.rhs, ref ok),
+            ND_BITOR => self.eval(nd.lhs, ref ok) | self.eval(nd.rhs, ref ok),
+            ND_BITXOR => self.eval(nd.lhs, ref ok) ^ self.eval(nd.rhs, ref ok),
+            ND_BITNOT => truncInt(~self.eval(nd.lhs, ref ok), sz, isU),
+            ND_SHL => truncInt(self.eval(nd.lhs, ref ok) << self.eval(nd.rhs, ref ok), sz, isU),
+            ND_SHR => {
+                let a = self.eval(nd.lhs, ref ok);
+                let b = self.eval(nd.rhs, ref ok);
+                if isU {
+                    var u = core.bitcast<u64>(a);
+                    if sz == 4 { u = u & 0xffffffff; }
+                    return core.bitcast<i64>(u >> u64(b));
+                }
+                a >> b
+            },
+            ND_EQ => self.eval(nd.lhs, ref ok) == self.eval(nd.rhs, ref ok) ? 1 : 0,
+            ND_NE => self.eval(nd.lhs, ref ok) != self.eval(nd.rhs, ref ok) ? 1 : 0,
+            ND_LT => {
+                let a = self.eval(nd.lhs, ref ok);
+                let b = self.eval(nd.rhs, ref ok);
+                if self.types[self.nodes[nd.lhs].ty].isUnsigned { return core.bitcast<u64>(a) < core.bitcast<u64>(b) ? 1 : 0; }
+                a < b ? 1 : 0
+            },
+            ND_LE => {
+                let a = self.eval(nd.lhs, ref ok);
+                let b = self.eval(nd.rhs, ref ok);
+                if self.types[self.nodes[nd.lhs].ty].isUnsigned { return core.bitcast<u64>(a) <= core.bitcast<u64>(b) ? 1 : 0; }
+                a <= b ? 1 : 0
+            },
+            ND_LOGAND => (self.eval(nd.lhs, ref ok) != 0 && self.eval(nd.rhs, ref ok) != 0) ? 1 : 0,
+            ND_LOGOR => (self.eval(nd.lhs, ref ok) != 0 || self.eval(nd.rhs, ref ok) != 0) ? 1 : 0,
+            ND_NOT => self.eval(nd.lhs, ref ok) == 0 ? 1 : 0,
+            ND_COND => self.eval(nd.cond, ref ok) != 0 ? self.eval(nd.then, ref ok) : self.eval(nd.els, ref ok),
+            ND_COMMA => { self.eval(nd.lhs, ref ok); self.eval(nd.rhs, ref ok) },
+            ND_CAST => {
+                let inner = self.nodes[nd.lhs];
+                if self.isFlonum(inner.ty) && inner.kind == ND_NUM {
+                    if self.types[nd.ty].kind == TY_BOOL { return inner.fval != 0.0 ? 1 : 0; }
+                    return truncInt(i64(inner.fval), sz, isU);
+                }
+                let v = self.eval(nd.lhs, ref ok);
+                if self.types[nd.ty].kind == TY_BOOL { return v != 0 ? 1 : 0; }
+                if self.isInteger(nd.ty) { return truncInt(v, sz, isU); }
+                v
+            },
+            _ => {
+                ok = false;
+                0
+            },
+        }
+    }
+
+    // sameQualType is sameType that also compares the const of the types
+    // themselves and of what pointers point to: _Generic tells them apart.
+    fn sameQualType(view self, int a, int b) : bool {
+        let x = self.types[a];
+        let y = self.types[b];
+        if x.isConst != y.isConst { return false; }
+        if x.kind == TY_PTR && y.kind == TY_PTR { return self.sameQualType(x.base, y.base); }
+        self.sameType(a, b)
+    }
+
     // sameScalar: the same Bismuth representation (ignores const and pointee types).
     fn sameRepr(view self, int a, int b) : bool {
         let x = self.types[a];
@@ -365,4 +457,14 @@ impl Prog {
         if x.kind == TY_STRUCT || x.kind == TY_UNION { return x.rec == y.rec; }
         x.isUnsigned == y.isUnsigned
     }
+}
+
+// truncInt wraps v to an integer of size bytes.
+fn truncInt(i64 v, int size, bool isUnsigned) : i64 {
+    if size >= 8 { return v; }
+    let bits = size * 8;
+    let mask = (i64(1) << i64(bits)) - 1;
+    var r = v & mask;
+    if !isUnsigned && (r >> i64(bits - 1)) != 0 { r = r - (i64(1) << i64(bits)); }
+    r
 }

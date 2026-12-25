@@ -147,12 +147,29 @@ fn postDominators(view ir.Func f) : DomTree {
     buildDom(f, mem.take(po), true, exits)
 }
 
-fn visitPreds(view ir.Func f, int b, ref List<bool> seen, ref List<int> po) {
-    seen[b] = true;
-    for p in f.bPreds[b] {
-        if !seen[p] { visitPreds(f, p, ref seen, ref po); }
+// visitPreds pushes b0 and what reaches it in post order, with a stack of
+// its own: functions can have many thousand blocks in a row.
+fn visitPreds(view ir.Func f, int b0, ref List<bool> seen, ref List<int> po) {
+    var List<int> stack = [b0];
+    var List<int> at = [0];
+    seen[b0] = true;
+    while stack.len() > 0 {
+        let t = stack.len() - 1;
+        let b = stack[t];
+        if at[t] == f.bPreds[b].len() {
+            ref po.push(b);
+            ref stack.pop();
+            ref at.pop();
+            continue;
+        }
+        let p = f.bPreds[b][at[t]];
+        at[t] += 1;
+        if !seen[p] {
+            seen[p] = true;
+            ref stack.push(p);
+            ref at.push(0);
+        }
     }
-    ref po.push(b);
 }
 
 fn intersect(view List<int> idx, int a0, int b0) : int {
@@ -262,16 +279,29 @@ fn meet(view List<int> ps, view List<int> num, view List<int> idx) : int {
     nd
 }
 
-fn dfsNum(ref DomTree d, int b, int cnt0) : int {
-    d.pre[b] = cnt0;
+// dfsNum numbers the tree under b0 from cnt0 on: pre when a block is
+// reached, end when all under it are numbered.
+fn dfsNum(ref DomTree d, int b0, int cnt0) : int {
     var cnt = cnt0 + 1;
-    var k = d.cStart[b];
-    let e = d.cStart[b + 1];
-    while k < e {
-        cnt = dfsNum(ref d, d.cList[k], cnt);
-        k += 1;
+    d.pre[b0] = cnt0;
+    var List<int> stack = [b0];
+    var List<int> at = [d.cStart[b0]];
+    while stack.len() > 0 {
+        let t = stack.len() - 1;
+        let b = stack[t];
+        if at[t] >= d.cStart[b + 1] {
+            d.end[b] = cnt;
+            ref stack.pop();
+            ref at.pop();
+            continue;
+        }
+        let c = d.cList[at[t]];
+        at[t] += 1;
+        d.pre[c] = cnt;
+        cnt += 1;
+        ref stack.push(c);
+        ref at.push(d.cStart[c]);
     }
-    d.end[b] = cnt;
     cnt
 }
 

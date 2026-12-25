@@ -45,6 +45,30 @@ struct Emitter {
     List<int> varFns = List<int>();              // variadic functions defined here
 }
 
+// Image is a variable's initializer as the bytes it has in memory, and the
+// parts of it that are no constants (addresses of strings, functions and
+// other variables).
+struct Image {
+    List<u8> data = List<u8>();
+    List<Rest> rest = List<Rest>();
+    bool ok = true;                 // false: written as statements instead
+}
+
+struct Rest {
+    str place = "";
+    int ty = -1;
+    int init = -1;
+}
+
+// IMAGE_MIN is the number of scalars from which a variable's initializer is
+// an image. One store for each is easier to read and to rewrite, but a
+// function of the 140 000 stores of one of Mesa's tables took the compiler
+// longer than the rest of the program.
+const IMAGE_MIN = 512;
+
+// REST_MAX is the most stores of an image's other parts in one function.
+const REST_MAX = 256;
+
 const TEMP_NAMES = ["lp", "sp", "old", "bp", "bv", "st"];
 
 const KEYWORDS = [
@@ -64,7 +88,7 @@ const KEYWORDS = [
 
 // libc names std.crt provides, with the C headers' types (mc/include).
 const CRT_FUNCS = [
-    "malloc", "calloc", "realloc", "free", "abort", "exit", "atoi", "atol", "strtol", "strtoll", "strtoul",
+    "malloc", "calloc", "realloc", "free", "abort", "exit", "atoi", "atol", "atoll", "strtol", "strtoll", "strtoul",
     "strtoull", "strtod", "atof", "abs", "labs", "llabs", "qsort", "getenv", "rand", "srand",
     "malloc_usable_size", "memcpy", "memmove", "memset", "memcmp", "memchr", "strlen", "strnlen", "strcmp",
     "strncmp", "strcpy", "strncpy", "strcat", "strncat", "strchr", "strrchr", "strstr", "strdup", "strspn",
@@ -75,8 +99,8 @@ const CRT_FUNCS = [
     "sin", "tan", "acosh", "asinh", "atanh", "cosh", "sinh", "tanh", "exp", "exp2", "expm1", "log", "log10",
     "log1p", "log2", "pow", "sqrt", "cbrt", "hypot", "ceil", "floor", "round", "trunc", "rint", "nearbyint",
     "lrint", "lround", "llrint", "fabs", "fmod", "fmax", "fmin", "frexp", "ldexp", "modf", "copysign",
-    "nextafter", "scalbn", "fabsf", "sqrtf", "floorf", "ceilf", "roundf", "truncf", "fminf", "fmaxf", "powf",
-    "fesetround", "fegetround", "__mc_errno", "time", "clock", "clock_gettime", "localtime_r", "gmtime_r",
+    "nextafter", "scalbn", "fma", "fmaf", "fabsf", "sqrtf", "floorf", "ceilf", "roundf", "truncf", "fminf", "fmaxf", "powf",
+    "fesetround", "fegetround", "_setjmp", "longjmp", "__mc_errno", "time", "clock", "clock_gettime", "localtime_r", "gmtime_r",
     "mktime", "gettimeofday", "isalpha", "isdigit", "isalnum", "isspace", "isupper", "islower", "isxdigit",
     "isprint", "toupper", "tolower", "strtoimax", "strtoumax", "alloca",
     // time.h, POSIX
@@ -193,6 +217,7 @@ impl Emitter {
     fn uniqueTop(ref self, view str base) : str {
         var name = base;
         if name == "" { name = "anon"; }
+        if name == "_" { name = "c_"; }
         if self.topNames.has(name) || name.startsWith("__") {
             var n = name;
             if n.startsWith("__") { n = "c{n}"; }
@@ -404,6 +429,7 @@ impl Emitter {
                 var n = m.name;
                 if n == "" { n = "anon{i}"; }
                 if isKeyword(n) { n = "{n}_"; }
+                if n == "_" { n = "c_"; }
                 while used.has(n) { n = "{n}_"; }
                 ref used.set(n, true);
                 self.prog.recs[r].members[i].biName = n;
@@ -524,7 +550,8 @@ impl Emitter {
                     ref names.write(m.name == "" ? "(anonymous)" : m.name);
                 }
                 ref self.w("// union of {names.str()}\n");
-                ref self.w("struct {rec.biName} \{\n    [{n}]{ut} raw = [0; {n}];\n\}\n\n");
+                let lead = rec.align > 8 ? "@align({rec.align}) " : "";
+                ref self.w("struct {rec.biName} \{\n    {lead}[{n}]{ut} raw = [0; {n}];\n\}\n\n");
                 continue;
             }
             ref self.w("struct {rec.biName}{rec.packed ? " packed" : ""} \{\n");
@@ -533,6 +560,15 @@ impl Emitter {
             var pad = 0;
             var i = 0;
             let ms = rec.members;
+            // the first field carries the alignment that the fields do not
+            // give: that of bit-fields' types and of aligned(n)
+            var fieldAlign = 1;
+            if !rec.packed {
+                for m in ms {
+                    if !m.isBitfield { fieldAlign = max(fieldAlign, self.prog.types[m.ty].align); }
+                }
+            }
+            var lead = rec.align > fieldAlign ? "@align({rec.align}) " : "";
             while i < ms.len() {
                 let m = ms[i];
                 if m.isBitfield {
@@ -555,7 +591,8 @@ impl Emitter {
                         pad += 1;
                     }
                     if hi > lo {
-                        ref self.w("    [{hi - lo}]u8 bits{lo} = [0; {hi - lo}];\n");
+                        ref self.w("    {lead}[{hi - lo}]u8 bits{lo} = [0; {hi - lo}];\n");
+                        lead = "";
                         cursor = hi;
                     }
                     i = j;
@@ -567,7 +604,9 @@ impl Emitter {
                     ref self.w("    [{m.offset - cursor}]u8 pad{pad} = [0; {m.offset - cursor}];\n");
                     pad += 1;
                 }
-                ref self.w("    {self.biType(m.ty)} {m.biName} = {self.zeroOf(m.ty)};\n");
+                if lead == "" && mt.raised && !rec.packed { lead = "@align({mt.align}) "; }
+                ref self.w("    {lead}{self.biType(m.ty)} {m.biName} = {self.zeroOf(m.ty)};\n");
+                lead = "";
                 cursor = m.offset + mt.size;
                 i += 1;
             }
@@ -586,6 +625,7 @@ impl Emitter {
             let ob = self.prog.objs[o];
             if ob.isFunction || !self.emits(o) { continue; }
             let t = self.biType(ob.ty);
+            if ob.init >= 0 && self.leaves(ob.init, IMAGE_MIN) >= IMAGE_MIN && ref self.emitImage(o) { continue; }
             ref self.w("fn {ob.biName}() : *{t} unsafe \{\n");
             if ob.init < 0 {
                 ref self.w("    core.static<{t}>(\"{self.pkg}.{ob.biName}\")\n\}\n\n");
@@ -610,6 +650,179 @@ impl Emitter {
                 ref self.w("fn {ob.biName}() : *{t} unsafe \{ core.static<{t}>(\"{self.pkg}.{ob.biName}\") \}\n\n");
             }
         }
+    }
+
+    // leaves counts the scalars that init sets, up to about max.
+    fn leaves(view self, int init, int max) : int {
+        if init < 0 { return 0; }
+        let it = self.prog.inits[init];
+        if it.strBytes >= 0 { return self.prog.strs[it.strBytes].len(); }
+        if it.expr >= 0 { return 1; }
+        var n = 0;
+        for k in it.kids {
+            n += self.leaves(k, max - n);
+            if n >= max { break; }
+        }
+        n
+    }
+
+    // emitImage writes variable o, with a large initializer: a read-only
+    // array of its bytes, functions that store the parts that are no
+    // constants, and the accessor. It gives false, and writes nothing, when
+    // the initializer has no image.
+    fn emitImage(ref self, int o) : bool {
+        let ob = self.prog.objs[o];
+        let size = self.prog.types[ob.ty].size;
+        var im = Image { data: List<u8>.withCapacity(size) };
+        for i in 0..size { ref im.data.push(0); }
+        self.fillImage(ref im, "p[0]", ob.ty, ob.init, 0);
+        if !im.ok { return false; }
+        let t = self.biType(ob.ty);
+        // elements as wide as the variable's alignment allows
+        let align = self.prog.types[ob.ty].align;
+        let w = align >= 4 ? 4 : (align == 2 ? 2 : 1);
+        let n = size / w;
+        let et = w == 4 ? "u32" : (w == 2 ? "u16" : "u8");
+        let data = ref self.uniqueTop("{ob.biName}_data");
+        ref self.w("const [{n}]{et} {data} = [");
+        for i in 0..n {
+            var v = 0;
+            var k = w - 1;
+            while k >= 0 {
+                v = (v << 8) | int(im.data[i * w + k]);
+                k -= 1;
+            }
+            ref self.w(i % 32 == 0 ? "\n    {v}," : " {v},");
+        }
+        ref self.w("\n];\n\n");
+        var List<str> fills = List<str>();
+        self.curFn = -1;
+        self.ind = 1;
+        for i, r in im.rest {
+            if i % REST_MAX == 0 {
+                if i > 0 { ref self.w("\}\n\n"); }
+                ref fills.push(ref self.uniqueTop("{ob.biName}_fill"));
+                ref self.w("@noinline\nfn {fills[fills.len() - 1]}(*{t} p) unsafe \{\n");
+            }
+            ref self.initInto(r.place, r.ty, r.init);
+        }
+        if fills.len() > 0 { ref self.w("\}\n\n"); }
+        ref self.w("fn {ob.biName}() : *{t} unsafe \{\n");
+        ref self.w("    let p = core.static<{t}>(\"{self.pkg}.{ob.biName}\");\n");
+        ref self.w("    let done = core.static<u8>(\"{self.pkg}.{ob.biName}.init\");\n");
+        ref self.w("    if *done == 0 \{\n        *done = 1;\n");
+        ref self.w("        mem.cast<[{n}]{et}>(p)[0] = {data};\n");
+        for f in fills { ref self.w("        {f}(p);\n"); }
+        ref self.w("    \}\n    p\n\}\n\n");
+        true
+    }
+
+    fn putImage(view self, ref Image im, int off, int size, i64 v) {
+        if off + size > im.data.len() {
+            im.ok = false;
+            return;
+        }
+        for i in 0..size { im.data[off + i] = u8.wrap(v >> i64(i * 8)); }
+    }
+
+    // fillImage puts initializer init, of type ty, at byte off of im; place
+    // is the variable's part there.
+    fn fillImage(view self, ref Image im, view str place, int ty, int init, int off) {
+        if init < 0 || !im.ok { return; }
+        let it = self.prog.inits[init];
+        let t = self.prog.types[ty];
+        if it.strBytes >= 0 {
+            // the terminating 0 may not fit
+            for i, b in self.prog.strs[it.strBytes] {
+                if i < t.size { self.putImage(ref im, off + i, 1, i64(b)); }
+            }
+            return;
+        }
+        if it.expr >= 0 {
+            if t.kind == ast.TY_FLOAT || t.kind == ast.TY_DOUBLE {
+                var ok = true;
+                let f = self.floatConst(it.expr, ref ok);
+                if ok {
+                    if t.kind == ast.TY_FLOAT { self.putImage(ref im, off, 4, i64(core.bitcast<u32>(f32(f)))); } else { self.putImage(ref im, off, 8, core.bitcast<i64>(f)); }
+                    return;
+                }
+            } else if t.size <= 8 && (t.kind == ast.TY_PTR || self.prog.isInteger(ty)) && self.isIntConst(it.expr) {
+                var ok = true;
+                let v = self.prog.eval(it.expr, ref ok);
+                if ok {
+                    self.putImage(ref im, off, t.size, v);
+                    return;
+                }
+            }
+            ref im.rest.push(Rest { place: place, ty: ty, init: init });
+            return;
+        }
+        if t.kind == ast.TY_ARRAY {
+            let es = self.prog.types[t.base].size;
+            for i, k in it.kids { self.fillImage(ref im, "{place}[{i}]", t.base, k, off + i * es); }
+            return;
+        }
+        if t.kind != ast.TY_STRUCT && t.kind != ast.TY_UNION {
+            ref im.rest.push(Rest { place: place, ty: ty, init: init });
+            return;
+        }
+        let rec = self.prog.recs[t.rec];
+        for i, k in it.kids {
+            if k < 0 { continue; }
+            let m = rec.members[i];
+            if !m.isBitfield {
+                let at = rec.isUnion ? "mem.cast<{self.biType(m.ty)}>(mem.addr({place}))[0]" : "{place}.{m.biName}";
+                self.fillImage(ref im, at, m.ty, k, off + m.offset);
+                continue;
+            }
+            let e = self.prog.inits[k].expr;
+            if e < 0 { continue; }
+            var ok = self.isIntConst(e) && off + m.offset + m.unitSize <= im.data.len();
+            let v = ok ? self.prog.eval(e, ref ok) : 0;
+            if !ok {
+                im.ok = false;
+                return;
+            }
+            for b in 0..m.bitWidth {
+                let at = off * 8 + m.offset * 8 + m.bitOffset + b;
+                let bit = u8.wrap(1 << (at % 8));
+                im.data[at / 8] = ((v >> i64(b)) & 1) != 0 ? im.data[at / 8] | bit : im.data[at / 8] & ~bit;
+            }
+        }
+    }
+
+    // isIntConst: an integer constant with no floating-point part (a null
+    // pointer too), whose value Prog.eval has.
+    fn isIntConst(view self, int n) : bool {
+        let nd = self.prog.nodes[n];
+        if nd.kind == ast.ND_CAST && self.prog.types[nd.ty].kind == ast.TY_PTR { return self.isIntConst(nd.lhs); }
+        if !self.prog.isInteger(nd.ty) || self.prog.types[nd.ty].size > 8 { return false; }
+        if nd.kind == ast.ND_CAST && self.prog.types[self.prog.nodes[nd.lhs].ty].kind == ast.TY_PTR { return false; }
+        match nd.kind {
+            ast.ND_NUM => true,
+            ast.ND_CAST | ast.ND_NEG | ast.ND_BITNOT | ast.ND_NOT => self.isIntConst(nd.lhs),
+            ast.ND_COND => self.isIntConst(nd.cond) && self.isIntConst(nd.then) && self.isIntConst(nd.els),
+            _ => self.isConstExpr(n) && self.isIntConst(nd.lhs) && self.isIntConst(nd.rhs),
+        }
+    }
+
+    // floatConst is the value of a floating constant: a number, its
+    // negative, and conversions.
+    fn floatConst(view self, int n, ref bool ok) : f64 {
+        let nd = self.prog.nodes[n];
+        if !self.prog.isFlonum(nd.ty) {
+            if !self.isIntConst(n) { ok = false; return 0.0; }
+            let v = self.prog.eval(n, ref ok);
+            return self.prog.types[nd.ty].isUnsigned ? f64(core.bitcast<u64>(v)) : f64(v);
+        }
+        if nd.kind == ast.ND_NUM { return nd.fval; }
+        if nd.kind == ast.ND_NEG { return -self.floatConst(nd.lhs, ref ok); }
+        if nd.kind == ast.ND_CAST {
+            let f = self.floatConst(nd.lhs, ref ok);
+            return self.prog.types[nd.ty].kind == ast.TY_FLOAT ? f64(f32(f)) : f;
+        }
+        ok = false;
+        0.0
     }
 
     // initInto writes statements storing initializer init (of type ty) into place.
@@ -896,7 +1109,7 @@ impl Emitter {
     fn localName(ref self, view str base) : str {
         var n = base;
         if n == "" { n = "v"; }
-        if n.startsWith("__") { n = "c{n}"; }
+        if n == "_" || n.startsWith("__") { n = "c{n}"; }   // _ alone is no name in Bismuth
         if self.localNames.has(n) || self.topNames.has(n) {
             var k = 1;
             var cand = "{n}_";
@@ -1726,6 +1939,16 @@ impl Emitter {
 
     // ------------------------------------------------------------ places
 
+    // openEnded: a struct's last member of type T[1], which older C writes
+    // for an array as long as the memory behind the struct is: an index
+    // into it has no bound to check.
+    fn openEnded(view self, int n) : bool {
+        let nd = self.prog.nodes[n];
+        if nd.kind != ast.ND_MEMBER || self.prog.types[nd.ty].arrayLen != 1 { return false; }
+        let rec = self.prog.recs[self.prog.types[self.prog.nodes[nd.lhs].ty].rec];
+        !rec.isUnion && nd.member == rec.members.len() - 1
+    }
+
     // place: an assignable Bismuth place for lvalue n (no bit-fields).
     fn place(ref self, int n) : str {
         let nd = self.prog.nodes[n];
@@ -1744,7 +1967,7 @@ impl Emitter {
                 let bt = self.prog.nodes[nd.lhs].ty;
                 let i = ref self.exprV(nd.rhs);
                 if self.prog.types[bt].kind == ast.TY_ARRAY {
-                    if self.prog.types[bt].arrayLen > 0 {
+                    if self.prog.types[bt].arrayLen > 0 && !self.openEnded(nd.lhs) {
                         let b = ref self.place(nd.lhs);
                         return "{b}[{i}]";
                     }
@@ -2367,6 +2590,14 @@ impl Emitter {
                 let tb = self.prog.types[self.prog.nodes[nd.kids[1]].ty];
                 let rt = self.prog.types[self.prog.types[self.prog.nodes[nd.kids[2]].ty].base];
                 "crt.overflowOp({op}, core.bitcast<i64>({a[0]}), {ta.isUnsigned}, core.bitcast<i64>({a[1]}), {tb.isUnsigned}, {rt.size}, {rt.isUnsigned}, mem.cast<u8>({a[2]}))"
+            },
+            // the same, with only the type of the third operand: 1 when it does not hold the result
+            "__builtin_add_overflow_p" | "__builtin_sub_overflow_p" | "__builtin_mul_overflow_p" => {
+                let op = name == "__builtin_add_overflow_p" ? 0 : (name == "__builtin_sub_overflow_p" ? 1 : 2);
+                let ta = self.prog.types[self.prog.nodes[nd.kids[0]].ty];
+                let tb = self.prog.types[self.prog.nodes[nd.kids[1]].ty];
+                let rt = self.prog.types[self.prog.nodes[nd.kids[2]].ty];
+                "crt.overflowP({op}, core.bitcast<i64>({a[0]}), {ta.isUnsigned}, core.bitcast<i64>({a[1]}), {tb.isUnsigned}, {rt.size}, {rt.isUnsigned})"
             },
             _ => {
                 ref self.err("unsupported builtin {name}");

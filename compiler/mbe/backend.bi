@@ -380,7 +380,7 @@ fn selectChunk(ref Chunk ch, view ir.Module m, view Options opts, bool fp, view 
             tracker = debugvars.trackVars(ch.fb, m.funcs[fi]);
             ch.fb.mf.trackSpills = tracker.on;
         }
-        ch.fb.mf.shareSpills = share;
+        ch.fb.mf.shareSpills = share && !slots.callsReturnsTwice(m.funcs[fi]);
         ch.fb.mf.denseLiveWords = opts.denseLiveWords;
         let ffp = fp || ch.fb.mf.maxAlign() > 16 || ch.fb.mf.dynStack;
         var colors = List<int>();

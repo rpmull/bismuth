@@ -363,29 +363,43 @@ fn layoutPass(view opt.Ctx c, ref ir.Func f) : bool {
     changed
 }
 
-fn visit(view ir.Func f, view List<bool> cold, ref List<bool> seen, ref List<int> post, int b) {
-    seen[b] = true;
-    // visit the preferred successor last so it lands right after b
-    var succs = List<int>();
-    let ss = f.bSuccs[b];
-    if f.bKind[b] == ir.BLOCK_IF && ss.len() == 2 {
+// visit pushes the blocks reached from b0 in post order, with a stack of
+// its own (see hasCycle).
+fn visit(view ir.Func f, view List<bool> cold, ref List<bool> seen, ref List<int> post, int b0) {
+    var List<int> stack = [b0];
+    var List<int> at = [0];
+    seen[b0] = true;
+    while stack.len() > 0 {
+        let t = stack.len() - 1;
+        let b = stack[t];
+        if at[t] == f.bSuccs[b].len() {
+            ref post.push(b);
+            ref stack.pop();
+            ref at.pop();
+            continue;
+        }
+        let s = visitNth(f, cold, b, at[t]);
+        at[t] += 1;
+        if !seen[s] {
+            seen[s] = true;
+            ref stack.push(s);
+            ref at.push(0);
+        }
+    }
+}
+
+// visitNth is the k-th successor of b to visit: the preferred one last, so
+// that it lands right after b.
+fn visitNth(view ir.Func f, view List<bool> cold, int b, int k) : int {
+    let n = f.bSuccs[b].len();
+    if f.bKind[b] == ir.BLOCK_IF && n == 2 {
         var pref = 0;
         if f.bLikely[b] == -1 {
             pref = 1;
-        } else if f.bLikely[b] == 0 && cold[ss[0]] && !cold[ss[1]] {
+        } else if f.bLikely[b] == 0 && cold[f.bSuccs[b][0]] && !cold[f.bSuccs[b][1]] {
             pref = 1;
         }
-        ref succs.push(ss[1 - pref]);
-        ref succs.push(ss[pref]);
-    } else {
-        var i = ss.len() - 1;
-        while i >= 0 {
-            ref succs.push(ss[i]);
-            i -= 1;
-        }
+        return f.bSuccs[b][k == 0 ? 1 - pref : pref];
     }
-    for s in succs {
-        if !seen[s] { visit(f, cold, ref seen, ref post, s); }
-    }
-    ref post.push(b);
+    f.bSuccs[b][n - 1 - k]
 }

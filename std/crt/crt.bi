@@ -79,6 +79,13 @@ fn abort() : never unsafe {
     core.abort()
 }
 
+// setjmp.h: libc's own, called straight from the translated function (a
+// function around _setjmp would have returned when longjmp comes back to
+// it). On OSMX and UEFI bic links its own two. env is C's jmp_buf, 512
+// bytes.
+@cname("_setjmp") unsafe extern c fn _setjmp(*i64 env) : i32;
+@cname("_longjmp") unsafe extern c fn longjmp(*i64 env, i32 val);
+
 fn __mc_assert_fail(*i8 expr, *i8 file, i32 line, *i8 func) : never unsafe {
     let msg = "{cstr(file)}:{line}: {cstr(func)}: Assertion `{cstr(expr)}' failed.\n";
     flushAll();
@@ -472,6 +479,7 @@ fn strtoumax(*i8 s, **i8 end, i32 base) : u64 unsafe { strtoull(s, end, base) }
 
 fn atoi(*i8 s) : i32 unsafe { i32.wrap(strtoll(s, mem.null<*i8>(), 10i32)) }
 fn atol(*i8 s) : i64 unsafe { strtoll(s, mem.null<*i8>(), 10i32) }
+fn atoll(*i8 s) : i64 unsafe { strtoll(s, mem.null<*i8>(), 10i32) }
 
 fn matchWord(*u8 s, int i, view str w) : bool unsafe {
     var k = 0;
@@ -851,6 +859,10 @@ fn ldexp(f64 x, i32 e) : f64 {
 }
 
 fn scalbn(f64 x, i32 n) : f64 { ldexp(x, n) }
+
+// fma, fmaf: x * y + z rounded once
+fn fma(f64 x, f64 y, f64 z) : f64 { x.fma(y, z) }
+fn fmaf(f32 x, f32 y, f32 z) : f32 { x.fma(y, z) }
 
 fn frexp(f64 x, *i32 e) : f64 unsafe {
     if x == 0.0 || x != x || x == inf() || x == -inf() {
@@ -4547,4 +4559,11 @@ fn overflowOp(int op, i64 a, bool aU, i64 b, bool bU, int rsize, bool rU, *u8 re
         i += 1;
     }
     fits ? 0 : 1
+}
+
+// overflowP is __builtin_add_overflow_p and its two likes: overflowOp's
+// answer alone.
+fn overflowP(int op, i64 a, bool aU, i64 b, bool bU, int rsize, bool rU) : u8 unsafe {
+    var u64 res = 0;
+    overflowOp(op, a, aU, b, bU, rsize, rU, mem.cast<u8>(mem.addr(res)))
 }

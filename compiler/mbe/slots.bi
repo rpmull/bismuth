@@ -254,6 +254,19 @@ fn allocaAlign(view ir.Func f, int v) : int { if f.vAux2[v] <= 0 { 1 } else { f.
 // returnsTwice reports whether a callee name is one of the setjmp family.
 fn returnsTwice(view str name) : bool { name.contains("setjmp") || name == "vfork" || name == "getcontext" || name == "savectx" }
 
+// callsReturnsTwice reports whether f calls (or takes the address of) a
+// function that returns a second time. What its slots held at the first
+// return must still be there at the second one, wherever the program was
+// in between, which the order of f's blocks does not say.
+fn callsReturnsTwice(view ir.Func f) : bool {
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            if (f.vOp[v] == ir.OP_CALL || f.vOp[v] == ir.OP_FUNCADDR) && returnsTwice(f.vSym[v]) { return true; }
+        }
+    }
+    false
+}
+
 // share plans the slots of f's entry allocas. keepVars keeps the slots of
 // the debugger's variables (and of the values it follows) to themselves,
 // since their locations are described for the whole function.
@@ -266,11 +279,7 @@ fn share(view ir.Func f, view NoCapture nc, bool keepVars) : Plan {
         if f.vOp[v] == ir.OP_ALLOCA { ref allocas.push(v); }
     }
     if allocas.len() < 2 { return plan; }
-    for b in f.blocks {
-        for v in f.bValues[b] {
-            if (f.vOp[v] == ir.OP_CALL || f.vOp[v] == ir.OP_FUNCADDR) && returnsTwice(f.vSym[v]) { return plan; }
-        }
-    }
+    if callsReturnsTwice(f) { return plan; }
     // with debug information, a variable's slot, or one a value the
     // debugger follows points into, keeps its own space
     var excluded = util.bools(n, false);
