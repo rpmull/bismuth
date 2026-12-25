@@ -33,6 +33,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestCDirsParser");
     ref s.add("TestCRuntimeOffsetof");
     ref s.add("TestCLocalLabels");
+    ref s.add("TestCCleanup");
     ref s.add("TestCVectorTypes");
     ref s.add("TestCSseHeaders");
     ref s.add("TestCRegex");
@@ -87,6 +88,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCDirsParser" { TestCDirsParser(ref tt); return true; }
     if name == "TestCRuntimeOffsetof" { TestCRuntimeOffsetof(ref tt); return true; }
     if name == "TestCLocalLabels" { TestCLocalLabels(ref tt); return true; }
+    if name == "TestCCleanup" { TestCCleanup(ref tt); return true; }
     if name == "TestCVectorTypes" { TestCVectorTypes(ref tt); return true; }
     if name == "TestCSseHeaders" { TestCSseHeaders(ref tt); return true; }
     if name == "TestCRegex" { TestCRegex(ref tt); return true; }
@@ -1090,6 +1092,202 @@ fn TestCLocalLabels(ref t.T tt) {
 1 0 B
 ", 0);
 }
+
+// TestCCleanup: __attribute__((cleanup(f))) at each way out of a scope, and
+// Linux's guard and scoped_guard. gcc's output, which is clang's too.
+fn TestCCleanup(ref t.T tt) {
+    runCHeaders(ref tt, C_CLEANUP, "bye 100
+bye 2
+= 1
+bye 7
+bye 100
+bye 7
+= 14
+bye 8
+bye 100
+bye 50
+= 50
+body 0
+bye 0
+bye 10
+body 2
+bye 20
+bye 30
+lock a
+bye 1000
+held 1
+unlock a
+lock a
+bye 1001
+unlock a
+lock a
+two
+held 1
+unlock a
+lock a
+unlock a
+held 0
+bye 0
+bye 1
+lock b
+in
+inner 1
+unlock b
+bye 2
+free 1
+= 900
+bye 0
+bye 1
+lock b
+inner 1
+unlock b
+bye 2
+free 1
+= 900
+bye 0
+bye 1
+lock b
+unlock b
+bye 2
+free 1
+= 200
+lock a
+lock b
+unlock b
+unlock a
+= 120
+lock a
+unlock a
+= 41
+lock a
+lock b
+unlock b
+unlock a
+= 20
+lock a
+bye 3
+unlock a
+lock b
+unlock b
+= 30
+lock a
+bye 6
+unlock a
+lock b
+unlock b
+= 110
+lock a
+fell
+unlock a
+lock a
+unlock a
+0 0
+", 0);
+}
+
+const C_CLEANUP = "#include <stdio.h>
+#include <stdlib.h>
+#define cleanup(f) __attribute__((__cleanup__(f)))
+struct lock \{ int held; char name; \};
+static void bye(int *p) \{ printf(\"bye %d\\n\", *p); \}
+static void unlock(struct lock **l) \{ (*l)->held--; printf(\"unlock %c\\n\", (*l)->name); \}
+static struct lock *lock(struct lock *l) \{ l->held++; printf(\"lock %c\\n\", l->name); return l; \}
+static void free_ptr(void *p) \{ void **q = p; printf(\"free %d\\n\", *q != NULL); free(*q); \}
+typedef struct lock *class_t;
+static inline __attribute__((always_inline)) int is_locked(class_t *l) \{ return *l != NULL; \}
+/* Linux's scoped_guard */
+#define scoped_(label, l) \\
+    for (class_t scope cleanup(unlock) = lock(l); is_locked(&scope) || !0; (\{ goto label; \})) \\
+        if (0) \{ \\
+label: \\
+            break; \\
+        \} else
+#define guard(l) class_t guard_##l cleanup(unlock) = lock(&l)
+static struct lock a = \{0, 'a'\}, b = \{0, 'b'\};
+static int ret(int n) \{
+    int x cleanup(bye) = n;
+    cleanup(bye) int y = 100;
+    if (n == 1) return x++;                 /* the value before the cleanups */
+    \{ int z cleanup(bye) = 7; if (n == 2) return z + (x += 5); z++; \}
+    x = 50;
+    return x;
+\}
+static void loops(void) \{
+    for (int i = 0; i < 5; i++) \{
+        int t cleanup(bye) = i * 10;
+        if (i == 1) continue;
+        if (i == 3) break;
+        printf(\"body %d\\n\", i);
+    \}
+    int n = 0;
+    while (1) \{
+        guard(a);
+        switch (n++) \{
+        case 0: \{ int s cleanup(bye) = 1000; break; \}
+        case 1: \{ int s cleanup(bye) = 1001; continue; \}
+        case 2: printf(\"two\\n\"); break;
+        default: goto done;
+        \}
+        printf(\"held %d\\n\", a.held);
+    \}
+done:
+    printf(\"held %d\\n\", a.held);
+\}
+static int jumps(int n) \{
+    int tries = 0;
+    char *m cleanup(free_ptr) = NULL;
+again: ;
+    int v cleanup(bye) = tries;
+    if (tries++ < 2) goto again;
+    m = malloc(4);
+    \{
+        guard(b);
+        if (n > 1) goto out;
+        if (n > 0) goto inner;
+        printf(\"in\\n\");
+inner:
+        printf(\"inner %d\\n\", b.held);
+    \}
+    n = 9;
+out:
+    return n * 100 + b.held;
+\}
+static int scoped(int n) \{
+    int r = 0;
+    scoped_(l1, &a) \{
+        r = a.held;
+        if (n == 1) return r + 40;
+        scoped_(l2, &b) r += b.held;
+        if (n == 2) break;
+        r += 10;
+    \}
+    return r * 10 + a.held + b.held;
+\}
+static int value(int n) \{
+    int k = (\{ guard(a); int q cleanup(bye) = n; q = a.held + n; q; \});
+    k += (\{ __label__ out; guard(b); int v = n; if (n > 3) goto out; v = 0; out: v; \});
+    return k * 10 + a.held + b.held;
+\}
+static void empty(int n) \{
+    guard(a);
+    if (n) return;
+    printf(\"fell\\n\");
+\}
+int main(void) \{
+    printf(\"= %d\\n\", ret(1));
+    printf(\"= %d\\n\", ret(2));
+    printf(\"= %d\\n\", ret(3));
+    loops();
+    for (int i = 0; i < 3; i++) printf(\"= %d\\n\", jumps(i));
+    for (int i = 0; i < 3; i++) printf(\"= %d\\n\", scoped(i));
+    printf(\"= %d\\n\", value(2));
+    printf(\"= %d\\n\", value(5));
+    empty(0);
+    empty(1);
+    printf(\"%d %d\\n\", a.held, b.held);
+    return 0;
+\}
+";
 
 const C_LOCAL_LABELS = "#include <stdio.h>
 #define WAIT(cond, max) (\{ \\

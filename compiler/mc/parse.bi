@@ -20,7 +20,23 @@ struct Scope {
     Map<str, str> labels = Map<str, str>();   // GNU __label__: a block's own labels, and the names they get
 }
 
+// Cleanup: a local with __attribute__((cleanup(f))): f(&var) runs where the
+// local's scope ends.
+struct Cleanup {
+    int local = 0;
+    int func = 0;
+}
+
+// Jump: a goto with cleanups around it: a block that gets the ones to run
+// when the function's labels are known.
+struct Jump {
+    int block = 0;
+    str label = "";
+    List<Cleanup> active = List<Cleanup>();
+}
+
 struct VarAttr {
+    str cleanup = "";
     bool isTypedef = false;
     bool isStatic = false;
     bool isExtern = false;
@@ -65,6 +81,13 @@ struct Parser {
     int innerDims = 0;                     // > 0 after an array's first dimension
     bool vlaOk = false;                    // a local's declarator: its first dimension may be known at run time
     bool staticInit = false;               // in a static local's initializer: a compound literal there is static too
+    List<Cleanup> cleanups = List<Cleanup>();   // of the scopes that are open, the innermost last
+    int breakBase = 0;                     // how many of them a break and a continue leave alone
+    int contBase = 0;
+    List<Jump> jumps = List<Jump>();       // this function's gotos, and the cleanups open at its labels
+    Map<str, List<Cleanup>> labelCleanups = Map<str, List<Cleanup>>();
+    str sawCleanup = "";                   // the function of a cleanup attribute that was skipped
+    bool valueBlock = false;               // the next block is a statement expression's
     int vlaLen = -1;                       // the node of that dimension
     Map<int, int> vlas = Map<int, int>();  // such a local: the local with its length
     int tu = 0;
@@ -422,6 +445,10 @@ impl Parser {
         while i < end {
             let s = self.toks[i].text;
             if s == "packed" || s == "__packed__" { packed = true; }
+            if (s == "cleanup" || s == "__cleanup__") && i + 2 < end && self.toks[i + 1].text == "(" {
+                attr.cleanup = self.toks[i + 2].text;
+                self.sawCleanup = attr.cleanup;
+            }
             if s == "noinline" || s == "__noinline__" { attr.noInline = true; }
             if s == "weak" || s == "__weak__" {
                 attr.isWeak = true;
@@ -1133,6 +1160,12 @@ impl Parser {
     fn functionBody(ref self, int fo, int ty, view List<str> pnames) {
         let name = self.prog.objs[fo].name;
         self.curFn = fo;
+        self.cleanups = List<Cleanup>();
+        self.breakBase = 0;
+        self.contBase = 0;
+        self.jumps = List<Jump>();
+        self.labelCleanups = Map<str, List<Cleanup>>();
+        self.valueBlock = false;
         ref self.enterScope();
         let ft = self.prog.types[ty];
         var List<int> params = List<int>();
@@ -1152,6 +1185,7 @@ impl Parser {
         let body = ref self.compoundStmt();
         // a failed body is left to recover, which keeps the function declared
         if self.failed { return; }
+        ref self.gotoCleanups();
         self.prog.objs[fo].body = body;
         ref self.leaveScope();
         self.curFn = -1;
@@ -1611,6 +1645,128 @@ impl Parser {
         ref self.expect(";");
     }
 
+    // ------------------------------------------------------------ cleanups
+
+    // addCleanup: the local o was declared with cleanup(name)
+    fn addCleanup(ref self, view str name, int o) {
+        if name == "" { return; }
+        let v = self.findVar(name);
+        if v == null || v.obj < 0 || !self.prog.objs[v.obj].isFunction || self.prog.types[self.prog.objs[v.obj].ty].params.len() != 1 {
+            ref self.error("cleanup({name}): not a function with one parameter");
+            return;
+        }
+        ref self.cleanups.push(Cleanup { local: o, func: v.obj });
+    }
+
+    // cleanupCalls: the calls of list's cleanups from index from on, the last first
+    fn cleanupCalls(ref self, view List<Cleanup> list, int from, ref List<int> out) {
+        var i = list.len() - 1;
+        while i >= from {
+            let c = list[i];
+            let ft = self.prog.objs[c.func].ty;
+            let pt = ref self.prog.pointerTo(self.prog.objs[c.local].ty);
+            let a = ref self.prog.addNode(ast.Node { kind: ast.ND_ADDR, ty: pt, lhs: ref self.varNode(c.local) });
+            let arg = ref self.convert(a, self.prog.types[ft].params[0]);
+            self.prog.objs[c.func].used = true;
+            let call = ref self.prog.addNode(ast.Node {
+                kind: ast.ND_CALL,
+                ty: self.prog.types[ft].ret,
+                lhs: ref self.varNode(c.func),
+                kids: [arg],
+                fnTy: ft,
+                line: self.tok().line,
+            });
+            ref out.push(ref self.exprStmt(call));
+            i -= 1;
+        }
+    }
+
+    // jumpOut: the statement n, which leaves the scopes whose cleanups start
+    // at from
+    fn jumpOut(ref self, int n, int from) : int {
+        if self.cleanups.len() <= from { return n; }
+        var List<int> kids = List<int>();
+        ref self.cleanupCalls(self.cleanups.clone(), from, ref kids);
+        ref kids.push(n);
+        ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: kids })
+    }
+
+    // returnStmt: return e (e < 0: nothing); the value is taken before the
+    // cleanups
+    fn returnStmt(ref self, int e, int file, int line) : int {
+        if self.cleanups.len() == 0 { return ref self.prog.addNode(ast.Node { kind: ast.ND_RETURN, lhs: e, file: file, line: line }); }
+        var List<int> kids = List<int>();
+        var v = e;
+        if e >= 0 && self.prog.kind(self.ty(e)) == ast.TY_VOID {
+            ref kids.push(ref self.exprStmt(e));
+            v = -1;
+        } else if e >= 0 {
+            self.anon += 1;
+            let o = ref self.newLocal("__ret{self.anon}", ref self.prog.unqual(self.ty(e)));
+            ref kids.push(ref self.exprStmt(ref self.assignNode(ref self.varNode(o), e)));
+            v = ref self.varNode(o);
+        }
+        ref self.cleanupCalls(self.cleanups.clone(), 0, ref kids);
+        ref kids.push(ref self.prog.addNode(ast.Node { kind: ast.ND_RETURN, lhs: v, file: file, line: line }));
+        ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: kids })
+    }
+
+    // gotoCleanups: each goto runs the cleanups that are open at it and not
+    // at its label
+    fn gotoCleanups(ref self) {
+        let jumps = self.jumps;
+        for j in jumps {
+            let at = self.labelCleanups.get(j.label) ?? List<Cleanup>();
+            var k = 0;
+            while k < at.len() && k < j.active.len() && at[k].local == j.active[k].local { k += 1; }
+            if k == j.active.len() { continue; }
+            var List<int> kids = List<int>();
+            ref self.cleanupCalls(j.active, k, ref kids);
+            ref kids.push(self.prog.nodes[j.block].kids[0]);
+            self.prog.nodes[j.block].kids = kids;
+        }
+    }
+
+    // endsInJump: control does not reach what follows the statement n
+    fn endsInJump(view self, int n) : bool {
+        let nd = self.prog.nodes[n];
+        if nd.kind == ast.ND_BLOCK { return nd.kids.len() > 0 && self.endsInJump(nd.kids[nd.kids.len() - 1]); }
+        nd.kind == ast.ND_RETURN || nd.kind == ast.ND_BREAK || nd.kind == ast.ND_CONTINUE || nd.kind == ast.ND_GOTO
+    }
+
+    // endCleanups closes a scope: the cleanups from base on run after the
+    // statements kids, whose last one's value a statement expression has
+    fn endCleanups(ref self, int base, bool value, ref List<int> kids) {
+        if self.cleanups.len() <= base { return; }
+        let list = self.cleanups.clone();
+        ref self.cleanups.truncate(base);
+        if kids.len() > 0 && self.endsInJump(kids[kids.len() - 1]) { return; }
+        var v = -1;
+        if value && kids.len() > 0 {
+            let last = self.prog.nodes[kids[kids.len() - 1]];
+            if last.kind == ast.ND_EXPR_STMT && self.prog.kind(self.ty(last.lhs)) != ast.TY_VOID {
+                let e = ref self.decay(last.lhs);
+                self.anon += 1;
+                v = ref self.newLocal("__val{self.anon}", ref self.prog.unqual(self.ty(e)));
+                kids[kids.len() - 1] = ref self.exprStmt(ref self.assignNode(ref self.varNode(v), e));
+            }
+        }
+        ref self.cleanupCalls(list, base, ref kids);
+        if v >= 0 { ref kids.push(ref self.exprStmt(ref self.varNode(v))); }
+    }
+
+    // loopBody: the statement that a loop repeats
+    fn loopBody(ref self) : int {
+        let b = self.breakBase;
+        let c = self.contBase;
+        self.breakBase = self.cleanups.len();
+        self.contBase = self.cleanups.len();
+        let n = ref self.stmt();
+        self.breakBase = b;
+        self.contBase = c;
+        n
+    }
+
     // ------------------------------------------------------------ statements
 
     fn exprStmt(ref self, int e) : int {
@@ -1619,6 +1775,9 @@ impl Parser {
 
     fn compoundStmt(ref self) : int {
         var List<int> kids = List<int>();
+        let value = self.valueBlock;
+        self.valueBlock = false;
+        let base = self.cleanups.len();
         ref self.enterScope();
         while !ref self.consume("}") {
             if self.failed { break; }
@@ -1661,6 +1820,17 @@ impl Parser {
             }
             ref kids.push(ref self.stmt());
         }
+        if value {
+            // ({ ...; out: x; }) has the value x: the label stands alone
+            while kids.len() > 0 {
+                let l = kids[kids.len() - 1];
+                let inner = self.prog.nodes[l].body;
+                if self.prog.nodes[l].kind != ast.ND_LABEL || self.prog.nodes[inner].kind == ast.ND_EMPTY { break; }
+                self.prog.nodes[l].body = ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY });
+                ref kids.push(inner);
+            }
+        }
+        ref self.endCleanups(base, value, ref kids);
         ref self.leaveScope();
         ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: kids })
     }
@@ -1674,9 +1844,11 @@ impl Parser {
             var name = "";
             self.vlaLen = -1;
             self.vlaOk = !attr.isStatic && !attr.isExtern;
+            self.sawCleanup = "";
             var ty = ref self.declarator(base, ref name);
             self.vlaOk = false;
             ref self.skipAttrsOnly();
+            let cleanup = self.sawCleanup != "" ? self.sawCleanup : attr.cleanup;
             if self.vlaLen >= 0 {
                 if self.is("=") || self.prog.kind(ty) != ast.TY_ARRAY {
                     ref self.error("{name}: this use of an array length known at run time is not supported");
@@ -1697,6 +1869,7 @@ impl Parser {
                 let o = ref self.newLocal(name, vt);
                 let a = ref self.prog.addNode(ast.Node { kind: ast.ND_ASSIGN, ty: vt, lhs: ref self.varNode(o), rhs: ref self.convert(e, vt) });
                 ref stmts.push(ref self.exprStmt(a));
+                ref self.addCleanup(cleanup, o);
                 if self.failed { return; }
                 continue;
             }
@@ -1734,8 +1907,10 @@ impl Parser {
                 let init = ref self.initializer(ref ty);
                 self.prog.objs[o].ty = ty;
                 ref self.localInit(o, init, ref stmts);
+                ref self.addCleanup(cleanup, o);
             } else {
                 let o = ref self.newLocal(name, ty);
+                ref self.addCleanup(cleanup, o);
                 // a fresh local each time its block is entered: zero is fine (C leaves it undefined)
             }
             if self.failed { return; }
@@ -1781,13 +1956,13 @@ impl Parser {
             match t.text {
                 "return" => {
                     ref self.next();
-                    if ref self.consume(";") { return ref self.prog.addNode(ast.Node { kind: ast.ND_RETURN, file: file, line: line }); }
+                    if ref self.consume(";") { return ref self.returnStmt(-1, file, line); }
                     let e0 = ref self.expr();
                     ref self.expect(";");
                     let rt = self.prog.types[self.prog.objs[self.curFn].ty].ret;
                     var e = e0;
                     if self.prog.types[rt].kind != ast.TY_VOID { e = ref self.convert(e0, rt); }
-                    return ref self.prog.addNode(ast.Node { kind: ast.ND_RETURN, lhs: e, file: file, line: line });
+                    return ref self.returnStmt(e, file, line);
                 },
                 "if" => {
                     ref self.next();
@@ -1807,12 +1982,12 @@ impl Parser {
                     ref self.expect("(");
                     let c = ref self.expr();
                     ref self.expect(")");
-                    let b = ref self.stmt();
+                    let b = ref self.loopBody();
                     return ref self.prog.addNode(ast.Node { kind: ast.ND_FOR, cond: c, body: b, file: file, line: line });
                 },
                 "do" => {
                     ref self.next();
-                    let b = ref self.stmt();
+                    let b = ref self.loopBody();
                     if !self.isWord("while") { ref self.error("expected while"); return -1; }
                     ref self.next();
                     ref self.expect("(");
@@ -1825,6 +2000,7 @@ impl Parser {
                     ref self.next();
                     ref self.expect("(");
                     ref self.enterScope();
+                    let cleanBase = self.cleanups.len();
                     var init = -1;
                     if self.isTypename() {
                         var attr = VarAttr {};
@@ -1843,9 +2019,12 @@ impl Parser {
                     var inc = -1;
                     if !self.is(")") { inc = ref self.expr(); }
                     ref self.expect(")");
-                    let b = ref self.stmt();
+                    let b = ref self.loopBody();
+                    let n = ref self.prog.addNode(ast.Node { kind: ast.ND_FOR, init: init, cond: c, inc: inc, body: b, file: file, line: line });
+                    var List<int> all = [n];
+                    ref self.endCleanups(cleanBase, false, ref all);
                     ref self.leaveScope();
-                    return ref self.prog.addNode(ast.Node { kind: ast.ND_FOR, init: init, cond: c, inc: inc, body: b, file: file, line: line });
+                    return all.len() == 1 ? n : ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: all });
                 },
                 "switch" => {
                     ref self.next();
@@ -1856,7 +2035,10 @@ impl Parser {
                     c = ref self.convert(c, self.promote(self.valTy(c)));
                     let sw = ref self.prog.addNode(ast.Node { kind: ast.ND_SWITCH, cond: c, file: file, line: line });
                     ref self.curSwitch.push(sw);
+                    let base = self.breakBase;
+                    self.breakBase = self.cleanups.len();
                     let b = ref self.stmt();
+                    self.breakBase = base;
                     ref self.curSwitch.pop();
                     self.prog.nodes[sw].body = b;
                     return sw;
@@ -1891,12 +2073,14 @@ impl Parser {
                 "break" => {
                     ref self.next();
                     ref self.expect(";");
-                    return ref self.prog.addNode(ast.Node { kind: ast.ND_BREAK, file: file, line: line });
+                    let n = ref self.prog.addNode(ast.Node { kind: ast.ND_BREAK, file: file, line: line });
+                    return ref self.jumpOut(n, self.breakBase);
                 },
                 "continue" => {
                     ref self.next();
                     ref self.expect(";");
-                    return ref self.prog.addNode(ast.Node { kind: ast.ND_CONTINUE, file: file, line: line });
+                    let n = ref self.prog.addNode(ast.Node { kind: ast.ND_CONTINUE, file: file, line: line });
+                    return ref self.jumpOut(n, self.contBase);
                 },
                 "goto" => {
                     ref self.next();
@@ -1908,7 +2092,12 @@ impl Parser {
                     }
                     let lbl = ref self.ident();
                     ref self.expect(";");
-                    return ref self.prog.addNode(ast.Node { kind: ast.ND_GOTO, name: self.labelName(lbl), file: file, line: line });
+                    let to = self.labelName(lbl);
+                    let n = ref self.prog.addNode(ast.Node { kind: ast.ND_GOTO, name: to, file: file, line: line });
+                    if self.cleanups.len() == 0 { return n; }
+                    let b = ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: [n] });
+                    ref self.jumps.push(Jump { block: b, label: to, active: self.cleanups.clone() });
+                    return b;
                 },
                 "__asm__" | "asm" | "__asm" => {
                     ref self.next();
@@ -1925,6 +2114,7 @@ impl Parser {
                 ref self.next();
                 ref self.next();
                 ref self.skipAttrsOnly();
+                if self.cleanups.len() > 0 { ref self.labelCleanups.set(self.labelName(t.text), self.cleanups.clone()); }
                 var b = -1;
                 if self.is("}") {
                     b = ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY });
@@ -2766,19 +2956,10 @@ impl Parser {
             if self.is("\{") {
                 // GNU statement expression
                 ref self.next();
+                self.valueBlock = true;
                 let b = ref self.compoundStmt();
                 ref self.expect(")");
                 var ty = ast.T_VOID;
-                // ({ ...; out: x; }) has the value x: the label stands alone
-                loop {
-                    let n = self.prog.nodes[b].kids.len();
-                    if n == 0 { break; }
-                    let l = self.prog.nodes[b].kids[n - 1];
-                    let inner = self.prog.nodes[l].body;
-                    if self.prog.nodes[l].kind != ast.ND_LABEL || self.prog.nodes[inner].kind == ast.ND_EMPTY { break; }
-                    self.prog.nodes[l].body = ref self.prog.addNode(ast.Node { kind: ast.ND_EMPTY });
-                    ref self.prog.nodes[b].kids.push(inner);
-                }
                 let kids = self.prog.nodes[b].kids;
                 if kids.len() > 0 {
                     let last = kids[kids.len() - 1];

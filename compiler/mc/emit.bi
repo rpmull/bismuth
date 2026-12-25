@@ -1259,6 +1259,8 @@ impl Emitter {
                 let r1 = nextRegion;
                 nextRegion += 1;
                 self.collectRegion(nd.body, r1, ref path, ref gotos, ref labels, ref ok, ref nextRegion);
+                self.collectExpr(nd.cond, ref ok);
+                self.collectExpr(nd.inc, ref ok);
             },
             ast.ND_SWITCH => {
                 // the body is one region; every case must be at its top level
@@ -1283,7 +1285,9 @@ impl Emitter {
 
     // collectExpr: a statement expression may have labels inside when its own
     // gotos are structured.
-    fn collectExpr(view self, int n, ref bool ok) {
+    fn collectExpr(view self, int n0, ref bool ok) {
+        var n = n0;
+        while n >= 0 && self.prog.nodes[n].kind == ast.ND_CAST && self.isVoid(self.prog.nodes[n].ty) { n = self.prog.nodes[n].lhs; }
         if n < 0 { return; }
         let nd = self.prog.nodes[n];
         if nd.kind == ast.ND_STMT_EXPR {
@@ -1627,7 +1631,7 @@ impl Emitter {
                 ref sm.start(next);
                 if nd.inc >= 0 {
                     let es = ref self.prog.addNode(ast.Node { kind: ast.ND_EXPR_STMT, lhs: nd.inc });
-                    ref sm.add(SmOp { kind: SM_STMT, node: es });
+                    ref self.smLower(ref sm, es, -1, -1);
                 }
                 ref sm.add(SmOp { kind: SM_JUMP, target: top });
                 ref sm.start(end);
@@ -1676,6 +1680,17 @@ impl Emitter {
             ast.ND_RETURN => {
                 ref sm.add(SmOp { kind: SM_RETURN, node: n });
                 ref sm.start(ref sm.newState());
+            },
+            ast.ND_EXPR_STMT => {
+                // ({ goto out; }) (Linux's scoped_guard): its gotos are the function's
+                var e = nd.lhs;
+                while self.prog.nodes[e].kind == ast.ND_CAST && self.isVoid(self.prog.nodes[e].ty) { e = self.prog.nodes[e].lhs; }
+                let x = self.prog.nodes[e];
+                if x.kind == ast.ND_STMT_EXPR && self.hasLabelOrGoto(x.body) && !self.gotosStructured(x.body) {
+                    ref self.smLower(ref sm, x.body, brk, cont);
+                } else {
+                    ref sm.add(SmOp { kind: SM_STMT, node: n });
+                }
             },
             _ => { ref sm.add(SmOp { kind: SM_STMT, node: n }); },
         }

@@ -998,6 +998,9 @@ then rewritten into idiomatic Bismuth step by step.
   (`int n, T a[n]`); a run-time size in a later dimension (`int a[n][m]`)
   is an error, as its stride is not known until run time. `__auto_type`
   works on a local with an initializer.
+- `__attribute__((cleanup(f)))` on a local calls `f(&local)` where the
+  local's scope ends: at the block's end, and at a `return` (after its
+  value is taken), `break`, `continue` or `goto` out of it.
 - `__label__` makes a label that belongs to its block, so a macro with a
   label may be used twice in a function. A statement expression with labels
   inside (`({ ...; goto out; ...; out: x; })`) works when its gotos jump
