@@ -2428,6 +2428,8 @@ int main(void)
     const char *s = text;
     printf(\"%s|%s|%s|%s|%s|%s\\n\", name(1), name(1u), name(1L), name(1.0f), name(1.0), name(k));
     printf(\"%s|%s|%s|%s|%s\\n\", name(text), name(s), name(f), name(&d), name((short)1));
+    struct pair \{ int _, x; \} _ = \{ 5, 6 \};
+    printf(\"%d %d\\n\", _._, _.x);
     printf(\"%d\", _Generic(count(), int: 7, default: count()));
     printf(\" %d\\n\", calls);
     unsigned char u = 200, v = 100;
@@ -2451,6 +2453,7 @@ fn TestCGeneric(ref t.T tt) {
     runCHeaders(ref tt, C_GENERIC, "42 42
 int|unsigned|long|float|double|int
 char *|const char *|function|other|other
+5 6
 7 0
 1 0 1 1
 0.7500 4 1.5708 0

@@ -193,6 +193,7 @@ impl Emitter {
     fn uniqueTop(ref self, view str base) : str {
         var name = base;
         if name == "" { name = "anon"; }
+        if name == "_" { name = "c_"; }
         if self.topNames.has(name) || name.startsWith("__") {
             var n = name;
             if n.startsWith("__") { n = "c{n}"; }
@@ -404,6 +405,7 @@ impl Emitter {
                 var n = m.name;
                 if n == "" { n = "anon{i}"; }
                 if isKeyword(n) { n = "{n}_"; }
+                if n == "_" { n = "c_"; }
                 while used.has(n) { n = "{n}_"; }
                 ref used.set(n, true);
                 self.prog.recs[r].members[i].biName = n;
@@ -896,7 +898,7 @@ impl Emitter {
     fn localName(ref self, view str base) : str {
         var n = base;
         if n == "" { n = "v"; }
-        if n.startsWith("__") { n = "c{n}"; }
+        if n == "_" || n.startsWith("__") { n = "c{n}"; }   // _ alone is no name in Bismuth
         if self.localNames.has(n) || self.topNames.has(n) {
             var k = 1;
             var cand = "{n}_";
