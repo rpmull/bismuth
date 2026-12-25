@@ -150,18 +150,32 @@ fn ownEffects(view opt.Ctx c, view ir.Func f, ref Effects e) {
     }
 }
 
+// hasCycle walks f's blocks depth first with a stack of its own: a function
+// of many thousand blocks one after the other (a translated C table of
+// opcodes) would run out of the thread's.
 fn hasCycle(view ir.Func f) : bool {
     var state = util.ints(f.numBlocks(), 0);
-    cycleVisit(f, ref state, f.entry())
-}
-
-fn cycleVisit(view ir.Func f, ref List<int> state, int b) : bool {
-    state[b] = 1;
-    for s in f.bSuccs[b] {
+    var List<int> stack = [f.entry()];
+    var List<int> at = [0];
+    state[f.entry()] = 1;
+    while stack.len() > 0 {
+        let t = stack.len() - 1;
+        let b = stack[t];
+        if at[t] == f.bSuccs[b].len() {
+            state[b] = 2;
+            ref stack.pop();
+            ref at.pop();
+            continue;
+        }
+        let s = f.bSuccs[b][at[t]];
+        at[t] += 1;
         if state[s] == 1 { return true; }
-        if state[s] == 0 && cycleVisit(f, ref state, s) { return true; }
+        if state[s] == 0 {
+            state[s] = 1;
+            ref stack.push(s);
+            ref at.push(0);
+        }
     }
-    state[b] = 2;
     false
 }
 
