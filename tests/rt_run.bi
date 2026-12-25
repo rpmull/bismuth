@@ -81,7 +81,7 @@ fn espSkip(view str name, bool xtensa) : str? {
     for x in ["cinterop", "slp_if_join_phis"] {
         if n == x { return "needs a C library"; }
     }
-    for x in ["heap_bismuth", "heap_bismuth_huge", "heap_counters", "heap_reclaim", "fiber_stack_trim", "stack_alloc"] {
+    for x in ["heap_bismuth", "heap_bismuth_huge", "heap_counters", "heap_reclaim", "fiber_stack_trim", "stack_alloc", "web_heap_reuse"] {
         if n == x { return "needs megabytes of memory"; }
     }
     // QEMU's Xtensa core has no multiply-high instruction, which a trap

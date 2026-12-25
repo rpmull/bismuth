@@ -118,6 +118,10 @@ function runsRoom() {
   rsSet(23, at); rsSet(25, cap);
   return true;
 }
+// mapRunLocked maps len bytes, which read as zeros (the heap doesn't clear
+// what it maps), or returns -1. Memory past the top is new and zero, except
+// where the top was once higher: unmapRun lowers it, but the memory never
+// shrinks, so what lies below its size may hold what was there.
 function mapRunLocked(len) {
   len = Math.ceil(len / OSPAGE) * OSPAGE;
   var n = rsGet(24);
@@ -130,9 +134,11 @@ function mapRunLocked(len) {
       return r;
     }
   }
-  var a = rsGet(1);
+  rsViews();
+  var a = rsGet(1), had = memory.buffer.byteLength;
   if (a + len > 4294967296 - PAGE || !growTo(a + len)) return -1;
   rsSet(1, a + len);
+  if (a < had) { rsViews(); u8.fill(0, a, Math.min(a + len, had)); }
   return a;
 }
 // unmapRun frees the pages [a, a + len) (a page-aligned, as munmap's);
@@ -1342,7 +1348,7 @@ suspending.__bi_gpu_open = function (windowed, samples, out) {
     return ad.requestDevice({ requiredFeatures: feats, requiredLimits: limits }).then(function (dev) {
       G = { refs: 1, name: '', gpuMs: -1, frameT0: -1, adapter: ad, device: dev, queue: dev.queue, objs: [null], free: [], feats: new Set(feats), ctx: null,
         format: 'bgra8unorm', samples: samples, cur: null, msaa: null, depth: null, ring: null, ringSize: 0, ringGen: 0, enc: null, unif: null, unifAt: 0,
-        made: 0, bgs: new Map(), bgls: new Map(), nbgl: 0, empty: new Map(), mips: new Map(), lost: false };
+        made: 0, bgs: new Map(), nbgs: 0, bgls: new Map(), nbgl: 0, empty: new Map(), mips: new Map(), lost: false };
       dev.onuncapturederror = function (e) {
         var m = e.error && e.error.message ? e.error.message : String(e.error);
         emit(2, 'gfx: WebGPU: ' + m + '\n');
@@ -1629,6 +1635,50 @@ function emptyGroup(l) {
   if (!bg) { bg = G.device.createBindGroup({ layout: l.bgl, entries: [] }); G.empty.set(l.id, bg); }
   return bg;
 }
+// bindGroup is the bind group of layout l for the n entries at c[j] (each
+// its binding, kind, object, offset and size); nearest: one of its images
+// can't be filtered. Groups are kept, and as every draw looks its own up,
+// they are found by a hash of those numbers and by comparing them: G.bgs
+// has the first group of each hash, linked by next, G.nbgs in all.
+function bindGroup(c, j, n, l, nearest) {
+  var end = j + 5 * n, h = Math.imul(l.id, 31) + G.ringGen | 0, i, k, o, x;
+  for (i = j; i < end; i += 5) {
+    o = c[i + 2] ? gget(c[i + 2]) : null;
+    h = Math.imul(h ^ (o ? o.id : 0), 0x9e3779b1);
+    h = Math.imul(h ^ (h >>> 15) ^ (o ? o.gen | 0 : 0), 0x85ebca6b);
+    h = Math.imul(h ^ (h >>> 13) ^ c[i + 3], 0xc2b2ae35) + c[i + 4] | 0;
+  }
+  var first = G.bgs.get(h);
+  next: for (x = first; x; x = x.next) {
+    var key = x.key;
+    if (key.length !== 3 + 6 * n || key[0] !== l.id || key[1] !== G.ringGen || key[2] !== nearest) continue;
+    for (i = j, k = 3; i < end; i += 5, k += 6) {
+      o = c[i + 2] ? gget(c[i + 2]) : null;
+      if (key[k] !== c[i] || key[k + 1] !== c[i + 1] || key[k + 2] !== (o ? o.id : 0) || key[k + 3] !== (o ? o.gen | 0 : 0) ||
+        key[k + 4] !== c[i + 3] || key[k + 5] !== c[i + 4]) continue next;
+    }
+    return x.group;
+  }
+  var made = [l.id, G.ringGen, nearest], entries = [];
+  for (i = j; i < end; i += 5) {
+    var off = c[i + 3], size = c[i + 4], r;
+    o = c[i + 2] ? gget(c[i + 2]) : null;
+    made.push(c[i], c[i + 1], o ? o.id : 0, o ? o.gen | 0 : 0, off, size);
+    switch (c[i + 1]) {
+      case 0: r = { buffer: G.ring, offset: 0, size: size }; break;
+      case 1: r = { buffer: o.buf, offset: off, size: size ? size : o.size - off }; break;
+      case 2: r = o.view; break;
+      case 3: r = nearest && o.nearest ? o.nearest : o.smp; break;
+      default: r = o.tex.createView({ baseMipLevel: 0, mipLevelCount: 1, dimension: '2d' });
+    }
+    entries.push({ binding: c[i], resource: r });
+  }
+  var group = G.device.createBindGroup({ layout: l.bgl, entries: entries });
+  if (G.nbgs > 4096) { G.bgs.clear(); G.nbgs = 0; first = undefined; }
+  G.bgs.set(h, { key: made, group: group, next: first });
+  G.nbgs++;
+  return group;
+}
 function swapTexture() {
   if (!G.cur) G.cur = G.ctx.getCurrentTexture();
   return G.cur;
@@ -1709,15 +1759,13 @@ env.__bi_gpu_pass = function (d, nd, cmds, nc, unif, nu) {
         for (var g = 0; g < pipe.layouts.length; g++) if (pipe.layouts[g].n === 0) pass.setBindGroup(g, emptyGroup(pipe.layouts[g]));
         j += 2; break;
       case 2: {
-        var gi = c[j + 1], ne = c[j + 2], ents = [], dn = ',';
-        j += 3;
-        for (var e = 0; e < ne; e++, j += 5) {
-          var kind = c[j + 1], hh = c[j + 2], ob = hh ? gget(hh) : null;
-          if (kind === 2 && unfilterable(ob.f)) {
-            var se = base.spec[gi] && base.spec[gi].get(c[j]);
-            if (se && se.texture && se.texture.sampleType === 'float') dn += c[j] + ',';
+        var gi = c[j + 1], ne = c[j + 2], at0 = j + 3, dn = ',';
+        j = at0 + 5 * ne;
+        for (var e = at0; e < j; e += 5) {
+          if (c[e + 1] === 2 && unfilterable(gget(c[e + 2]).f)) {
+            var se = base.spec[gi] && base.spec[gi].get(c[e]);
+            if (se && se.texture && se.texture.sampleType === 'float') dn += c[e] + ',';
           }
-          ents.push([c[j], kind, ob, c[j + 3], c[j + 4]]);
         }
         if (dn === ',') dn = '';
         if ((down[gi] || '') !== dn) {
@@ -1725,25 +1773,7 @@ env.__bi_gpu_pass = function (d, nd, cmds, nc, unif, nu) {
           var vp = variant(base, down);
           if (vp !== pipe) { pipe = vp; pass.setPipeline(pipe.pipe); }
         }
-        var l = pipe.layouts[gi], key = l.id + ':' + G.ringGen;
-        ents.forEach(function (x) { key += '|' + x[0] + ',' + x[1] + ',' + (x[2] ? x[2].id + ',' + x[2].gen : '0,0') + ',' + x[3] + ',' + x[4]; });
-        var bg = G.bgs.get(key);
-        if (!bg) {
-          bg = dev.createBindGroup({ layout: l.bgl, entries: ents.map(function (x) {
-            var r2;
-            switch (x[1]) {
-              case 0: r2 = { buffer: G.ring, offset: 0, size: x[4] }; break;
-              case 1: r2 = { buffer: x[2].buf, offset: x[3], size: x[4] ? x[4] : x[2].size - x[3] }; break;
-              case 2: r2 = x[2].view; break;
-              case 3: r2 = dn && x[2].nearest ? x[2].nearest : x[2].smp; break;
-              default: r2 = x[2].tex.createView({ baseMipLevel: 0, mipLevelCount: 1, dimension: '2d' });
-            }
-            return { binding: x[0], resource: r2 };
-          }) });
-          if (G.bgs.size > 4096) G.bgs.clear();
-          G.bgs.set(key, bg);
-        }
-        groups[gi] = bg;
+        groups[gi] = bindGroup(c, at0, ne, pipe.layouts[gi], dn !== '');
         break;
       }
       case 3: {
