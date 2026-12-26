@@ -1057,6 +1057,7 @@ struct Vk {
     bool open;              // its command buffer is recording
     bool uploads;           // copies recorded since the last pass
     [2]List<VkDoomed> doomed;
+    [4]VkMem spare;         // readback buffers whose bytes were taken, for the next ones (vkSpareReadback)
     [2]VkMem staging;
     [2]int stagingUsed;
     VkMem ring;             // uniforms: VK_FRAMES regions of ringRegion bytes
@@ -1882,6 +1883,45 @@ fn vkDoomAlloc(*Vk v, VkAlloc a) unsafe {
 // HOST_CACHED where the device has such memory, so reading it back is a
 // memcpy from cached memory.
 fn vkMakeReadback(*Vk v, int size) : VkMem ! GfxError unsafe { vkMakeBufferFlags(v, size, 2, true, 14) }   // TRANSFER_DST
+
+// READBACK_KEPT is the largest readback buffer kept for reuse, in bytes.
+const READBACK_KEPT = 64 * 1048576;
+
+// vkSpareReadback is a readback buffer of at least size bytes: a kept one
+// that is not much too large, else a new one with some room, since a
+// program that reads back each frame (a part of the screen, say) reads a
+// little more or less every time. A new buffer each frame costs an
+// allocation, a map and a free, which are calls into the kernel, or out of
+// a virtual machine.
+fn vkSpareReadback(*Vk v, int size) : VkMem ! GfxError unsafe {
+    var best = -1;
+    for i in 0..4 {
+        let k = v[0].spare[i];
+        if k.buf == 0 || k.size < size || k.size > max(size * 4, 262144) { continue; }
+        if best < 0 || k.size < v[0].spare[best].size { best = i; }
+    }
+    if best >= 0 {
+        let k = v[0].spare[best];
+        v[0].spare[best] = vkNoMem();
+        return k;
+    }
+    vkMakeReadback(v, size >= READBACK_KEPT ? size : (size + size / 4 + 65535) / 65536 * 65536)
+}
+
+// vkKeepReadback keeps a readback buffer that the GPU has finished with. A
+// full set lets its smallest go.
+fn vkKeepReadback(*Vk v, VkMem m) unsafe {
+    if m.size > READBACK_KEPT { vkDoomMem(v, m); return; }
+    var at = 0;
+    for i in 0..4 { if v[0].spare[i].size < v[0].spare[at].size { at = i; } }
+    if v[0].spare[at].size >= m.size { vkDoomMem(v, m); return; }
+    if v[0].spare[at].buf != 0 { vkDoomMem(v, v[0].spare[at]); }
+    v[0].spare[at] = m;
+}
+
+fn vkNoMem() : VkMem unsafe {
+    VkMem { buf: 0, mem: 0, map: mem.null<u8>(), size: 0, alloc: VkAlloc { mem: 0, offset: 0, block: mem.null<VkBlock>(), size: 0 } }
+}
 
 fn vkMakeBuffer(*Vk v, int size, u32 usage, bool host) : VkMem ! GfxError unsafe { vkMakeBufferFlags(v, size, usage, host, 6) }
 
@@ -2942,7 +2982,7 @@ fn vkCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion
 // host-visible buffer, filled by the frame's next submission.
 fn vkReadImageAsync(*DevState s, ref ReadbackObj rb, *ImageObj o, ImageRegion r) : void ! GfxError unsafe {
     let v = vkState(s);
-    let buf = vkMakeReadback(v, rb.size)?;
+    let buf = vkSpareReadback(v, rb.size)?;
     vkFrame(v);
     let cb = v[0].cmd[v[0].slot];
     let i = mem.cast<VkImgObj>(o[0].be);
@@ -2965,7 +3005,7 @@ fn vkNewReadback(*Vk v, ref ReadbackObj rb, VkMem buf) unsafe {
 // vkReadImageAsync does.
 fn vkReadBufferAsync(*DevState s, ref ReadbackObj rb, *BufferObj o, int offset, int n) : void ! GfxError unsafe {
     let v = vkState(s);
-    let buf = vkMakeReadback(v, n)?;
+    let buf = vkSpareReadback(v, n)?;
     vkFrame(v);
     let cb = v[0].cmd[v[0].slot];
     let b = mem.cast<VkBufObj>(o[0].be);
@@ -3012,7 +3052,7 @@ fn vkReadbackTake(*DevState s, *ReadbackObj o) : List<u8> ! GfxError unsafe {
 fn vkDropReadback(*DevState s, *ReadbackObj o) unsafe {
     let v = vkState(s);
     let x = mem.cast<VkReadback>(o[0].be);
-    vkDoomMem(v, x[0].buf);
+    if vkReadbackReady(s, o) { vkKeepReadback(v, x[0].buf); } else { vkDoomMem(v, x[0].buf); }
     free(o[0].be);
 }
 
@@ -4142,6 +4182,12 @@ fn vkDestroy(*Vk v) unsafe {
         vkKillSlot(v, 0);
         vkKillSlot(v, 1);
         vkDropImages(v);
+        for i in 0..4 {
+            if v[0].spare[i].buf != 0 {
+                v[0].destroyBuffer(dev, v[0].spare[i].buf, none);
+                v[0].freeMemory(dev, v[0].spare[i].mem, none);
+            }
+        }
         for f in 0..VK_FRAMES {
             if v[0].staging[f].buf != 0 {
                 v[0].destroyBuffer(dev, v[0].staging[f].buf, none);

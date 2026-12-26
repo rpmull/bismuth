@@ -710,6 +710,29 @@ fn regionChecks(gfx.Device dev) {
     let bytes = dev.takeReadback(rb3).expect("takeReadback");
     check(bytes.len() == 12 && bytes[0] == 20 && bytes[4] == 30 && bytes[8] == 40, "readBufferAsync reads a range of a buffer");
 
+    // a readback each frame, of another colour and size each time: the
+    // buffers are used again, and never with a frame before's bytes. Some
+    // are let go unread, some before their frame is committed
+    let wide = target(dev, 96, 64);
+    var wrong = "";
+    for i in 0..24 {
+        let r = i % 3 == 0 ? 1.0 : 0.0;
+        let g = i % 2 == 0 ? 1.0 : 0.0;
+        dev.beginPass({ color: wide, clear: gfx.rgb(r, g, 1.0) });
+        dev.endPass();
+        let w = 96 - (i * 7) % 60;
+        let h = 64 - (i * 5) % 40;
+        let rbi = dev.readImageAsync(wide, { width: w, height: h }).expect("readImageAsync");
+        if i % 8 == 5 { dev.destroyReadback(rbi); dev.commit(); continue; }
+        dev.commit();
+        if i % 8 == 7 { dev.destroyReadback(rbi); continue; }
+        let bs = dev.takeReadback(rbi).expect("takeReadback");
+        let want = [r > 0.5 ? 255 : 0, g > 0.5 ? 255 : 0, 255, 255];
+        if bs.len() != w * h * 4 || pixel(bs, w, 0, 0) != want || pixel(bs, w, w - 1, h - 1) != want { wrong = "{wrong} {i}"; }
+    }
+    check(wrong == "", "readbacks of every frame have that frame's bytes{wrong == "" ? "" : ": not frames"}{wrong}");
+    dev.destroyImage(wide);
+
     check(dev.readImageRegion(a, { x: 3, y: 3, width: 2, height: 1 }).isErr() && dev.readImageRegion(a, { level: 1 }).isErr()
             && dev.readImageAsync(a, { layer: 1 }).isErr() && dev.readBufferAsync(sb, 0, 64).isErr(), "regions outside the image or buffer are refused");
     for img in [a, b, arr, mipped, rt] { dev.destroyImage(img); }
