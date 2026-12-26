@@ -156,7 +156,9 @@ one and marks it as running cleanup, so checks in its defers and drops
 (and what they call) don't fire and its waits there return at once;
 `taskUnwindLeave` ends the cleanup before the return. Functions whose
 body is `unsafe`, `unsafe` blocks, defers and glue get no checks: they run
-to their end and their caller checks. After lowering, `lunwind.prune`
+to their end and their caller checks, dropping the real value such a call
+may have returned; the slot is zeroed then, since it can also be one of the
+statement's temporaries, dropped next. After lowering, `lunwind.prune`
 removes the checks after calls that can't leave a task unwinding: a
 function can when it calls `taskUnwind`, calls a function value or a
 virtual method, or calls a function that can, unless it is marked
