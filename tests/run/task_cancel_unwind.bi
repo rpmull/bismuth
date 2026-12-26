@@ -305,6 +305,53 @@ fn rest(Chan<str> log) {
     drain(log);
 }
 
+// ---- an unsafe body runs on, so its call may return a real value while the
+// task unwinds: dropped once, also when it is a temporary of the statement
+
+fn lateGuard(str name, Chan<str> log) : Guard unsafe {
+    sleep(10.s);
+    Guard { name: name, log: log }
+}
+
+fn maybeGuard(str name, Chan<str> log) : Guard ! str unsafe {
+    sleep(10.s);
+    Guard { name: name, log: log }
+}
+
+fn nameLen(view Guard g) : int { g.name.len() }
+
+fn lateArg(Chan<str> log) {
+    let n = nameLen(lateGuard("late argument", log));
+    log.send("late argument used {n} (wrong)");
+}
+
+fn lateMatch(Chan<str> log) {
+    match maybeGuard("late match", log) {
+        Ok(g) => log.send("late match used {g.name} (wrong)"),
+        Err(e) => log.send("late match failed {e} (wrong)"),
+    }
+}
+
+fn lateField(Chan<str> log) {
+    let s = lateGuard("late field", log).name;
+    log.send("late field used {s} (wrong)");
+}
+
+fn lateLocal(Chan<str> log) {
+    let g = lateGuard("late local", log);
+    log.send("late local used {g.name} (wrong)");
+}
+
+fn lateValues(Chan<str> log) {
+    let List<Task<void>> ts = [spawn lateArg(log), spawn lateMatch(log), spawn lateField(log), spawn lateLocal(log)];
+    sleep(10.ms);
+    for t in ts {
+        t.cancel();
+        t.wait();
+    }
+    drain(log);
+}
+
 fn main() {
     let log = Chan<str>(64);
     print("-- semaphore");
@@ -317,4 +364,6 @@ fn main() {
     waiters(log);
     print("-- rest");
     rest(log);
+    print("-- late values");
+    lateValues(log);
 }

@@ -13,7 +13,7 @@
 //     v = call f(...)
 //     n = load rt.unwinding; br n != 0, slow, cont
 //   slow: br taskUnwindEnter(), exit, cont
-//   exit: drop v's result; cleanups of every scope; taskUnwindLeave(); ret 0
+//   exit: drop v's result and zero it; cleanups of every scope; taskUnwindLeave(); ret 0
 //   cont: ...
 //
 // Lowering puts one after every call of a Bismuth function or function
@@ -68,7 +68,13 @@ fn after(ref lower.Lower L, int call, int res, int resT) {
     let exit = ref L.newBlock();
     ref L.branch(enter, exit, cont);
     ref L.setBlock(exit);
-    if res >= 0 { lexpr.dropAt(ref L, res, resT); }
+    if res >= 0 {
+        lexpr.dropAt(ref L, res, resT);
+        // the statement's temporaries are dropped next, and res is one of
+        // them when the call is part of a larger expression: zeroed, its
+        // second drop does nothing
+        if ref L.c.needsDrop(resT) { ref L.memzero(res, ref L.sizeOf(resT)); }
+    }
     lstmt.exitTo(ref L, 0);
     lcall.callFiVals(ref L, stdFn(ref L, "taskUnwindLeave", 1), List<int>());
     lstmt.retDefault(ref L);

@@ -38,3 +38,8 @@ drop first half
 cleanup sleep returned false at once
 cleanup quick true
 race winner 0
+-- late values
+drop late argument
+drop late match
+drop late field
+drop late local
