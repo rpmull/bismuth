@@ -1056,7 +1056,7 @@ fn register(ref t.Suite s) {
         "TestCopyForward", "TestVectorLoadFromLanes", "TestIntVectorLoadFromLanes", "TestFloatBitsPhiAndLoad",
         "TestFloatShortCircuitBranches", "TestSinkFloatCompares", "TestStateThreading",
         "TestStateThreadingKeepsComputedState", "TestLoopSimplifyKeepsManyLatches", "TestLevel1InlinesSmallFunctions",
-        "TestInlineInLargeCycle"] {
+        "TestInlineInLargeCycle", "TestCompareBytes", "TestUndefPadding"] {
         ref s.add(n);
     }
 }
@@ -1102,6 +1102,8 @@ fn run(str name, ref t.T tt) : bool {
         "TestLoopSimplifyKeepsManyLatches" => TestLoopSimplifyKeepsManyLatches(ref tt),
         "TestLevel1InlinesSmallFunctions" => TestLevel1InlinesSmallFunctions(ref tt),
         "TestInlineInLargeCycle" => TestInlineInLargeCycle(ref tt),
+        "TestCompareBytes" => TestCompareBytes(ref tt),
+        "TestUndefPadding" => TestUndefPadding(ref tt),
         "TestAccumulatorTailRecursion" => TestAccumulatorTailRecursion(ref tt),
         "TestSROAMixedWidth" => TestSROAMixedWidth(ref tt),
         "TestTypeBasedAlias" => TestTypeBasedAlias(ref tt),
@@ -2490,3 +2492,82 @@ b2: <- b0
   v11:i64 = Call @f (i64, i64) i64 v10 v8
   Ret v11
 \}";
+
+// f(n, x): n is 3 on the path that compares n bytes of two globals
+const COMPARE_BYTES = "global @a size=8 align=1 data=\"abcdefgh\"
+global @b size=8 align=1 ro data=\"abcxyzzz\"
+
+import func @memcmp(ptr, ptr, i64) i32 cabi
+
+func @f(i64, i8) i64 export \{
+b0:
+  v0:i64 = Param [0]
+  v1:i8 = Param [1]
+  v2:ptr = GlobalAddr @a
+  v3:ptr = GlobalAddr @b
+  v4:void = Store v2 v1
+  v5:i64 = Const [3]
+  v6:i1 = ICmp [ne] v0 v5
+  If v6 -> b2 b1
+b1: <- b0
+  v7:i32 = Call @memcmp (ptr, ptr, i64) i32 cabi v2 v3 v0
+  v8:i32 = Const [0]
+  v9:void = Store v2 v5
+  v10:i1 = ICmp [eq] v7 v8
+  v11:i64 = ZExt v10
+  Ret v11
+b2: <- b0
+  Ret v0
+\}";
+
+// memcmp(p, q, n) == 0 is a comparison of words where n is a small
+// constant or a value the branch before it found equal to one; it reads the
+// memory before the stores that follow the call.
+fn TestCompareBytes(ref t.T t) {
+    let before = parse.parseModule(COMPARE_BYTES);
+    let m = h.runPasses(ref t, COMPARE_BYTES, ["gvn", "instcombine", "dce"]);
+    if t.failed() { return; }
+    if opt.countOps(h.fnOf(m, "f"), [ir.OP_CALL]) != 0 { ref t.errorf("memcmp of 3 bytes stays a call:\n{h.modText(m)}"); }
+    for x in [97, 98, 0] {
+        for n in [3, 2, 0] {
+            if !h.sameBehaviour(ref t, before, m, "f", [n, x]) { return; }
+        }
+    }
+}
+
+// what SROA makes of a T?'s flag set in a value whose other bytes are
+// padding: 1, whatever the padding
+const UNDEF_PADDING = "func @f(i64) i64 export \{
+b0:
+  v0:i64 = Param [0]
+  v1:i8 = Undef
+  v2:i32 = Undef
+  v3:i64 = Const [-256]
+  v4:i64 = And v0 v3
+  v5:i64 = Const [1]
+  v6:i64 = Or v4 v5
+  v7:i64 = Const [255]
+  v8:i64 = And v6 v7
+  v9:i64 = ZExt v1
+  v10:i64 = Const [8]
+  v11:i64 = Shl v9 v10
+  v12:i64 = Or v8 v11
+  v13:i64 = ZExt v2
+  v14:i64 = Const [32]
+  v15:i64 = Shl v13 v14
+  v16:i64 = Or v12 v15
+  v17:i1 = Trunc v16
+  v18:i64 = ZExt v17
+  Ret v18
+\}";
+
+fn TestUndefPadding(ref t.T t) {
+    let before = parse.parseModule(UNDEF_PADDING);
+    let m = h.runPasses(ref t, UNDEF_PADDING, ["instcombine", "dce"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f");
+    if opt.countOps(f, [ir.OP_AND, ir.OP_OR, ir.OP_SHL, ir.OP_ZEXT, ir.OP_TRUNC]) != 0 { ref t.errorf("the flag is computed:\n{h.modText(m)}"); }
+    for x in [0, 1, -1] {
+        if !h.sameBehaviour(ref t, before, m, "f", [x]) { return; }
+    }
+}
