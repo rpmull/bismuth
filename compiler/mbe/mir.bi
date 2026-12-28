@@ -556,6 +556,10 @@ struct MFunc {
     // (M_STACKALLOC): it keeps a frame pointer, addresses its slots from
     // it and restores the stack pointer from it
     bool dynStack = false;
+    // where the slots are then, set by layoutFrame: slot offset o is at
+    // dynBase + dynOff + o
+    int dynBase = -1;
+    int dynOff = 0;
     int raRounds;
     bool winCallee;
     bool arm64;

@@ -2482,7 +2482,7 @@ same in a program of its own and in an ESP-IDF project:
 
 `core.atomicLoad(p)` and `core.atomicStore(p, v)` (in `unsafe`) take a pointer to an integer of any width, 8 to 64 bits, and read or write it in one access of that width, in order with everything around them: for memory another thread or a device sees. `core.atomicAdd(p, n)` (which returns the old value) and `core.atomicCas(p, old, new) : bool` are for `int`.
 
-`core.stackAlloc(int n) : *u8` (in `unsafe`) is `n` bytes of the calling function's own stack frame, 16-byte aligned, released when that function returns: C's `alloca`, which `bic c2bi` translates to it. The function is never inlined. On x86-64 Linux and x86-64 OSMX the stack pointer moves down for it; on the other targets and in the interpreter it is heap memory that is never freed. Prefer an `Arena` or a fixed array in Bismuth code: this is for C that was translated.
+`core.stackAlloc(int n) : *u8` (in `unsafe`) is `n` bytes of the calling function's own stack frame, 16-byte aligned, released when that function returns: C's `alloca`, which `bic c2bi` translates to it. The function is never inlined. On Linux and OSMX (x86-64 and arm64) the stack pointer moves down for it; on the other targets and in the interpreter it is heap memory that is never freed. Prefer an `Arena` or a fixed array in Bismuth code: this is for C that was translated.
 
 ## Wire format (`core.encode` / `net`)
 

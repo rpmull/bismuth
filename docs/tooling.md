@@ -1048,7 +1048,7 @@ then rewritten into idiomatic Bismuth step by step.
   no features. `__builtin_ia32_mfence`, `_lfence`, `_sfence`, `_clflush`
   and `_clflushopt` are a full fence; `_pause` does nothing.
 - `alloca` is `core.stackAlloc`: memory of the calling function's stack
-  frame, released when it returns (on x86-64 Linux; on the other targets
+  frame, released when it returns (on Linux and OSMX; on the other targets
   it is heap memory that is never freed). `inline` and
   `__attribute__((always_inline))` functions are `@inline`, and
   `__attribute__((noinline))` ones `@noinline`.

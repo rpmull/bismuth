@@ -3722,8 +3722,8 @@ fn TestCCrtSignatures(ref t.T tt) {
             continue;
         }
         let text = src.sub(at, src.len());
-        let end = (text.find(" \{") ?? text.len());
-        let head = text.sub(name.len() + 4, end);
+        let line1 = text.sub(name.len() + 4, text.find("\n") ?? text.len()).trimEnd();
+        let head = line1.sub(0, line1.find(" \{") ?? line1.find(";") ?? line1.len());
         // the parameters up to the `)` that closes them, then the result
         var depth = 0;
         var close = 0;

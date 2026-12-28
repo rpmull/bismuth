@@ -244,7 +244,7 @@ fn main() \{
 }
 
 // core.stackAlloc is the backend's StackAlloc (stack memory released at
-// return) on x86-64 Linux and OSMX, and a heap call elsewhere (#860).
+// return) on Linux and OSMX, and a heap call elsewhere (#860).
 fn TestStackAllocTargets(ref t.T tt) {
     let src = "fn f(int n) : int unsafe \{
     let p = mem.cast<int>(core.stackAlloc(n * 8));

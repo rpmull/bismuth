@@ -633,6 +633,16 @@ fn a64Value(ref isel.FB fb, view ir.Func f, int v) {
         let a = isel.reg(ref fb, f, f.vArgs[v][0]);
         let d = isel.def(ref fb, f, v);
         ins2(ref fb, am.MA_UNARY, if op == ir.OP_CLZ { am.A64_CLZ } else { am.A64_REV }, ir.size(t), r(d), r(a));
+    } else if op == ir.OP_STACKALLOC {
+        // the size in x0, and the address back in x0
+        let d = isel.def(ref fb, f, v);
+        isel.valueInto(ref fb, f, am.a64X(0), f.vArgs[v][0]);
+        var ins = mir.mk0(mir.M_STACKALLOC, 8);
+        ref ins.uses.push(am.a64X(0));
+        ref ins.defs.push(am.a64X(0));
+        emit(ref fb, ins);
+        isel.copy(ref fb, d, am.a64X(0));
+        fb.mf.dynStack = true;
     } else if op == ir.OP_CTZ {
         // the bits reversed, then their leading zeros
         let a = isel.reg(ref fb, f, f.vArgs[v][0]);
