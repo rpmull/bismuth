@@ -103,9 +103,16 @@ fn layoutFrame(ref E64 e, ref mir.MFunc mf, view List<bool> used) {
         e.err = "arm64 backend: stack frame of {e.locals} bytes is not supported yet";
         return;
     }
-    e.frame = mf.hasCall || e.saved.len() > 0 || e.locals > 0;
+    e.frame = mf.hasCall || e.saved.len() > 0 || e.locals > 0 || mf.dynStack;
+    if mf.dynStack {
+        // the stack pointer moves: from the frame pointer, which the slots
+        // and the outgoing arguments are right below
+        mf.dynBase = arm64.FP;
+        mf.dynOff = -e.locals;
+    }
     let a = mf.maxAlign();
     if a > 16 { e.realign = a; }
+    if e.realign > 0 && mf.dynStack { panic("backend: {mf.name} takes stack memory at run time (alloca) and has values aligned to {a} bytes, which is not supported together"); }
 }
 
 fn gpr(view mir.MFunc mf, int r) : int {
@@ -226,6 +233,7 @@ struct Base {
 }
 
 fn base(view E64 e, view mir.MFunc mf, view mir.Opnd o) : Base {
+    if o.frame == mir.F_SLOT && mf.dynStack { return Base { reg: mf.dynBase, off: mf.dynOff + mf.slotOff[o.slot] + o.disp }; }
     if o.frame == mir.F_SLOT { return Base { reg: arm64.SP, off: mf.slotOff[o.slot] + o.disp }; }
     if o.frame == mir.F_OUTARG { return Base { reg: arm64.SP, off: o.disp }; }
     if o.frame == mir.F_INARG {
@@ -330,7 +338,7 @@ fn saves(view E64 e, ref asm.Asm a, view mir.MFunc mf, bool load) {
 
 fn epilogue(view E64 e, ref asm.Asm a, view mir.MFunc mf) {
     if e.frame {
-        if e.locals > 0 { ref a.emit(insts.movSP(arm64.SP, arm64.FP)); }
+        if e.locals > 0 || mf.dynStack { ref a.emit(insts.movSP(arm64.SP, arm64.FP)); }
         saves(e, ref a, mf, true);
         ref a.emit(insts.ldStPair(true, false, insts.PAIR_POST, insts.num(arm64.FP), insts.num(arm64.LR), arm64.SP, 16 + e.saveArea));
     }
@@ -563,6 +571,14 @@ fn inst(ref E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Inst ins) {
             return;
         }
         addImm(ref a, d, bo.reg, bo.off);
+    } else if op == mir.M_STACKALLOC {
+        // x0 rounded up to 16 bytes comes off the stack pointer; the answer
+        // is above the outgoing arguments, which stay at its foot
+        let x0 = arm64.X0;
+        addImm(ref a, x0, x0, 15);
+        ref a.emit(insts.logicImm(insts.AND, 8, x0, x0, -16));
+        ref a.emit(insts.addExt(insts.SUB, 8, arm64.SP, arm64.SP, x0, arm64.UXTX, 0));
+        addImm(ref a, x0, arm64.SP, (mf.outArg + 15) & -16);
     } else if op == am.MA_GOT {
         ref a.loadGOT(gpr(mf, ins.a.reg), ins.b.sym);
     } else if op == am.MA_FOP {

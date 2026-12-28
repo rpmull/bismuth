@@ -27,6 +27,9 @@ struct Cleanup {
     int func = 0;
 }
 
+// DISPATCH is the label of the switch that every goto *e of a function goes to.
+const DISPATCH = "goto_dispatch";
+
 // Jump: a goto with cleanups around it: a block that gets the ones to run
 // when the function's labels are known.
 struct Jump {
@@ -88,6 +91,9 @@ struct Parser {
     int breakBase = 0;                     // how many of them a break and a continue leave alone
     int contBase = 0;
     List<Jump> jumps = List<Jump>();       // this function's gotos, and the cleanups open at its labels
+    Map<str, int> labelIds = Map<str, int>();   // this function's labels whose address is taken (&&label), numbered from 1
+    List<str> labelOrder = List<str>();         // those labels in the order of their numbers
+    int gotoVar = -1;                           // the local that holds the number a goto *e goes to
     Map<str, List<Cleanup>> labelCleanups = Map<str, List<Cleanup>>();
     str sawCleanup = "";                   // the function of a cleanup attribute that was skipped
     bool valueBlock = false;               // the next block is a statement expression's
@@ -519,8 +525,17 @@ impl Parser {
             if w == "const" || w == "__const" { isConst = true; ref self.next(); continue; }
             if w == "volatile" || w == "__volatile" || w == "__volatile__" || w == "restrict" || w == "__restrict" || w == "__restrict__" ||
                 w == "register" || w == "auto" || w == "_Noreturn" || w == "_Thread_local" || w == "__thread" ||
-                w == "__extension__" || w == "_Atomic" {
+                w == "__extension__" || w == "_Atomic" && self.peekText(1) != "(" {
                 ref self.next();
+                continue;
+            }
+            if w == "_Atomic" {
+                // C11's _Atomic(T): the type T, as the qualifier gives it
+                if ty >= 0 { break; }
+                ref self.next();
+                ref self.expect("(");
+                ty = ref self.typename();
+                ref self.expect(")");
                 continue;
             }
             if w == "__attribute__" || w == "__attribute" {
@@ -1199,6 +1214,9 @@ impl Parser {
         self.contBase = 0;
         self.jumps = List<Jump>();
         self.labelCleanups = Map<str, List<Cleanup>>();
+        self.labelIds = Map<str, int>();
+        self.labelOrder = List<str>();
+        self.gotoVar = -1;
         self.valueBlock = false;
         ref self.enterScope();
         let ft = self.prog.types[ty];
@@ -1220,7 +1238,7 @@ impl Parser {
         // a failed body is left to recover, which keeps the function declared
         if self.failed { return; }
         ref self.gotoCleanups();
-        self.prog.objs[fo].body = body;
+        self.prog.objs[fo].body = ref self.labelDispatch(body);
         ref self.leaveScope();
         self.curFn = -1;
     }
@@ -1692,6 +1710,52 @@ impl Parser {
         ref self.cleanups.push(Cleanup { local: o, func: v.obj });
     }
 
+    // ------------------------------------------------------------ labels as values
+
+    // labelValue: GNU's &&label, a number of its own for each label of the
+    // function (never 0), as a void *.
+    fn labelValue(ref self) : int {
+        let name = ref self.ident();
+        if self.curFn < 0 { ref self.error("&&{name} outside a function"); }
+        let l = self.labelName(name);
+        var k = self.labelIds.get(l) ?? 0;
+        if k == 0 {
+            ref self.labelOrder.push(l);
+            k = self.labelOrder.len();
+            ref self.labelIds.set(l, k);
+        }
+        ref self.convert(ref self.numNode(k, ast.T_LONG), ast.T_VOIDPTR)
+    }
+
+    // computedGoto: goto *e; keeps e's number and goes to the function's one
+    // dispatch, which labelDispatch writes once every label is known.
+    fn computedGoto(ref self, int file, int line) : int {
+        let e = ref self.convert(ref self.decay(ref self.expr()), ast.T_LONG);
+        ref self.expect(";");
+        if self.gotoVar < 0 { self.gotoVar = ref self.newLocal("goto_to", ast.T_LONG); }
+        let set = ref self.exprStmt(ref self.assignNode(ref self.varNode(self.gotoVar), e));
+        let go = ref self.prog.addNode(ast.Node { kind: ast.ND_GOTO, name: DISPATCH, file: file, line: line });
+        ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: [set, go] })
+    }
+
+    // labelDispatch puts the dispatch before the function's body, where only
+    // a goto reaches it: if (0) { dispatch: switch (goto_to) { case 1: goto
+    // the first label; ... } }
+    fn labelDispatch(ref self, int body) : int {
+        if self.gotoVar < 0 { return body; }
+        var List<int> cases = List<int>();
+        for i, l in self.labelOrder {
+            let go = ref self.prog.addNode(ast.Node { kind: ast.ND_GOTO, name: l });
+            ref cases.push(ref self.prog.addNode(ast.Node { kind: ast.ND_CASE, ival: i + 1, ival2: i + 1, body: go }));
+        }
+        let sb = ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: cases });
+        let sw = ref self.prog.addNode(ast.Node { kind: ast.ND_SWITCH, cond: ref self.varNode(self.gotoVar), body: sb, kids: cases });
+        let lab = ref self.prog.addNode(ast.Node { kind: ast.ND_LABEL, name: DISPATCH, body: sw });
+        let never = ref self.numNode(0, ast.T_INT);
+        let top = ref self.prog.addNode(ast.Node { kind: ast.ND_IF, cond: never, then: ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: [lab] }) });
+        ref self.prog.addNode(ast.Node { kind: ast.ND_BLOCK, kids: [top, body] })
+    }
+
     // cleanupCalls: the calls of list's cleanups from index from on, the last first
     fn cleanupCalls(ref self, view List<Cleanup> list, int from, ref List<int> out) {
         var i = list.len() - 1;
@@ -2119,10 +2183,7 @@ impl Parser {
                 "goto" => {
                     ref self.next();
                     if ref self.consume("*") {
-                        let e = ref self.expr();
-                        ref self.expect(";");
-                        ref self.note("computed goto is not supported");
-                        return ref self.prog.addNode(ast.Node { kind: ast.ND_GOTO_PTR, lhs: e, file: file, line: line });
+                        return ref self.computedGoto(file, line);
                     }
                     let lbl = ref self.ident();
                     ref self.expect(";");
@@ -2610,6 +2671,7 @@ impl Parser {
             let c = ref self.convert(d, pt);
             return ref self.prog.addNode(ast.Node { kind: ast.ND_NEG, ty: pt, lhs: c });
         }
+        if ref self.consume("&&") { return ref self.labelValue(); }
         if ref self.consume("&") {
             let e = ref self.castExpr();
             if self.prog.nodes[e].kind == ast.ND_VAR { self.prog.objs[self.prog.nodes[e].obj].addrTaken = true; }
@@ -3175,6 +3237,7 @@ impl Parser {
             }
             if name.startsWith("__builtin_") {
                 ref self.next();
+                if name == "__builtin_frame_address" && self.curFn >= 0 { self.prog.objs[self.curFn].usesFrame = true; }
                 let rt = builtinResult(name);
                 if rt == -2 { ref self.error("unsupported builtin {name}"); return ref self.numNode(0, ast.T_INT); }
                 var retTy = rt;

@@ -200,7 +200,11 @@ fn resolve(ref Tracker t, view mir.MFunc mf, view ir.Func f, view List<int> type
     t.resolved = true;
     t.sp = mf.sp;
     t.slotOff = mf.slotOff;
-    let sp = mf.sp;
+    if mf.dynStack {
+        t.sp = mf.dynBase;
+        for k in 0..t.slotOff.len() { t.slotOff[k] += mf.dynOff; }
+    }
+    let sp = t.sp;
     var i = 0;
     while i < t.valVar.len() {
         let v = t.valVar[i];
@@ -224,7 +228,7 @@ fn resolve(ref Tracker t, view mir.MFunc mf, view ir.Func f, view List<int> type
                 var l = noLoc();
                 l.kind = dbg.LOC_MEM;
                 l.reg = sp;
-                l.off = mf.slotOff[slot];
+                l.off = t.slotOff[slot];
                 if isRef { l.kind = dbg.LOC_DEREF; }
                 t.valLoc[i] = l;
             } else if r < t.colors.len() && t.colors[r] >= 0 {

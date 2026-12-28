@@ -13,6 +13,7 @@ import mc.lex;
 import mc.parse;
 import mc.transpile;
 import mc.ast;
+import mc.emit;
 import std.time;
 
 fn register(ref t.Suite s) {
@@ -74,6 +75,14 @@ fn register(ref t.Suite s) {
     ref s.add("TestCTables");
     ref s.add("TestCHeaderFunctions");
     ref s.add("TestCSetjmp");
+    ref s.add("TestCLabelsAsValues");
+    ref s.add("TestCFunctionAddresses");
+    ref s.add("TestCLibcOtherTypes");
+    ref s.add("TestCFrameAddress");
+    ref s.add("TestCRoundingModes");
+    ref s.add("TestCNoProcessHeaders");
+    ref s.add("TestCOwnLibrary");
+    ref s.add("TestCCrtSignatures");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -135,6 +144,14 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestCSmallGaps" { TestCSmallGaps(ref tt); return true; }
     if name == "TestCConstantBits" { TestCConstantBits(ref tt); return true; }
     if name == "TestCSetjmp" { TestCSetjmp(ref tt); return true; }
+    if name == "TestCLabelsAsValues" { TestCLabelsAsValues(ref tt); return true; }
+    if name == "TestCFunctionAddresses" { TestCFunctionAddresses(ref tt); return true; }
+    if name == "TestCLibcOtherTypes" { TestCLibcOtherTypes(ref tt); return true; }
+    if name == "TestCFrameAddress" { TestCFrameAddress(ref tt); return true; }
+    if name == "TestCRoundingModes" { TestCRoundingModes(ref tt); return true; }
+    if name == "TestCNoProcessHeaders" { TestCNoProcessHeaders(ref tt); return true; }
+    if name == "TestCOwnLibrary" { TestCOwnLibrary(ref tt); return true; }
+    if name == "TestCCrtSignatures" { TestCCrtSignatures(ref tt); return true; }
     false
 }
 
@@ -3544,4 +3561,207 @@ fn TestCConstantBits(ref t.T tt) {
 1 2 3 0 31
 0 32 64
 ", 0);
+}
+
+const C_LABELSASVALUES = "#include <stdio.h>
+#include <stdlib.h>
+/* interpreter with backward gotos, range designators, offsets */
+static int run(const unsigned char *pc) \{
+    static const void *const tab[256] = \{ [0] = &&op_push, [1] = &&op_add, [2] = &&op_jnz, [3] = &&op_dec, [4] = &&op_ret, [5 ... 255] = &&bad \};
+    long st[16]; int sp = 0; long acc = 0;
+#define NEXT goto *tab[*pc++]
+    NEXT;
+op_push: st[sp++] = *pc++; NEXT;
+op_add: acc += st[sp-1]; NEXT;
+op_dec: st[sp-1]--; NEXT;
+op_jnz: if (st[sp-1]) \{ pc -= *pc; NEXT; \} pc++; NEXT;
+op_ret: return acc;
+bad: return -1;
+\}
+static void v(int n) \{ void *p = n ? &&a : &&b; for (int i = 0; i < 2; i++) \{ goto *p; a: printf(\"a%d\\n\", i); p = &&b; continue; b: printf(\"b%d\\n\", i); \} \}
+static int off(int i) \{ static const int t[] = \{ (char*)&&x - (char*)&&x, 0 \}; (void)t; if (i) goto *(&&x); return 1; x: return 2; \}
+int main(void) \{ unsigned char c[] = \{0, 5, 1, 3, 2, 3, 4\}; unsigned char d[] = \{9\}; printf(\"%d %d\\n\", run(c), run(d)); v(1); v(0); printf(\"%d %d\\n\", off(0), off(1)); return 0; \}
+";
+
+// TestCLabelsAsValues: GNU's &&label and goto *p, forward and backward, in a static table and in a local.
+fn TestCLabelsAsValues(ref t.T tt) {
+    runCHeaders(ref tt, C_LABELSASVALUES, "15 -1
+a0
+b1
+b0
+b1
+1 2
+", 0);
+}
+
+const C_FUNCTIONADDRESSES = "#include <stdio.h>
+void f(void) \{\} int g(int x) \{ return x+1; \}
+void *p = f; void *q[] = \{ f, (void*)g, 0 \}; struct \{ const void *a; int (*b)(int); \} s = \{ g, g \};
+unsigned long u; _Atomic(int) counter; struct S \{ _Atomic(int *) ptr; const _Atomic(unsigned) n; \};
+int main(void) \{ void *l = g; u = (unsigned long)g; _Bool b = g; printf(\"%d %d %d %d %d %d\\n\", p==(void*)f, q[1]==l, s.b(3), u==(unsigned long)l, b, q[2]==0); counter = 4; counter++; printf(\"%d %d\\n\", counter, (int)sizeof(struct S)); return ((int(*)(int))l)(1); \}
+";
+
+// TestCFunctionAddresses: a function's address in a global's initializer and as other values, and _Atomic(T).
+fn TestCFunctionAddresses(ref t.T tt) {
+    runCHeaders(ref tt, C_FUNCTIONADDRESSES, "1 1 4 1 1 1
+5 16
+", 2);
+}
+
+const C_LIBCOTHERTYPES = "int printf(const char *fmt, ...); int strtol(const char *s, char **end, int base); unsigned strlen(const char *); int atol(const char*); void *memcpy(unsigned char *d, const char *s, unsigned n); char *malloc(unsigned); long abs(long); int memcmp(const char *a, const char*b, int n);
+int main(void) \{ char *e; unsigned (*fp)(const char*) = strlen; char *m = malloc(8); memcpy((unsigned char*)m, \"abc\", 4); printf(\"%d %u %d %s %ld %d %u\\n\", strtol(\"-ff\", &e, 16), strlen(\"abcd\"), atol(\"77\"), m, abs(-5), memcmp(\"a\",\"a\",1), fp(\"xyz\")); return 0; \}
+";
+
+// TestCLibcOtherTypes: libc functions declared with other types than std.crt's: arguments and results are converted.
+fn TestCLibcOtherTypes(ref t.T tt) {
+    runCHeaders(ref tt, C_LIBCOTHERTYPES, "-255 4 77 abc 5 0 3
+", 0);
+}
+
+const C_FRAMEADDRESS = "#include <stdio.h>
+#include <stdint.h>
+int main(void) \{ char local; uintptr_t fp = (uintptr_t)__builtin_frame_address(0);
+ printf(\"%s\\n\", fp != 0 && fp - (uintptr_t)&local < 4096 ? \"near\" : \"null or far\"); return 0; \}
+";
+
+// TestCFrameAddress: __builtin_frame_address(0) is above the function's locals, for stack checks.
+fn TestCFrameAddress(ref t.T tt) {
+    runCHeaders(ref tt, C_FRAMEADDRESS, "near
+", 0);
+}
+
+const C_ROUNDINGMODES = "#include <stdio.h>
+#include <fenv.h>
+#include <math.h>
+int main(void) \{
+    int modes[] = \{ FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO, FE_TONEAREST \};
+    double v[] = \{ 2.5, 25, 0.5, 1.125, 9.995, 999999.5, 1e-7, 0.00009999999, 4.9e-324, 0 \};
+    for (int m = 0; m < 4; m++) \{
+        fesetround(modes[m]);
+        for (int i = 0; i < 10; i++) printf(\"%.0f %.2f %.0e %.3e %g|\", v[i], -v[i], v[i], -v[i], v[i]);
+        printf(\"%g %g %ld %d\\n\", rint(2.5), rint(-2.5), lrint(1.2), fegetround() == modes[m]);
+    \}
+    return 0;
+\}
+";
+
+// TestCRoundingModes: printf and rint round by the mode fesetround set.
+fn TestCRoundingModes(ref t.T tt) {
+    runCHeaders(ref tt, C_ROUNDINGMODES, "3 -2.50 3e+00 -2.500e+00 2.5|25 -25.00 3e+01 -2.500e+01 25|1 -0.50 5e-01 -5.000e-01 0.5|2 -1.12 2e+00 -1.125e+00 1.125|10 -9.99 1e+01 -9.994e+00 9.995|1000000 -999999.50 1e+06 -9.999e+05 1e+06|1 -0.00 1e-07 -9.999e-08 1e-07|1 -0.00 1e-04 -9.999e-05 0.0001|1 -0.00 5e-324 -4.940e-324 4.94066e-324|0 -0.00 0e+00 -0.000e+00 0|3 -2 2 1
+2 -2.50 2e+00 -2.500e+00 2.5|25 -25.00 2e+01 -2.500e+01 25|0 -0.50 5e-01 -5.000e-01 0.5|1 -1.13 1e+00 -1.125e+00 1.125|9 -10.00 9e+00 -9.995e+00 9.99499|999999 -999999.50 9e+05 -1.000e+06 999999|0 -0.01 9e-08 -1.000e-07 9.99999e-08|0 -0.01 9e-05 -1.000e-04 9.99999e-05|0 -0.01 4e-324 -4.941e-324 4.94065e-324|0 -0.00 0e+00 -0.000e+00 0|2 -3 1 1
+2 -2.50 2e+00 -2.500e+00 2.5|25 -25.00 2e+01 -2.500e+01 25|0 -0.50 5e-01 -5.000e-01 0.5|1 -1.12 1e+00 -1.125e+00 1.125|9 -9.99 9e+00 -9.994e+00 9.99499|999999 -999999.50 9e+05 -9.999e+05 999999|0 -0.00 9e-08 -9.999e-08 9.99999e-08|0 -0.00 9e-05 -9.999e-05 9.99999e-05|0 -0.00 4e-324 -4.940e-324 4.94065e-324|0 -0.00 0e+00 -0.000e+00 0|2 -2 1 1
+2 -2.50 2e+00 -2.500e+00 2.5|25 -25.00 2e+01 -2.500e+01 25|0 -0.50 5e-01 -5.000e-01 0.5|1 -1.12 1e+00 -1.125e+00 1.125|10 -9.99 1e+01 -9.995e+00 9.995|1000000 -999999.50 1e+06 -1.000e+06 1e+06|0 -0.00 1e-07 -1.000e-07 1e-07|0 -0.00 1e-04 -1.000e-04 0.0001|0 -0.00 5e-324 -4.941e-324 4.94066e-324|0 -0.00 0e+00 -0.000e+00 0|2 -2 1 1
+", 0);
+}
+
+const C_NOPROCESSHEADERS = "#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+#include <sys/time.h>
+#include <sys/select.h>
+#include <sys/wait.h>
+extern char **environ;
+int main(void) \{
+ struct termios t; memset(&t, 0, sizeof t); struct winsize w; printf(\"%d %d %d\\n\", (int)sizeof(struct termios), (int)sizeof w, ioctl(-1, TIOCGWINSZ, &w));
+ cfmakeraw(&t); printf(\"%x %d %d\\n\", t.c_cflag, tcgetattr(-1, &t), waitpid(-1, 0, WNOHANG));
+ int s = 0x300; printf(\"%d %d %d %d\\n\", WIFEXITED(s), WEXITSTATUS(s), WIFSIGNALED(9), WTERMSIG(9));
+ fd_set f; FD_ZERO(&f); FD_SET(70, &f); printf(\"%d %d\", FD_ISSET(70,&f)!=0, FD_ISSET(71,&f)!=0); FD_CLR(70,&f); printf(\" %d\\n\", FD_ISSET(70,&f)!=0);
+ struct timeval a, b, d = \{0, 30000\}; gettimeofday(&a, 0); printf(\"%d \", select(0, 0, 0, 0, &d)); gettimeofday(&b, 0); long us = (b.tv_sec-a.tv_sec)*1000000+b.tv_usec-a.tv_usec; printf(\"%d\\n\", us >= 29000 && us < 900000);
+ int n = 0, home = 0; for (char **e = environ; *e; e++) \{ n++; if (!strncmp(*e, \"HOME=\", 5)) home = !strcmp(*e + 5, getenv(\"HOME\")); \} printf(\"%d %d\\n\", n > 1, home);
+ FILE *q = tmpfile(); fputs(\"hello\", q); fseeko(q, 1, SEEK_SET); char l[9]; fgets(l, 9, q); printf(\"%s %ld\\n\", l, (long)ftello(q)); fclose(q);
+ printf(\"%d %d\\n\", SIGTTIN + SIGXFSZ + SIGPWR, setuid(getuid())); fflush(stdout); _exit(3); \}
+";
+
+// TestCNoProcessHeaders: termios.h, sys/wait.h, sys/select.h and the calls for processes, which fail as documented.
+fn TestCNoProcessHeaders(ref t.T tt) {
+    runCHeaders(ref tt, C_NOPROCESSHEADERS, "60 8 -1
+30 -1 -1
+1 3 1 9
+1 0 0
+0 1
+1 1
+ello 5
+76 0
+", 3);
+}
+
+// TestCOwnLibrary: a main that another module defines is no Bismuth main,
+// and a libc function declared with the program's own FILE is not std.crt's.
+fn TestCOwnLibrary(ref t.T tt) {
+    let List<(str, str)> sources = [("main.c", "int main(int argc, char **argv, char **env);
+typedef struct _iobuf \{ int cnt; \} FILE;
+int fgetc(FILE *);
+int start(FILE *f) \{ return main(fgetc(f), 0, 0); \}
+")];
+    let r = transpile.translate(sources, transpile.Options {});
+    for e in r.errors { ref tt.errorf("translate: {e}"); }
+    if !r.code.contains("fn cmain(i32 a0, **i8 a1, **i8 a2) : i32") { ref tt.errorf("no cmain:\n{r.code}"); }
+    if r.code.contains("fn main(") { ref tt.errorf("a Bismuth main:\n{r.code}"); }
+    if r.code.contains("crt.fgetc") { ref tt.errorf("std.crt's fgetc on the program's FILE:\n{r.code}"); }
+}
+
+// TestCCrtSignatures: the types that mc.emit has for std.crt's functions
+// are the ones in std/crt/crt.bi.
+fn TestCCrtSignatures(ref t.T tt) {
+    var err = "";
+    let src = "\n{toolutil.read("../std/crt/crt.bi", ref err)}";
+    if err != "" {
+        ref tt.errorf("read crt.bi: {err}");
+        return;
+    }
+    for line in emit.CRT_FUNCS {
+        let (name, sig) = emit.crtSig(line);
+        let at = src.find("fn {name}(");
+        if at == null {
+            ref tt.errorf("{name} is not in std/crt/crt.bi");
+            continue;
+        }
+        let text = src.sub(at, src.len());
+        let line1 = text.sub(name.len() + 4, text.find("\n") ?? text.len()).trimEnd();
+        let head = line1.sub(0, line1.find(" \{") ?? line1.find(";") ?? line1.len());
+        // the parameters up to the `)` that closes them, then the result
+        var depth = 0;
+        var close = 0;
+        var List<str> params = List<str>();
+        var from = 0;
+        for i in 0..head.len() {
+            let c = head.byteAt(i);
+            if c == 40 { depth += 1; }
+            if c == 41 && depth == 0 { close = i; break; }
+            if c == 41 { depth -= 1; }
+            if c == 44 && depth == 0 {
+                ref params.push(crtType(head.sub(from, i)));
+                from = i + 1;
+            }
+        }
+        if head.sub(from, close).trim() != "" { ref params.push(crtType(head.sub(from, close))); }
+        let rest = head.sub(close + 1, head.len());
+        let ret = rest.startsWith(" : ") ? crtBase(rest.sub(3, rest.len()).split(" ")[0]) : "void";
+        let got = "{name}({params.join(",")}){ret}";
+        if got != line { ref tt.errorf("mc.emit has {line}, std/crt/crt.bi {got}"); }
+    }
+}
+
+// crtType: the type of the parameter `T name`, as mc.emit writes it.
+fn crtType(view str param) : str {
+    let p = param.trim();
+    if p.contains("fn(") { return "fn"; }
+    crtBase(p.sub(0, p.find(" ") ?? p.len()))
+}
+
+fn crtBase(view str ty) : str {
+    var n = 0;
+    while n < ty.len() && ty.byteAt(n) == 42 { n += 1; }
+    let stars = ty.sub(0, n);
+    let base = ty.sub(n, ty.len());
+    match base {
+        "int" => "{stars}i64",
+        "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "f32" | "f64" | "never" => "{stars}{base}",
+        _ => "{stars}crt.{base}",
+    }
 }

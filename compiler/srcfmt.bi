@@ -58,6 +58,8 @@ struct LineInfo {
     bool blank;
     // commentOnly: nothing but a comment on the line
     bool commentOnly;
+    // where the // comment after the line's code starts (0: none)
+    int note;
     // leading closing brackets before any other code
     int leadClose;
     // first and last code tokens (outside comments)
@@ -87,6 +89,10 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
     var stChain = List<int>();
     var out = List<str>();
     var prevCode = -1; // index of the previous line with code
+    // the columns the previous line's trailing comment is at in the source
+    // and as written, for lines that go on with it below (-1: none)
+    var noteFrom = -1;
+    var noteTo = -1;
     // the line each line's statement starts on, through continuation lines
     // and brackets opened on earlier lines
     var chain = List<int>();
@@ -109,11 +115,13 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
             // space after the code that ends it
             ref out.push(sc.lines[i].strEnd ? sc.lines[i].text : trimRight(sc.lines[i].text));
             blankRun = 0;
+            noteFrom = -1;
             if stCh.len() > 0 { level = stLevel[stLevel.len() - 1] + 1; }
         } else {
             let trimmed = sc.lines[i].strEnd ? trimLeft(sc.lines[i].text) : trimSpace(sc.lines[i].text);
             if trimmed == "" {
                 blankRun += 1;
+                noteFrom = -1;
                 i += 1;
                 continue;
             }
@@ -133,7 +141,18 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
                 chain[i] = chain[prevCode];
                 headerBlock = endsBlock && isHeader(sc.lines[chain[i]].text);
             }
-            ref out.push("{repeatStr(unit, level)}{trimmed}");
+            let indent = sc.lines[i].text.len() - trimLeft(sc.lines[i].text).len();
+            if sc.lines[i].commentOnly && noteFrom > 0 && indent == noteFrom && trimmed.startsWith("//") {
+                // the next line of a trailing comment stays under it (#863)
+                ref out.push("{repeatStr(" ", noteTo)}{trimmed}");
+            } else {
+                ref out.push("{repeatStr(unit, level)}{trimmed}");
+                noteFrom = -1;
+                if sc.lines[i].note > 0 && !o.useTabs && !sc.lines[i].text.contains("\t") {
+                    noteFrom = sc.lines[i].note;
+                    noteTo = noteFrom - indent + repeatStr(unit, level).len();
+                }
+            }
         }
         lineLevel[i] = level;
         // a bracket opened after this line closed one from an earlier line
@@ -343,7 +362,7 @@ fn newScanner(view str src) : Scanner {
     var lines = List<LineInfo>();
     for t in splitNL(src) {
         ref lines.push(LineInfo {
-            text: t, verbatim: false, strEnd: false, blank: trimSpace(t) == "", commentOnly: false, leadClose: 0, first: "", last: "",
+            text: t, verbatim: false, strEnd: false, blank: trimSpace(t) == "", commentOnly: false, note: 0, leadClose: 0, first: "", last: "",
             evOpen: List<bool>(), evCh: List<int>(),
         });
     }
@@ -402,6 +421,16 @@ fn scan(ref Scanner sc) : bool {
             i += 1;
         } else if c == 47 && c1 == 47 {
             sc.comment = true;
+            if sc.code {
+                var at = i;
+                while at > 0 && src.byteAt(at - 1) != 10 { at -= 1; }
+                // its column in characters, not bytes
+                var col = 0;
+                for j in at..i {
+                    if src.byteAt(j) & 0xc0 != 0x80 { col += 1; }
+                }
+                sc.lines[sc.ln].note = col;
+            }
             while i < n && src.byteAt(i) != 10 { i += 1; }
         } else if c == 47 && c1 == 42 {
             sc.comment = true;

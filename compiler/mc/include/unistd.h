@@ -67,6 +67,18 @@ unsigned int sleep(unsigned int s);
 int usleep(useconds_t us);
 long syscall(long n, ...);
 int gethostname(char *name, size_t n);
+extern char **environ;
+_Noreturn void _exit(int status);
+/* no processes: fork and the execs fail with ENOSYS */
+static inline pid_t fork(void) { errno = ENOSYS; return -1; }
+static inline pid_t vfork(void) { errno = ENOSYS; return -1; }
+static inline int execve(const char *path, char *const argv[], char *const envp[]) { (void)path; (void)argv; (void)envp; errno = ENOSYS; return -1; }
+static inline int execv(const char *path, char *const argv[]) { (void)path; (void)argv; errno = ENOSYS; return -1; }
+static inline int execvp(const char *file, char *const argv[]) { (void)file; (void)argv; errno = ENOSYS; return -1; }
+static inline int execvpe(const char *file, char *const argv[], char *const envp[]) { (void)file; (void)argv; (void)envp; errno = ENOSYS; return -1; }
+/* the user and the group stay what they are */
+static inline int setuid(uid_t u) { if (u == getuid()) return 0; errno = EPERM; return -1; }
+static inline int setgid(gid_t g) { if (g == getgid()) return 0; errno = EPERM; return -1; }
 static inline int chown(const char *path, uid_t u, gid_t g) { (void)path; (void)u; (void)g; errno = ENOSYS; return -1; }
 static inline int fchown(int fd, uid_t u, gid_t g) { (void)fd; (void)u; (void)g; errno = ENOSYS; return -1; }
 /* unlinkat and the others take AT_FDCWD or an absolute path */

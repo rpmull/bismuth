@@ -86,6 +86,7 @@ fn headers() : List<(str, str)> {
     ref h.push(("sys/poll.h", core.includeStr("include/sys/poll.h")));
     ref h.push(("sys/random.h", core.includeStr("include/sys/random.h")));
     ref h.push(("sys/resource.h", core.includeStr("include/sys/resource.h")));
+    ref h.push(("sys/select.h", core.includeStr("include/sys/select.h")));
     ref h.push(("sys/socket.h", core.includeStr("include/sys/socket.h")));
     ref h.push(("sys/stat.h", core.includeStr("include/sys/stat.h")));
     ref h.push(("sys/statvfs.h", core.includeStr("include/sys/statvfs.h")));
@@ -95,7 +96,9 @@ fn headers() : List<(str, str)> {
     ref h.push(("sys/types.h", core.includeStr("include/sys/types.h")));
     ref h.push(("sys/uio.h", core.includeStr("include/sys/uio.h")));
     ref h.push(("sys/un.h", core.includeStr("include/sys/un.h")));
+    ref h.push(("sys/wait.h", core.includeStr("include/sys/wait.h")));
     ref h.push(("syslog.h", core.includeStr("include/syslog.h")));
+    ref h.push(("termios.h", core.includeStr("include/termios.h")));
     ref h.push(("threads.h", core.includeStr("include/threads.h")));
     ref h.push(("time.h", core.includeStr("include/time.h")));
     ref h.push(("tmmintrin.h", core.includeStr("include/tmmintrin.h")));

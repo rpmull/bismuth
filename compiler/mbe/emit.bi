@@ -90,6 +90,12 @@ fn layoutFrame(ref Emitter e, ref mir.MFunc mf, view List<bool> used) {
     if a > 16 { e.realign = a; }
     // slots are found from the frame pointer in a function that moves its
     // stack pointer, and realigning puts them at an unknown distance
+    if mf.dynStack {
+        // the stack pointer moves: from the frame pointer, which is the
+        // saved registers and the frame above the slots
+        mf.dynBase = x86.RBP;
+        mf.dynOff = -e.frame - 8 * e.saved.len();
+    }
     if e.realign > 0 && mf.dynStack { panic("backend: {mf.name} takes stack memory at run time (alloca) and has values aligned to {a} bytes, which is not supported together"); }
 }
 
@@ -114,10 +120,8 @@ fn mem(view Emitter e, view mir.MFunc mf, view mir.Opnd o) : x86.Mem {
         return m;
     }
     if o.frame == mir.F_SLOT && mf.dynStack {
-        // the stack pointer has moved: from the frame pointer, which is
-        // the saved registers and the frame above the slots
-        m.base = x86.RBP;
-        disp += mf.slotOff[o.slot] - e.frame - 8 * e.saved.len();
+        m.base = mf.dynBase;
+        disp += mf.dynOff + mf.slotOff[o.slot];
     } else if o.frame == mir.F_SLOT {
         m.base = x86.RSP;
         disp += mf.slotOff[o.slot];

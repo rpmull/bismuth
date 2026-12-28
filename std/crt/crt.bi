@@ -64,6 +64,10 @@ fn exit(i32 status) : never unsafe {
     core.exit(status)
 }
 
+// _exit ends the process at once: no atexit functions, and what the streams
+// hold is not written.
+fn _exit(i32 status) : never unsafe { core.exit(status) }
+
 // atexit keeps up to 32 functions; exit (and a return from main) calls
 // them, the last first.
 fn atexit(extern c fn() f) : i32 unsafe {
@@ -135,9 +139,28 @@ fn realpath(*i8 path, *i8 out) : *i8 unsafe {
     dst
 }
 
-fn unreachable() : never { panic("C code reached __builtin_unreachable") }
+// environ is C's extern char **environ: the environment as it was at the
+// first use (setenv and getenv work on the process's own).
+fn environ() : ***i8 unsafe {
+    let p = core.static<**i8>("crt.environ");
+    if mem.isNull(p[0]) {
+        let vars = os.envVars();
+        let list = mem.cast<*i8>(malloc(u64(8 * (vars.len() + 1))));
+        for i, v in vars {
+            let text = "{v.0}={v.1}\0";
+            list[i] = strdup(mem.cast<i8>(core.strData(text)));
+        }
+        list[vars.len()] = mem.null<i8>();
+        p[0] = list;
+    }
+    p
+}
 
-fn frameAddress() : *u8 unsafe { mem.null<u8>() }
+// higher is what __builtin_frame_address(0) gives: the higher of two
+// locals of the calling function.
+fn higher(*u8 a, *u8 b) : *u8 unsafe { core.bitcast<u64>(a) > core.bitcast<u64>(b) ? a : b }
+
+fn unreachable() : never { panic("C code reached __builtin_unreachable") }
 
 // alloca as a function: memory that lives until the process ends. bic
 // c2bi writes core.stackAlloc for a call of alloca (the caller's own stack
@@ -782,8 +805,14 @@ fn truncf(f32 x) : f32 { x.trunc() }
 fn fabs(f64 x) : f64 { x.abs() }
 fn fabsf(f32 x) : f32 { x.abs() }
 
-// rint: round to nearest, ties to even (the default rounding mode).
+// rint: x as an integer, by the rounding mode fesetround set (to nearest,
+// ties to even, unless it was called).
 fn rint(f64 x) : f64 {
+    let mode = fegetround();
+    if mode != 0 {
+        let r = mode == 0x800 ? x.ceil() : mode == 0x400 ? x.floor() : x.trunc();
+        return copysign(r, x);
+    }
     if x != x || x.abs() >= 4503599627370496.0 { return x; }
     let r = x.abs() + 4503599627370496.0 - 4503599627370496.0;
     copysign(r, x)
@@ -899,12 +928,16 @@ fn nextafter(f64 x, f64 y) : f64 {
     core.bitcast<f64>(up ? bits + 1 : bits - 1)
 }
 
+// fesetround: the mode printf rounds decimals by, and rint and its kin
+// integers. Arithmetic always rounds to nearest, so for another mode the
+// answer is 1: not wholly set.
 fn fesetround(i32 mode) : i32 unsafe {
+    if mode != 0 && mode != 0x400 && mode != 0x800 && mode != 0xc00 { return 1; }
     core.static<i32>("crt.round")[0] = mode;
     mode == 0 ? 0 : 1
 }
 
-fn fegetround() : i32 { 0 }
+fn fegetround() : i32 unsafe { core.static<i32>("crt.round")[0] }
 
 // ---------------------------------------------------------------- 128-bit integers
 
@@ -1306,6 +1339,23 @@ fn fopen(*i8 path, *i8 mode) : *File unsafe {
     // a+ reads from the start and writes at the end
     if (flags & 3) == 1 && (flags & 1024) != 0 { let _ = fs.c_lseek(fd, 0, 2); }
     newFile(fd, flags)
+}
+
+// tmpfile: an open file with no name (on Windows its name stays).
+fn tmpfile() : *File unsafe {
+    let dir = os.env("TMPDIR") ?? os.env("TEMP") ?? "/tmp";
+    let n = core.static<int>("crt.tmpfile.n");
+    for i in 0..100 {
+        n[0] += 1;
+        let path = "{dir}/tmpf-{os.pid()}-{core.nowNanos()}-{n[0]}";
+        let fd = fs.sysOpen(path, hostOpenFlags(2 | 64 | 128), 384);   // 0600
+        if fd >= 0 {
+            let _ = fs.sysUnlink(path);
+            return newFile(fd, 2);
+        }
+    }
+    let _ = failOs();
+    mem.null<File>()
 }
 
 fn fclose(*File f) : i32 unsafe {
@@ -2298,6 +2348,83 @@ fn vformat(ref Out o, *i8 fmt0, *VaList ap) unsafe {
     outEnd(ref o);
 }
 
+// cFloat is a (finite, not negative) by the printf conversion spec, through
+// core's exact float formatting.
+fn cFloat(view str spec, int prec, f64 a) : str unsafe {
+    var [64]u8 small = [0; 64];
+    let n = int(core.fmtFloatC(mem.addr(small[0]), 64, core.strData(spec), i32.wrap(prec), a));
+    if n < 64 { return strFromBytes(mem.addr(small[0]), n); }
+    let big = malloc(u64(n + 1));
+    let _ = core.fmtFloatC(big, n + 1, core.strData(spec), i32.wrap(prec), a);
+    let s = strFromBytes(big, n);
+    free(big);
+    s
+}
+
+// cutDigits: the first n of the decimal digits ds (0 or fewer: none), one
+// more in the last place when up and a digit after them is not 0. A carry
+// out of the first digit makes the text a digit longer.
+fn cutDigits(view str ds, int n, bool up) : str {
+    var out = List<u8>();
+    for i in 0..max(n, 0) { ref out.push(i < ds.len() ? ds.byteAt(i) : u8(48)); }
+    var more = false;
+    for i in max(n, 0)..ds.len() {
+        if ds.byteAt(i) != 48 { more = true; break; }
+    }
+    if !up || !more { return digitText(out); }
+    var i = out.len() - 1;
+    while i >= 0 && out[i] == 57 { out[i] = 48; i -= 1; }
+    if i >= 0 { out[i] += 1; } else { ref out.insert(0, 49); }
+    digitText(out)
+}
+
+fn digitText(view List<u8> ds) : str unsafe { ds.len() == 0 ? "" : strFromBytes(ds.asSlice().data(), ds.len()) }
+
+// directedFloat is a by %f, %e or %g (conv) in a rounding mode other than
+// to nearest: up is away from zero, else toward it. Every digit of an f64
+// is in its %.766e.
+fn directedFloat(int conv, int prec, f64 a, bool up) : str {
+    let all = cFloat("%.*e\0", 766, a);
+    let e = all.find("e") ?? all.len();
+    let ds = "{all.sub(0, 1)}{all.sub(2, e)}";
+    let ex = all.sub(e + 1, all.len()).parseInt().or(0);
+    if conv == 102 {
+        // the digits before the point and prec after it; a number below the
+        // last place has none, and is 0 or one unit there
+        let k = cutDigits(ds, ex + 1 + prec, up);
+        let t = k.len() <= prec ? "{"0".repeat(prec + 1 - k.len())}{k}" : k;
+        let p = t.len() - prec;
+        return prec == 0 ? t : "{t.sub(0, p)}.{t.sub(p, t.len())}";
+    }
+    let sig = conv == 103 ? max(prec, 1) : prec + 1;
+    var k = cutDigits(ds, sig, up);
+    var x = ex;
+    if k.len() > sig {
+        k = k.sub(0, sig);
+        x += 1;
+    }
+    var body = "";
+    if conv == 103 {
+        if x >= -4 && x < sig {
+            body = x < 0 ? "0.{"0".repeat(-x - 1)}{k}" : x + 1 == sig ? k : "{k.sub(0, x + 1)}.{k.sub(x + 1, sig)}";
+            return trimZeros(body);
+        }
+        body = trimZeros(sig == 1 ? k : "{k.sub(0, 1)}.{k.sub(1, sig)}");
+    } else {
+        body = sig == 1 ? k : "{k.sub(0, 1)}.{k.sub(1, sig)}";
+    }
+    let ax = x.abs();
+    "{body}e{x < 0 ? "-" : "+"}{ax < 10 ? "0" : ""}{ax}"
+}
+
+fn trimZeros(view str s) : str {
+    if !s.contains(".") { return s; }
+    var n = s.len();
+    while s.byteAt(n - 1) == 48 { n -= 1; }
+    if s.byteAt(n - 1) == 46 { n -= 1; }
+    s.sub(0, n)
+}
+
 impl Out {
     // writeFloat: %f %e %g (%a as %e), through core's exact float formatting.
     fn writeFloat(ref self, f64 v, int conv, int prec0, int width, bool left, bool plus, bool space, bool alt, bool zero) unsafe {
@@ -2316,18 +2443,8 @@ impl Out {
             if k == 97 { k = 101; prec = prec0 < 0 ? 17 : prec0; }
             var spec = "%.*f\0";
             if k == 101 { spec = "%.*e\0"; } else if k == 103 { spec = "%.*g\0"; }
-            var [64]u8 small = [0; 64];
-            var n = int(core.fmtFloatC(mem.addr(small[0]), 64, core.strData(spec), i32.wrap(prec), a));
-            var b = StrBuf.new();
-            if n < 64 {
-                for j in 0..n { ref b.writeByte(small[j]); }
-            } else {
-                let big = malloc(u64(n + 1));
-                let _ = core.fmtFloatC(big, n + 1, core.strData(spec), i32.wrap(prec), a);
-                for j in 0..n { ref b.writeByte(big[j]); }
-                free(big);
-            }
-            body = b.str();
+            let mode = fegetround();
+            body = mode == 0 ? cFloat(spec, prec, a) : directedFloat(k, prec, a, mode == (neg ? i32(0x400) : i32(0x800)));
             if alt && !body.contains(".") && k != 103 {
                 let e = body.find("e");
                 if e != null { body = "{body.sub(0, e)}.{body.sub(e, body.len())}"; } else { body = "{body}."; }

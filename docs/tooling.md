@@ -942,10 +942,15 @@ then rewritten into idiomatic Bismuth step by step.
 - `std.crt` is the libc: the printf family, strings and memory, `malloc`,
   `strtod`, math, time and `FILE`, and a POSIX layer: `unistd.h`,
   `fcntl.h`, `sys/stat.h`, `sys/mman.h`, `pthread.h`, `threads.h`,
-  `sched.h`, `dirent.h`, `sys/random.h` and others on `std.io.fs` and
+  `sched.h`, `dirent.h`, `termios.h`, `sys/wait.h`, `sys/select.h`,
+  `sys/random.h` and others on `std.io.fs` and
   `std.os`, for every target bic builds for (OSMX included). A call a
   target cannot make fails with `errno` set (`ioctl` `ENOTTY`; `dup`,
-  `pipe`, `ftw`, `poll`, `eventfd` and the socket calls `ENOSYS`), `readdir` gives `DT_UNKNOWN`, `syslog` drops its message,
+  `pipe`, `ftw`, `poll`, `eventfd`, the socket calls, `fork`, the `exec`
+  functions and `popen` `ENOSYS`; `waitpid` `ECHILD`; `tcgetattr` and
+  `tcsetattr` `ENOTTY`), `select` is a sleep when it is given no
+  descriptors and `ENOSYS` with some, `environ` is the environment at its
+  first use, `readdir` gives `DT_UNKNOWN`, `syslog` drops its message,
   `getauxval` names no CPU features, `getpwuid` finds no user,
   `statvfs`, `utime` and `pthread_cancel` fail with `ENOSYS`, `dlopen` and
   `dlsym` find nothing, `mmap` gives heap memory (a file mapping is a
@@ -1004,7 +1009,12 @@ then rewritten into idiomatic Bismuth step by step.
 - `__label__` makes a label that belongs to its block, so a macro with a
   label may be used twice in a function. A statement expression with labels
   inside (`({ ...; goto out; ...; out: x; })`) works when its gotos jump
-  forward to them. `__builtin_object_size` always gives GCC's answer for
+  forward to them. Labels as values (`&&label`, `goto *p`) work: a label's
+  value is its number in the function, and every `goto *p` goes through one
+  `switch` of these numbers, so a value is good only in the function it
+  came from. `__builtin_frame_address(0)` is an address at the top of the
+  function's frame, for stack checks (not a frame to walk from), and
+  `__builtin_return_address` is null. `__builtin_object_size` always gives GCC's answer for
   an object that it doesn't know.
 - `#pragma pack` (`n`, nothing, `push` and `pop`) lays structs out as GCC
   does, bit-fields included. A member may have its own `packed` or
@@ -1020,7 +1030,7 @@ then rewritten into idiomatic Bismuth step by step.
   enumerator.
 - The GCC `__atomic` and `__sync` builtins and `stdatomic.h` work on
   objects of 1 to 8 bytes; every operation is sequentially consistent.
-  `_Atomic` is dropped: `++` and `op=` on an `_Atomic` object are not
+  `_Atomic` (and `_Atomic(T)`) is dropped: `++` and `op=` on an `_Atomic` object are not
   atomic (use `atomic_fetch_add` and the others).
 - SIMD intrinsics are off: the host compiler's `__SSE2__`, `__AVX__`,
   `__ARM_NEON` and the others are undefined when it preprocesses, so code
@@ -1038,7 +1048,7 @@ then rewritten into idiomatic Bismuth step by step.
   no features. `__builtin_ia32_mfence`, `_lfence`, `_sfence`, `_clflush`
   and `_clflushopt` are a full fence; `_pause` does nothing.
 - `alloca` is `core.stackAlloc`: memory of the calling function's stack
-  frame, released when it returns (on x86-64 Linux; on the other targets
+  frame, released when it returns (on Linux and OSMX; on the other targets
   it is heap memory that is never freed). `inline` and
   `__attribute__((always_inline))` functions are `@inline`, and
   `__attribute__((noinline))` ones `@noinline`.
@@ -1084,7 +1094,14 @@ then rewritten into idiomatic Bismuth step by step.
 - C files may declare one function or variable with different types, when
   the machine passes them in the same way (`u8 *` for `struct node *`,
   `int` for an enum): the call converts each argument and the result.
-  A declaration that the definition cannot be called by is an error.
+  A declaration that the definition cannot be called by is an error. A
+  libc function declared with other types than its header's (a 32-bit
+  `long`, as in Windows code) is called with the same conversions; one
+  declared with a struct of the program's own (its own `FILE`) is not
+  `std.crt`'s, and is a function that the program must define.
+- `fesetround` sets the mode that printf rounds decimals by and `rint`,
+  `nearbyint` and `lrint` integers; arithmetic always rounds to nearest, so
+  it gives 1 for the other modes.
 - `__attribute__((constructor))` functions run before `main`, and
   `destructor` ones at `exit`, in the order of their priorities. A module
   without a `main` has them in `runConstructors()`, which the program must
