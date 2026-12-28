@@ -107,6 +107,7 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v, view List<bool> toFloat) : bool
     let y = if na > 1 { f.vArgs[v][1] } else { -1 };
     // integer vector ops (core.simd*) have no scalar rules
     if ir.isIntVec(t) && op != ir.OP_VBUILD && op != ir.OP_BITCAST { return false; }
+    if na > 0 && combineUndef(ref f, v, op, t, x, y) { return true; }
     if op == ir.OP_VBUILD && ir.isVec(t) && (combineBuild(ref f, v) || combineBuildLoads(ref f, v)) { return true; }
     if op == ir.OP_ADD {
         if isC(f, y, 0) {
@@ -299,6 +300,23 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v, view List<bool> toFloat) : bool
                 rw2(ref f, v, ir.OP_AND, 0, f.vArgs[x][0], kk);
                 return true;
             }
+            // (a | c1) & c2 -> (a & c2) | (c1 & c2): masks meet, and the bits
+            // that SROA sets in a value put together from its bytes (the
+            // flag of a T? and the padding after it) fold to a constant
+            if f.vOp[x] == ir.OP_OR && isConst(f, f.vArgs[x][1]) {
+                let a = f.vArgs[x][0];
+                let k = eval.constBits(f, f.vArgs[x][1]) & cy;
+                if k == 0 {
+                    rw2(ref f, v, ir.OP_AND, 0, a, y);
+                    return true;
+                }
+                if f.vUses[x] == 1 || (f.vOp[a] == ir.OP_AND && isConst(f, f.vArgs[a][1])) {
+                    let m = opt.insertBefore2(ref f, v, ir.OP_AND, t, a, y);
+                    let kk = kc(ref f, t, k);
+                    rw2(ref f, v, ir.OP_OR, 0, m, kk);
+                    return true;
+                }
+            }
             if f.vOp[x] == ir.OP_ZEXT {
                 let st = f.vType[f.vArgs[x][0]];
                 if st != ir.I1 && (cy & eval.maxUnsigned(st)) == eval.maxUnsigned(st) {
@@ -389,7 +407,7 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v, view List<bool> toFloat) : bool
             }
         }
     } else if op == ir.OP_ICMP {
-        return combineICmp(ref f, v);
+        return compareBytes(c, ref f, v) || combineICmp(ref f, v);
     } else if op == ir.OP_SELECT {
         let cond = f.vArgs[v][0];
         let a = f.vArgs[v][1];
@@ -582,6 +600,24 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v, view List<bool> toFloat) : bool
 
 // pow2Float is Go's math.Frexp(d) giving a fraction of +-0.5 with
 // -120 < exp < 120.
+// combineUndef: an integer operation on an undefined value takes it as 0,
+// which leaves nothing to compute. SROA makes these where a value that it
+// puts together from its bytes has padding.
+fn combineUndef(ref ir.Func f, int v, int op, int t, int x, int y) : bool {
+    if ir.isVec(t) || t == ir.VOID { return false; }
+    let ux = f.vOp[x] == ir.OP_UNDEF;
+    if op == ir.OP_ZEXT || op == ir.OP_SEXT || op == ir.OP_SHL || op == ir.OP_LSHR {
+        if !ux || ir.isVec(f.vType[x]) { return false; }
+        ref f.becomeConst(v, 0);
+        return true;
+    }
+    if op != ir.OP_AND && op != ir.OP_OR && op != ir.OP_XOR { return false; }
+    let uy = f.vOp[y] == ir.OP_UNDEF;
+    if !ux && !uy { return false; }
+    if op == ir.OP_AND || (ux && uy) { ref f.becomeConst(v, 0); } else { ref f.becomeCopy(v, ux ? y : x); }
+    true
+}
+
 fn pow2Float(f64 d) : bool {
     let b = core.bitcast<int>(d);
     let e = (b >> 52) & 2047;
@@ -787,6 +823,54 @@ fn combineICmp(ref ir.Func f, int v) : bool {
         }
     }
     false
+}
+
+// the most bytes compareBytes compares inline (one word at -Os)
+const COMPARE_INLINE = 16;
+
+// compareBytes: memcmp(p, q, n) == 0 (or != 0), for a constant n of up to
+// COMPARE_INLINE bytes, loads both sides as one or two words, which may
+// overlap, and compares these: a string against a short literal needs no
+// call, and the literal's words are constants.
+fn compareBytes(view opt.Ctx c, ref ir.Func f, int v) : bool {
+    let p = f.vAuxInt[v];
+    if p != ir.PRED_EQ && p != ir.PRED_NE { return false; }
+    let call = f.vArgs[v][0];
+    if f.vOp[call] != ir.OP_CALL || f.vSym[call] != "memcmp" || f.vArgs[call].len() != 3 || f.vUses[call] != 1 || !isC(f, f.vArgs[v][1], 0) { return false; }
+    if !isConst(f, f.vArgs[call][2]) { return false; }
+    let n = eval.constBits(f, f.vArgs[call][2]);
+    if n < 1 || n > COMPARE_INLINE { return false; }
+    let w = if n >= 8 { 8 } else if n >= 4 { 4 } else if n >= 2 { 2 } else { 1 };
+    if c.size && n != w { return false; }
+    var t = if w == 8 { ir.I64 } else if w == 4 { ir.I32 } else if w == 2 { ir.I16 } else { ir.I8 };
+    let a = f.vArgs[call][0];
+    let b = f.vArgs[call][1];
+    // the loads take the call's place: what is stored after it is not seen
+    var x = opt.insertBefore1(ref f, call, ir.OP_LOAD, t, a);
+    var y = opt.insertBefore1(ref f, call, ir.OP_LOAD, t, b);
+    if n > w {
+        let off = kc(ref f, ir.I64, n - w);
+        let pa = opt.insertBefore2(ref f, call, ir.OP_PTRADD, ir.PTR, a, off);
+        let pb = opt.insertBefore2(ref f, call, ir.OP_PTRADD, ir.PTR, b, off);
+        var x1 = opt.insertBefore1(ref f, call, ir.OP_LOAD, t, pa);
+        var y1 = opt.insertBefore1(ref f, call, ir.OP_LOAD, t, pb);
+        if t == ir.I16 {
+            // in 32 bits: x86-64 decodes 16-bit immediates slowly
+            t = ir.I32;
+            x = opt.insertBefore1(ref f, call, ir.OP_ZEXT, t, x);
+            y = opt.insertBefore1(ref f, call, ir.OP_ZEXT, t, y);
+            x1 = opt.insertBefore1(ref f, call, ir.OP_ZEXT, t, x1);
+            y1 = opt.insertBefore1(ref f, call, ir.OP_ZEXT, t, y1);
+        }
+        let d0 = opt.insertBefore2(ref f, call, ir.OP_XOR, t, x, y);
+        let d1 = opt.insertBefore2(ref f, call, ir.OP_XOR, t, x1, y1);
+        x = opt.insertBefore2(ref f, call, ir.OP_OR, t, d0, d1);
+        y = kc(ref f, t, 0);
+    }
+    rw2(ref f, v, ir.OP_ICMP, p, x, y);
+    // nothing uses the call now
+    ref f.becomeConst(call, 0);
+    true
 }
 
 fn setB(ref ir.Func f, int v, bool b) : bool {

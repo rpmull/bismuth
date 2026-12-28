@@ -1012,7 +1012,8 @@ then rewritten into idiomatic Bismuth step by step.
   forward to them. Labels as values (`&&label`, `goto *p`) work: a label's
   value is its number in the function, and every `goto *p` goes through one
   `switch` of these numbers, so a value is good only in the function it
-  came from. `__builtin_frame_address(0)` is an address at the top of the
+  came from. An interpreter that can use a `switch` instead is faster with
+  it: a table of labels is one more load for each jump. `__builtin_frame_address(0)` is an address at the top of the
   function's frame, for stack checks (not a frame to walk from), and
   `__builtin_return_address` is null. `__builtin_object_size` always gives GCC's answer for
   an object that it doesn't know.

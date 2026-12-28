@@ -1034,7 +1034,18 @@ impl Interpreter {
                             u = u0;
                         } else if (op == ir.OP_AND || op == ir.OP_OR || op == ir.OP_XOR) && t != ir.I1 {
                             // bytewise: byte i of the result depends on byte i only
-                            u = (u0 | fr.und[f.vArgs[v][1]]) & fullMask(t);
+                            let u1 = fr.und[f.vArgs[v][1]];
+                            u = (u0 | u1) & fullMask(t);
+                            // but a defined byte of zeros makes an AND's, and
+                            // one of ones an OR's, whatever the other holds
+                            if op != ir.OP_XOR {
+                                let int sets = op == ir.OP_AND ? 0 : 255;
+                                for k in 0..ir.size(t) {
+                                    let b0 = (a[0] >> (8 * k)) & 255;
+                                    let b1 = (a[1] >> (8 * k)) & 255;
+                                    if (u0 & (1 << k) == 0 && b0 == sets) || (u1 & (1 << k) == 0 && b1 == sets) { u = u & ~(1 << k); }
+                                }
+                            }
                         } else if (op == ir.OP_SHL || op == ir.OP_LSHR) && t != ir.I1 && fr.und[f.vArgs[v][1]] == 0 && eval.urem(a[1], ir.bits(t)) % 8 == 0 {
                             // whole-byte shifts move the undefined bytes along
                             let sh = eval.urem(a[1], ir.bits(t)) / 8;

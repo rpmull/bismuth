@@ -452,6 +452,19 @@ Passes that library-heavy code depends on:
   is an equality or unsigned compare with a constant, or a wider
   zero-extension, and the extension comes first, those use the extension
   (bench.js at `-O2`: 448 to 423 ms; `fib(30)`: 83 to 78).
+- **A string and a short literal** (`combine.compareBytes`,
+  `gvn.equalConsts`). `memcmp(p, q, n) == 0` for a constant `n` of up to 16
+  bytes is one or two loads a side, which may overlap, and the literal's
+  are constants. `s == "GET"` compares lengths first, so in the blocks
+  where they are equal GVN puts the constant for the length: a value that
+  a branch found equal to a constant is that constant in what the branch
+  leads to. A match on seven method names takes 118 ms where it took 169,
+  header names 97 for 153, `split(",")` 58 for 71.
+- **Undefined bytes are zeros** (`combine.combineUndef`). SROA puts a `T?`
+  together from its flag and the padding after it, all shifts and masks of
+  undefined values; an integer operation on one takes it as 0, and
+  `(a | c1) & c2` moves the mask in, so the flag is the constant again and
+  the branch on it folds.
 - **Dispatch loops keep their back edges** (`loops.MAX_LATCHES`). Loop
   simplification gives a loop one latch, which the passes for counted
   loops need. A loop with more than eight back edges keeps them: it is a

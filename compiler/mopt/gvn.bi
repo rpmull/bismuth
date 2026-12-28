@@ -15,12 +15,67 @@ fn gvnPass(view opt.Ctx c, ref ir.Func f) : bool {
     cfg.removeUnreachable(ref f);
     opt.copyElim(ref f);
     let dom = analysis.dominators(f);
-    var changed = cse(ref f, dom);
+    var changed = equalConsts(ref f, dom);
+    if cse(ref f, dom) { changed = true; }
     if pureCalls(c, ref f, dom) { changed = true; }
     if loadForward(c, ref f, dom) { changed = true; }
     if changed {
         opt.copyElim(ref f);
         opt.dce(ref f);
+    }
+    changed
+}
+
+// EqFact: x is the constant k (a value) in block and all it dominates.
+struct EqFact {
+    int block;
+    int k;
+}
+
+// equalConsts replaces a value by the constant it was found equal to, in
+// the blocks that only the equal side of the branch leads to: the length of
+// a string equal to "GET" is 3 where the bytes are compared, which makes
+// that a comparison of words (combine.compareBytes).
+fn equalConsts(ref ir.Func f, view analysis.DomTree dom) : bool {
+    var facts = Map<int, List<EqFact>>();
+    for b in f.blocks {
+        if f.bKind[b] != ir.BLOCK_IF || f.bSuccs[b][0] == f.bSuccs[b][1] { continue; }
+        let c = f.bControls[b][0];
+        if f.vOp[c] != ir.OP_ICMP { continue; }
+        let p = f.vAuxInt[c];
+        if p != ir.PRED_EQ && p != ir.PRED_NE { continue; }
+        let x = f.vArgs[c][0];
+        let k = f.vArgs[c][1];
+        let t = f.vType[x];
+        if f.vOp[k] != ir.OP_CONST || f.vOp[x] == ir.OP_CONST || ir.isVec(t) || ir.isFloat(t) || t == ir.PTR { continue; }
+        // a wide constant is an instruction of its own; x is in a register
+        let kv = eval.signed(t, eval.constBits(f, k));
+        if kv < -2147483648 || kv > 2147483647 { continue; }
+        let s = f.bSuccs[b][if p == ir.PRED_EQ { 0 } else { 1 }];
+        if f.bPreds[s].len() != 1 || !dom.reachable(s) { continue; }
+        var l = facts.get(x) ?? List<EqFact>();
+        ref l.push(EqFact { block: s, k: k });
+        ref facts.set(x, l);
+    }
+    if facts.len() == 0 { return false; }
+    var changed = false;
+    for b in f.blocks {
+        if !dom.reachable(b) { continue; }
+        for v in f.bValues[b] {
+            for ai in 0..f.vArgs[v].len() {
+                let fs = facts.get(f.vArgs[v][ai]);
+                if fs == null { continue; }
+                // a phi uses its argument at the end of that predecessor
+                let at = f.vOp[v] == ir.OP_PHI ? f.bPreds[b][ai] : b;
+                for e in fs {
+                    if dom.dominates(e.block, at) {
+                        ref f.setArg(v, ai, e.k);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
     }
     changed
 }
