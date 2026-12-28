@@ -9,6 +9,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestReindent");
     ref s.add("TestMatchAndOneLine");
     ref s.add("TestLabels");
+    ref s.add("TestTrailingNotes");
     ref s.add("TestTabsAndCRLF");
     ref s.add("TestStringTrailingSpace");
     ref s.add("TestErrors");
@@ -19,6 +20,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestReindent" { TestReindent(ref tt); return true; }
     if name == "TestMatchAndOneLine" { TestMatchAndOneLine(ref tt); return true; }
     if name == "TestLabels" { TestLabels(ref tt); return true; }
+    if name == "TestTrailingNotes" { TestTrailingNotes(ref tt); return true; }
     if name == "TestTabsAndCRLF" { TestTabsAndCRLF(ref tt); return true; }
     if name == "TestStringTrailingSpace" { TestStringTrailingSpace(ref tt); return true; }
     if name == "TestErrors" { TestErrors(ref tt); return true; }
@@ -241,4 +243,47 @@ fn tokens(view str src) : str {
         i += 1;
     }
     sb.str()
+}
+
+// the lines that go on with a trailing comment, in its column, stay there
+// when its statement moves (#863)
+fn TestTrailingNotes(ref t.T tt) {
+    let got = srcfmt.source("const A = 1;    // first
+                // second
+                // third
+// of B
+const B = 2;
+
+fn main() \{
+let é = 1; // a note
+           // continued
+
+           // not after a blank line
+  // nor in another column
+let y = \"a // b\";
+        // no comment above
+\}
+");
+    let want = "const A = 1;    // first
+                // second
+                // third
+// of B
+const B = 2;
+
+fn main() \{
+    let é = 1; // a note
+               // continued
+
+    // not after a blank line
+    // nor in another column
+    let y = \"a // b\";
+    // no comment above
+\}
+";
+    if !got.ok {
+        ref tt.errorf(srcfmt.errorText(got));
+        return;
+    }
+    if got.out != want { ref tt.errorf("got:\n{got.out}\nwant:\n{want}"); }
+    if srcfmt.source(got.out).out != got.out { ref tt.errorf("not idempotent"); }
 }

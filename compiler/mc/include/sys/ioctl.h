@@ -25,5 +25,8 @@
 #define _IOC_SIZE(nr) (((nr) >> _IOC_SIZESHIFT) & 0x3fffU)
 #define FIONREAD 0x541B
 #define FIONBIO 0x5421
+#define TIOCGWINSZ 0x5413
+#define TIOCSWINSZ 0x5414
+struct winsize { unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel; };
 int ioctl(int fd, unsigned long request, ...);
 #endif

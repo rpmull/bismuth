@@ -396,8 +396,11 @@ fn errnoPtr() : *i32 unsafe { mem.cast<i32>(mem.addr(efiCells()[11])) }
 
 // ---------------------------------------------------------------- heap
 
-// The heap: blocks of 2^k bytes (k from 5) with a 16-byte header holding
-// k, kept on one free list per size once freed; blocks over EFI_BIG
+// The heap: blocks with a 16-byte header, kept on one free list per size
+// once freed. A block of size class k (k from 5) is 2^k bytes, its header
+// included; one of class k + EFI_FULL has room for 2^k bytes beside its
+// header, so that a page buffer or a list of 2^k bytes takes 2^k + 16 and
+// not 2^(k+1). The header holds the class; blocks over EFI_BIG
 // bytes are whole runs of pages, kept on a best-fit list, and those of
 // 2 MiB and more are spans (efiSpans). New blocks come
 // from the current region, a bump allocation; a region runs out and the
@@ -405,7 +408,7 @@ fn errnoPtr() : *i32 unsafe { mem.cast<i32>(mem.addr(efiCells()[11])) }
 // std.uefi.heapAdd.
 //
 // heap cells (rt.efiheap): [0] region next, [1] region end,
-// [2 + k] free list of size class k (k < 40), [42] big free list
+// [2 + c] free list of size class c (c < 40), [42] big free list
 fn efiHeap() : *int unsafe { mem.cast<int>(core.static<[48]int>("rt.efiheap")) }
 
 // Blocks of 2 MiB and more are spans: 2 MiB-aligned runs of whole 2 MiB
@@ -419,6 +422,7 @@ fn efiSpans() : *int unsafe { mem.cast<int>(core.static<[1025]int>("rt.efispans"
 const EFI_HDR = 16;
 const EFI_MINK = 5;
 const EFI_BIGK = 20;            // classes up to 1 MiB; bigger blocks are runs of pages
+const EFI_FULL = 16;            // class k + EFI_FULL holds 2^k bytes (5 + 16 to 20 + 16)
 const EFI_GROW = 8388608;       // the heap grows by at least 8 MiB
 const EFI_BIGLIST = 42;
 // a freed span this big gives its pages back to the loader, when its grow
@@ -494,13 +498,47 @@ fn efiSpanPut(int a0, int s0) unsafe {
     t[0] += 1;
 }
 
-// efiAddRegion makes [p, p + n) the heap's current region (what is left
-// of the old one is dropped: regions are large, the rest small).
+// efiAddRegion makes [p, p + n) the heap's current region. One that starts
+// where the current one ends makes that longer; else what is left of the
+// old one is freed for later requests.
 fn efiAddRegion(*u8 p, int n) unsafe {
     let h = efiHeap();
+    if h[1] != 0 && core.bitcast<int>(p) == h[1] {
+        h[1] += n;
+        return;
+    }
+    efiSpare(h[0], h[1]);
     var a = (core.bitcast<int>(p) + 15) & -16;
     h[0] = a;
     h[1] = core.bitcast<int>(p) + n;
+}
+
+// efiSpare puts the memory from a (16-byte aligned) to end, which no block
+// had yet, on the free lists: as big blocks, short of a span's size, and
+// what is left as the largest class that fits, and so on.
+fn efiSpare(int a, int end) unsafe {
+    let h = efiHeap();
+    var at = a;
+    while end - at > (1 << EFI_BIGK) {
+        var size = (end - at) & -16;
+        if size > EFI_PAGE2M - 4096 { size = EFI_PAGE2M - 4096; }
+        let b = core.bitcast<*int>(at);
+        b[0] = size;
+        b[2] = h[EFI_BIGLIST];
+        h[EFI_BIGLIST] = at;
+        at += size;
+    }
+    var k = EFI_BIGK;
+    while k >= EFI_MINK {
+        if end - at >= 1 << k {
+            let b = core.bitcast<*int>(at);
+            b[0] = k;
+            b[2] = h[2 + k];
+            h[2 + k] = at;
+            at += 1 << k;
+        }
+        k -= 1;
+    }
 }
 
 // efiGrow gets a region of at least n bytes; false when there is none.
@@ -542,15 +580,21 @@ fn efiBumpSpan(int size) : *u8 unsafe {
         if !efiGrow(size + EFI_PAGE2M) { return mem.null<u8>(); }
         a = (h[0] + EFI_PAGE2M - 1) & -EFI_PAGE2M;
     }
+    // the way to the next 2 MiB boundary is memory too
+    efiSpare(h[0], a);
     h[0] = a + size;
     core.bitcast<*u8>(a)
 }
 
+// efiClassOf: the size class of a request for n bytes, 2^EFI_BIGK at most
 fn efiClassOf(int n) : int {
     var k = EFI_MINK;
-    while (1 << k) - EFI_HDR < n { k += 1; }
-    k
+    while (1 << k) < n { k += 1; }
+    n <= (1 << k) - EFI_HDR ? k : k + EFI_FULL
 }
+
+// efiClassSize: the bytes a block of class c takes, its header included
+fn efiClassSize(int c) : int { c <= EFI_BIGK ? 1 << c : (1 << (c - EFI_FULL)) + EFI_HDR }
 
 fn efiAlloc(int n) : *u8 unsafe {
     if n < 0 { return mem.null<u8>(); }
@@ -558,14 +602,14 @@ fn efiAlloc(int n) : *u8 unsafe {
     let lock = mem.addr(efiCells()[8]);
     efiSpinLock(lock);
     var p = mem.null<u8>();
-    if n + EFI_HDR <= (1 << EFI_BIGK) {
+    if n <= (1 << EFI_BIGK) {
         let k = efiClassOf(n);
         let head = h[2 + k];
         if head != 0 {
             p = core.bitcast<*u8>(head);
             h[2 + k] = mem.cast<int>(mem.offset(p, EFI_HDR))[0];
         } else {
-            p = efiBump(1 << k);
+            p = efiBump(efiClassSize(k));
             if !mem.isNull(p) { mem.cast<int>(p)[0] = k; }
         }
     } else if n + EFI_HDR >= EFI_PAGE2M {
@@ -620,7 +664,7 @@ fn efiAlloc(int n) : *u8 unsafe {
 // a block's header: [0] its class (under 64) or its size in bytes
 fn efiBlockSize(*u8 q) : int unsafe {
     let v = mem.cast<int>(mem.offset(q, -EFI_HDR))[0];
-    if v < 64 { return (1 << v) - EFI_HDR; }
+    if v < 64 { return efiClassSize(v) - EFI_HDR; }
     v - EFI_HDR
 }
 

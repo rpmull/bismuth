@@ -127,7 +127,6 @@ const ND_CONTINUE = 69;
 const ND_GOTO = 70;         // label
 const ND_LABEL = 71;        // label, body
 const ND_EMPTY = 72;
-const ND_GOTO_PTR = 73;     // goto *lhs (unsupported)
 
 struct Node {
     int kind = 0;
@@ -183,6 +182,7 @@ struct Obj {
     List<int> params = List<int>();
     List<int> locals = List<int>();
     int body = -1;
+    bool usesFrame = false;     // calls __builtin_frame_address
     bool used = false;          // referenced from code that is emitted
     bool fnAddrTaken = false;   // used as a value (not only called)
     bool isBuiltin = false;     // provided by the runtime (crt)

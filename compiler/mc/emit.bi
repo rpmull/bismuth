@@ -43,7 +43,7 @@ struct Emitter {
     Map<int, int> caseMarks = Map<int, int>();   // ND_CASE node -> mark id
     // function whose gotos need the state machine
     bool sm = false;
-    Map<str, bool> crtNames = Map<str, bool>();
+    Map<str, CrtSig> crtSigs = Map<str, CrtSig>();
     Map<str, str> crtTypes = Map<str, str>();    // record tags provided by std.crt
     List<int> varFns = List<int>();              // variadic functions defined here
 }
@@ -74,7 +74,7 @@ const REST_MAX = 256;
 
 // the temporaries of the written code, and the parameters that a variadic
 // function has here and not in C
-const TEMP_NAMES = ["lp", "sp", "old", "bp", "bv", "bw", "st", "va_args", "va_count"];
+const TEMP_NAMES = ["lp", "sp", "old", "bp", "bv", "bw", "st", "va_args", "va_count", "frame_a", "frame_b"];
 
 const KEYWORDS = [
     "fn", "let", "var", "const", "struct", "enum", "impl", "type", "distinct", "import", "if", "else", "for",
@@ -91,59 +91,123 @@ const KEYWORDS = [
     "throw", "module", "package", "interface", "trait", "with", "do", "case", "default", "switch",
 ];
 
-// libc names std.crt provides, with the C headers' types (mc/include).
+// CRT_FUNCS: the libc functions std.crt provides, each with the Bismuth
+// types of its parameters and result there: name(parameters)result.
+// TestCCrtSignatures holds it to std/crt/crt.bi.
 const CRT_FUNCS = [
-    "malloc", "calloc", "realloc", "free", "abort", "exit", "atoi", "atol", "atoll", "strtol", "strtoll", "strtoul",
-    "strtoull", "strtod", "atof", "abs", "labs", "llabs", "qsort", "getenv", "rand", "srand",
-    "malloc_usable_size", "memcpy", "memmove", "memset", "memcmp", "memchr", "strlen", "strnlen", "strcmp",
-    "strncmp", "strcpy", "strncpy", "strcat", "strncat", "strchr", "strrchr", "strstr", "strdup", "strspn",
-    "strcspn", "strerror", "printf", "fprintf", "sprintf", "snprintf", "vprintf", "vfprintf", "vsnprintf",
-    "vsprintf", "putchar", "puts", "fputc", "putc", "fputs", "fwrite", "fread", "fflush", "getchar", "fgetc",
-    "getc", "fopen", "fclose", "fseek", "ftell", "ferror", "feof", "clearerr", "perror", "__mc_assert_fail", "__mc_isnan",
-    "__mc_isinf", "__mc_isfinite", "__mc_signbit", "__mc_fpclassify", "acos", "asin", "atan", "atan2", "cos",
-    "sin", "tan", "acosh", "asinh", "atanh", "cosh", "sinh", "tanh", "exp", "exp2", "expm1", "log", "log10",
-    "log1p", "log2", "pow", "sqrt", "cbrt", "hypot", "ceil", "floor", "round", "trunc", "rint", "nearbyint",
-    "lrint", "lround", "llrint", "fabs", "fmod", "fmax", "fmin", "frexp", "ldexp", "modf", "copysign",
-    "nextafter", "scalbn", "fma", "fmaf", "fabsf", "sqrtf", "floorf", "ceilf", "roundf", "truncf", "fminf", "fmaxf", "powf",
-    "fesetround", "fegetround", "_setjmp", "longjmp", "__mc_errno", "time", "clock", "clock_gettime", "localtime_r", "gmtime_r",
-    "mktime", "gettimeofday", "isalpha", "isdigit", "isalnum", "isspace", "isupper", "islower", "isxdigit",
-    "isprint", "toupper", "tolower", "strtoimax", "strtoumax", "alloca",
-    // time.h, POSIX
-    "clock_getres", "nanosleep", "clock_nanosleep", "read", "write", "pread", "pwrite", "close", "lseek", "dup",
-    "dup2", "pipe", "fsync", "fdatasync", "ftruncate", "truncate", "posix_fallocate", "isatty", "access", "unlink", "rmdir", "rename", "symlink",
-    "readlink", "getcwd", "chdir", "getpid", "getppid", "gettid", "getuid", "geteuid", "getgid", "getegid",
-    "sysconf", "getpagesize", "sleep", "usleep", "syscall", "gethostname", "open", "openat", "creat", "fcntl",
-    "stat", "lstat", "fstat", "fstatat", "mkdir", "chmod", "fchmod", "umask", "mmap", "munmap", "mprotect",
-    "madvise", "msync", "memfd_create", "ioctl", "getrandom", "getentropy", "sched_yield", "sched_getcpu",
-    "__mc_progname", "opendir", "fdopendir", "readdir", "rewinddir", "closedir", "dirfd",
-    "regcomp", "regexec", "regfree", "regerror", "posix_memalign", "aligned_alloc", "memalign", "atexit",
-    "setenv", "unsetenv", "realpath", "open_memstream", "fdopen", "fileno", "sscanf", "fscanf", "vsscanf",
-    "vfscanf",
-    // zlib.h
-    "deflateInit2", "deflate", "deflateEnd", "deflateReset", "inflateInit2", "inflate", "inflateEnd",
-    "inflateReset", "compress2", "uncompress", "crc32", "crc32_z", "adler32", "adler32_z", "gzopen", "gzdopen",
-    "gzwrite", "gzputs", "gzputc", "gzread", "gzgetc", "gzgets", "gzeof", "gzflush", "gzclose", "gzerror",
-    // pthread.h
-    "pthread_create", "pthread_join", "pthread_detach", "pthread_exit", "pthread_self", "pthread_equal",
-    "pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize", "pthread_attr_getstacksize",
-    "pthread_attr_setdetachstate", "pthread_attr_getdetachstate", "pthread_mutex_init", "pthread_mutex_destroy",
-    "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_timedlock", "pthread_mutex_unlock",
-    "pthread_mutexattr_init", "pthread_mutexattr_destroy", "pthread_mutexattr_settype", "pthread_mutexattr_gettype",
-    "pthread_cond_init", "pthread_cond_destroy", "pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_signal",
-    "pthread_cond_broadcast", "pthread_condattr_init", "pthread_condattr_destroy", "pthread_condattr_setclock",
-    "pthread_rwlock_init", "pthread_rwlock_destroy", "pthread_rwlock_rdlock", "pthread_rwlock_tryrdlock",
-    "pthread_rwlock_wrlock", "pthread_rwlock_trywrlock", "pthread_rwlock_unlock", "pthread_once",
-    "pthread_key_create", "pthread_key_delete", "pthread_getspecific", "pthread_setspecific", "pthread_spin_init",
-    "pthread_spin_destroy", "pthread_spin_lock", "pthread_spin_trylock", "pthread_spin_unlock",
-    "pthread_setname_np", "pthread_getname_np", "pthread_setcancelstate", "pthread_getcpuclockid",
+    "malloc(u64)*u8", "calloc(u64,u64)*u8", "realloc(*u8,u64)*u8", "free(*u8)void", "abort()never", "exit(i32)never", "_exit(i32)never",
+    "atoi(*i8)i32", "atol(*i8)i64", "atoll(*i8)i64", "strtol(*i8,**i8,i32)i64", "strtoll(*i8,**i8,i32)i64",
+    "strtoul(*i8,**i8,i32)u64", "strtoull(*i8,**i8,i32)u64", "strtod(*i8,**i8)f64", "atof(*i8)f64", "abs(i32)i32",
+    "labs(i64)i64", "llabs(i64)i64", "qsort(*u8,u64,u64,fn)void", "getenv(*i8)*i8", "rand()i32", "srand(u32)void",
+    "malloc_usable_size(*u8)u64", "memcpy(*u8,*u8,u64)*u8", "memmove(*u8,*u8,u64)*u8", "memset(*u8,i32,u64)*u8",
+    "memcmp(*u8,*u8,u64)i32", "memchr(*u8,i32,u64)*u8", "strlen(*i8)u64", "strnlen(*i8,u64)u64", "strcmp(*i8,*i8)i32",
+    "strncmp(*i8,*i8,u64)i32", "strcpy(*i8,*i8)*i8", "strncpy(*i8,*i8,u64)*i8", "strcat(*i8,*i8)*i8",
+    "strncat(*i8,*i8,u64)*i8", "strchr(*i8,i32)*i8", "strrchr(*i8,i32)*i8", "strstr(*i8,*i8)*i8", "strdup(*i8)*i8",
+    "strspn(*i8,*i8)u64", "strcspn(*i8,*i8)u64", "strerror(i32)*i8", "printf(*i8,*crt.Va,i64)i32",
+    "fprintf(*crt.File,*i8,*crt.Va,i64)i32", "sprintf(*i8,*i8,*crt.Va,i64)i32",
+    "snprintf(*i8,u64,*i8,*crt.Va,i64)i32", "vprintf(*i8,crt.VaList)i32", "vfprintf(*crt.File,*i8,crt.VaList)i32",
+    "vsnprintf(*i8,u64,*i8,crt.VaList)i32", "vsprintf(*i8,*i8,crt.VaList)i32", "putchar(i32)i32", "puts(*i8)i32",
+    "fputc(i32,*crt.File)i32", "putc(i32,*crt.File)i32", "fputs(*i8,*crt.File)i32",
+    "fwrite(*u8,u64,u64,*crt.File)u64", "fread(*u8,u64,u64,*crt.File)u64", "fflush(*crt.File)i32", "getchar()i32",
+    "fgetc(*crt.File)i32", "getc(*crt.File)i32", "fopen(*i8,*i8)*crt.File", "tmpfile()*crt.File", "fclose(*crt.File)i32",
+    "fseek(*crt.File,i64,i32)i32", "ftell(*crt.File)i64", "ferror(*crt.File)i32", "feof(*crt.File)i32",
+    "clearerr(*crt.File)void", "perror(*i8)void", "__mc_assert_fail(*i8,*i8,i32,*i8)never", "__mc_isnan(f64)i32",
+    "__mc_isinf(f64)i32", "__mc_isfinite(f64)i32", "__mc_signbit(f64)i32", "__mc_fpclassify(f64)i32", "acos(f64)f64",
+    "asin(f64)f64", "atan(f64)f64", "atan2(f64,f64)f64", "cos(f64)f64", "sin(f64)f64", "tan(f64)f64", "acosh(f64)f64",
+    "asinh(f64)f64", "atanh(f64)f64", "cosh(f64)f64", "sinh(f64)f64", "tanh(f64)f64", "exp(f64)f64", "exp2(f64)f64",
+    "expm1(f64)f64", "log(f64)f64", "log10(f64)f64", "log1p(f64)f64", "log2(f64)f64", "pow(f64,f64)f64",
+    "sqrt(f64)f64", "cbrt(f64)f64", "hypot(f64,f64)f64", "ceil(f64)f64", "floor(f64)f64", "round(f64)f64",
+    "trunc(f64)f64", "rint(f64)f64", "nearbyint(f64)f64", "lrint(f64)i64", "lround(f64)i64", "llrint(f64)i64",
+    "fabs(f64)f64", "fmod(f64,f64)f64", "fmax(f64,f64)f64", "fmin(f64,f64)f64", "frexp(f64,*i32)f64",
+    "ldexp(f64,i32)f64", "modf(f64,*f64)f64", "copysign(f64,f64)f64", "nextafter(f64,f64)f64", "scalbn(f64,i32)f64",
+    "fma(f64,f64,f64)f64", "fmaf(f32,f32,f32)f32", "fabsf(f32)f32", "sqrtf(f32)f32", "floorf(f32)f32",
+    "ceilf(f32)f32", "roundf(f32)f32", "truncf(f32)f32", "fminf(f32,f32)f32", "fmaxf(f32,f32)f32", "powf(f32,f32)f32",
+    "fesetround(i32)i32", "fegetround()i32", "_setjmp(*i64)i32", "longjmp(*i64,i32)void", "__mc_errno()*i32",
+    "time(*i64)i64", "clock()i64", "clock_gettime(i32,*crt.Timespec)i32", "localtime_r(*i64,*crt.Tm)*crt.Tm",
+    "gmtime_r(*i64,*crt.Tm)*crt.Tm", "mktime(*crt.Tm)i64", "gettimeofday(*crt.Timeval,*u8)i32", "isalpha(i32)i32",
+    "isdigit(i32)i32", "isalnum(i32)i32", "isspace(i32)i32", "isupper(i32)i32", "islower(i32)i32", "isxdigit(i32)i32",
+    "isprint(i32)i32", "toupper(i32)i32", "tolower(i32)i32", "strtoimax(*i8,**i8,i32)i64",
+    "strtoumax(*i8,**i8,i32)u64", "alloca(u64)*u8", "clock_getres(i32,*crt.Timespec)i32",
+    "nanosleep(*crt.Timespec,*crt.Timespec)i32", "clock_nanosleep(i32,i32,*crt.Timespec,*crt.Timespec)i32",
+    "read(i32,*u8,u64)i64", "write(i32,*u8,u64)i64", "pread(i32,*u8,u64,i64)i64", "pwrite(i32,*u8,u64,i64)i64",
+    "close(i32)i32", "lseek(i32,i64,i32)i64", "dup(i32)i32", "dup2(i32,i32)i32", "pipe(*i32)i32", "fsync(i32)i32",
+    "fdatasync(i32)i32", "ftruncate(i32,i64)i32", "truncate(*i8,i64)i32", "posix_fallocate(i32,i64,i64)i32",
+    "isatty(i32)i32", "access(*i8,i32)i32", "unlink(*i8)i32", "rmdir(*i8)i32", "rename(*i8,*i8)i32",
+    "symlink(*i8,*i8)i32", "readlink(*i8,*i8,u64)i64", "getcwd(*i8,u64)*i8", "chdir(*i8)i32", "getpid()i32",
+    "getppid()i32", "gettid()i32", "getuid()u32", "geteuid()u32", "getgid()u32", "getegid()u32", "sysconf(i32)i64",
+    "getpagesize()i32", "sleep(u32)u32", "usleep(u32)i32", "syscall(i64,*crt.Va,i64)i64", "gethostname(*i8,u64)i32",
+    "open(*i8,i32,*crt.Va,i64)i32", "openat(i32,*i8,i32,*crt.Va,i64)i32", "creat(*i8,u32)i32",
+    "fcntl(i32,i32,*crt.Va,i64)i32", "stat(*i8,*crt.Stat)i32", "lstat(*i8,*crt.Stat)i32", "fstat(i32,*crt.Stat)i32",
+    "fstatat(i32,*i8,*crt.Stat,i32)i32", "mkdir(*i8,u32)i32", "chmod(*i8,u32)i32", "fchmod(i32,u32)i32",
+    "umask(u32)u32", "mmap(*u8,u64,i32,i32,i32,i64)*u8", "munmap(*u8,u64)i32", "mprotect(*u8,u64,i32)i32",
+    "madvise(*u8,u64,i32)i32", "msync(*u8,u64,i32)i32", "memfd_create(*i8,u32)i32", "ioctl(i32,u64,*crt.Va,i64)i32",
+    "getrandom(*u8,u64,u32)i64", "getentropy(*u8,u64)i32", "sched_yield()i32", "sched_getcpu()i32",
+    "__mc_progname()**i8", "opendir(*i8)*crt.Dir", "fdopendir(i32)*crt.Dir", "readdir(*crt.Dir)*crt.Dirent",
+    "rewinddir(*crt.Dir)void", "closedir(*crt.Dir)i32", "dirfd(*crt.Dir)i32", "regcomp(*crt.RegexT,*i8,i32)i32",
+    "regexec(*crt.RegexT,*i8,u64,*crt.RegmatchT,i32)i32", "regfree(*crt.RegexT)void",
+    "regerror(i32,*crt.RegexT,*i8,u64)u64", "posix_memalign(**u8,u64,u64)i32", "aligned_alloc(u64,u64)*u8",
+    "memalign(u64,u64)*u8", "atexit(fn)i32", "setenv(*i8,*i8,i32)i32", "unsetenv(*i8)i32", "realpath(*i8,*i8)*i8",
+    "open_memstream(**i8,*u64)*crt.File", "fdopen(i32,*i8)*crt.File", "fileno(*crt.File)i32",
+    "sscanf(*i8,*i8,*crt.Va,i64)i32", "fscanf(*crt.File,*i8,*crt.Va,i64)i32", "vsscanf(*i8,*i8,crt.VaList)i32",
+    "vfscanf(*crt.File,*i8,crt.VaList)i32", "deflateInit2(*crt.ZStream,i32,i32,i32,i32,i32)i32",
+    "deflate(*crt.ZStream,i32)i32", "deflateEnd(*crt.ZStream)i32", "deflateReset(*crt.ZStream)i32",
+    "inflateInit2(*crt.ZStream,i32)i32", "inflate(*crt.ZStream,i32)i32", "inflateEnd(*crt.ZStream)i32",
+    "inflateReset(*crt.ZStream)i32", "compress2(*u8,*u64,*u8,u64,i32)i32", "uncompress(*u8,*u64,*u8,u64)i32",
+    "crc32(u64,*u8,u32)u64", "crc32_z(u64,*u8,u64)u64", "adler32(u64,*u8,u32)u64", "adler32_z(u64,*u8,u64)u64",
+    "gzopen(*i8,*i8)*crt.GzFile", "gzdopen(i32,*i8)*crt.GzFile", "gzwrite(*crt.GzFile,*u8,u32)i32",
+    "gzputs(*crt.GzFile,*i8)i32", "gzputc(*crt.GzFile,i32)i32", "gzread(*crt.GzFile,*u8,u32)i32",
+    "gzgetc(*crt.GzFile)i32", "gzgets(*crt.GzFile,*i8,i32)*i8", "gzeof(*crt.GzFile)i32",
+    "gzflush(*crt.GzFile,i32)i32", "gzclose(*crt.GzFile)i32", "gzerror(*crt.GzFile,*i32)*i8",
+    "pthread_create(*u64,*crt.PthreadAttr,fn,*u8)i32", "pthread_join(u64,**u8)i32", "pthread_detach(u64)i32",
+    "pthread_exit(*u8)never", "pthread_self()u64", "pthread_equal(u64,u64)i32",
+    "pthread_attr_init(*crt.PthreadAttr)i32", "pthread_attr_destroy(*crt.PthreadAttr)i32",
+    "pthread_attr_setstacksize(*crt.PthreadAttr,u64)i32", "pthread_attr_getstacksize(*crt.PthreadAttr,*u64)i32",
+    "pthread_attr_setdetachstate(*crt.PthreadAttr,i32)i32", "pthread_attr_getdetachstate(*crt.PthreadAttr,*i32)i32",
+    "pthread_mutex_init(*crt.PthreadMutex,*crt.PthreadMutexattr)i32", "pthread_mutex_destroy(*crt.PthreadMutex)i32",
+    "pthread_mutex_lock(*crt.PthreadMutex)i32", "pthread_mutex_trylock(*crt.PthreadMutex)i32",
+    "pthread_mutex_timedlock(*crt.PthreadMutex,*crt.Timespec)i32", "pthread_mutex_unlock(*crt.PthreadMutex)i32",
+    "pthread_mutexattr_init(*crt.PthreadMutexattr)i32", "pthread_mutexattr_destroy(*crt.PthreadMutexattr)i32",
+    "pthread_mutexattr_settype(*crt.PthreadMutexattr,i32)i32",
+    "pthread_mutexattr_gettype(*crt.PthreadMutexattr,*i32)i32",
+    "pthread_cond_init(*crt.PthreadCond,*crt.PthreadCondattr)i32", "pthread_cond_destroy(*crt.PthreadCond)i32",
+    "pthread_cond_wait(*crt.PthreadCond,*crt.PthreadMutex)i32",
+    "pthread_cond_timedwait(*crt.PthreadCond,*crt.PthreadMutex,*crt.Timespec)i32",
+    "pthread_cond_signal(*crt.PthreadCond)i32", "pthread_cond_broadcast(*crt.PthreadCond)i32",
+    "pthread_condattr_init(*crt.PthreadCondattr)i32", "pthread_condattr_destroy(*crt.PthreadCondattr)i32",
+    "pthread_condattr_setclock(*crt.PthreadCondattr,i32)i32",
+    "pthread_rwlock_init(*crt.PthreadRwlock,*crt.PthreadRwlockattr)i32",
+    "pthread_rwlock_destroy(*crt.PthreadRwlock)i32", "pthread_rwlock_rdlock(*crt.PthreadRwlock)i32",
+    "pthread_rwlock_tryrdlock(*crt.PthreadRwlock)i32", "pthread_rwlock_wrlock(*crt.PthreadRwlock)i32",
+    "pthread_rwlock_trywrlock(*crt.PthreadRwlock)i32", "pthread_rwlock_unlock(*crt.PthreadRwlock)i32",
+    "pthread_once(*i32,fn)i32", "pthread_key_create(*u32,fn)i32", "pthread_key_delete(u32)i32",
+    "pthread_getspecific(u32)*u8", "pthread_setspecific(u32,*u8)i32", "pthread_spin_init(*i32,i32)i32",
+    "pthread_spin_destroy(*i32)i32", "pthread_spin_lock(*i32)i32", "pthread_spin_trylock(*i32)i32",
+    "pthread_spin_unlock(*i32)i32", "pthread_setname_np(u64,*i8)i32", "pthread_getname_np(u64,*i8,u64)i32",
+    "pthread_setcancelstate(i32,*i32)i32", "pthread_getcpuclockid(u64,*i32)i32",
 ];
 
-const CRT_VARS = ["stdin", "stdout", "stderr"];
+// CrtSig: the types std.crt's own function has.
+struct CrtSig {
+    List<str> params = List<str>();
+    str ret = "void";
+}
+
+fn crtSig(view str line) : (str, CrtSig) {
+    let open = line.find("(") ?? 0;
+    let close = line.rfind(")") ?? open;
+    let ps = line.sub(open + 1, close);
+    (line.sub(0, open), CrtSig { params: ps == "" ? List<str>() : ps.split(","), ret: line.sub(close + 1, line.len()) })
+}
+
+const CRT_VARS = ["stdin", "stdout", "stderr", "environ"];
 
 fn newEmitter(ast.Prog prog, str pkg) : Emitter {
     var e = Emitter { prog: prog, pkg: pkg };
     for k in KEYWORDS { ref e.topNames.set(k, true); }
-    for f in CRT_FUNCS { ref e.crtNames.set(f, true); }
+    for f in CRT_FUNCS {
+        let (name, sig) = crtSig(f);
+        ref e.crtSigs.set(name, sig);
+    }
     ref e.crtTypes.set("MC_FILE", "crt.File");
     ref e.crtTypes.set("timeval", "crt.Timeval");
     ref e.crtTypes.set("timespec", "crt.Timespec");
@@ -428,7 +492,12 @@ impl Emitter {
                 if ob.used { self.prog.objs[d].used = true; }
                 continue;
             }
-            var isCrt = ob.isFunction && self.crtNames.has(ob.name);
+            var isCrt = ob.isFunction && self.crtSigs.has(ob.name);
+            if isCrt && self.otherRecords(ob.name, ob.ty) {
+                // the program's own C library: its FILE is not std.crt's
+                isCrt = false;
+                ref self.note("function {ob.name} is declared with a struct of the program's own, so it is not std.crt's");
+            }
             if !ob.isFunction {
                 for v in CRT_VARS { if v == ob.name { isCrt = true; } }
             }
@@ -448,6 +517,8 @@ impl Emitter {
             ref defs.set("extern:{ob.name}", o);
             var base = ob.name;
             if !ob.isFunction { base = "g_{ob.name}"; }
+            // C startup code calls a main that another module defines
+            if ob.isFunction && ob.name == "main" { base = "cmain"; }
             self.prog.objs[o].biName = ref self.uniqueTop(base);
         }
         // struct member names
@@ -465,6 +536,26 @@ impl Emitter {
                 self.prog.recs[r].members[i].biName = n;
             }
         }
+    }
+
+    // otherRecords: function name, declared with type ty, has a pointer to
+    // a struct where std.crt's has one to another struct.
+    fn otherRecords(view self, view str name, int ty) : bool {
+        let sig = self.crtSigs.get(name);
+        if sig == null { return false; }
+        let c = self.prog.types[ty];
+        for i, p in c.params {
+            if i < sig.params.len() && self.otherRecord(p, sig.params[i]) { return true; }
+        }
+        self.otherRecord(c.ret, sig.ret)
+    }
+
+    fn otherRecord(view self, int t, view str crt) : bool {
+        let c = self.prog.types[t];
+        if c.kind != ast.TY_PTR || !crt.startsWith("*") { return false; }
+        let k = self.prog.types[c.base].kind;
+        if k != ast.TY_STRUCT && k != ast.TY_UNION { return false; }
+        crt.startsWith("*crt.") && self.biType(t) != crt
     }
 
     // emits: whether a definition is written out (static ones nobody uses are not).
@@ -1084,7 +1175,14 @@ impl Emitter {
                 ref cargs.push("a{i}");
             }
             let ret = self.isVoid(c.ret) ? "" : " : {self.biType(c.ret)}";
-            ref self.w("fn crt_{name}({ps.join(", ")}){ret} unsafe \{ crt.{name}({cargs.join(", ")}) \}\n\n");
+            let sig = self.crtSigs.get(name);
+            var call = "";
+            if sig != null && !c.variadic && sig.params.len() == cargs.len() {
+                for i, p in c.params { cargs[i] = crtConv(cargs[i], self.biType(p), sig.params[i]); }
+            }
+            call = "crt.{name}({cargs.join(", ")})";
+            if sig != null && !self.isVoid(c.ret) { call = crtConv(call, sig.ret, self.biType(c.ret)); }
+            ref self.w("fn crt_{name}({ps.join(", ")}){ret} unsafe \{ {call} \}\n\n");
         }
         let startup = ref self.emitStartup();
         if self.mainObj >= 0 {
@@ -1180,6 +1278,10 @@ impl Emitter {
         ref sig.write(" unsafe \{\n");
         ref self.w(sig.str());
         self.ind = 1;
+        // __builtin_frame_address: the backend lays the least aligned locals
+        // out last, in one order or the other, so the higher of the first
+        // and the last of them is at the top of the frame
+        if ob.usesFrame { ref self.line("var u8 frame_a = 0;"); }
         for p in ob.params {
             let po = self.prog.objs[p];
             if lower && self.isRecord(po.ty) {
@@ -1193,6 +1295,7 @@ impl Emitter {
             if self.isParam(o, l) { continue; }
             ref self.line("var {self.biType(lo.ty)} {lo.biName} = {self.zeroOf(lo.ty)};");
         }
+        if ob.usesFrame { ref self.line("var u8 frame_b = 0;"); }
         // gotos Bismuth can express directly, or the state machine
         self.sm = !self.gotosStructured(ob.body);
         if self.sm {
@@ -1300,7 +1403,6 @@ impl Emitter {
         let nd = self.prog.nodes[s];
         match nd.kind {
             ast.ND_GOTO => { ref gotos.push(GotoSite { label: nd.name, path: path.clone() }); },
-            ast.ND_GOTO_PTR => { ok = false; },
             ast.ND_LABEL => { ref labels.set(nd.name, GotoSite { label: nd.name, path: path.clone() }); },
             ast.ND_IF => {
                 let r1 = nextRegion;
@@ -1486,7 +1588,6 @@ impl Emitter {
             },
             ast.ND_GOTO => { ref self.line("goto L_{nd.name};"); },
             ast.ND_LABEL => { ref self.line("L_{nd.name}:"); },
-            ast.ND_GOTO_PTR => { ref self.err("computed goto is not supported"); },
             _ => { ref self.err("unexpected statement kind {nd.kind}"); },
         }
     }
@@ -2563,6 +2664,11 @@ impl Emitter {
         let t = self.prog.types[to];
         let ft = self.biType(from);
         let tt = self.biType(to);
+        // a function where a value is wanted is its address (void *p = f;)
+        if f.kind == ast.TY_FUNC && (t.kind != ast.TY_PTR || ft != tt) {
+            if t.kind == ast.TY_PTR { return "core.bitcast<{tt}>({v})"; }
+            return self.conv("core.bitcast<i64>({v})", ast.T_LONG, to);
+        }
         if f.kind == ast.TY_STRUCT || f.kind == ast.TY_UNION || f.kind == ast.TY_VALIST || f.kind == ast.TY_ARRAY { return v; }
         if ft == tt { return v; }
         if t.kind == ast.TY_BOOL {
@@ -2671,11 +2777,14 @@ impl Emitter {
         var fnText = "";
         var lower = false;
         var defTy = -1;     // the definition's own type, when it is another
+        var CrtSig? sig = null;     // std.crt's own types, for a libc function
         if callee.kind == ast.ND_VAR && self.prog.objs[callee.obj].isFunction {
             fnText = self.prog.objs[callee.obj].biName;
             lower = self.cabi.has(fnText) && self.lowered(nd.fnTy);
             defTy = self.defTypeOf(callee.obj);
             if defTy >= 0 { ref self.checkDef(callee.obj, defTy); }
+            let co = self.prog.objs[callee.obj];
+            if co.isBuiltin && !ft.oldStyle { sig = self.crtSigs.get(co.name); }
         } else {
             let v = ref self.exprV(nd.lhs);
             fnText = "({v})";
@@ -2702,6 +2811,8 @@ impl Emitter {
                 let dp = self.prog.types[defTy].params[i];
                 v = self.conv(v, pt, dp);
                 pt = dp;
+            } else if sig != null && i < sig.params.len() {
+                v = crtConv(v, self.biType(pt), sig.params[i]);
             }
             if lower {
                 let t = ref self.newTmp("a");
@@ -2747,6 +2858,7 @@ impl Emitter {
             call = self.isVoid(ft.ret) ? "let _ = {call};" : self.conv(call, self.prog.types[defTy].ret, ft.ret);
             if self.isVoid(ft.ret) && pre.len() == 0 { return "\{ {call} \}"; }
         }
+        if sig != null && !self.isVoid(ft.ret) { call = crtConv(call, sig.ret, self.biType(ft.ret)); }
         if sret != "" { return "\{ {pre.join(" ")} {call}; {sret} \}"; }
         if pre.len() > 0 { return "\{ {pre.join(" ")} {call} \}"; }
         call
@@ -2794,7 +2906,8 @@ impl Emitter {
             "__builtin_ia32_clflush" | "__builtin_ia32_clflushopt" | "__builtin_ia32_mfence" | "__builtin_ia32_lfence" |
                 "__builtin_ia32_sfence" => "crt.atomicFence()",
             "__builtin_ia32_pause" => "\{\}",
-            "__builtin_frame_address" | "__builtin_return_address" => "crt.frameAddress()",
+            "__builtin_frame_address" => "crt.higher(mem.addr(frame_a), mem.addr(frame_b))",
+            "__builtin_return_address" => "mem.null<u8>()",
             "__builtin_inf" | "__builtin_huge_val" => "crt.inf()",
             "__builtin_inff" | "__builtin_huge_valf" => "f32(crt.inf())",
             "__builtin_nan" => "crt.nan()",
@@ -2914,6 +3027,31 @@ impl StateMachine {
         n
     }
     fn target(view self, SmOp op) : int { op.target }
+}
+
+// crtConv: value v of the Bismuth type from as one of type to, where a C
+// file declares a libc function with other types than std.crt's (Windows'
+// 32-bit long).
+fn crtConv(view str v, view str from, view str to) : str {
+    if from == to || from == "void" || to == "void" || to == "never" { return v; }
+    if to.startsWith("*") && from.startsWith("*") { return "mem.cast<{to.sub(1, to.len())}>({v})"; }
+    let ff = from == "f32" || from == "f64";
+    let tf = to == "f32" || to == "f64";
+    let fi = isIntName(from);
+    let ti = isIntName(to);
+    if tf && (ff || fi) { return "{to}({v})"; }
+    if ff && ti { return "crt.ftoi_{to}(f64({v}))"; }
+    if fi && ti { return "{to}.wrap({v})"; }
+    if from.startsWith("*") && ti { return "{to}.wrap(core.bitcast<i64>({v}))"; }
+    if fi && to.startsWith("*") { return "core.bitcast<{to}>(i64.wrap({v}))"; }
+    v
+}
+
+fn isIntName(view str t) : bool {
+    match t {
+        "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" => true,
+        _ => false,
+    }
 }
 
 fn alignUp(int n, int a) : int {

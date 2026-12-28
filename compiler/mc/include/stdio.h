@@ -38,6 +38,7 @@ int ferror(FILE *f);
 int feof(FILE *f);
 void clearerr(FILE *f);
 void perror(const char *s);
+FILE *tmpfile(void);
 FILE *fdopen(int fd, const char *mode);
 int fileno(FILE *f);
 FILE *open_memstream(char **ptr, size_t *size);
@@ -86,6 +87,12 @@ static inline ssize_t getdelim(char **line, size_t *cap, int delim, FILE *f) {
 }
 static inline ssize_t getline(char **line, size_t *cap, FILE *f) { return getdelim(line, cap, '\n', f); }
 static inline void rewind(FILE *f) { (void)fseek(f, 0, SEEK_SET); }
+static inline int fseeko(FILE *f, long off, int whence) { return fseek(f, off, whence); }
+static inline long ftello(FILE *f) { return ftell(f); }
+/* no processes: popen fails with ENOSYS and pclose with ECHILD */
+extern int *__mc_errno(void);
+static inline FILE *popen(const char *cmd, const char *mode) { (void)cmd; (void)mode; *__mc_errno() = 38; return 0; }
+static inline int pclose(FILE *f) { (void)f; *__mc_errno() = 10; return -1; }
 static inline int remove(const char *path) { return unlink(path) == 0 ? 0 : rmdir(path); }
 static inline int vasprintf(char **out, const char *fmt, va_list ap) {
     va_list ap2;
