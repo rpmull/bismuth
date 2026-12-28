@@ -3,6 +3,7 @@
 // stack pointer moves, so the function's locals and its calls' stack
 // arguments must still be found, and a loop of calls must not run out of
 // stack.
+@noinline
 fn many(int a, int b, int c, int d, int e, int f, int g, int h, int i) : int { a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 }
 
 fn fill(int n, int salt) : int unsafe {
