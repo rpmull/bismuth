@@ -37,14 +37,17 @@ it: the compiler's errors are specific and usually say what to write instead.
 | `let xs = [1]; ref xs.push(2);` | `let` bindings are fully immutable (fields, elements): `var xs`. A `Shared` handle fixes only the handle: `let p = new P {}; p.hp = 5;` is fine, `p = new P {};` is not |
 | `null` in a plain `T` | Only `T?` can be null; check it (`if x != null`, `x?.f`, `x ?? d`) before use |
 | Ignoring a returned `T ! E` | An unused result is an error: `?`, `.or(v)`, `.expect("why")` or `match` |
-| `for x in xs { ref xs.push(..) }` | A loop over a collection can't grow or shrink it; collect changes, apply after |
+| `for x in xs { ref xs.push(..) }` | A loop over a collection can't grow or shrink it; collect changes, apply after. `for x in g.items { step(ref g); }` is the same error when `step` may change `g.items` |
 | `match` without all cases | Matches on enums must be exhaustive or end with `_ => ...` |
-| `if let Some(x) = ...` | Narrow with `if x != null { ... }` (x is a plain `T` inside) |
+| `if let Some(x) = ...` | Narrow with `if x != null { ... }` (x is a plain `T` inside, so `x!` there is an error) |
+| `s.chars()[0]`, `s.chars().len()` | `chars()` is for `for c in s.chars()` only: `s.charCount()`, `s.byteAt(i)`, `s.sub(a, b)` |
+| `const PAIRS = [("a", 1)];` | A constant can't hold tuples: `const [2]str NAMES = ["a", "b"];`, or a function that returns the list |
+| `import std.os;` and `fn os()` | A function can't have the name of an imported module: rename one, or `import std.os as sys;` |
 | `ref xs.take()` to move a `List` out | Only `StrBuf` has `take()`: copy and reset, `let out = xs; xs = List<int>();` |
 | `r.mapErr(e => ...)`, `r.map(...)` on a result | Results have `or`, `orElse`, `expect`, `ok`, `err`, `isOk`, `isErr`: change an error with `match` (`Err(e) => "failed: {e}"`), or `from` and `?` |
 | `impl Trait for T`, interfaces | No traits/interfaces: generic bounds (`T: Ord`), single struct inheritance with `virtual fn`, and duck-typed generics |
 | `use`, `#include`, `from x import` | `import std.io.fs;` then `fs.readText(...)`; your own `game/world.bi` is `import game.world;` |
-| `var loop = -1;`, `var self = false;`, a variable named `ref`, `view`, `match`, `type`, `in` or `new` | These are keywords and can't name a variable or parameter: pick another name (`lb`, `isSelf`, `kind`) |
+| `var loop = -1;`, `var self = false;`, a variable named `ref`, `view`, `match`, `type`, `in`, `new` or `spawn` | These are keywords and can't name a variable or parameter: pick another name (`lb`, `isSelf`, `kind`) |
 | `[other.N]int xs` with `N` a constant of another module | An array size must be a constant of the same file (or a literal): `const N = 4;` here, and `comptime assert other.N <= N;` to keep two in step |
 | `core.fnAddr(mod.f)` | `core.fnAddr` takes a bare function name of this module: put a helper beside `f`, `fn fAddr() : *u8 { core.fnAddr(f) }`, and call `mod.fAddr()` |
 | `let r = [0x3B].asSlice();` | An array literal has no `asSlice()`: give it a type first (`let List<u8> r = [0x3B];`), or pass the literal where a `List<u8>` parameter is expected |
