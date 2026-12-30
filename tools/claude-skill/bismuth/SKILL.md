@@ -54,6 +54,8 @@ it: the compiler's errors are specific and usually say what to write instead.
 | `NAMES.asSlice()` on a `const [3]str` | A fixed array has no `asSlice()` either: loop over it (`for n in NAMES`) or push it into a `List` |
 | `const vec3 UP = vec3(0.0, 1.0, 0.0);`, `const (int, str) P = (1, "a");` | A `const` can't hold a vector or a tuple: write a function (`fn up() : vec3 { vec3(0.0, 1.0, 0.0) }`), in shaders too |
 | `ref b.a?.add();` | A mutating method can't be called through `?.`: `var a = b.a; if a != null { ref a.add(); }` (a `Shared` handle's copy changes the same object) |
+| `m.get(k)?.items.has(x) ?? false` | `?.` guards one step, the rest of the chain sees a nullable value: repeat it, `m.get(k)?.items?.has(x) ?? false` |
+| `struct A { List<int> xs; }` then `A {}` | A `List` or `Map` field has no default of its own: `List<int> xs = List<int>();` makes it one that a literal may leave out |
 | `st().count += 1;` through a call returning `*T` | A call's result can't be assigned through: bind it first, `var p = st(); p.count += 1;` |
 
 ## Commands
