@@ -675,6 +675,12 @@ fn timingChecks() {
         for p in ps { sum += p.ms; }
         let total = dev.stats().gpuMs;
         check(ps.all(p => p.ms >= 0.0) && sum <= total + 0.001, "pass times within the frame's ({sum} of {total} ms)");
+        for f in 0..3 {
+            for i in 0..200 { dev.beginCompute("many"); dev.endPass(); }
+            dev.commit();
+        }
+        let many = dev.stats().gpuPasses.len();
+        check(many == 200, "each of a frame's 200 passes has its time ({many})");
     }
     let plain = gfx.headless().expect("headless device");
     plain.beginPass({ color: target(plain, 4, 4) });
@@ -698,6 +704,32 @@ fn vsyncChecks() {
     dev.close();
 }
 
+// an upload of 80 MB, after which the frame's staging buffer goes again
+// (small frames), and what uploads after that
+fn uploadChecks() {
+    let dev = gfx.headless().expect("headless device");
+    var big = List<u8>.withCapacity(80 << 20);
+    for i in 0..80 << 20 { ref big.push(u8.wrap(i >> 12)); }
+    let a = dev.buffer({ usage: .Storage, data: gfx.bytes(big) }).expect("80 MB buffer");
+    dev.commit();
+    let rt = target(dev, 4, 4);
+    var ok = true;
+    for f in 0..6 {
+        var data = List<u8>();
+        for i in 0..4096 { ref data.push(u8(40 + f)); }
+        let b = dev.buffer({ usage: .Storage, data: gfx.bytes(data) }).expect("small buffer");
+        dev.beginPass({ color: rt });
+        dev.endPass();
+        dev.commit();
+        let got = dev.readBuffer(b).expect("readBuffer");
+        ok = ok && got.len() == 4096 && int(got[0]) == 40 + f && int(got[4095]) == 40 + f;
+        dev.destroyBuffer(b);
+    }
+    let back = dev.readBuffer(a).expect("readBuffer");
+    check(ok && back == big, "small uploads after a large one, each with its bytes");
+    dev.close();
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -715,5 +747,6 @@ fn main() {
     sortChecks(dev);
     dev.close();
     timingChecks();
+    uploadChecks();
     vsyncChecks();
 }

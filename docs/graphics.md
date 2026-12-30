@@ -627,6 +627,8 @@ Notes on the choices:
   and the window's image to present at `commit`. Uploads (immutable
   buffers and images, `updateImage`) are copies recorded into the frame's
   command buffer ahead of the next pass, from a per-frame staging buffer.
+  It grows to what a frame uploads, and one over 32 MB goes again after a
+  frame that used less than a quarter of it (Vulkan).
 - **Scissor and viewport** are dynamic state everywhere, as std.ui needs
   (§5).
 - **Not yet:** workgroup memory in compute stages (it waits on the
@@ -652,7 +654,7 @@ Notes on the choices:
 | `PassDesc.sort`, `enc.setSortKey(key)` | a sorted pass: draws go in order of sort key, then pipeline, then bindings, each with the state it was recorded with |
 | `Options.parallel` (default on), `BISMUTH_GFX_THREADS=1` | a pass with several encoders and at least 1,024 draws is translated on the `parallel for` pool: Vulkan secondary command buffers, Direct3D 12 command lists, a Metal parallel render command encoder |
 | `Options.timing`, `Stats.gpuMs`, `Stats.dispatches` | the GPU time of the latest frame the GPU has finished, from timestamp queries (Vulkan, Direct3D 12 and 11; on Direct3D 11 from the frame's first pass, so updates and copies before it are not counted) or the command buffers' GPU times (Metal); -1 without |
-| `PassDesc.label`, `beginCompute(label)`, `Stats.gpuPasses` | with `Options.timing` on Vulkan, each pass of that frame in order as a `PassTime { label, compute, ms }`, timed from the end of the pass before it (the frame's start for the first), so the copies and barriers between passes count to the pass after them; the first 126 passes of a frame; empty on the other backends |
+| `PassDesc.label`, `beginCompute(label)`, `Stats.gpuPasses` | with `Options.timing` on Vulkan, each pass of that frame in order as a `PassTime { label, compute, ms }`, timed from the end of the pass before it (the frame's start for the first), so the copies and barriers between passes count to the pass after them; the first 510 passes of a frame; empty on the other backends |
 
 How each part works:
 

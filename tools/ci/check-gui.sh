@@ -175,7 +175,7 @@ gfxchecks() {
 
 # gfxmore <backend>: tests/gpu/gfxmore.bi (slice 3); gfxengine
 # <backend>: tests/gpu/gfxengine.bi (what an engine renderer needs)
-gfxmore() { gfxchecks gfxmore 23 "$1"; }
+gfxmore() { gfxchecks gfxmore 24 "$1"; }
 gfxengine() { gfxchecks gfxengine 97 "$1"; }
 # hostmem <backend>: tests/gpu/hostmem.bi (buffers over host memory: two
 # checks where the backend cannot import, fifteen where it can)

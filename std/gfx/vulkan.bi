@@ -36,7 +36,10 @@ const VK_ERROR_OUT_OF_DATE = -1000001004;
 const VK_FRAMES = 2;
 // with Options.timing, a frame slot's timestamps: the frame's start, its
 // end, then the end of each of its first VK_STAMPS - 2 passes
-const VK_STAMPS = 128;
+const VK_STAMPS = 512;
+// A frame's staging buffer over this size goes when its last frame used less
+// than a quarter of it (a load's uploads are gone, and so is their room)
+const VK_STAGING_KEPT = 32 << 20;
 const VK_UNIFORM_ALIGN = 256;      // minUniformBufferOffsetAlignment is at most 256 everywhere
 const VK_WHOLE = 18446744073709551615;
 const VK_API_1_2 = 4202496;
@@ -2059,6 +2062,11 @@ fn vkFrame(*Vk v) unsafe {
     v[0].timed[f] = false;
     ref vkStamped(v, f)[0].clear();
     vkKillSlot(v, f);
+    let room = v[0].staging[f];
+    if room.size > VK_STAGING_KEPT && v[0].stagingUsed[f] < room.size / 4 {
+        vkDoomMem(v, room);
+        v[0].staging[f] = VkMem { buf: 0, mem: 0, map: mem.null<u8>(), size: 0, alloc: room.alloc };
+    }
     v[0].stagingUsed[f] = 0;
     v[0].ringUsed = 0;
     v[0].secUsed[f] = 0;
