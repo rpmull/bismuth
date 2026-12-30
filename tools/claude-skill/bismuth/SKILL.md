@@ -51,6 +51,9 @@ it: the compiler's errors are specific and usually say what to write instead.
 | `[other.N]int xs` with `N` a constant of another module | An array size must be a constant of the same file (or a literal): `const N = 4;` here, and `comptime assert other.N <= N;` to keep two in step |
 | `core.fnAddr(mod.f)` | `core.fnAddr` takes a bare function name of this module: put a helper beside `f`, `fn fAddr() : *u8 { core.fnAddr(f) }`, and call `mod.fAddr()` |
 | `let r = [0x3B].asSlice();` | An array literal has no `asSlice()`: give it a type first (`let List<u8> r = [0x3B];`), or pass the literal where a `List<u8>` parameter is expected |
+| `NAMES.asSlice()` on a `const [3]str` | A fixed array has no `asSlice()` either: loop over it (`for n in NAMES`) or push it into a `List` |
+| `const vec3 UP = vec3(0.0, 1.0, 0.0);`, `const (int, str) P = (1, "a");` | A `const` can't hold a vector or a tuple: write a function (`fn up() : vec3 { vec3(0.0, 1.0, 0.0) }`), in shaders too |
+| `ref b.a?.add();` | A mutating method can't be called through `?.`: `var a = b.a; if a != null { ref a.add(); }` (a `Shared` handle's copy changes the same object) |
 | `st().count += 1;` through a call returning `*T` | A call's result can't be assigned through: bind it first, `var p = st(); p.count += 1;` |
 
 ## Commands
