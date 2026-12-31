@@ -492,8 +492,8 @@ fn sampled(gfx.Device dev, gfx.Image z, int S) : List<u8> {
     dev.readImage(out).expect("readImage")
 }
 
-// copyImage of depth images: a region of one depth target copied into
-// another reads as the source's depth, and depth-tests a later pass
+// copyImage of depth images: a whole depth target, and where the backend
+// can a region of one, copied into another reads as the source's depth, and depth-tests a later pass
 fn depthCopyChecks(gfx.Device dev) {
     if !dev.copiesDepth() {
         check(true, "depth copies (skipped: copiesDepth() is false)");
@@ -522,6 +522,28 @@ fn depthCopyChecks(gfx.Device dev) {
     dev.endPass();
     dev.beginPass({ color: rt, depth: b });
     dev.endPass();
+    // the whole of a into c, which reads as a and depth-tests the next pass
+    let c = dev.image({ width: S, height: S, format: .Depth32F, renderTarget: true }).expect("depth target c");
+    dev.beginPass({ color: rt, depth: c });
+    dev.endPass();
+    dev.copyImage(a, {}, c, {});
+    let whole = sampled(dev, c, S);
+    let w0 = pixel(whole, S, 0, 0)[0];
+    let w1 = pixel(whole, S, 7, 7)[0];
+    check(w0 >= 62 && w0 <= 66 && w1 >= 62 && w1 <= 66, "a whole depth image is copied ({w0} {w1})");
+    dev.beginPass({ color: rt, depth: c, action: .Load });
+    enc = dev.encoder();
+    ref enc.setPipeline(zpip);
+    ref enc.setBindings(bind);
+    ref enc.setUniforms(0, gfx.Transform { mvp: mat4.identity() });
+    ref enc.draw(6, 6);
+    dev.endPass();
+    let after = pixel(sampled(dev, c, S), S, 4, 4)[0];
+    check(after >= 62 && after <= 66, "a whole copied depth image depth-tests the next pass ({after})");
+    if !dev.copiesDepthRegions() {
+        check(true, "depth copies of regions (skipped: copiesDepthRegions() is false)");
+        return;
+    }
     // the left half of a, rows 2..8, into b at (0, 2)
     dev.copyImage(a, { x: 0, y: 2, width: S / 2, height: S - 2 }, b, { x: 0, y: 2 });
     var px = sampled(dev, b, S);

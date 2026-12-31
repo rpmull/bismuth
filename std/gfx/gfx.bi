@@ -1863,16 +1863,24 @@ impl Device {
         sysUpdateRegion(s, o, r, packed.asSlice());
     }
 
-    // copiesDepth reports whether copyImage takes depth images (any
-    // region of them): on Vulkan. The other backends copy depth only as
-    // whole levels, which copyImage does not offer yet.
-    fn copiesDepth(view self) : bool unsafe { self.p[0].backend == Backend.Vulkan }
+    // copiesDepth reports whether copyImage takes depth images as whole
+    // levels (onto a level of the same size): on Vulkan, D3D11 and D3D12.
+    fn copiesDepth(view self) : bool unsafe {
+        let b = self.p[0].backend;
+        b == Backend.Vulkan || b == Backend.D3D11 || b == Backend.D3D12
+    }
+
+    // copiesDepthRegions reports whether copyImage takes any rectangle of
+    // a depth image: on Vulkan. Direct3D copies depth only as whole
+    // levels.
+    fn copiesDepthRegions(view self) : bool unsafe { self.p[0].backend == Backend.Vulkan }
 
     // copyImage copies a region of src into dst at to's x, y, level and
     // layer (its width and height are from's), on the GPU, ahead of the
     // next pass. The images have the same format and are single-sample;
     // depth images (their depth, and stencil with it) only where
-    // copiesDepth() is true. src and dst may be one image, with different
+    // copiesDepth() is true, and only whole levels of one size where
+    // copiesDepthRegions() is not. src and dst may be one image, with different
     // levels or layers. A depth image copied into keeps the depth for a
     // later pass that loads it (depthAction .Load) and for sampling.
     fn copyImage(view self, Image src, ImageRegion from, Image dst, ImageRegion to) unsafe {
@@ -1893,6 +1901,9 @@ impl Device {
             Err(e) => panic("gfx: copyImage to: {e}"),
         };
         if src.id == dst.id && r.level == t.level && r.layer == t.layer { panic("gfx: copyImage within one level of one layer"); }
+        if isDepth(a[0].format) && !self.copiesDepthRegions() && !(coversLevel(a, r) && coversLevel(b, t)) {
+            panic("gfx: copyImage of {r.width}x{r.height} at ({r.x}, {r.y}) of a depth image to ({t.x}, {t.y}): {s[0].backend} copies whole levels (copiesDepthRegions() is false)");
+        }
         sysCopyImage(s, a, r, b, t);
     }
 
@@ -2372,6 +2383,12 @@ fn regionOf(*ImageObj o, ImageRegion region) : ImageRegion ! GfxError unsafe {
         if r.x % 4 != 0 || r.y % 4 != 0 || !edges { return GfxError.Invalid("a {o[0].format} region is whole 4x4 blocks, not {r.width}x{r.height} at ({r.x}, {r.y})"); }
     }
     r
+}
+
+// coversLevel reports whether region r (made by regionOf) is its whole
+// level of image o.
+fn coversLevel(*ImageObj o, ImageRegion r) : bool unsafe {
+    r.x == 0 && r.y == 0 && r.width == mipSize(o[0].width, r.level) && r.height == mipSize(o[0].height, r.level)
 }
 
 // applyLayout lays a vertex stage's attributes and buffers out as l

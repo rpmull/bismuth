@@ -1784,15 +1784,36 @@ fn d12CopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegio
     let y = mem.cast<D12Img>(b[0].be);
     let ss = d12Sub(x, r);
     let ds = d12Sub(y, t);
-    d12SubBarrier(d, x[0].res, ss, ST_SHADER_READ, ST_COPY_SOURCE);
-    d12SubBarrier(d, y[0].res, ds, ST_SHADER_READ, ST_COPY_DEST);
+    // a depth image that nothing samples rests as a depth target
+    let depth = isDepth(a[0].format);
+    let u32 ra = depth ? x[0].rest : ST_SHADER_READ;
+    let u32 rb = depth ? y[0].rest : ST_SHADER_READ;
+    d12SubBarrier(d, x[0].res, ss, ra, ST_COPY_SOURCE);
+    d12SubBarrier(d, y[0].res, ds, rb, ST_COPY_DEST);
     var dst = D12CopyLoc { res: y[0].res, kind: 0, offset: u64(ds), format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
     var src = D12CopyLoc { res: x[0].res, kind: 0, offset: u64(ss), format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
     var box = d3dRegionBox(a[0].format, r);
     let ListCopyTexture ct = com(d[0].list, 16);
-    ct(d[0].list, mem.addr(dst), u32.wrap(t.x), u32.wrap(t.y), 0, mem.addr(src), mem.cast<u8>(mem.addr(box)));
-    d12SubBarrier(d, x[0].res, ss, ST_COPY_SOURCE, ST_SHADER_READ);
-    d12SubBarrier(d, y[0].res, ds, ST_COPY_DEST, ST_SHADER_READ);
+    if depth {
+        // whole, without a box; the stencil is a plane of its own, whose
+        // subresources follow the depth's
+        ct(d[0].list, mem.addr(dst), 0, 0, 0, mem.addr(src), mem.null<u8>());
+        if a[0].format == PixelFormat.Depth24Stencil8 {
+            let sp = ss + u32.wrap(x[0].levels * a[0].layers);
+            let dp = ds + u32.wrap(y[0].levels * b[0].layers);
+            d12SubBarrier(d, x[0].res, sp, ra, ST_COPY_SOURCE);
+            d12SubBarrier(d, y[0].res, dp, rb, ST_COPY_DEST);
+            src.offset = u64(sp);
+            dst.offset = u64(dp);
+            ct(d[0].list, mem.addr(dst), 0, 0, 0, mem.addr(src), mem.null<u8>());
+            d12SubBarrier(d, x[0].res, sp, ST_COPY_SOURCE, ra);
+            d12SubBarrier(d, y[0].res, dp, ST_COPY_DEST, rb);
+        }
+    } else {
+        ct(d[0].list, mem.addr(dst), u32.wrap(t.x), u32.wrap(t.y), 0, mem.addr(src), mem.cast<u8>(mem.addr(box)));
+    }
+    d12SubBarrier(d, x[0].res, ss, ST_COPY_SOURCE, ra);
+    d12SubBarrier(d, y[0].res, ds, ST_COPY_DEST, rb);
 }
 
 // D12Readback is a readback: a readback-heap buffer the copy goes into

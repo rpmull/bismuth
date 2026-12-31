@@ -884,10 +884,13 @@ fn d3dUpdateRegion(*DevState s, *ImageObj o, ImageRegion r, Slice<u8> data) unsa
 
 fn d3dCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion t) unsafe {
     let d = d3d11State(s);
+    // a depth image is copied whole, without a box: D3D11 drops the copy
+    // of a depth resource that has one
     var box = d3dRegionBox(a[0].format, r);
+    let from = isDepth(a[0].format) ? mem.null<d3d11.Box>() : mem.addr(box);
     let d3d11.CopySubresourceRegionFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYSUBRESOURCEREGION);
     cp(d[0].ctx, mem.cast<D3D11Img>(b[0].be)[0].tex, d3dSub(t, b[0].mipLevels), u32.wrap(t.x), u32.wrap(t.y), 0,
-        mem.cast<D3D11Img>(a[0].be)[0].tex, d3dSub(r, a[0].mipLevels), mem.addr(box));
+        mem.cast<D3D11Img>(a[0].be)[0].tex, d3dSub(r, a[0].mipLevels), from);
 }
 
 // D3D11Readback is a readback: a staging resource the copy went into
