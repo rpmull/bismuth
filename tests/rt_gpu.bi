@@ -391,7 +391,7 @@ fn testGfxEngineGPU(ref rt.Ctx c, ref rt.T t) {
         if line.startsWith("FAIL ") { ref t.errorf(line); }
         if line.startsWith("ok ") { checks += 1; }
     }
-    if checks < 97 { ref t.errorf("{checks} checks passed, want 97:\n{out}"); }
+    if checks < 98 { ref t.errorf("{checks} checks passed, want 98:\n{out}"); }
 }
 
 // testHostMemGPU runs tests/gpu/hostmem.bi on a headless device: buffers

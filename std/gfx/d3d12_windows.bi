@@ -1769,7 +1769,8 @@ fn d12UpdateRegion(*DevState s, *ImageObj o, ImageRegion r, Slice<u8> data) unsa
     d12SubBarrier(d, x[0].res, sub, ST_SHADER_READ, ST_COPY_DEST);
     var dst = D12CopyLoc { res: x[0].res, kind: 0, offset: u64(sub), format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
     var from = D12CopyLoc {
-        res: src, kind: 1, offset: u64(off), format: x[0].format, width: u32.wrap(r.width), height: u32.wrap(r.height), depth: 1, rowPitch: u32.wrap(pitch),
+        res: src, kind: 1, offset: u64(off), format: x[0].format, width: u32.wrap(wholeBlocks(o[0].format, r.width)), height: u32.wrap(wholeBlocks(o[0].format, r.height)),
+        depth: 1, rowPitch: u32.wrap(pitch),
     };
     let ListCopyTexture ct = com(d[0].list, 16);
     ct(d[0].list, mem.addr(dst), u32.wrap(r.x), u32.wrap(r.y), 0, mem.addr(from), mem.null<u8>());
@@ -1787,7 +1788,7 @@ fn d12CopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegio
     d12SubBarrier(d, y[0].res, ds, ST_SHADER_READ, ST_COPY_DEST);
     var dst = D12CopyLoc { res: y[0].res, kind: 0, offset: u64(ds), format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
     var src = D12CopyLoc { res: x[0].res, kind: 0, offset: u64(ss), format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
-    var box = d3d11.Box { left: u32.wrap(r.x), top: u32.wrap(r.y), front: 0, right: u32.wrap(r.x + r.width), bottom: u32.wrap(r.y + r.height), back: 1 };
+    var box = d3dRegionBox(a[0].format, r);
     let ListCopyTexture ct = com(d[0].list, 16);
     ct(d[0].list, mem.addr(dst), u32.wrap(t.x), u32.wrap(t.y), 0, mem.addr(src), mem.cast<u8>(mem.addr(box)));
     d12SubBarrier(d, x[0].res, ss, ST_COPY_SOURCE, ST_SHADER_READ);
@@ -1823,10 +1824,11 @@ fn d12ReadImageAsync(*DevState s, ref ReadbackObj rb, *ImageObj o, ImageRegion r
     let sub = d12Sub(x, r);
     d12SubBarrier(d, x[0].res, sub, ST_SHADER_READ, ST_COPY_SOURCE);
     var dst = D12CopyLoc {
-        res: res, kind: 1, offset: 0, format: x[0].format, width: u32.wrap(r.width), height: u32.wrap(r.height), depth: 1, rowPitch: u32.wrap(pitch),
+        res: res, kind: 1, offset: 0, format: x[0].format, width: u32.wrap(wholeBlocks(o[0].format, r.width)), height: u32.wrap(wholeBlocks(o[0].format, r.height)),
+        depth: 1, rowPitch: u32.wrap(pitch),
     };
     var src = D12CopyLoc { res: x[0].res, kind: 0, offset: u64(sub), format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
-    var box = d3d11.Box { left: u32.wrap(r.x), top: u32.wrap(r.y), front: 0, right: u32.wrap(r.x + r.width), bottom: u32.wrap(r.y + r.height), back: 1 };
+    var box = d3dRegionBox(o[0].format, r);
     let ListCopyTexture ct = com(d[0].list, 16);
     ct(d[0].list, mem.addr(dst), 0, 0, 0, mem.addr(src), mem.cast<u8>(mem.addr(box)));
     d12SubBarrier(d, x[0].res, sub, ST_COPY_SOURCE, ST_SHADER_READ);

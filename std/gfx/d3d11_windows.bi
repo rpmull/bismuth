@@ -862,10 +862,14 @@ fn d3dReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     out
 }
 
-// d3dRegionBox is region r as a box, and its subresource in an image
-// of mips levels.
-fn d3dRegionBox(ImageRegion r) : d3d11.Box {
-    d3d11.Box { left: u32.wrap(r.x), top: u32.wrap(r.y), front: 0, right: u32.wrap(r.x + r.width), bottom: u32.wrap(r.y + r.height), back: 1 }
+// d3dRegionBox is region r of an image as a box, in whole blocks for a
+// compressed format: D3D11 drops a copy whose box ends inside a block
+// without a word, and the mip level stays empty.
+fn d3dRegionBox(PixelFormat f, ImageRegion r) : d3d11.Box {
+    d3d11.Box {
+        left: u32.wrap(r.x), top: u32.wrap(r.y), front: 0,
+        right: u32.wrap(r.x + wholeBlocks(f, r.width)), bottom: u32.wrap(r.y + wholeBlocks(f, r.height)), back: 1,
+    }
 }
 
 fn d3dSub(ImageRegion r, int mips) : u32 { u32.wrap(r.level + r.layer * mips) }
@@ -873,14 +877,14 @@ fn d3dSub(ImageRegion r, int mips) : u32 { u32.wrap(r.level + r.layer * mips) }
 fn d3dUpdateRegion(*DevState s, *ImageObj o, ImageRegion r, Slice<u8> data) unsafe {
     let d = d3d11State(s);
     let x = mem.cast<D3D11Img>(o[0].be);
-    var b = d3dRegionBox(r);
+    var b = d3dRegionBox(o[0].format, r);
     let d3d11.UpdateSubresourceFn up = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UPDATESUBRESOURCE);
     up(d[0].ctx, x[0].tex, d3dSub(r, o[0].mipLevels), mem.addr(b), data.data(), u32.wrap(rowBytes(o[0].format, r.width)), 0);
 }
 
 fn d3dCopyImage(*DevState s, *ImageObj a, ImageRegion r, *ImageObj b, ImageRegion t) unsafe {
     let d = d3d11State(s);
-    var box = d3dRegionBox(r);
+    var box = d3dRegionBox(a[0].format, r);
     let d3d11.CopySubresourceRegionFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYSUBRESOURCEREGION);
     cp(d[0].ctx, mem.cast<D3D11Img>(b[0].be)[0].tex, d3dSub(t, b[0].mipLevels), u32.wrap(t.x), u32.wrap(t.y), 0,
         mem.cast<D3D11Img>(a[0].be)[0].tex, d3dSub(r, a[0].mipLevels), mem.addr(box));
@@ -899,7 +903,7 @@ struct D3D11Readback {
 fn d3dReadImageAsync(*DevState s, ref ReadbackObj rb, *ImageObj o, ImageRegion r) : void ! GfxError unsafe {
     let d = d3d11State(s);
     var desc = d3d11.Texture2DDesc {
-        width: u32.wrap(r.width), height: u32.wrap(r.height), mipLevels: 1, arraySize: 1, format: dxgiFormat(o[0].format),
+        width: u32.wrap(wholeBlocks(o[0].format, r.width)), height: u32.wrap(wholeBlocks(o[0].format, r.height)), mipLevels: 1, arraySize: 1, format: dxgiFormat(o[0].format),
         sampleDesc: dxgi.SampleDesc { count: 1, quality: 0 }, usage: u32(d3d11.USAGE_STAGING), bindFlags: 0,
         cpuAccessFlags: u32(d3d11.CPU_ACCESS_READ), miscFlags: 0,
     };
@@ -907,7 +911,7 @@ fn d3dReadImageAsync(*DevState s, ref ReadbackObj rb, *ImageObj o, ImageRegion r
     let d3d11.CreateTexture2DFn ct = com(d[0].device, d3d11.ID3D11DEVICE_CREATETEXTURE2D);
     let h = ct(d[0].device, mem.addr(desc), mem.null<d3d11.SubresourceData>(), mem.addr(st));
     if h < 0 { return GfxError.Failed("CreateTexture2D (staging, {r.width}x{r.height}) failed ({hr(h)})"); }
-    var box = d3dRegionBox(r);
+    var box = d3dRegionBox(o[0].format, r);
     let d3d11.CopySubresourceRegionFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYSUBRESOURCEREGION);
     cp(d[0].ctx, st, 0, 0, 0, 0, mem.cast<D3D11Img>(o[0].be)[0].tex, d3dSub(r, o[0].mipLevels), mem.addr(box));
     let x = mem.cast<D3D11Readback>(calloc(1, sizeof(D3D11Readback)));

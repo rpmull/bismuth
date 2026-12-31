@@ -1130,6 +1130,21 @@ fn queryChecks(gfx.Device dev) {
     dev.destroyImage(z);
 }
 
+// blockChecks: the mip levels of a compressed image whose sides are no
+// multiples of 4 take their data by region like the others.
+fn blockChecks(gfx.Device dev) {
+    var wrong = List<int>();
+    let img = dev.image({ width: 148, height: 132, format: .Bc7, mipLevels: 8 }).expect("BC7 image");
+    for level in 0..8 {
+        let r = gfx.ImageRegion { width: max(1, 148 >> level), height: max(1, 132 >> level), level: level };
+        var d = List<u8>();
+        for i in 0..gfx.imageBytes(gfx.PixelFormat.Bc7, r.width, r.height) { ref d.push(u8.wrap(i * 7 + level * 13 + 1)); }
+        dev.updateImageRegion(img, r, d.asSlice());
+        if dev.readImageRegion(img, r).expect("readImageRegion") != d { ref wrong.push(level); }
+    }
+    check(wrong.len() == 0, "a BC7 image's small mip levels keep what was written (wrong: {wrong})");
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -1148,6 +1163,7 @@ fn main() {
     samplerChecks(dev);
     layerChecks(dev);
     regionChecks(dev);
+    blockChecks(dev);
     vertexChecks(dev);
     drawChecks(dev);
     indirectChecks(dev);

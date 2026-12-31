@@ -1371,6 +1371,10 @@ fn rowBytes(PixelFormat f, int w) : int { isCompressed(f) ? (w + 3) / 4 * format
 // rowCount is how many rows rowBytes describes in an h-high image.
 fn rowCount(PixelFormat f, int h) : int { isCompressed(f) ? (h + 3) / 4 : h }
 
+// wholeBlocks is n texels grown to whole 4x4 blocks: Direct3D counts a
+// compressed region in blocks, and a small mip level ends inside one.
+fn wholeBlocks(PixelFormat f, int n) : int { isCompressed(f) ? (n + 3) / 4 * 4 : n }
+
 // imageBytes is a w x h image's size in bytes, tightly packed.
 fn imageBytes(PixelFormat f, int w, int h) : int { rowBytes(f, w) * rowCount(f, h) }
 
