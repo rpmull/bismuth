@@ -31,6 +31,8 @@ import std.interop.dl;
 import std.io.fs;
 
 const VK_SUCCESS = 0;
+const VK_TIMEOUT = 2;
+const VK_ERROR_DEVICE_LOST = -4;
 const VK_SUBOPTIMAL = 1000001003;
 const VK_ERROR_OUT_OF_DATE = -1000001004;
 const VK_FRAMES = 2;
@@ -89,6 +91,7 @@ const ACCESS_HOST_READ = 8192;
 const ACCESS_HOST_WRITE = 16384;
 
 // VkPhysicalDeviceFeatures members, by index
+const VK_FEATURE_ROBUST_BUFFER_ACCESS = 0;
 const VK_FEATURE_INDEPENDENT_BLEND = 3;
 const VK_FEATURE_DEPTH_BIAS_CLAMP = 12;
 const VK_FEATURE_SAMPLER_ANISOTROPY = 19;
@@ -1407,7 +1410,9 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     // the optional features std.gfx uses, where the device has them
     var [55]u32 have;
     v[0].getPhysicalDeviceFeatures(v[0].physical, mem.cast<u8>(mem.addr(have)));
-    for f in [VK_FEATURE_INDEPENDENT_BLEND, VK_FEATURE_DEPTH_BIAS_CLAMP, VK_FEATURE_SAMPLER_ANISOTROPY, VK_FEATURE_TEXTURE_COMPRESSION_BC,
+    // (robust buffers: a shader that reads past the end of one gets a value,
+    // as on Direct3D and Metal; without it the read may reset the GPU)
+    for f in [VK_FEATURE_ROBUST_BUFFER_ACCESS, VK_FEATURE_INDEPENDENT_BLEND, VK_FEATURE_DEPTH_BIAS_CLAMP, VK_FEATURE_SAMPLER_ANISOTROPY, VK_FEATURE_TEXTURE_COMPRESSION_BC,
         VK_FEATURE_STORAGE_WRITE_WITHOUT_FORMAT, VK_FEATURE_OCCLUSION_QUERY_PRECISE] {
         v[0].features[f] = have[f];
     }
@@ -2044,6 +2049,25 @@ fn vkKillSlot(*Vk v, int f) unsafe {
 
 // ---------------------------------------------------------------- frames
 
+fn vkLost(i32 r) { panic("gfx: the GPU stopped answering, and its device is lost (VkResult {r})"); }
+
+// vkWaitSlot waits for frame slot f's submission. A GPU that hangs is reset
+// by the system and its device is lost for good: nothing it was given ends,
+// and a wait without a limit would keep the program there for ever. So the
+// wait comes back each second, and a lost device ends the program with a
+// message. Not every driver reports that to a wait. No frame of a window takes
+// half a minute, so that tells there; a device without a window may compute
+// for as long as it likes.
+fn vkWaitSlot(*Vk v, int f) unsafe {
+    var waited = 0;
+    loop {
+        let r = v[0].waitForFences(v[0].device, 1, mem.addr(v[0].fences[f]), 1, 1000000000);
+        if r == VK_SUCCESS { return; }
+        waited += 1;
+        if r != VK_TIMEOUT || (waited >= 30 && v[0].ds[0].win != null) { vkLost(r); }
+    }
+}
+
 // vkFrame makes sure the frame's command buffer is recording: it waits
 // for the slot's last frame, frees what that frame doomed, and starts the
 // staging and uniform regions over.
@@ -2052,7 +2076,7 @@ fn vkFrame(*Vk v) unsafe {
     let f = v[0].slot;
     let dev = v[0].device;
     if v[0].submitted[f] {
-        v[0].waitForFences(dev, 1, mem.addr(v[0].fences[f]), 1, VK_WHOLE);
+        vkWaitSlot(v, f);
         v[0].resetFences(dev, 1, mem.addr(v[0].fences[f]));
         v[0].submitted[f] = false;
         if v[0].slotSerial[f] > v[0].doneSerial { v[0].doneSerial = v[0].slotSerial[f]; }
@@ -2412,7 +2436,7 @@ fn vkCopyRecord(*Vk v, *u8 cb, int idx) unsafe {
 // surface may be gone): the next beginPass makes images for the new one.
 fn vkCopyShow(*DevState s, *Vk v, int idx) unsafe {
     let f = v[0].slot;
-    v[0].waitForFences(v[0].device, 1, mem.addr(v[0].fences[f]), 1, VK_WHOLE);
+    vkWaitSlot(v, f);
     let wo = s[0].win;
     if wo != null {
         let n = wo.native();
@@ -2907,7 +2931,7 @@ fn vkSubmitWait(*Vk v) : void ! GfxError unsafe {
     v[0].submits += 1;
     v[0].slotSerial[f] = v[0].submits;
     if r != 0 { return GfxError.Failed("vkQueueSubmit failed (VkResult {r})"); }
-    v[0].waitForFences(v[0].device, 1, mem.addr(v[0].fences[f]), 1, VK_WHOLE);
+    vkWaitSlot(v, f);
     v[0].doneSerial = v[0].submits;
 }
 
@@ -2919,7 +2943,7 @@ fn vkFinish(*DevState s) : void ! GfxError unsafe {
         return vkSubmitWait(v);
     }
     for f in 0..VK_FRAMES {
-        if v[0].submitted[f] { v[0].waitForFences(v[0].device, 1, mem.addr(v[0].fences[f]), 1, VK_WHOLE); }
+        if v[0].submitted[f] { vkWaitSlot(v, f); }
     }
     v[0].doneSerial = v[0].submits;
 }
@@ -3049,7 +3073,7 @@ fn vkReadbackTake(*DevState s, *ReadbackObj o) : List<u8> ! GfxError unsafe {
         if x[0].serial > v[0].submits { return GfxError.Invalid("takeReadback before the frame that copies it is committed: commit() first"); }
         for f in 0..VK_FRAMES {
             if v[0].submitted[f] && v[0].slotSerial[f] >= x[0].serial {
-                v[0].waitForFences(v[0].device, 1, mem.addr(v[0].fences[f]), 1, VK_WHOLE);
+                vkWaitSlot(v, f);
                 if v[0].slotSerial[f] > v[0].doneSerial { v[0].doneSerial = v[0].slotSerial[f]; }
             }
         }
@@ -3592,7 +3616,7 @@ fn vkBegin(*DevState s, ref PassRec rec) : bool unsafe {
     }
     let f = v[0].slot;
     var u32 idx = 0;
-    let r = v[0].acquireNextImage(dev, v[0].swapchain, VK_WHOLE, v[0].acquiredSem[f], 0, mem.addr(idx));
+    let r = v[0].acquireNextImage(dev, v[0].swapchain, 2000000000, v[0].acquiredSem[f], 0, mem.addr(idx));
     if r == VK_ERROR_OUT_OF_DATE {
         s[0].resized = true;
         return false;
@@ -4113,7 +4137,8 @@ fn vkCommit(*DevState s) unsafe {
         sType: 4, next: mem.null<u8>(), waitCount: acquired ? 1 : 0, waitSemaphores: mem.addr(v[0].acquiredSem[f]), waitStages: mem.addr(stage),
         commandBufferCount: 1, commandBuffers: mem.addr(cbs), signalCount: acquired ? 1 : 0, signalSemaphores: mem.addr(v[0].renderDone[idx]),
     };
-    v[0].queueSubmit(v[0].queue, 1, mem.addr(si), v[0].fences[f]);
+    let sent = v[0].queueSubmit(v[0].queue, 1, mem.addr(si), v[0].fences[f]);
+    if sent == VK_ERROR_DEVICE_LOST { vkLost(sent); }
     v[0].submitted[f] = true;
     v[0].open = false;
     v[0].submits += 1;
