@@ -42,6 +42,7 @@ it: the compiler's errors are specific and usually say what to write instead.
 | `if let Some(x) = ...` | Narrow with `if x != null { ... }` (x is a plain `T` inside, so `x!` there is an error) |
 | `s.chars()[0]`, `s.chars().len()` | `chars()` is for `for c in s.chars()` only: `s.charCount()`, `s.byteAt(i)`, `s.sub(a, b)` |
 | `const PAIRS = [("a", 1)];` | A constant can't hold tuples: `const [2]str NAMES = ["a", "b"];`, or a function that returns the list |
+| `for i, x in 3..6`, `for (a, b) in ref pairs`, `(a, b) = (b, a);` | A range gives one variable. A loop by reference binds the element (`for p in ref pairs { p.0 += 1; }`). A tuple can't be assigned to: `swap(ref a, ref b);`, or one statement each |
 | `import std.os;` and `fn os()` | A function can't have the name of an imported module: rename one, or `import std.os as sys;` |
 | `ref xs.take()` to move a `List` out | Only `StrBuf` has `take()`: copy and reset, `let out = xs; xs = List<int>();` |
 | `r.mapErr(e => ...)`, `r.map(...)` on a result | Results have `or`, `orElse`, `expect`, `ok`, `err`, `isOk`, `isErr`: change an error with `match` (`Err(e) => "failed: {e}"`), or `from` and `?` |
