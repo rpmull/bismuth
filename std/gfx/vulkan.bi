@@ -29,6 +29,7 @@
 
 import std.interop.dl;
 import std.io.fs;
+import std.os;
 
 const VK_SUCCESS = 0;
 const VK_TIMEOUT = 2;
@@ -1017,6 +1018,11 @@ struct Vk {
 
     *u8 instance;
     *u8 physical;
+    // the marks of BISMUTH_GFX_MARKS=1 (vkMarkInit): what the GPU began and ended
+    extern c fn(*u8, u32, u64, u64, u32) cmdWriteMarker;
+    VkMem marks;            // two u32 for each mark: begun, ended; VK_MARKS a frame in flight
+    *VkMark markInfo;       // what each mark is
+    [2]int marked;          // the slot's marks so far
     f32 timestampPeriod;    // nanoseconds a timestamp tick
     [55]u32 features;       // VkPhysicalDeviceFeatures: the optional ones the device has are enabled (VK_FEATURE_*)
     f32 maxAnisotropy;      // limits.maxSamplerAnisotropy
@@ -1425,7 +1431,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     // the device and its queue, with dynamic rendering on
     var f32 prio = 1.0;
     var qci = VkDeviceQueueCreateInfo { sType: 2, next: none, flags: 0, family: bestFamily, count: 1, priorities: mem.addr(prio) };
-    var [4]*u8 dexts;
+    var [5]*u8 dexts;
     var u32 ndext = 0;
     if !headless {
         dexts[0] = "VK_KHR_swapchain".cstr();
@@ -1441,6 +1447,11 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     }
     if hostExt {
         dexts[int(ndext)] = "VK_EXT_external_memory_host".cstr();
+        ndext += 1;
+    }
+    let marks = (os.env("BISMUTH_GFX_MARKS") ?? "") == "1" && vkHasExt(v, v[0].physical, "VK_AMD_buffer_marker");
+    if marks {
+        dexts[int(ndext)] = "VK_AMD_buffer_marker".cstr();
         ndext += 1;
     }
     var dyn = VkDynamicRenderingFeatures { sType: 1000044003, next: none, dynamicRendering: 1 };
@@ -1460,6 +1471,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     v[0].getDeviceQueue(dev, bestFamily, 0, mem.addr(q));
     v[0].queue = q;
     vkOpenPipelineCache(v, props);
+    if marks { vkMarkInit(v); }
 
     if headless {
         s[0].swapFormat = copy ? vkCopyFormat() : PixelFormat.Rgba8;
@@ -2049,7 +2061,106 @@ fn vkKillSlot(*Vk v, int f) unsafe {
 
 // ---------------------------------------------------------------- frames
 
-fn vkLost(i32 r) { panic("gfx: the GPU stopped answering, and its device is lost (VkResult {r})"); }
+fn vkLost(*Vk v, i32 r) unsafe {
+    let what = vkMarkReport(v);
+    panic("gfx: the GPU stopped answering, and its device is lost (VkResult {r}){what}");
+}
+
+// ---------------------------------------------------------------- marks
+
+// With BISMUTH_GFX_MARKS=1 and a driver that has VK_AMD_buffer_marker,
+// the GPU itself writes down each draw and dispatch it begins and ends, into
+// memory the program can read after the device is lost. The message of a lost
+// device then names the work that never ended.
+
+const VK_MARKS = 32768;     // a frame's most
+
+struct VkMark {
+    u32 pass;               // the pass's number in its frame
+    u32 op;
+    u32 a;                  // vertices, indices or groups; the byte offset of indirect arguments
+    u32 b;                  // instances
+    u32 vsLen;              // the sizes of the SPIR-V: they tell the shaders apart
+    u32 fsLen;
+    [48]u8 label;           // the pass's
+}
+
+fn vkMarkInit(*Vk v) unsafe {
+    let name = "vkCmdWriteBufferMarkerAMD";
+    var missing = "";
+    v[0].cmdWriteMarker = vkDev(v, name, ref missing);
+    if missing != "" { return; }
+    match vkMakeReadback(v, VK_FRAMES * VK_MARKS * 8) {
+        Ok(m) => {
+            v[0].marks = m;
+            v[0].markInfo = mem.cast<VkMark>(calloc(VK_FRAMES * VK_MARKS, sizeof(VkMark)));
+            vkZero(m.map, VK_FRAMES * VK_MARKS * 8);
+        },
+        Err(e) => {},
+    }
+}
+
+fn vkZero(*u8 p, int n) unsafe {
+    let w = mem.cast<u64>(p);
+    for i in 0..n / 8 { w[i] = 0; }
+}
+
+fn vkMarking(*Vk v) : bool unsafe { !mem.isNull(v[0].markInfo) }
+
+// vkMark starts mark for one draw or dispatch, and gives its number (-1:
+// none left, or no marks). Streams recorded in parallel take numbers in turn.
+fn vkMark(*Vk v, *u8 cb, *PassRec rec, *PipelineObj po, int op, u32 a, u32 b) : int unsafe {
+    if !vkMarking(v) { return -1; }
+    let f = v[0].slot;
+    let k = core.atomicAddAt(mem.addr(v[0].marked[f]), 1);
+    if k >= VK_MARKS { return -1; }
+    let at = f * VK_MARKS + k;
+    let m = mem.offset(v[0].markInfo, at);
+    m[0].op = u32(op);
+    m[0].a = a;
+    m[0].b = b;
+    m[0].vsLen = u32.wrap(po[0].stageCode(0).spirv.len());
+    m[0].fsLen = po[0].compute ? 0 : u32.wrap(po[0].stageCode(1).spirv.len());
+    let l = rec[0].desc.label;
+    let n = min(l.len(), 47);
+    for i in 0..n { m[0].label[i] = l.byteAt(i); }
+    m[0].label[n] = 0;
+    v[0].cmdWriteMarker(cb, STAGE_TOP, v[0].marks.buf, u64(at * 8), 1);
+    k
+}
+
+fn vkMarkEnd(*Vk v, *u8 cb, int k) unsafe {
+    if k < 0 { return; }
+    v[0].cmdWriteMarker(cb, STAGE_BOTTOM, v[0].marks.buf, u64((v[0].slot * VK_MARKS + k) * 8 + 4), 1);
+}
+
+// vkMarkReport lists what the GPU began and never ended, "" without marks.
+fn vkMarkReport(*Vk v) : str unsafe {
+    if !vkMarking(v) { return ""; }
+    var b = StrBuf.new();
+    let w = mem.cast<u32>(v[0].marks.map);
+    for f in 0..VK_FRAMES {
+        let n = min(v[0].marked[f], VK_MARKS);
+        var begun = 0;
+        var ended = 0;
+        var shown = 0;
+        for k in 0..n {
+            let at = f * VK_MARKS + k;
+            if w[at * 2] != 0 { begun += 1; }
+            if w[at * 2 + 1] != 0 { ended += 1; }
+        }
+        ref b.write("\n  frame slot {f}{f == v[0].slot ? " (current)" : ""}: {n} draws recorded, {begun} begun, {ended} ended");
+        for k in 0..n {
+            let at = f * VK_MARKS + k;
+            if w[at * 2] == 0 || w[at * 2 + 1] != 0 || shown >= 24 { continue; }
+            shown += 1;
+            let m = mem.offset(v[0].markInfo, at);
+            let lp = mem.cast<u8>(mem.addr(m[0].label));
+            ref b.write("\n    not ended: {k} \"{core.strFromBytes(lp, core.strlen(lp))}\" op {m[0].op} a {m[0].a} b {m[0].b} shaders {m[0].vsLen}/{m[0].fsLen}");
+        }
+    }
+    ref b.take()
+}
 
 // vkWaitSlot waits for frame slot f's submission. A GPU that hangs is reset
 // by the system and its device is lost for good: nothing it was given ends,
@@ -2064,7 +2175,7 @@ fn vkWaitSlot(*Vk v, int f) unsafe {
         let r = v[0].waitForFences(v[0].device, 1, mem.addr(v[0].fences[f]), 1, 1000000000);
         if r == VK_SUCCESS { return; }
         waited += 1;
-        if r != VK_TIMEOUT || (waited >= 30 && v[0].ds[0].win != null) { vkLost(r); }
+        if r != VK_TIMEOUT || (waited >= 30 && v[0].ds[0].win != null) { vkLost(v, r); }
     }
 }
 
@@ -2090,6 +2201,10 @@ fn vkFrame(*Vk v) unsafe {
     if room.size > VK_STAGING_KEPT && v[0].stagingUsed[f] < room.size / 4 {
         vkDoomMem(v, room);
         v[0].staging[f] = VkMem { buf: 0, mem: 0, map: mem.null<u8>(), size: 0, alloc: room.alloc };
+    }
+    if vkMarking(v) {
+        vkZero(mem.offset(v[0].marks.map, f * VK_MARKS * 8), min(v[0].marked[f], VK_MARKS) * 8);
+        v[0].marked[f] = 0;
     }
     v[0].stagingUsed[f] = 0;
     v[0].ringUsed = 0;
@@ -3958,6 +4073,7 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
                 }
                 dynDirty = false;
             }
+            let mark = vkMark(v, cb, rec, po, op, op == OP_DRAW_INDIRECT || op == OP_DISPATCH_INDIRECT ? words[i + 2] : words[i + 1], op == OP_DRAW || op == OP_DISPATCH || op == OP_DRAW_INDEXED ? words[i + 2] : words[i + 1]);
             if op == OP_DRAW {
                 v[0].cmdDraw(cb, words[i + 2], words[i + 3], words[i + 1], words[i + 4]);
                 i += 5;
@@ -4001,6 +4117,7 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
                 v[0].cmdDrawIndexed(cb, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), words[i + 5]);
                 i += 6;
             }
+            vkMarkEnd(v, cb, mark);
         } else if op == OP_UNIFORMS {
             let slot = int(words[i] >> 8);
             let size = int(words[i + 1]);
@@ -4138,7 +4255,7 @@ fn vkCommit(*DevState s) unsafe {
         commandBufferCount: 1, commandBuffers: mem.addr(cbs), signalCount: acquired ? 1 : 0, signalSemaphores: mem.addr(v[0].renderDone[idx]),
     };
     let sent = v[0].queueSubmit(v[0].queue, 1, mem.addr(si), v[0].fences[f]);
-    if sent == VK_ERROR_DEVICE_LOST { vkLost(sent); }
+    if sent == VK_ERROR_DEVICE_LOST { vkLost(v, sent); }
     v[0].submitted[f] = true;
     v[0].open = false;
     v[0].submits += 1;
@@ -4254,6 +4371,11 @@ fn vkDestroy(*Vk v) unsafe {
         }
         if v[0].queryPool != 0 { v[0].destroyQueryPool(dev, v[0].queryPool, none); }
         if v[0].occPool != 0 { v[0].destroyQueryPool(dev, v[0].occPool, none); }
+        if vkMarking(v) {
+            free(mem.cast<u8>(v[0].markInfo));
+            v[0].destroyBuffer(dev, v[0].marks.buf, none);
+            v[0].freeMemory(dev, v[0].marks.mem, none);
+        }
         if v[0].pipelineCache != 0 {
             vkSavePipelineCache(v);
             v[0].destroyPipelineCache(dev, v[0].pipelineCache, none);
