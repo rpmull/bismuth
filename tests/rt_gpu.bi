@@ -365,7 +365,7 @@ fn testGfxMoreGPU(ref rt.Ctx c, ref rt.T t) {
         if line.startsWith("FAIL ") { ref t.errorf(line); }
         if line.startsWith("ok ") { checks += 1; }
     }
-    if checks < 27 { ref t.errorf("{checks} checks passed, want 27:\n{out}"); }
+    if checks < 28 { ref t.errorf("{checks} checks passed, want 28:\n{out}"); }
 }
 
 // testGfxEngineGPU runs tests/gpu/gfxengine.bi on a headless device: what

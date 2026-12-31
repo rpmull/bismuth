@@ -871,8 +871,8 @@ struct VkSetCache {
 }
 
 // VkLayout is a pipeline layout and its two descriptor set layouts,
-// shared by the pipelines whose stages bind the same kinds of resources at
-// the same places: draws switching between them keep their descriptor
+// shared by the pipelines whose stages bind the same kinds of resources,
+// uniform blocks of the same sizes, at the same places: draws switching between them keep their descriptor
 // sets bound.
 struct VkLayout {
     u32 id;                   // never reused, so set caches can name it
@@ -3424,15 +3424,17 @@ fn vkComputePipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
 // vkStageFlags is the VkShaderStageFlags of a pipeline's stage.
 fn vkStageFlags(view PipelineObj o, int stage) : u32 { o.compute ? 32 : stage == 0 ? 1 : 16 }
 
-// vkLayoutKey names what a pipeline's layout depends on: per stage, each
-// binding's kind, slot and binding number.
+// vkLayoutKey names what a pipeline's layout and the sets made for it
+// depend on: per stage, each binding's kind, slot and binding number, and
+// a uniform block's size, which is the range its descriptor gives (a
+// larger block read through a smaller one's set is zeros past its end).
 fn vkLayoutKey(view PipelineObj o) : str {
     var k = o.compute ? "c|" : "g|";
     for stage in 0..o.stageCount() {
         let code = o.stageCode(stage);
         for i in 0..int(code.bindingCount) {
             let b = code.bindings[i];
-            k = "{k}{b.kind}:{b.slot}:{b.binding},";
+            k = "{k}{b.kind}:{b.slot}:{b.binding}:{b.kind == ShaderBindingKind.Uniform ? int(b.size) : 0},";
         }
         k = "{k}|";
     }

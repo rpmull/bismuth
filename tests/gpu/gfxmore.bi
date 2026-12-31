@@ -98,6 +98,16 @@ fn lodFs(gfx.SpriteVaryings i, Texture2D tex, core.Sampler smp, @uniform Lod l) 
     tex.sampleLevel(smp, i.uv, l.lod)
 }
 
+struct Tint { mat4 pad; }
+struct Tints { mat4 pad; mat4 spin; vec4 color; }
+
+// tintVs and tintsVs bind alike (one uniform block, slot 0) with blocks of
+// 64 and 144 bytes. tintsVs takes its color from past the smaller one's end.
+@vertex
+fn tintVs(PosVertex v, @uniform Tint t) : gfx.ColorVaryings { gfx.ColorVaryings { pos: t.pad * v.pos, color: vec4(1.0, 0.0, 0.0, 1.0) } }
+@vertex
+fn tintsVs(PosVertex v, @uniform Tints t) : gfx.ColorVaryings { gfx.ColorVaryings { pos: t.pad * v.pos, color: t.spin * t.color } }
+
 fn check(bool ok, str what) {
     if ok { print("ok {what}"); } else { print("FAIL {what}"); }
 }
@@ -669,6 +679,30 @@ fn sortChecks(gfx.Device dev) {
     check(columnsRight(px) && dev.stats().draws == 3200, "a sorted pass translated in parallel");
 }
 
+// The larger block's end is read after a pipeline with the smaller one drew.
+fn uniformSizeChecks(gfx.Device dev) {
+    let rt = target(dev, 8, 8);
+    let List<vec4> tri = [vec4(-1.0, -1.0, 0.5, 1.0), vec4(3.0, -1.0, 0.5, 1.0), vec4(-1.0, 3.0, 0.5, 1.0)];
+    let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(tri) }).expect("vertices");
+    let small = dev.pipeline({ vertex: core.shader(tintVs), fragment: core.shader(gfx.colorFs), colorFormat: .Rgba8 }).expect("small block");
+    let large = dev.pipeline({ vertex: core.shader(tintsVs), fragment: core.shader(gfx.colorFs), colorFormat: .Rgba8 }).expect("large block");
+    let b = dev.bindings({ vertex: [vb] }).expect("bindings");
+    dev.beginPass({ color: rt });
+    var enc = dev.encoder();
+    ref enc.setPipeline(small);
+    ref enc.setBindings(b);
+    ref enc.setUniforms(0, Tint { pad: mat4.identity() });
+    ref enc.draw(0, 3);
+    ref enc.setPipeline(large);
+    ref enc.setBindings(b);
+    ref enc.setUniforms(0, Tints { pad: mat4.identity(), spin: mat4.identity(), color: vec4(0.0, 1.0, 0.0, 1.0) });
+    ref enc.draw(0, 3);
+    dev.endPass();
+    dev.commit();
+    let px = dev.readImage(rt).expect("readImage");
+    check(pixel(px, 8, 4, 4) == [0, 255, 0, 255], "pipelines that bind alike read uniform blocks of their sizes ({pixel(px, 8, 4, 4)})");
+}
+
 fn timingChecks() {
     let dev = gfx.headless({ timing: true }).expect("headless device");
     let rt = target(dev, 64, 64);
@@ -767,6 +801,7 @@ fn main() {
     depthChecks(dev);
     depthCopyChecks(dev);
     sortChecks(dev);
+    uniformSizeChecks(dev);
     dev.close();
     timingChecks();
     uploadChecks();
