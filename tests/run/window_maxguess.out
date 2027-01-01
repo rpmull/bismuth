@@ -1,0 +1,10 @@
+opened: false false
+the old size again, then the answer: false true
+still, later: true
+restored: false, resized false, maximized by a key: true
+restored: false
+a resize long after a request with no answer: false
+opened maximized: true true
+restored at once: false, and back: true
+a key's maximize: false false
+the request restores: false, and the next one maximizes: true

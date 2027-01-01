@@ -133,6 +133,8 @@ struct Wl {
     int pendingH;
     bool pendingActive;
     WindowState pendingState;   // from the configure's states
+    bool alwaysMaxed;      // Hyprland: every window is told that it is maximized
+    MaxGuess maxGuess;     // so what it is comes from here
     int winW;              // the logical size the window has when not maximized or fullscreen
     int winH;
     bool fixed;            // not resizable
@@ -616,6 +618,7 @@ export c fn bicWlGlobal(*u8 data, *u8 registry, u32 name, *u8 iface, u32 version
     let p = w[0].proto;
     let n = core.strFromBytes(iface, core.strlen(iface));
     let bind = (*WlInterface it, u32 v) => wlBind(w, registry, name, it, v);
+    if n.startsWith("hyprland_") { w[0].alwaysMaxed = true; }
     match n {
         "wl_compositor" => {
             // version 6 has preferred_buffer_scale, if this libwayland knows it
@@ -847,6 +850,7 @@ export c fn bicWlToplevelConfigure(*u8 data, *u8 tl, i32 width, i32 height, *WlA
         if st[i] == 9 { suspended = true; }
         i += 1;
     }
+    if maxed && !full && w[0].alwaysMaxed { maxed = ref w[0].maxGuess.configured(int(width), int(height), core.nowNanos() / 1000000); }
     w[0].pendingActive = active;
     w[0].pendingState = wlStateOf(maxed, full, suspended);
 }
