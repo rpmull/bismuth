@@ -2,7 +2,8 @@
 // and fullscreen are xdg_toplevel requests (libdecor's when it decorates
 // the window), and the state comes back in each configure: maximized,
 // fullscreen, and suspended (xdg-shell 6), which stands for minimized as
-// Wayland tells no client that. Monitors are the wl_outputs the compositor
+// Wayland tells no client that. Hyprland says maximized of every window, so
+// there MaxGuess (window.bi) works it out from the sizes. Monitors are the wl_outputs the compositor
 // announced: their geometry, modes (most compositors send only the
 // current one), scale and name. A client can't place its window, learn
 // where it is, switch an output's mode or un-minimize itself.
@@ -37,6 +38,9 @@ fn wlMaximize(*State s) unsafe {
         w[0].frameSetMax(w[0].frame);
         w[0].flush(w[0].display);
     } else {
+        // Hyprland would restore a window that is maximized already
+        if w[0].alwaysMaxed && s[0].state == WindowState.Maximized { return; }
+        ref w[0].maxGuess.maximizeAsked(core.nowNanos() / 1000000);
         wlToplevelRequest(s, 9);        // set_maximized
     }
 }
