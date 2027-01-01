@@ -36,6 +36,7 @@ it: the compiler's errors are specific and usually say what to write instead.
 | `xs.len` on a `List` then `.len()` on an array | `List`/`Map`/`str` have `len()` (and `.len` works on them too); fixed arrays `[3]int` only have `.len`, and no list methods |
 | `let xs = [1]; ref xs.push(2);` | `let` bindings are fully immutable (fields, elements): `var xs`. A `Shared` handle fixes only the handle: `let p = new P {}; p.hp = 5;` is fine, `p = new P {};` is not |
 | `null` in a plain `T` | Only `T?` can be null; check it (`if x != null`, `x?.f`, `x ?? d`) before use |
+| `for p in Beast {}.parts() {`, `if x == Hit {} {` | A `{` in the head of `for`/`if`/`while`/`match` opens the body: put the struct literal in parentheses, `(Beast {}).parts()`, or bind it with `let` first |
 | Ignoring a returned `T ! E` | An unused result is an error: `?`, `.or(v)`, `.expect("why")` or `match` |
 | `for x in xs { ref xs.push(..) }` | A loop over a collection can't grow or shrink it; collect changes, apply after. `for x in g.items { step(ref g); }` is the same error when `step` may change `g.items` |
 | `match` without all cases | Matches on enums must be exhaustive or end with `_ => ...` |
