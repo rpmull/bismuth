@@ -589,6 +589,45 @@ impl Window {
 
 // ---------------------------------------------------------------- shared helpers for the OS halves
 
+// MaxGuess tells a maximized window from a windowed one under a compositor
+// that calls every window maximized (Hyprland on Wayland does, so that
+// programs draw no frame of their own). What is left to go by is the size:
+// the one that answers a maximize request is the maximized size, and the
+// window is maximized whenever it has it. Hyprland takes a request to
+// maximize a maximized window as one to restore it, so an answer smaller
+// than the window was says that it had been maximized (by a key, say) and
+// now isn't.
+struct MaxGuess {
+    priv int width = 0;         // the maximized size, 0 while it is not known
+    priv int height = 0;
+    priv int lastW = 0;         // the last size given
+    priv int lastH = 0;
+    priv int askedAt = 0;       // milliseconds, 0: no maximize request open
+
+    fn maximizeAsked(ref self, int now) { self.askedAt = now; }
+
+    // configured takes a size the compositor gave, and is whether the
+    // window is maximized at it.
+    fn configured(ref self, int w, int h, int now) : bool {
+        if w <= 0 || h <= 0 { return false; }
+        // a new size soon after the request is its answer, the last of them
+        // if there are more (a window that opens maximized can get its
+        // windowed size first)
+        if self.askedAt > 0 && (w != self.lastW || h != self.lastH) {
+            if now - self.askedAt <= 500 {
+                let shrank = w <= self.lastW && h <= self.lastH;
+                self.width = shrank ? self.lastW : w;
+                self.height = shrank ? self.lastH : h;
+            } else {
+                self.askedAt = 0;
+            }
+        }
+        self.lastW = w;
+        self.lastH = h;
+        w == self.width && h == self.height
+    }
+}
+
 // hitTitleBar is the hit test of a client-drawn title bar at (x, y) in a
 // width x height drawable area: a resize band `band` pixels deep along the
 // top edge (and the other three when allSides: X11 and Wayland, where the
