@@ -58,7 +58,7 @@ it: the compiler's errors are specific and usually say what to write instead.
 | `const vec3 UP = vec3(0.0, 1.0, 0.0);`, `const (int, str) P = (1, "a");` | A `const` can't hold a vector or a tuple: write a function (`fn up() : vec3 { vec3(0.0, 1.0, 0.0) }`), in shaders too |
 | `ref b.a?.add();` | A mutating method can't be called through `?.`: `var a = b.a; if a != null { ref a.add(); }` (a `Shared` handle's copy changes the same object) |
 | `if m.get(k) == "b"`, `if n > 2` with an `int? n` | A nullable can't be compared with a plain value: `if (m.get(k) ?? "") == "b"`, or narrow first, `if n != null && n > 2` |
-| `t[0]` on a tuple, `s[0]` on a `str` | A tuple has `t.0` or `let (a, b) = t;`; a string has `s.byteAt(0)`, `s.sub(0, 1)` and `s.chars()` |
+| `t[0]` on a tuple, `s[0]` on a `str` | A tuple has `t.0` or `let (a, b) = t;`; a string has `s.byteAt(0)` and `s.sub(0, 1)` |
 | `m.get(k)?.items.has(x) ?? false` | `?.` guards one step, the rest of the chain sees a nullable value: repeat it, `m.get(k)?.items?.has(x) ?? false` |
 | `struct A { List<int> xs; }` then `A {}` | A `List` or `Map` field has no default of its own: `List<int> xs = List<int>();` makes it one that a literal may leave out |
 | `st().count += 1;` through a call returning `*T` | A call's result can't be assigned through: bind it first, `var p = st(); p.count += 1;` |
