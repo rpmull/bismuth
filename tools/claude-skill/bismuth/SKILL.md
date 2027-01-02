@@ -53,10 +53,12 @@ it: the compiler's errors are specific and usually say what to write instead.
 | `var loop = -1;`, `var self = false;`, a variable named `ref`, `view`, `match`, `type`, `in`, `new` or `spawn` | These are keywords and can't name a variable or parameter: pick another name (`lb`, `isSelf`, `kind`) |
 | `[other.N]int xs` with `N` a constant of another module | An array size must be a constant of the same file (or a literal): `const N = 4;` here, and `comptime assert other.N <= N;` to keep two in step |
 | `core.fnAddr(mod.f)` | `core.fnAddr` takes a bare function name of this module: put a helper beside `f`, `fn fAddr() : *u8 { core.fnAddr(f) }`, and call `mod.fAddr()` |
-| `let r = [0x3B].asSlice();` | An array literal has no `asSlice()`: give it a type first (`let List<u8> r = [0x3B];`), or pass the literal where a `List<u8>` parameter is expected |
+| `let r = [0x3B].asSlice();`, `[1, 2].toList()` | An array literal has no `asSlice()` or `toList()`: give it a type first (`let List<u8> r = [0x3B];`), or pass the literal where a `List<u8>` parameter is expected |
 | `NAMES.asSlice()` on a `const [3]str` | A fixed array has no `asSlice()` either: loop over it (`for n in NAMES`) or push it into a `List` |
 | `const vec3 UP = vec3(0.0, 1.0, 0.0);`, `const (int, str) P = (1, "a");` | A `const` can't hold a vector or a tuple: write a function (`fn up() : vec3 { vec3(0.0, 1.0, 0.0) }`), in shaders too |
 | `ref b.a?.add();` | A mutating method can't be called through `?.`: `var a = b.a; if a != null { ref a.add(); }` (a `Shared` handle's copy changes the same object) |
+| `if m.get(k) == "b"`, `if n > 2` with an `int? n` | A nullable can't be compared with a plain value: `if (m.get(k) ?? "") == "b"`, or narrow first, `if n != null && n > 2` |
+| `t[0]` on a tuple, `s[0]` on a `str` | A tuple has `t.0` or `let (a, b) = t;`; a string has `s.byteAt(0)`, `s.sub(0, 1)` and `s.chars()` |
 | `m.get(k)?.items.has(x) ?? false` | `?.` guards one step, the rest of the chain sees a nullable value: repeat it, `m.get(k)?.items?.has(x) ?? false` |
 | `struct A { List<int> xs; }` then `A {}` | A `List` or `Map` field has no default of its own: `List<int> xs = List<int>();` makes it one that a literal may leave out |
 | `st().count += 1;` through a call returning `*T` | A call's result can't be assigned through: bind it first, `var p = st(); p.count += 1;` |
